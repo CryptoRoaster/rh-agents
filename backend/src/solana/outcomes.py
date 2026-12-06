@@ -22,6 +22,7 @@ trade, latency and exit liquidity are not part of it.
 """
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from enum import StrEnum
@@ -64,9 +65,10 @@ class OutcomeMeasurement(Contract):
     max_drawdown: str | None = None  # lowest observed / reference - 1
     liquidity_start_quote_raw: int | None = None
     liquidity_end_quote_raw: int | None = None
-    trades: int = 0
-    buys: int = 0
-    sells: int = 0
+    # None: the trades were not observed at all (point-sample outcomes).
+    trades: int | None = 0
+    buys: int | None = 0
+    sells: int | None = 0
     distinct_traders: int | None = None
     score_start: int | None = None
     score_end: int | None = None
@@ -204,6 +206,125 @@ def measure_window(
     return _done(window, OutcomeStatus.MEASURED, now, facts, reasons)
 
 
+# --- point-sample outcomes (curve account reads, no trade stream) ---------------
+
+# A curve read this close to a window's due time stands for its end.
+SNAPSHOT_TOLERANCE: Final = timedelta(seconds=90)
+SNAPSHOT_EARLY: Final = timedelta(seconds=15)
+
+
+@dataclass(frozen=True)
+class CurveSample:
+    """One curve account read: the price and reserves the chain held at `slot`."""
+
+    read_at: datetime
+    slot: int | None
+    price: Fraction | None
+    liquidity_quote_raw: int | None
+    complete: bool
+
+
+def measure_from_samples(
+    window: OutcomeWindow,
+    record: LaunchRecord,
+    samples: Sequence[CurveSample],
+    *,
+    now: datetime,
+    score_start: int | None = None,
+    score_end: int | None = None,
+) -> OutcomeWindow:
+    """The window's reading from curve reads alone (discovery without a trade stream).
+
+    The reference is the first priced read after detection, the end the read
+    nearest the due time (from `SNAPSHOT_EARLY` before to `SNAPSHOT_TOLERANCE`
+    after). Trade counts and intra-window extremes are UNKNOWN — point samples
+    cannot see what happened between them — and say so in the reasons.
+    """
+    if now < window.due_at:
+        return window.model_copy(update={"status": OutcomeStatus.PENDING})
+    if now < window.due_at + SNAPSHOT_TOLERANCE and not any(
+        window.due_at - SNAPSHOT_EARLY <= sample.read_at for sample in samples
+    ):
+        return window.model_copy(update={"status": OutcomeStatus.PENDING})  # read may follow
+    ordered = sorted(samples, key=lambda sample: sample.read_at)
+    reasons = ["CURVE_POINT_SAMPLES", "TRADES_NOT_OBSERVED"]
+    facts: dict[str, object] = {
+        "trades": None,
+        "buys": None,
+        "sells": None,
+        "distinct_traders": None,
+        "score_start": score_start,
+        "score_end": score_end,
+        "last_trade_at": None,
+    }
+    priced = [
+        sample
+        for sample in ordered
+        if sample.price is not None and sample.read_at >= record.first_detected_at
+    ]
+    ends = [
+        sample
+        for sample in ordered
+        if window.due_at - SNAPSHOT_EARLY <= sample.read_at <= window.due_at + SNAPSHOT_TOLERANCE
+    ]
+    if not ends:
+        reasons.append("NO_CURVE_READ_AT_DUE_TIME")
+        return _done(window, OutcomeStatus.INCOMPLETE_OBSERVATION, now, facts, reasons)
+    end = min(ends, key=lambda sample: abs((sample.read_at - window.due_at).total_seconds()))
+    if not priced or priced[0].read_at > end.read_at:
+        reasons.append("NO_PRICED_CURVE_READ_BEFORE_END")
+        return _done(window, OutcomeStatus.NO_REFERENCE, now, facts, reasons)
+    reference = priced[0]
+    assert reference.price is not None
+    facts["reference_price"] = _decimal(reference.price)
+    facts["liquidity_start_quote_raw"] = reference.liquidity_quote_raw
+    reasons.append("EXTREMES_UNKNOWN_BETWEEN_SAMPLES")
+    if end.complete or any(s.complete for s in ordered if s.read_at <= end.read_at):
+        reasons.append("CURVE_COMPLETE_AT_SAMPLE")
+        return _done(window, OutcomeStatus.CURVE_CLOSED, now, facts, reasons)
+    if end.price is None:
+        reasons.append("END_READ_WITHOUT_PRICE")
+        return _done(window, OutcomeStatus.NO_REFERENCE, now, facts, reasons)
+    facts["end_price"] = _decimal(end.price)
+    facts["liquidity_end_quote_raw"] = end.liquidity_quote_raw
+    if reference.price > 0:
+        facts["price_change"] = _ratio(end.price / reference.price - 1)
+    else:
+        reasons.append("REFERENCE_PRICE_ZERO")
+    return _done(window, OutcomeStatus.MEASURED, now, facts, reasons)
+
+
+# An observer measures due windows every pass (30 s); a window still PENDING
+# this long after its due time was not measured by any pass.
+SETTLE_GRACE: Final = timedelta(seconds=120)
+DERIVED_REASON_STOPPED: Final = "OBSERVER_NOT_RUNNING_AT_DUE_TIME"
+
+
+def displayed_status(
+    stored: str, due_at: datetime, *, now: datetime, observer_running: bool
+) -> dict[str, object]:
+    """How a stored window reads at `now`, without writing anything.
+
+    A window stays PENDING in the database until an observer pass measures it.
+    When no observer is running and the window is overdue, it can no longer be
+    measured from a complete observation: it is shown as
+    INCOMPLETE_OBSERVATION, marked `derived` (no measurement, no invented
+    value). The next observer pass persists that status the same way
+    `measure_window` would. With an observer running, an overdue window stays
+    PENDING but is flagged `overdue`, because the next pass will settle it.
+    """
+    if stored != OutcomeStatus.PENDING or now <= due_at + SETTLE_GRACE:
+        return {"status": stored, "derived": False, "overdue": False, "derived_reasons": []}
+    if observer_running:
+        return {"status": stored, "derived": False, "overdue": True, "derived_reasons": []}
+    return {
+        "status": OutcomeStatus.INCOMPLETE_OBSERVATION.value,
+        "derived": True,
+        "overdue": True,
+        "derived_reasons": [DERIVED_REASON_STOPPED],
+    }
+
+
 def _done(
     window: OutcomeWindow,
     status: OutcomeStatus,
@@ -219,6 +340,12 @@ def _done(
 
 __all__ = [
     "COVERAGE_TOLERANCE",
+    "DERIVED_REASON_STOPPED",
+    "SNAPSHOT_TOLERANCE",
+    "CurveSample",
+    "measure_from_samples",
+    "SETTLE_GRACE",
+    "displayed_status",
     "DEFAULT_WINDOWS_SECONDS",
     "NOT_REALISABLE",
     "OutcomeMeasurement",

@@ -29,7 +29,7 @@ from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.schema import CreateSchema
 
-from src.solana.discovery.sql import SCHEMA, metadata, schema_versions
+from src.solana.discovery.sql import SCHEMA, V1_TABLES, V2_TABLES, metadata, schema_versions
 
 DATABASE_URL_ENV: Final = "SOLANA_DISCOVERY_DATABASE_URL"
 _IDENTIFIER: Final = re.compile(r"[a-z_][a-z0-9_]{0,62}")
@@ -51,9 +51,12 @@ class Migration:
 
 
 def _v1(sync: Connection) -> None:
-    metadata.create_all(
-        sync, tables=[table for table in metadata.sorted_tables if table is not schema_versions]
-    )
+    metadata.create_all(sync, tables=list(V1_TABLES))
+
+
+def _v2(sync: Connection) -> None:
+    # Additive only: new tables; no version-1 table or row is changed.
+    metadata.create_all(sync, tables=list(V2_TABLES))
 
 
 MIGRATIONS: Final = (
@@ -63,7 +66,15 @@ MIGRATIONS: Final = (
         "checkpoints, budget ledger, observer runs, signature finality",
         _v1,
     ),
+    Migration(
+        2,
+        "Cost-optimised discovery: provider claims, day/month provider budgets, "
+        "account snapshots (additive)",
+        _v2,
+    ),
 )
+# The oldest version the read-only cockpit can still show (schema v1 = LIVE01).
+OLDEST_READABLE: Final = 1
 
 
 def database_url(environ: Mapping[str, str] | None = None) -> str:
@@ -155,6 +166,7 @@ async def migrate(
 __all__ = [
     "DATABASE_URL_ENV",
     "MIGRATIONS",
+    "OLDEST_READABLE",
     "IsolationError",
     "Migration",
     "SchemaTooNew",

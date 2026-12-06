@@ -120,6 +120,12 @@ liquidity excluded).
 
 ## Operational runbook for `RH_SOLANA_LIVE_OBSERVATION_01` (Phase G)
 
+> **Consumed.** LIVE01 ran under this approval and exhausted its budget key
+> (`BUDGET_EXHAUSTED:WS_MESSAGE_RATE_EXCEEDED`). Since the cost-optimisation
+> stage the `live` command refuses `RH_SOLANA_LIVE_OBSERVATION_01` on any
+> database; see `docs/solana-discovery-cost-optimization.md` for the
+> `RH_SOLANA_LIVE_OBSERVATION_02` runbook.
+
 ### Provider recommendation
 
 **Helius, Free plan** (checked against official docs, 2026-12): 1 M credits per

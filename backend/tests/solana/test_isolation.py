@@ -90,11 +90,18 @@ def test_only_the_approved_live_command_imports_the_network_module():
                 names = [node.module] if isinstance(node, ast.ImportFrom) else []
                 names += [alias.name for alias in node.names]
                 assert "src.solana.live.net" not in names, path
-    assert [path for path, _ in importers] == [SOLANA / "live" / "run.py"]
-    _, node = importers[0]
-    module = ast.parse((SOLANA / "live" / "run.py").read_text())
-    top_level = {id(item) for item in module.body}
-    assert id(node) not in top_level  # inside the live branch, after approve_live
+    # Two approved branches import it: `live` (approval 01) and
+    # `discovery-live` (approval 02), each after its approval check.
+    assert {path for path, _ in importers} == {SOLANA / "live" / "run.py"}
+    assert len(importers) == 2
+    source = (SOLANA / "live" / "run.py").read_text()
+    module = ast.parse(source)
+    top_level = {ast.dump(item) for item in module.body}
+    for _, node in importers:
+        assert ast.dump(node) not in top_level  # inside an approved branch
+    for approval in ("approve_live(environ)", "approve_discovery(environ)"):
+        branch = source.index(approval, source.index("async def command("))
+        assert branch < source.index("from src.solana.live import net", branch)
 
 
 def test_nothing_outside_the_solana_package_imports_it():

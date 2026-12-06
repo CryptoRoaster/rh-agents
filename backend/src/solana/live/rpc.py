@@ -58,8 +58,13 @@ class RpcClient:
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         timeout: float = 15.0,
+        charge: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
+        # `charge` (optional) spends the provider's day/month/run credits for
+        # one HTTP attempt of `method` before it is sent, and raises
+        # `BudgetExhausted` instead when they are used up.
         self._port, self._url, self.budget = port, url, budget
+        self._charge = charge
         self._monotonic, self._sleep, self._timeout = monotonic, sleep, timeout
         self._semaphore = asyncio.Semaphore(budget.limits.max_concurrency)
         self._admission = asyncio.Lock()
@@ -84,6 +89,8 @@ class RpcClient:
             attempt = 0
             while True:
                 self.budget.http_attempt()
+                if self._charge is not None:
+                    await self._charge(method)
                 delay, reason = await self._attempt(body, request_id, attempt)
                 if reason is None:
                     return delay  # the result, on success
@@ -134,7 +141,7 @@ class RpcClient:
             raise RpcError("RESPONSE_WITHOUT_RESULT")
         return message["result"], None
 
-    # -- the three methods this stage uses -------------------------------------
+    # -- the methods this stage uses ---------------------------------------------
 
     async def get_transaction(self, signature: str, *, commitment: str) -> Any:
         return await self.call(
@@ -163,6 +170,17 @@ class RpcClient:
         return await self.call(
             "getSignatureStatuses", [list(signatures), {"searchTransactionHistory": False}]
         )
+
+    async def get_multiple_accounts(self, addresses: Sequence[str], *, commitment: str) -> Any:
+        if not 0 < len(addresses) <= 100:
+            raise ValueError("getMultipleAccounts takes 1..100 accounts")
+        return await self.call(
+            "getMultipleAccounts",
+            [list(addresses), {"encoding": "base64", "commitment": commitment}],
+        )
+
+    async def get_token_largest_accounts(self, mint: str, *, commitment: str) -> Any:
+        return await self.call("getTokenLargestAccounts", [mint, {"commitment": commitment}])
 
 
 __all__ = [

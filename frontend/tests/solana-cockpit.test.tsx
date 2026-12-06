@@ -351,6 +351,188 @@ describe("solana discovery cockpit", () => {
     expect(fetch.mock.calls.length).toBe(paused);
   });
 
+  it("shows free discovery, selective enrichment and day/month/run budgets", async () => {
+    vi.stubGlobal(
+      "fetch",
+      respond({
+        ...routes("FIXTURE"),
+        "solana/status": status("FIXTURE", {
+          data_origin: "FIXTURE",
+          schema_version: 2,
+          outcomes: { "300": { INCOMPLETE_OBSERVATION: 2 } },
+          outcomes_derived: 2,
+          finality_counts: { FINALIZED: 5, PROCESSED: 1 },
+          score_completeness: {
+            launches_by_known_dimensions: { "0": 1, "1": 0, "2": 1 },
+            unscored: 0,
+            note: "Unknown dimensions stay unknown; no total is filled in.",
+          },
+          providers: {
+            available: true,
+            discovery: {
+              provider: "PUMPPORTAL_FREE",
+              methods: ["subscribeNewToken", "subscribeMigration"],
+              stated_commitment: "processed",
+              claims_total: 9,
+              claims_last_hour: 9,
+              by_kind: { NEW_TOKEN: 8, MIGRATION: 1 },
+              note: "Provider claims; verified on chain only where enrichment read them.",
+            },
+            enrichment: {
+              provider: "HELIUS_FREE",
+              reads_total: 12,
+              by_kind_status: { "CURVE:DECODED": 6, "MINT:DECODED": 6 },
+            },
+            budgets: [
+              {
+                provider: "HELIUS_FREE",
+                period: "DAY",
+                period_start: "2026-12-06",
+                credits_used: 18000,
+                credits_limit: 20000,
+                requests: 30,
+                requests_limit: 25000,
+                http_attempts: 30,
+                ws_messages: 0,
+                ws_messages_limit: null,
+                ws_bytes: 0,
+                ws_bytes_limit: null,
+                reconnects: 0,
+                reconnects_limit: null,
+                by_method: { getMultipleAccounts: 20 },
+                exhausted: null,
+                updated_at: null,
+              },
+              {
+                provider: "HELIUS_FREE",
+                period: "MONTH",
+                period_start: "2026-12",
+                credits_used: 18000,
+                credits_limit: 600000,
+                requests: 30,
+                requests_limit: 700000,
+                http_attempts: 30,
+                ws_messages: 0,
+                ws_messages_limit: null,
+                ws_bytes: 0,
+                ws_bytes_limit: null,
+                reconnects: 0,
+                reconnects_limit: null,
+                by_method: {},
+                exhausted: null,
+                updated_at: null,
+              },
+            ],
+          },
+          discovery_run: {
+            discovery_provider: "PUMPPORTAL_FREE",
+            enrichment_provider: "HELIUS_FREE",
+            claims: {},
+            gaps: [
+              {
+                started_at: "2026-12-06T11:58:00Z",
+                ended_at: "2026-12-06T11:58:06Z",
+                reason: "DISCONNECTED",
+              },
+            ],
+            helius_paused: "HELIUS_FREE_DAY_CREDITS_EXHAUSTED",
+            enrichment: [],
+            coverage_note:
+              "PumpPortal has no replay: completeness is not claimed.",
+          },
+        }),
+      }),
+    );
+    render(<SolanaCockpit />);
+    const panel = await screen.findByRole("region", {
+      name: "Providers and budgets",
+    });
+    expect(within(panel).getByText("FIXTURE DATA")).toBeTruthy();
+    expect(panel.textContent).toMatch(/PUMPPORTAL_FREE/);
+    expect(panel.textContent).toMatch(/0 EUR/);
+    expect(panel.textContent).toMatch(
+      /PAUSED: HELIUS_FREE_DAY_CREDITS_EXHAUSTED/,
+    );
+    expect(
+      within(panel).getByLabelText("Credits: 18,000 / 20,000"),
+    ).toBeTruthy();
+    expect(panel.textContent).toMatch(
+      /2 overdue windows are shown as INCOMPLETE_OBSERVATION/,
+    );
+    expect(within(panel).getByLabelText("Discovery gaps").textContent).toMatch(
+      /11:58:00 → 11:58:06 · DISCONNECTED/,
+    );
+    expect(panel.textContent).toMatch(/RUN/);
+    expect(panel.textContent).toMatch(/no spend recorded/);
+  });
+
+  it("says provider budgets are unavailable for an older schema", async () => {
+    vi.stubGlobal(
+      "fetch",
+      respond({
+        ...routes("DISCONNECTED"),
+        "solana/status": status("DISCONNECTED", {
+          data_origin: "LIVE",
+          schema_version: 1,
+          providers: { available: false, reason: "SCHEMA_V1" },
+        }),
+      }),
+    );
+    render(<SolanaCockpit />);
+    const panel = await screen.findByRole("region", {
+      name: "Providers and budgets",
+    });
+    expect(panel.textContent).toMatch(
+      /not available for this database \(SCHEMA_V1\)/,
+    );
+    expect(within(panel).getByText("LIVE DATA")).toBeTruthy();
+  });
+
+  it("marks derived outcomes and claim-based launches in the detail", async () => {
+    const claimDetail = {
+      ...detail,
+      discovery_basis: "PROVIDER_CLAIM",
+      verified_on_chain: false,
+      dimension_completeness: {
+        known: ["LIQUIDITY"],
+        unknown: ["GAP", "SPEED", "WHALES", "PULSE"],
+        known_count: 1,
+        of: 5,
+        complete: false,
+      },
+      outcomes: [
+        {
+          window_seconds: 300,
+          due_at: "2026-12-06T11:50:00Z",
+          status: "INCOMPLETE_OBSERVATION",
+          stored_status: "PENDING",
+          derived: true,
+          overdue: true,
+          derived_reasons: ["OBSERVER_NOT_RUNNING_AT_DUE_TIME"],
+          measured_at: null,
+          measurement: null,
+        },
+      ],
+      enrichment: { available: true, reads: 0, latest: {} },
+    };
+    vi.stubGlobal(
+      "fetch",
+      respond({ ...routes("FIXTURE"), [`solana/launches/${ID}`]: claimDetail }),
+    );
+    render(<SolanaCockpit />);
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: /Open launch/ }))[0],
+    );
+    const view = await screen.findByLabelText(/^Launch /);
+    expect(view.textContent).toMatch(/NOT verified on chain/);
+    expect(view.textContent).toMatch(
+      /1\/5 · unknown: GAP, SPEED, WHALES, PULSE/,
+    );
+    expect(view.textContent).toMatch(/derived/);
+    expect(view.textContent).toMatch(/OBSERVER_NOT_RUNNING_AT_DUE_TIME/);
+    expect(view.textContent).toMatch(/No account read yet/);
+  });
+
   it("has no trade, buy, sell, approve or sign control", async () => {
     vi.stubGlobal("fetch", respond(routes()));
     render(<SolanaCockpit />);

@@ -9,7 +9,10 @@ credential. Start it bound to loopback:
 
 The database comes from `SOLANA_DISCOVERY_DATABASE_URL` and is checked at
 startup (Solana-named, no Robinhood migration state, known schema version);
-anything else fails the startup instead of serving.
+anything else fails the startup instead of serving. A database at an older,
+still readable schema version (v1: the LIVE01 observation) is served as it
+is — never migrated by this read-only app — and the sections that need newer
+tables say they are not available.
 """
 
 from collections.abc import AsyncIterator, Callable
@@ -25,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from src.solana.live.views import Views
 from src.solana.persistence import (
     MIGRATIONS,
+    OLDEST_READABLE,
     IsolationError,
     assert_isolated,
     create_engine,
@@ -46,32 +50,36 @@ def read_only(engine: AsyncEngine) -> None:
         connection.exec_driver_sql("SET TRANSACTION READ ONLY")
 
 
-async def open_database(url: str) -> AsyncEngine:
+async def open_database(url: str) -> tuple[AsyncEngine, int]:
     engine = create_engine(url)
     read_only(engine)
     async with engine.connect() as connection:
         await assert_isolated(connection)
         version = await schema_version(connection)
-        if version != len(MIGRATIONS):
+        if version is None or not OLDEST_READABLE <= version <= len(MIGRATIONS):
             raise IsolationError(
-                f"Schema version {version} is not {len(MIGRATIONS)}; run the migrate command"
+                f"Schema version {version} is not readable "
+                f"({OLDEST_READABLE}..{len(MIGRATIONS)}); run the migrate command"
             )
-    return engine
+    return engine, version
 
 
 def create_app(
     sessions: async_sessionmaker[AsyncSession] | None = None,
     *,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    schema: int = len(MIGRATIONS),
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = None
         if sessions is None:
-            engine = await open_database(database_url())
-            app.state.views = Views(async_sessionmaker(engine, expire_on_commit=False))
+            engine, version = await open_database(database_url())
+            app.state.views = Views(
+                async_sessionmaker(engine, expire_on_commit=False), schema_version=version
+            )
         else:
-            app.state.views = Views(sessions)
+            app.state.views = Views(sessions, schema_version=schema)
         try:
             yield
         finally:

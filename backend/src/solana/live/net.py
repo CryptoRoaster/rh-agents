@@ -19,7 +19,7 @@ from src.solana.live.rpc import MAX_RESPONSE_BYTES, HttpReply, HttpTransportErro
 from src.solana.live.ws import WsClosed
 
 MAX_FRAME_BYTES: Final = 1024 * 1024
-USER_AGENT: Final = "rh-agents-solana-observer/stage02"
+USER_AGENT: Final = "rh-agents-solana-observer/0.3"
 
 
 class HttpxPort:

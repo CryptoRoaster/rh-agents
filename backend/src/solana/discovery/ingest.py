@@ -33,7 +33,7 @@ from src.solana.discovery.models import (
     TradeObserved,
 )
 from src.solana.discovery.store import LaunchRecord, LaunchStore, StoreTransaction
-from src.solana.layouts import LayoutError, decode_struct, layout_for
+from src.solana.layouts import LayoutError, decode_struct, known_event_name, layout_for
 from src.solana.programs import (
     METEORA_DBC_PROGRAM,
     PROGRAMS,
@@ -82,6 +82,8 @@ class IngestStats:
     # An event the store already held: a replay or a redelivery.
     duplicate_events: int = 0
     undecoded_events: Counter[str] = field(default_factory=Counter)
+    # Events the pinned IDL names but discovery does not use, by "SOURCE:Name".
+    ignored_events: Counter[str] = field(default_factory=Counter)
     decode_errors: Counter[str] = field(default_factory=Counter)
     refusals: Counter[str] = field(default_factory=Counter)
     log_flags: Counter[str] = field(default_factory=Counter)
@@ -145,7 +147,11 @@ class DiscoveryIngest:
             source = PROGRAMS[raw.program_id].source.value
             layout = layout_for(raw.program_id, raw.payload[:8])
             if layout is None:
-                self.stats.undecoded_events[source] += 1
+                name = known_event_name(raw.program_id, raw.payload[:8])
+                if name is not None:
+                    self.stats.ignored_events[f"{source}:{name}"] += 1
+                else:
+                    self.stats.undecoded_events[source] += 1
                 continue
             context = EventContext(envelope, raw, layout.name)
             try:

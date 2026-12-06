@@ -4,7 +4,12 @@ import sys
 
 import pytest
 
-from src.solana.live.run import APPROVED_ORDER, main, provider_host
+from src.solana.live.run import (
+    APPROVED_ORDER,
+    DISCOVERY_APPROVED_ORDER,
+    main,
+    provider_host,
+)
 
 DB = {
     "SOLANA_DISCOVERY_DATABASE_URL": "postgresql+asyncpg://u@/solana_never_reached?host=/nonexistent"
@@ -20,19 +25,34 @@ URLS = {
     [
         (DB | URLS, ["live"], "not approved"),
         (DB | URLS | {"SOLANA_LIVE_OBSERVATION_APPROVAL": "yes"}, ["live"], "not approved"),
+        # Approval 01 is consumed (LIVE01): no run starts under it again, on
+        # any database, whatever its URLs or duration.
+        (DB | URLS | {"SOLANA_LIVE_OBSERVATION_APPROVAL": APPROVED_ORDER}, ["live"], "consumed"),
+        (
+            DB | URLS | {"SOLANA_LIVE_OBSERVATION_APPROVAL": APPROVED_ORDER},
+            ["live", "--duration", "60"],
+            "consumed",
+        ),
+        # discovery-live needs approval 02, an https RPC URL and ≤ 3600 s.
+        (DB | URLS, ["discovery-live"], "not approved"),
+        (
+            DB | URLS | {"SOLANA_LIVE_OBSERVATION_APPROVAL": APPROVED_ORDER},
+            ["discovery-live"],
+            "not approved",
+        ),
         (
             DB
             | {
-                "SOLANA_LIVE_OBSERVATION_APPROVAL": APPROVED_ORDER,
+                "SOLANA_LIVE_OBSERVATION_APPROVAL": DISCOVERY_APPROVED_ORDER,
                 "SOLANA_RPC_HTTP_URL": "http://x",
             },
-            ["live"],
+            ["discovery-live"],
             "https",
         ),
         (
-            DB | URLS | {"SOLANA_LIVE_OBSERVATION_APPROVAL": APPROVED_ORDER},
-            ["live", "--duration", "3600"],
-            "at most 1800",
+            DB | URLS | {"SOLANA_LIVE_OBSERVATION_APPROVAL": DISCOVERY_APPROVED_ORDER},
+            ["discovery-live", "--duration", "3601"],
+            "at most 3600",
         ),
         ({"SOLANA_RPC_HTTP_URL": "x"}, ["status"], "not set"),
         (

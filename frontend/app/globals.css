@@ -2413,6 +2413,68 @@ main {
 .solana-radar-point {
   fill: var(--info);
 }
+.solana-providers {
+  display: grid;
+  gap: 10px;
+}
+.solana-providers-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.solana-providers-head h2 {
+  margin: 0;
+  font-size: 13px;
+}
+.solana-provider-cards,
+.solana-budget-periods,
+.solana-count-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.solana-provider-card,
+.solana-budget-period,
+.solana-counts {
+  display: grid;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11px;
+}
+.solana-provider-card h4,
+.solana-budget-provider h4,
+.solana-budget-period h5,
+.solana-counts h5,
+.solana-gaps h5 {
+  margin: 0;
+  font-size: 11px;
+}
+.solana-budget-grid {
+  display: grid;
+  gap: 10px;
+}
+.solana-counts ul,
+.solana-gaps ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 2px;
+}
+.solana-counts li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.solana-gaps {
+  font-size: 11px;
+}
+.solana-enrichment dd {
+  word-break: break-all;
+}
+
 @media (max-width: 900px) {
   .solana-meters {
     grid-template-columns: repeat(2, minmax(0, 1fr));

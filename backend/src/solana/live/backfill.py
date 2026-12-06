@@ -17,7 +17,7 @@ to the cluster after the grace period → DROPPED, a reorganisation suspect.
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Final
 
 from src.solana.discovery.ingest import DiscoveryIngest
 from src.solana.live.budget import Budget
@@ -111,8 +111,12 @@ class FinalityReport:
     finalized: int = 0
     failed: int = 0
     dropped: int = 0
+    unverified: int = 0
     still_pending: int = 0
     errors: list[str] = field(default_factory=list)
+
+
+STATUS_CACHE: Final = timedelta(seconds=90)
 
 
 async def check_finality(
@@ -123,14 +127,24 @@ async def check_finality(
     now: datetime,
     min_age: timedelta = timedelta(seconds=20),
     drop_after: timedelta = timedelta(seconds=120),
+    limit: int = 256,
 ) -> FinalityReport:
+    """One batched `getSignatureStatuses` (1..256 signatures) for open launches.
+
+    Without `searchTransactionHistory` (which Helius bills at 10 credits) a
+    node answers from its recent-status cache only. So `null` means "unknown
+    to the cluster" only while the signature is young: a signature that got a
+    `null` inside `STATUS_CACHE` and is still unknown after `drop_after` is
+    DROPPED (reorg suspect); one first checked after the cache had passed it is
+    UNVERIFIED — its finality stays UNKNOWN, never assumed.
+    """
     report = FinalityReport()
     await state.track_new_launches(commitment=commitment, now=now)
-    batch = await state.unfinalized(older_than=now - min_age, limit=256)
+    batch = await state.unfinalized(older_than=now - min_age, limit=limit)
     if not batch:
         return report
     try:
-        answer = await rpc.get_signature_statuses([signature for _, signature, _ in batch])
+        answer = await rpc.get_signature_statuses([signature for _, signature, _, _ in batch])
     except RpcError as error:
         report.errors.append(error.code)
         if error.fatal:
@@ -140,19 +154,32 @@ async def check_finality(
     if not isinstance(values, list) or len(values) != len(batch):
         report.errors.append("STATUS_LIST_MALFORMED")
         return report
-    for (network, signature, first_seen), status in zip(batch, values, strict=True):
+    for (network, signature, first_seen, checks), status in zip(batch, values, strict=True):
         report.checked += 1
+        age = now - first_seen
         if status is None:
-            if now - first_seen >= drop_after:
-                await state.set_finality(network, signature, FinalityStatus.DROPPED, now=now)
-                report.dropped += 1
+            if age >= drop_after:
+                final = FinalityStatus.DROPPED if checks > 0 else FinalityStatus.UNVERIFIED
+                await state.set_finality(network, signature, final, now=now)
+                if final == FinalityStatus.DROPPED:
+                    report.dropped += 1
+                else:
+                    report.unverified += 1
+            elif age <= STATUS_CACHE:
+                await state.mark_checked(network, signature, now=now)
+                report.still_pending += 1
             else:
                 report.still_pending += 1
             continue
         if not isinstance(status, dict):
             report.errors.append("STATUS_ENTRY_MALFORMED")
             continue
-        if status.get("confirmationStatus") != "finalized":
+        level = status.get("confirmationStatus")
+        if level != "finalized":
+            if level == "confirmed":
+                await state.set_finality(network, signature, FinalityStatus.CONFIRMED, now=now)
+            else:
+                await state.mark_checked(network, signature, now=now)
             report.still_pending += 1
             continue
         final = FinalityStatus.FAILED if status.get("err") is not None else FinalityStatus.FINALIZED

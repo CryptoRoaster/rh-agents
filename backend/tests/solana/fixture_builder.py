@@ -200,7 +200,14 @@ DBC_INIT_SPL = bytes([140, 85, 215, 176, 102, 54, 104, 79])
 V_TOKEN, V_SOL, R_TOKEN, SUPPLY = 1_073_000_000_000_000, 30 * SOL, 793_100_000_000_000, 10**15
 
 
-def pump_create(token: str, at: datetime, *, quote_disagrees: bool = False) -> bytes:
+def pump_create(
+    token: str,
+    at: datetime,
+    *,
+    quote_disagrees: bool = False,
+    quote_mint: str = WRAPPED_SOL_MINT,
+    virtual_quote: int | None = None,
+) -> bytes:
     return event(
         "CreateEvent",
         PUMP_CREATE,
@@ -220,8 +227,10 @@ def pump_create(token: str, at: datetime, *, quote_disagrees: bool = False) -> b
             "token_program": TOKEN_2022_PROGRAM,
             "is_mayhem_mode": False,
             "is_cashback_enabled": False,
-            "quote_mint": WRAPPED_SOL_MINT,
-            "virtual_quote_reserves": V_SOL + (1 if quote_disagrees else 0),
+            "quote_mint": quote_mint,
+            "virtual_quote_reserves": virtual_quote
+            if virtual_quote is not None
+            else V_SOL + (1 if quote_disagrees else 0),
             "creator_fee_bps": 30,
             "is_holder_reward": False,
             "depth": 1,
