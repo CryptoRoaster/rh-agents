@@ -1,0 +1,1934 @@
+{
+ "fixture": "SYNTHETIC FIXTURE - made-up Solana-shaped data, never on any chain",
+ "items": [
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "pump.fun create A",
+   "payload": {
+    "blockTime": 1796126400,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          4
+         ],
+         "data": "K91fCCX1v7nmkhinh1Qb3BuYHYmhX6G5EqTTKGhX2ffpBKV61idSctesEsVLkTXCzrSzrdhxXJw5Mb2Houk3zu28SFn1H2NKzTzdJvJvpjAz5uwQRFXd6U4AYDYQiv9hHZNFRzGNMdUVQ4bXq27cw3GxJS1irp4xQ83HfKPqUTodzkckMKPDdbxXDWYjLYMkRyNHVXguRDHEPpKpGgBL2BAgU2Mrsn61nKn1q3VAr8RKAvwCPL8KzEceqeKgUJw4fmYyFhxwfemycurXBxw1FXWLFQcRNygFU269jKr3r9wXJkHHPuFKnRMRF9dn8nPyncTyGfDDjQQJ5yxaMGHvuDN833ZrN5rCbyPVnQo5DVqxh4NhEwf38syfrxZwZp5H1FTGEbfaZCpFB4QFoMkJX3sMsDMBaBtG3rvxNLJYVbUNv3MkjCwsc5ng",
+         "programIdIndex": 3,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+       "5HUVSFAFtngRonEi8CmPxGxEfZwZwsvgxAavxHKoK9M7"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: G3KpTd7rY3YJAAAARml4dHVyZSBBAwAAAEZYQR4AAABodHRwczovL2ZpeHR1cmUuaW52YWxpZC9BLmpzb26DcC2TYPcSgWCrak0+7IvM9kVVfkSJH0LPrfoTA7Ho2OkQsKfLcYv5cfHMEDV3ddU65kHRQvI/Y54FyNU5hYrARgB8RtojzK7LvjLbFisU85OgNY+eLGP6S6RBK0bcUEVGAHxG2iPMrsu+MtsWKxTzk6A1j54sY/pLpEErRtxQRcC2DmsAAAAAABDYR+PPAwAArCP8BgAAAAB4xftR0QIAAIDGpH6NAwAG3fbh7nWP3hhCXbzkbM3athr8TYO5DSf+vfko2KGL/AAABpuIV/6rgYT7aH9jRhjANdrEOdwa6ztVmKDwAAAAAAEArCP8BgAAAB4AAAAAAAAAAAE=",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [2]",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ]
+    },
+    "slot": 380000000,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "9r5cv5GQbLuPWomYofhmFHBVfCULTDKW3i6GaqDo8d4b",
+       "GgnkkeCKbiEUCkmMztBg61RJwjeb9JMcEyijvrDVS5wD"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2
+        ],
+        "data": "ctY7UoGVwdd",
+        "programIdIndex": 3,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "5TpyK9XTP7gDnQXt6TGKt3BY4XG8WhpWkEhTGmo4KQXE3ZrUTUpcWvo5P5ruYXMzxqRwEC9FULLwE1C542LiNswq"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:00:12+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "pump.fun trade A#0",
+   "payload": {
+    "blockTime": 1796126420,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          4
+         ],
+         "data": "6i6m2EmKjfQKxsFKH6wP7JjgCbZsrp5Qx7K8EZzvxMWGS5zgCV59ZF4oDGqAUZKM6oNJ4LS7JfRZsL6VQmfz7XgpfL7utdKTguCwYRNEFuYF43j2ogeDPCwcwRLR29yboDuvtH4Rh1uweuuxqt7uaQ4AgBVoRxtw1pGqfxWF321GDvjWPYbNJvoeeipgxhUVk4XvvFTEpfbwCSpdzqsibmV8PkDDZYQYaAGrb3jUYHWJpHF2KY8SSwaKTLNaWk5TZAsGozcwnFCJPvPYauqsNouU7Y5UezK6abJGKrYqKkqGdwWewf4H1N2ktQryTPk79RfGB9g9zAdqMdNQwr9734T5sUn57SMJEMGsEEV1c65UQx7TDim4wNnexEsRTVBpUUPW8nyFXUhAdhxAmuehrGRNoaskF8ZF1JP3iANU6QKxNLbgcpEwucTqCsBrzifEsBoe5jTSjT7b3Qpcqvj9NCMBgdtuz2Mn6XK3UyE8Py5i9VeuMBHwndo69c16cyLfEkfx5qFXS7jAcSy7fPvp3ttZnCtoE8FDLw1JVjxehVH",
+         "programIdIndex": 3,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+       "5HUVSFAFtngRonEi8CmPxGxEfZwZwsvgxAavxHKoK9M7"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: vdt/007mYe6DcC2TYPcSgWCrak0+7IvM9kVVfkSJH0LPrfoTA7Ho2ACUNXcAAAAAAIF9NP48AAABE5i0k7VOrAKDzXxS9RZknEA7qTgaGaCsVG/EIIa4hyjUtg5rAAAAAABAWXMHAAAAAI9aE+WSAwAAlDV3AAAAAAB4xftR0QIAFKbOMq6IW6DEQdIBzxDgnNxYZPP5/dF59q6PFpo56V9fAAAAAAAAAMDqIQEAAAAARgB8RtojzK7LvjLbFisU85OgNY+eLGP6S6RBK0bcUEUeAAAAAAAAAICNWwAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAANS2DmsAAAAAAwAAAGJ1eQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGm4hX/quBhPtof2NGGMA12sQ53BrrO1WYoPAAAAAAAQCUNXcAAAAAAEBZcwcAAAAAlDV3AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [2]",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ]
+    },
+    "slot": 380000040,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "9r5cv5GQbLuPWomYofhmFHBVfCULTDKW3i6GaqDo8d4b",
+       "GgnkkeCKbiEUCkmMztBg61RJwjeb9JMcEyijvrDVS5wD"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2
+        ],
+        "data": "J4mKiQqJzCZ",
+        "programIdIndex": 3,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "UqXRNKXtjucfHkCdbH2Qy1pAoEeP5WpB5psQkMQyHzF3woeB4fzofEjJc9DaUW5eD8g85221CijNZvxA7YwaFsp"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:00:22+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "replay of create A",
+   "payload": {
+    "blockTime": 1796126400,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          4
+         ],
+         "data": "K91fCCX1v7nmkhinh1Qb3BuYHYmhX6G5EqTTKGhX2ffpBKV61idSctesEsVLkTXCzrSzrdhxXJw5Mb2Houk3zu28SFn1H2NKzTzdJvJvpjAz5uwQRFXd6U4AYDYQiv9hHZNFRzGNMdUVQ4bXq27cw3GxJS1irp4xQ83HfKPqUTodzkckMKPDdbxXDWYjLYMkRyNHVXguRDHEPpKpGgBL2BAgU2Mrsn61nKn1q3VAr8RKAvwCPL8KzEceqeKgUJw4fmYyFhxwfemycurXBxw1FXWLFQcRNygFU269jKr3r9wXJkHHPuFKnRMRF9dn8nPyncTyGfDDjQQJ5yxaMGHvuDN833ZrN5rCbyPVnQo5DVqxh4NhEwf38syfrxZwZp5H1FTGEbfaZCpFB4QFoMkJX3sMsDMBaBtG3rvxNLJYVbUNv3MkjCwsc5ng",
+         "programIdIndex": 3,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+       "5HUVSFAFtngRonEi8CmPxGxEfZwZwsvgxAavxHKoK9M7"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: G3KpTd7rY3YJAAAARml4dHVyZSBBAwAAAEZYQR4AAABodHRwczovL2ZpeHR1cmUuaW52YWxpZC9BLmpzb26DcC2TYPcSgWCrak0+7IvM9kVVfkSJH0LPrfoTA7Ho2OkQsKfLcYv5cfHMEDV3ddU65kHRQvI/Y54FyNU5hYrARgB8RtojzK7LvjLbFisU85OgNY+eLGP6S6RBK0bcUEVGAHxG2iPMrsu+MtsWKxTzk6A1j54sY/pLpEErRtxQRcC2DmsAAAAAABDYR+PPAwAArCP8BgAAAAB4xftR0QIAAIDGpH6NAwAG3fbh7nWP3hhCXbzkbM3athr8TYO5DSf+vfko2KGL/AAABpuIV/6rgYT7aH9jRhjANdrEOdwa6ztVmKDwAAAAAAEArCP8BgAAAB4AAAAAAAAAAAE=",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [2]",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ]
+    },
+    "slot": 380000000,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "9r5cv5GQbLuPWomYofhmFHBVfCULTDKW3i6GaqDo8d4b",
+       "GgnkkeCKbiEUCkmMztBg61RJwjeb9JMcEyijvrDVS5wD"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2
+        ],
+        "data": "ctY7UoGVwdd",
+        "programIdIndex": 3,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "5TpyK9XTP7gDnQXt6TGKt3BY4XG8WhpWkEhTGmo4KQXE3ZrUTUpcWvo5P5ruYXMzxqRwEC9FULLwE1C542LiNswq"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:00:40+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "pump.fun trade A#1",
+   "payload": {
+    "blockTime": 1796126460,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          4
+         ],
+         "data": "6i6m2EmKjfQKxsFKH6wP7JjgCbZsrp5Qx7K8EZzvxMWGS5zgCV59ZF4oDGqAUZKM6oNKxjf7BuvWeGuA6iQDACgm3sy2v77opqrBUB2Hg3omYNvM3Zx2FSN3zRnpzTLmpk4wDB7DbXygdFKGk1AhDV7aW3C2KjAuqTVNUAyw3uYgtXj6jU91um5jVwqc66VJwAyE2tPpun46DuZhHKN5yg2awmRREhS7fTaZCEp8gY2HCvLtFufMzGKWhtbHukSX6jvtewaRTpQVctUdcWoLDB1kXPkkvy6EvxnoiFQ7rzjcTSxYUHzidRXKvBEyoq2WV4FEX6nxoQqrhPBb9KZeEXKuvsP9fxYfPTAykWT2cmoqDAKV8Gj1k1mzaN6HvKqEwyF9QXMy1C9mddU29V4S8V1Em7T9iRDhhitXeZiCKXZS3YHUy3vqVF7MZ5nbMXgrzjRCqGioorqRoytWr8zcuwRhcKCUrcnch8VGsckaSSCcgpa8yVBVg9GusJjQ4LKruwNKPAM8RMbpJkVacoWfb5aN8KgmBFWyCBhVE9ofaZD",
+         "programIdIndex": 3,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+       "5HUVSFAFtngRonEi8CmPxGxEfZwZwsvgxAavxHKoK9M7"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: vdt/007mYe6DcC2TYPcSgWCrak0+7IvM9kVVfkSJH0LPrfoTA7Ho2ADKmjsAAAAAL2mtXbkbAAABlbbaK6xIs8T3H9+V8d449mVrbEGgX5XYIh5hJhqFf9r8tg5rAAAAAAAK9K4HAAAA0SWttSt3AwAAXtCyAAAAAAB4xftR0QIAFKbOMq6IW6DEQdIBzxDgnNxYZPP5/dF59q6PFpo56V9fAAAAAAAAAGD1kAAAAAAARgB8RtojzK7LvjLbFisU85OgNY+eLGP6S6RBK0bcUEUeAAAAAAAAAMDGLQAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPy2DmsAAAAAAwAAAGJ1eQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGm4hX/quBhPtof2NGGMA12sQ53BrrO1WYoPAAAAAAAQDKmjsAAAAAAAr0rgcAAAAAXtCyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [2]",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ]
+    },
+    "slot": 380000120,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "9r5cv5GQbLuPWomYofhmFHBVfCULTDKW3i6GaqDo8d4b",
+       "GgnkkeCKbiEUCkmMztBg61RJwjeb9JMcEyijvrDVS5wD"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2
+        ],
+        "data": "J4mKiQqJzCZ",
+        "programIdIndex": 3,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "5P4pML5JctxesEnUP1vUNywdbmyGYAd1BBWxLAUSQf6CQGEHYLAMb7NEWvTcoXMwr3q6bTJPYDxXMPpQQuA5M8rb"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:01:02+00:00"
+  },
+  {
+   "kind": "LOGS_NOTIFICATION",
+   "note": "pump.fun create B, logs only",
+   "payload": {
+    "context": {
+     "slot": 380000120
+    },
+    "value": {
+     "err": null,
+     "logs": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: G3KpTd7rY3YJAAAARml4dHVyZSBCAwAAAEZYQh4AAABodHRwczovL2ZpeHR1cmUuaW52YWxpZC9CLmpzb26Mhp9JK1cmOd93qTH2F6cFd0cyGoexxTbb6gyqj4yrkQJR+ZkyfHSqq131omw2qDzg85zbxSdy7VqNhg8lNB9AEVnJTF9TVccWmTyv26KtUXU9srPEINO4VEWhmf06E70RWclMX1NVxxaZPK/boq1RdT2ys8Qg07hURaGZ/ToTvfy2DmsAAAAAABDYR+PPAwAArCP8BgAAAAB4xftR0QIAAIDGpH6NAwAG3fbh7nWP3hhCXbzkbM3athr8TYO5DSf+vfko2KGL/AAABpuIV/6rgYT7aH9jRhjANdrEOdwa6ztVmKDwAAAAAAEArCP8BgAAAB4AAAAAAAAAAAE=",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ],
+     "signature": "kztdHri2SAkX7pBvHWPfcFyAqHWAMx6u4DRzmEJw2XWPxqRj725UkuSz246MBkDszKNba78411WsoqN9oALeAp3"
+    }
+   },
+   "received_at": "2026-12-01T12:01:45+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "pump.fun create D",
+   "payload": {
+    "blockTime": 1796126525,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          4
+         ],
+         "data": "K91fCCX1v7nmkhinh1Qb3BuYHYmhX6G5EqTTKGhcHDhDrvQajzHeZJLJa12z9XyUwEmChzvfUxrLKSQXx8xcsM2uhYBd2zRxohtD8MpFjEinkez68jTHGXS1W1KximmYi5aXZrG1fcaNbCGD2ryPeVKAmdXy5Yeh86qQdBExCzkUSs3eKHUGikQVYASDVxAqBMSRG1sJ5hL2r4qYMdS3kQabTgiMSa8XXPxpW3DU32ovUfB8CVnwrmXQh8KKX6C2toFGPJQU7TGgVTeAu7xjKPu32ztnuttiJ3L1A4KTggWPu9scbaWFD2dm2PrQyeKiZ3s7L6bx3bxczTBe92B6Mk4amSaLMavwSW1jBSXcf7gmp4oaWqNRZJErSmwUVXq5zSRV4r24Eg5yGg8o82YGeBoRfESzgqDCDK6GFEyxw73Q1N4BgeWXR7Rz",
+         "programIdIndex": 3,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+       "5HUVSFAFtngRonEi8CmPxGxEfZwZwsvgxAavxHKoK9M7"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: G3KpTd7rY3YJAAAARml4dHVyZSBEAwAAAEZYRB4AAABodHRwczovL2ZpeHR1cmUuaW52YWxpZC9ELmpzb26Qf26NmOpAwAIOuFWEAz9ULcOYzj32KKLq5cD8F/nCka/5kpzYyKtVvuplc4SM1tgGqAZCeutebWQriMeVj76WujVRZvqDmxpvZ2iOzZiI9evZ1DxtxoipdyPcZqWX1/W6NVFm+oObGm9naI7NmIj169nUPG3GiKl3I9xmpZfX9T23DmsAAAAAABDYR+PPAwAArCP8BgAAAAB4xftR0QIAAIDGpH6NAwAG3fbh7nWP3hhCXbzkbM3athr8TYO5DSf+vfko2KGL/AAABpuIV/6rgYT7aH9jRhjANdrEOdwa6ztVmKDwAAAAAAEBrCP8BgAAAB4AAAAAAAAAAAE=",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [2]",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ]
+    },
+    "slot": 380000250,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "Aj4QmjfpuzxXeivJwbwFzwW8a12qRYmSvdPJsMdar8wa",
+       "Cqw565QGUxPQpebxQMBhVSsgBkonunJNm7JdYAsvPmtR"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2
+        ],
+        "data": "ctY7UoGVwdd",
+        "programIdIndex": 3,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "5nw3wKTn5CHqvdgEA7HxJGbVqd3Ysedvu2GvyPDyDvsqVGz8HnBdegHFeL3DG812bWwnnmzAd62ysWJftDGmkzga"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:02:10+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "pump.fun trade A#2",
+   "payload": {
+    "blockTime": 1796126530,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          4
+         ],
+         "data": "6i6m2EmKjfQKxsFKH6wP7JjgCbZsrp5Qx7K8EZzvxMWGS5zgCV59ZF4oDGqAUZKM6oNGS9KchxQD57s7XDWnAHzbhjooWiomZ9P7Z1URV7xpLbG1xQtte8nocZMbFo46fJDPo6RGFdu8wPDXdVZd3MXDmQ4KuDL1YrCprqLz9fBDEdpNxqkFzooam9YsLPNqk8YyvWJUCyZGWhv5qxxGPdRAf5DCpk2m34C8sBusPiDruT4p5z1Zyh288gniNBVNTn9cNF7HyKETiyp96FTftagoLVQavGyM2PY4yvYM3HA6kJEMhYkVKWg81ttfGFvnSzezro99ro6J4dbNDaJezC8VxjpmLYw9UsvNN8nJTrgBTERpqsSYsPsZnPX7Ru7Dhuc1PRunjkYJs4STJwv51LV74JRmjQmSkYmUAjG2sdp9f4r1A17Ncfp8JscHodCUpF5utLtJwJvrG4vtH6nbmdUteXCdTEjDXMmBczmJ7Ey5QTnJ58bhyeaPP3C18faNfY44QE4hrcL5feUePZZCUBE498y6W47YmHy7eQ7TSib",
+         "programIdIndex": 3,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+       "5HUVSFAFtngRonEi8CmPxGxEfZwZwsvgxAavxHKoK9M7"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: vdt/007mYe6DcC2TYPcSgWCrak0+7IvM9kVVfkSJH0LPrfoTA7Ho2ABlzR0AAAAAdu1lyT0NAAABOCBYxwuBOGUUohLE1rAMlgadH7i+lERstaFe+Lt/u01Ctw5rAAAAAABvwcwHAAAAWzhH7O1pAwAAw53QAAAAAAB4xftR0QIAFKbOMq6IW6DEQdIBzxDgnNxYZPP5/dF59q6PFpo56V9fAAAAAAAAALB6SAAAAAAARgB8RtojzK7LvjLbFisU85OgNY+eLGP6S6RBK0bcUEUeAAAAAAAAAGDjFgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEK3DmsAAAAAAwAAAGJ1eQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGm4hX/quBhPtof2NGGMA12sQ53BrrO1WYoPAAAAAAAQBlzR0AAAAAAG/BzAcAAAAAw53QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [2]",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ]
+    },
+    "slot": 380000260,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "9r5cv5GQbLuPWomYofhmFHBVfCULTDKW3i6GaqDo8d4b",
+       "GgnkkeCKbiEUCkmMztBg61RJwjeb9JMcEyijvrDVS5wD"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2
+        ],
+        "data": "J4mKiQqJzCZ",
+        "programIdIndex": 3,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "4xD6TFvisYQieGVfq84Xh824GyHtwYKeHym5piQh6MACttoWxYJ8HiSeoyPba5evzBdjmexymzxVDALbErhmpkvV"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:02:12+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "LaunchLab create E",
+   "payload": {
+    "blockTime": 1796126548,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          15
+         ],
+         "data": "HADTTZWMQWDHAsyrS71Fmgkuvk8AkziNxTH7iMpt8gEHANu7z3wv2Zc3BrU7TuJZU7tQMZfggMM7kuNAQUC1PU81BFPn65twF8SBH3VaFMMm7WAwJmbvV53gveCXpNA3vUHpVWmRQeJFfNy3Wvd2o4vL7HdUmnJ7eGWiGrh9whacMFULcfs4s37ck2sMncKTRx1BwtoSHVMrhNEWg8SRS7ztF68Y1KdbLSowZQUouMqd679mVDDirE8ex1ruC8idpXwLRtgsVNtGnWTwesbCs5xhNsVodVYdeNKrHaCGJ3",
+         "programIdIndex": 16,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "4B829s1P9rVk5g4pRzx3BwUkEP7TKc3Wf9rnzKVrZd4Y",
+       "LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj invoke [2]",
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj success",
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj consumed 50000 of 200000 compute units",
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj success"
+     ]
+    },
+    "slot": 380000296,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "DymyeJEe2fK4CqqKDWi8gUbUNxh37KusanC66bdzoUgj",
+       "BpXKjgS2ufFLavsACjTgFvmFtHKpgzaHN1Tb1qCL3ezR",
+       "FqAmkFprXtnNUwUXwFXVv8BusZ37KF2xU5nrodbhM2cT",
+       "34FyCToPh3EcR4pVDoDHiML4JnvdnitqJCP7TmdWBgiF",
+       "8r3u3B5LqgsjtwNaF1MH2c3R9atr4TH1BM9xeX7eEgQy",
+       "Bp1hzEaMhSnRSdkjQUTB6tE1N9wgxEdL6DCSFv4YGkgQ",
+       "So11111111111111111111111111111111111111112",
+       "am6G5bFEhk4S6GbMJdHupcb7z9c3eAfj8GtxJw4L8m6",
+       "6MtuvUmuVqjJoYNEnhEnDaQm5VpeUsxXYg6wYS3nn8Zd",
+       "73uqKqW4RSqhFJUXkQsSn7TsUM2JDi8GzhKbP2USHvAT",
+       "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+       "BFY6WhurteWJmDA6MbaXgcCBwX3jyKRpJ7NfkUM8yyFW",
+       "CRoTSBR86BP6ujQqhXrjE4LKBVaUrC9fHxuBQdVJ6ctk",
+       "6v2qc7GC8eormghjX397zBdmK4ggAWNvFGv59ksfGyRC"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         0,
+         1,
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         10,
+         11,
+         11,
+         12,
+         13,
+         14,
+         15,
+         16
+        ],
+        "data": "CJorg9T28PZ",
+        "programIdIndex": 16,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "2oBqr5DKqREXDZacauNC3asJvwxDpcApUYu885HVh4g1UQhTWsnF1WrxSNa5KAcakk711ykp6FcqB2asidbe2Pjb"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:02:30+00:00"
+  },
+  {
+   "kind": "LOGS_NOTIFICATION",
+   "note": "LaunchLab create F, logs only",
+   "payload": {
+    "context": {
+     "slot": 380000330
+    },
+    "value": {
+     "err": null,
+     "logs": [
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: l9fiCXahc65vnGF5AcTH/Lf6LSKTk4NVdSFR/4WroqgmPWvqkbW83TRciHwcZbR0Zbv2H95ez7JBLTYWzkYpWma+DtZpTl7uOgktfwa7yiKVMaFaKOuVYz1c14howpO/Fzew81hayeMGCQAAAEZpeHR1cmUgRgMAAABGWEYeAAAAaHR0cHM6Ly9maXh0dXJlLmludmFsaWQvRi5qc29uAACAxqR+jQMAAHjF+1HRAgAAEmXKEwAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj consumed 50000 of 200000 compute units",
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj success"
+     ],
+     "signature": "4WjGwDwu4WhU8zzcRnap9HmUYA5F3h41HQnFHUjUg3cPnid2HEuy5PWV4yK1Uy3vzGKNoprov2bnqA28Gh3Ncpw8"
+    }
+   },
+   "received_at": "2026-12-01T12:02:46+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "Meteora DBC create G",
+   "payload": {
+    "blockTime": 1796126560,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          13
+         ],
+         "data": "iVCwvZuhjTd6RCN2asiXmquv1URCwafwX5iaDwDgX35bW571B79zKo4mH6LNvs87bU3iQ11wtozbSsBVKxGgGC1h8wBhGxLVix2E8HMTc5FqvfdHATXrGdVwXqqX8edpAMq5cgKCs4u9umY8FocmY5LTRq4ft99wHnkKCjwQbNT36TDUg3niDDcR7NZzBtAc2GXiHCqTNThxirdwV",
+         "programIdIndex": 14,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "FmEevPPBFUbmmmREUxejCL95z5DV2mCZNWGZ85UoWVn6",
+       "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN invoke [2]",
+      "Program dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN success",
+      "Program dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN consumed 50000 of 200000 compute units",
+      "Program dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN success"
+     ]
+    },
+    "slot": 380000320,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "CvhFd3KTK8AyMGB5SmY65xCbsoVfmE7WxsXDhnXrQKZz",
+       "HUWosoNpw2oKskwnMnGWE5EUFpxFeeLKH7vEUHbBGyLU",
+       "HEAG2s86BPibZBcAi4GPc7Q2umvHvUPocCD2PRwVnKTh",
+       "3wukPQKXpk7N77fYoyLRMVtwGCjBHQgSoprWjZM85ijW",
+       "So11111111111111111111111111111111111111112",
+       "HSCUSzGU6uL21KBkySzP4kaYWG88usjxgqVZJxgFXAui",
+       "D1vkFWYznhGcFJSxra6YHf9N3XRHQAdAsKe3HTr7MuBH",
+       "DW7pD1Vxz7raA9yfwB13DzTeGPVW76crUvEicLtta8Fp",
+       "ckrbsVSDG4mhDQMTLe9mcvJPJvPbwgy5wYynzooG5DG",
+       "JQZuEFaa14M5S3hMrW8mVYVMoYV4FwD48YfHncHT7Qt",
+       "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+       "3izk9obdETQEas5e59VmkB8aSx3QGFXsihkx93CD2npU"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         10,
+         0,
+         11,
+         11,
+         12,
+         13,
+         14
+        ],
+        "data": "QURrCb51soU",
+        "programIdIndex": 14,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "3WHwqTa4JGY9wGCmPjksUSLvevFGPkh8YhMvkwhtGXPwkbEd2zoHVHGcQ1ZpvTcq6EU7tehYANaxRro9DXja9Efv"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:02:50+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "pump.fun trade A#3",
+   "payload": {
+    "blockTime": 1796126570,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          4
+         ],
+         "data": "6i6m2EmKjfQKxsFKH6wP7JjgCbZsrp5Qx7K8EZzvxMWGS5zgCV59ZF4oDGqAUZKM6oNKxjf7BuvWet2KAb4rsh7DC45qSDPoduPeuBeak65E1JZWoDFqdYXxbJRTPvDTcpQ5t9b2XC8DDk7UKxBjsMHNM1ePVDF5FfUSjUUkVNNCjYLzCBwBUjNmDKgs9W1ck7L4nyBcYUeHhKQUyh15uZd9QB65Xhz42WwjnzivVLntArttCXZcn7jXksbDKbqD4JgCj4z3M5adJai5T4F1mtWBixSEoecH65GDpwxTWFLM2TWpbjQSCwPTeWz3DNgPsyYQK8x9rpKJtbKCZX45JSaBannVKqGEgT6Zd83ssYipUmAwZMfUAHic4z1fymG6fCyAsR6kWXfStnj8xTSbjmBqSsVmgbEAb8RZfuoUebwqWLWLut2b82q99EDccMZMAidcGXccqrYgMCWCsAebQz5yR7X5bab2R7wBu8mW1kwNQktAdhrQ1HskjBBfvtyz2TFfgnXCfc1D39i3jKLpBd9nWLo3ZhADBZA48R4gMCj",
+         "programIdIndex": 3,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+       "5HUVSFAFtngRonEi8CmPxGxEfZwZwsvgxAavxHKoK9M7"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: vdt/007mYe6DcC2TYPcSgWCrak0+7IvM9kVVfkSJH0LPrfoTA7Ho2ADKmjsAAAAA10syz1QZAAABysW4kd2wLTXexEmSbZfwkTR9vf8YDBuqf7SqPScuFkhqtw5rAAAAAAA5XAgIAAAAhOwUHZlQAwAAjTgMAQAAAAB4xftR0QIAFKbOMq6IW6DEQdIBzxDgnNxYZPP5/dF59q6PFpo56V9fAAAAAAAAAGD1kAAAAAAARgB8RtojzK7LvjLbFisU85OgNY+eLGP6S6RBK0bcUEUeAAAAAAAAAMDGLQAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGq3DmsAAAAAAwAAAGJ1eQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGm4hX/quBhPtof2NGGMA12sQ53BrrO1WYoPAAAAAAAQDKmjsAAAAAADlcCAgAAAAAjTgMAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [2]",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ]
+    },
+    "slot": 380000340,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "9r5cv5GQbLuPWomYofhmFHBVfCULTDKW3i6GaqDo8d4b",
+       "GgnkkeCKbiEUCkmMztBg61RJwjeb9JMcEyijvrDVS5wD"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2
+        ],
+        "data": "J4mKiQqJzCZ",
+        "programIdIndex": 3,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "3tCxTLh6ybRuBrWetnU9hUBE8WFtCN2YQWDDBEKwW2p8hc7DhTEshQ2VntCLfzpjDTtfYLrwBb7MoDEP4bZPNSyo"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:02:52+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "failed transaction (reverted)",
+   "payload": {
+    "blockTime": 1796126575,
+    "meta": {
+     "err": {
+      "InstructionError": [
+       0,
+       {
+        "Custom": 6000
+       }
+      ]
+     },
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          4
+         ],
+         "data": "K91fCCX1v7nmkhinh1Qb3BuYHYmhX6G5EqTTKGhjHHj6miyF3gVvUWaDgB6WgJaWrRBUWVDc6W5LwEvC97FNhH3x3v4SiHBU74s5kq2wwYB9gPqVFLXm6b2fLP31Z1n6yuNdcZLrZgHzBhikbCoEpzXY9yFH3yJDLfuZaAGTK3kkMS5HXJNi4v3pzsAvSZcRkJE5nSW5K3UL7vZUgLQJBxPrTCcRvyqM8qKpPFgFUWMoU7a6BgRyoiLnWbWZh6wbWRADfSTyP5TmLaTDCk5wETnYqPpgPziCc56ps3Uus1PnkufwD5i4rqBmsdbFxQLtuGetWfNhofhv3gjg5Tij6vd22Ss95WaWRASn9ovU6kXYw2qXe8fkxjfNv3AsVAKVLwCbn3YqR4iKVHMGaKxWaeVCje9eJ3qJjgJ2yfwZPPq72tqFjsG4kLCG",
+         "programIdIndex": 3,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+       "5HUVSFAFtngRonEi8CmPxGxEfZwZwsvgxAavxHKoK9M7"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: G3KpTd7rY3YJAAAARml4dHVyZSBIAwAAAEZYSB4AAABodHRwczovL2ZpeHR1cmUuaW52YWxpZC9ILmpzb25hu+zv7AT/jxslIi5jxL8j9B1KmJbSQ9qTCOaSk121k7UG9WPpcnetK+lRGjTpXnXsQfVYeGMXWNvqdCeKzYDXI/KbDc4D3b/fv9xkNMDIgJE65G9HqK8StEAGH0yA/F8j8psNzgPdv9+/3GQ0wMiAkTrkb0eorxK0QAYfTID8X2+3DmsAAAAAABDYR+PPAwAArCP8BgAAAAB4xftR0QIAAIDGpH6NAwAG3fbh7nWP3hhCXbzkbM3athr8TYO5DSf+vfko2KGL/AAABpuIV/6rgYT7aH9jRhjANdrEOdwa6ztVmKDwAAAAAAEArCP8BgAAAB4AAAAAAAAAAAE=",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [2]",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ]
+    },
+    "slot": 380000350,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "7aWkSZtDP9Njr26fQbzPFMcVnsQLuMcrnNmGwC9jbLAn",
+       "DBewxK6PXFXCunp5YoXU157Y4KWJiNtwVzByfsymrAar"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2
+        ],
+        "data": "ctY7UoGVwdd",
+        "programIdIndex": 3,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "3bTX5baKHWxgkTaBXVj7hirTaUNPMXfj7um7fUA2dZwrAYFnQkky4bzkfAmkkywV2veH4c5K5Us4B8eWPJJT7Zcx"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:02:56+00:00"
+  },
+  {
+   "kind": "LOGS_NOTIFICATION",
+   "note": "truncated CreateEvent",
+   "payload": {
+    "context": {
+     "slot": 380000360
+    },
+    "value": {
+     "err": null,
+     "logs": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: G3KpTd7rY3YJAAAARml4dHVyZSBJAwAAAEZYSR4AAABodHRwczovL2ZpeHR1cmUuaW52YWxpZC9JLmpzb27dE20qX0n2JG8DfUGCDRj/CZUIq5mtO4pzestZ0LHmNIlIf2cuekC1LsZFW9ZYBWL6qpDVG9O6wVj5ol4uPqpLHhlpWOIQKVR1STmN7K6oFQSF8V2VbESrbUfIfVfjL7weGWlY4hApVHVJOY3srqgVBIXxXZVsRKttR8h9V+MvvHK3DmsAAAAAABDYR+PPAwAArCP8BgAAAAB4xftR0QIAAIDGpH6NAwAG3fbh7nWP3hhCXbzkbM3athr8TYO5DSf+vfko2KGL/AAABpuIV/6rgYT7aH9jRhjANdrEOdwa6ztVmKDwAAAAAAEArCP8BgAAAB4AAA==",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ],
+     "signature": "4xLDvNY8hWvjCeUr4RNmb3vSZZGoyxLkjweUAARa4SqTYp52Uq78V1DKfuMgyzNrtUZ1zgMc9PXNpJz7SnZWtt2d"
+    }
+   },
+   "received_at": "2026-12-01T12:03:01+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "LaunchLab trade E#0",
+   "payload": {
+    "blockTime": 1796126580,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          15
+         ],
+         "data": "EwDfpErTWwQhCAycT1hw3koyRTET5eupGHcSWzN5cPHj8MdnMNw8eudJ3yLWquQ2qV4xuYtjsP6jkyeXTcTNuQHiJurG36foadU49aD84CTJAkwHnZzUMAR6Zr7aEXddbvGhpmw6UYooburTrkLqVDyVZCeVSxVXEj3bLEzbzz8PsjtqZXDPnn9EsxTAGaNG4DvijnA8T5dSJte9Ybsn",
+         "programIdIndex": 16,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "4B829s1P9rVk5g4pRzx3BwUkEP7TKc3Wf9rnzKVrZd4Y",
+       "LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj invoke [2]",
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj success",
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj consumed 50000 of 200000 compute units",
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj success"
+     ]
+    },
+    "slot": 380000360,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "DymyeJEe2fK4CqqKDWi8gUbUNxh37KusanC66bdzoUgj",
+       "BpXKjgS2ufFLavsACjTgFvmFtHKpgzaHN1Tb1qCL3ezR",
+       "FqAmkFprXtnNUwUXwFXVv8BusZ37KF2xU5nrodbhM2cT",
+       "34FyCToPh3EcR4pVDoDHiML4JnvdnitqJCP7TmdWBgiF",
+       "8r3u3B5LqgsjtwNaF1MH2c3R9atr4TH1BM9xeX7eEgQy",
+       "Bp1hzEaMhSnRSdkjQUTB6tE1N9wgxEdL6DCSFv4YGkgQ",
+       "So11111111111111111111111111111111111111112",
+       "am6G5bFEhk4S6GbMJdHupcb7z9c3eAfj8GtxJw4L8m6",
+       "6MtuvUmuVqjJoYNEnhEnDaQm5VpeUsxXYg6wYS3nn8Zd",
+       "73uqKqW4RSqhFJUXkQsSn7TsUM2JDi8GzhKbP2USHvAT",
+       "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+       "BFY6WhurteWJmDA6MbaXgcCBwX3jyKRpJ7NfkUM8yyFW",
+       "CRoTSBR86BP6ujQqhXrjE4LKBVaUrC9fHxuBQdVJ6ctk",
+       "6v2qc7GC8eormghjX397zBdmK4ggAWNvFGv59ksfGyRC"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         0,
+         1,
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         10,
+         11,
+         11,
+         12,
+         13,
+         14,
+         15,
+         16
+        ],
+        "data": "iyBbduZhjrj",
+        "programIdIndex": 16,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "2QDTUnJ5y91rFL1yZd67SUW3GMPgt9BZSUyNHiobsSDwrjq5PLYAhbPfu12C9qg3iLKfvzjJMUktzAgLyCFH1c1p"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:03:03+00:00"
+  },
+  {
+   "kind": "LOGS_NOTIFICATION",
+   "note": "pump.fun event this stage does not decode",
+   "payload": {
+    "context": {
+     "slot": 380000370
+    },
+    "value": {
+     "err": null,
+     "logs": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: 38Of9j4wj4MAAAAAAAAAAAAAAAAAAAAA",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ],
+     "signature": "3iwEEbr49cfAPoRfvJn4HDzpr985yS1HZazX5PQHy37AyyxfAGGinSgY6ThWkabjSGsXLb6fZuTfHRt4tYEVmhDp"
+    }
+   },
+   "received_at": "2026-12-01T12:03:06+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "trade of a launch never seen created",
+   "payload": {
+    "blockTime": 1796126588,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          4
+         ],
+         "data": "6i6m2EmKjfQKxsFKH6wP7JnuUJbefzQhiRNuzLDhQU1UfJtcM4AFFJACvENVZUhDjjKvQd5Twp8amzAucoZqeE88L9qKU42AXuWcAN2GSpoHFQV1Tg1BD2mPQLKvSDytMLQKTWy5V7bqQXRycoLxhXGG2rigLK5aiDAdHn2FoViLF91kRd79MazfoJqrC4WMXPaxDdH7rt9N7nbWhSgdGtGx6FKLshNNqYtdgDgLVL3kiAtpkn4cpKkPojEwFJK2UAYvo5Bfej7xfAN69rMwbVtA35FP1uatsCv4ouXAYoyKYCjzGwZPFBEEXkPZJbfZcivSxKvucFxoaNnLqeJccfB7rTBo7CAsCz5qCXDYN3RAttRM8GJAczBRAjBJwPRcg3td6G5cwVgZY1uyTmto3oh2iEtZGhWGbax5GLKDZ94dWz6d7HddJp3HyiJ9bLpaX6ZxRNtFhdayijssJvAptAQpoJ1hwpX1Gt6WbcneiQfj63EPfJNPjEyxcbxPKH3PS5y7MshcXK1yh13jp562VFHbxXWFwsK3neNvgVyzsbV",
+         "programIdIndex": 3,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+       "5HUVSFAFtngRonEi8CmPxGxEfZwZwsvgxAavxHKoK9M7"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: vdt/007mYe7JzuyZWD7q+TvcKVUyKIFBDZur2a+vZIHzbuF6gPPJ4gDKmjsAAAAAzynN8XofAAAB4nv+5bj1Y/SbQHmv7B+uAFQiYYYgarA2CMjqU1XJB9d8tw5rAAAAAAB2vjcHAAAAMeYKVmiwAwAAypo7AAAAAAB4xftR0QIAFKbOMq6IW6DEQdIBzxDgnNxYZPP5/dF59q6PFpo56V9fAAAAAAAAAGD1kAAAAAAAYOpL9XKOTT+DJ9dJe51vaWWSeV1JS/qGZrsm7qMU4igeAAAAAAAAAMDGLQAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHy3DmsAAAAAAwAAAGJ1eQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGm4hX/quBhPtof2NGGMA12sQ53BrrO1WYoPAAAAAAAQDKmjsAAAAAAHa+NwcAAAAAypo7AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [2]",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ]
+    },
+    "slot": 380000376,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "EamxDnBU7sUyN8NNy5ASeki4be94VLer6ztrijVUowDs",
+       "7BmKEuGYBJ6qEZGAUBpKxrbvGVCibZ98Cu6r9GTNVUek"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2
+        ],
+        "data": "J4mKiQqJzCZ",
+        "programIdIndex": 3,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "3Xez3UwMe6Wf2U39kLCkt8cnMrjwgw1Ta3RMQHK5DCYfV7qWBCU2E2PgZf11WpMccyhaLLX23b4bR8ccbhk4F99S"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:03:10+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "malformed provider payload",
+   "payload": {
+    "meta": null,
+    "slot": 1
+   },
+   "received_at": "2026-12-01T12:03:12+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "DBC event contradicting its instruction",
+   "payload": {
+    "blockTime": 1796126593,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          13
+         ],
+         "data": "iVCwvZuhjTd6RCN2asiXmpoXLLfkSCgGMswuX1MJr3FsLwqcLZF1GpsyqWfYai7fmMMGgeTsH7BkX3w7QgWagyS6wVWmp9jVB634x6HGeyzaiXq9as9CG4vxeoEq4PQJFjDAeHkmQojwqqe114a9ffkjgsZyTqBWXyxfzcZrF8Znp3c2HWuGNKHfACL5H5rYkyaPiKPbqe7h2Mg2T",
+         "programIdIndex": 14,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "FmEevPPBFUbmmmREUxejCL95z5DV2mCZNWGZ85UoWVn6",
+       "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN invoke [2]",
+      "Program dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN success",
+      "Program dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN consumed 50000 of 200000 compute units",
+      "Program dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN success"
+     ]
+    },
+    "slot": 380000386,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "CvhFd3KTK8AyMGB5SmY65xCbsoVfmE7WxsXDhnXrQKZz",
+       "6SBGYxfJQiqiupuzpUtDiGef6K6VMwf5tz4y3cF7jkFR",
+       "Erq2f9mW6dbxQEVuVJPyMnusA7E8UQqKfSecYzBQMkhp",
+       "3986KiohEztJBetMZEbAtZgHuZNYo3Re6ehEVdmR9P8K",
+       "So11111111111111111111111111111111111111112",
+       "4SPja2gMTRFZ41F1isjqFSLgejg59Q2TRR3C62TCJMpN",
+       "26U5ywEaCjnvNWmr4ifec42U6cSnF3Y4FS7CnokRXCCw",
+       "Aq6WA3bCYTQYPA7uXGoHH7tMRe4LxwnyHEmKu1YiTJEw",
+       "ahkF6ihWBQfgaVRktbhCvEK989mywGdted7FHjpo1VU",
+       "12CKjanjNVkMunuoEGVDawiMo5PDrJZaZKYVeZSFREjc",
+       "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+       "8t6xp3kJHFV2huJWrZmEyvRtfTMRHRrDT8UZqNjGabRu"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         10,
+         0,
+         11,
+         11,
+         12,
+         13,
+         14
+        ],
+        "data": "QURrCb51soU",
+        "programIdIndex": 14,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "4WK2gQKmBikA7kC6H3XJpPvA79vMQQLdU3XbxbEQjcGqFgmmbAsHK3MTp84Jp3XELAps7zx1Yfpcu7VEdhNBUWdV"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:03:15+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "pump.fun trade A#4",
+   "payload": {
+    "blockTime": 1796126600,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          4
+         ],
+         "data": "6i6m2EmKjfQKxsFKH6wP7JjgCbZsrp5Qx7K8EZzvxMWGS5zgCV59ZF4oDGqAUZKM6oNEXk6cphuGJhvVf8UcjPyQXPsf6Mzkps4Jnm2vvhzzBqs5wMHhYcRCheRZSBqMy3myYbg12iyrfaaACJx9KbQTZosGaPcDxLWhfm9aPBnkwu1jhrwHGAp4p1mGgx7qK4o8KRTmpNUGjCUhcXi4mjsFq5dpPpvvTC7P5Uwqfx9sD8H3Q29XP43izzw5wbMLmS2ThXuHaY5S4e7pPMuaqLH9wo495GUDkGdyKH2zK5BKB5vsYTGhYK9H4H5jyT6YYXMNQ1nQ47R5Xv6x4fDBuzD3zcsHVk3NxoCfJCNjH6fzyfXbTn2t2PKanYmwLX59HYJKkjSSmfSuiYkP39Zh9uUn7nsgp5Xcr7As7G7eUKRJkgBLvfsj1EfJd4Zym75fZyuPvVe4sM335braAiiz7FjgjkaE5Ci4WQo5jnLTUxFFbFqQyTEdg7fumKVCKgQtbVmhv3ajxcy6WNAVqxAUpU5mQswQ2sSHLejRRZNdMrf",
+         "programIdIndex": 3,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+       "5HUVSFAFtngRonEi8CmPxGxEfZwZwsvgxAavxHKoK9M7"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: vdt/007mYe6DcC2TYPcSgWCrak0+7IvM9kVVfkSJH0LPrfoTA7Ho2AAvaFkAAAAA24mLtlsjAAAB89goDnV+8Ue5rPq+i2wR5FG6ghMWmfKtYb/ZrfFYMVyItw5rAAAAAABoxGEIAAAAqWKJZj0tAwAAvKBlAQAAAAB4xftR0QIAFKbOMq6IW6DEQdIBzxDgnNxYZPP5/dF59q6PFpo56V9fAAAAAAAAABBw2QAAAAAARgB8RtojzK7LvjLbFisU85OgNY+eLGP6S6RBK0bcUEUeAAAAAAAAACCqRAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIi3DmsAAAAAAwAAAGJ1eQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGm4hX/quBhPtof2NGGMA12sQ53BrrO1WYoPAAAAAAAQAvaFkAAAAAAGjEYQgAAAAAvKBlAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [2]",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ]
+    },
+    "slot": 380000400,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "9r5cv5GQbLuPWomYofhmFHBVfCULTDKW3i6GaqDo8d4b",
+       "GgnkkeCKbiEUCkmMztBg61RJwjeb9JMcEyijvrDVS5wD"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2
+        ],
+        "data": "J4mKiQqJzCZ",
+        "programIdIndex": 3,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "37sVf4BtKJCnDvLJnATv96RtYBfFdbP6EjkupGWkVBP7RxQ5FjMX5ppjxL3gxGc27yf5W4MdrF9jc4nQvfU6Sy5t"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:03:22+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "pump.fun create C",
+   "payload": {
+    "blockTime": 1796126490,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          4
+         ],
+         "data": "K91fCCX1v7nmkhinh1Qb3BuYHYmhX6G5EqTTKGhaXhgkdimRAZjaaVmpnxX71qpixSf8ksrRq5YafVH7uPtRus2ecSiR7fk6Y4jWj9VnssWBhvVtEpK5SEXrHnTk3WutHoJq62U4M6g2Qu2KrUWcKQMHCEVNX7xEbd4jLBXoyNo3HiK3uGe85GJEdTA4thsUcNMBWRrmJfHpzAMvQGwuET1kAgGVoqatscYH1DhCPveh6chWqjvXwjBpuoV8GqbhcMgoaCe2HJ23GxnL4wCUowdTHiEYikcYShArbzqhCaLrkyfvvFs7dcVWYCWAm3X2SEGH9f3KTojDT3QkrTSkj6ZzBSYVnGB1XBfWrjQDUVa1Eoc5kNEGGoAx33xtmWjpz2MaJohM6wLbjcaf7xPw2Fum23JNVNQATpR6chtqEkb9pFHYqimM2viU",
+         "programIdIndex": 3,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+       "5HUVSFAFtngRonEi8CmPxGxEfZwZwsvgxAavxHKoK9M7"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: G3KpTd7rY3YJAAAARml4dHVyZSBDAwAAAEZYQx4AAABodHRwczovL2ZpeHR1cmUuaW52YWxpZC9DLmpzb27qygiu5EVdYS5Y6dFe4fSOpfd3AVNV8NEbz6i5gfpkRsI68GatllTf/ePA9NLQpYOgSwqAiTqCylF8pX3GXbRrneeBEi6QrqbjE87J6v6eKKlqFbfJD9p2ipW27jfGtAKd54ESLpCupuMTzsnq/p4oqWoVt8kP2naKlbbuN8a0Ahq3DmsAAAAAABDYR+PPAwAArCP8BgAAAAB4xftR0QIAAIDGpH6NAwAG3fbh7nWP3hhCXbzkbM3athr8TYO5DSf+vfko2KGL/AAABpuIV/6rgYT7aH9jRhjANdrEOdwa6ztVmKDwAAAAAAEArCP8BgAAAB4AAAAAAAAAAAE=",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [2]",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ]
+    },
+    "slot": 380000180,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "GoX5hpBjopYQ5qUaDAXYAHxjcnrt4hTk1Ft3DMETUvkV",
+       "E5CDiyiNrNhiaq7H9XxhsTMsNkLBLJUjZz83Dtmd7SeN"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2
+        ],
+        "data": "ctY7UoGVwdd",
+        "programIdIndex": 3,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "43S5YZ7gvQN8Len3pd5qAVcQWtegPBJ1u3dAbUUjAJB5APsbFSfAp9Wb2x4P4H9ucgk5h3C8SHZ5wHMFk1P68ZM"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:03:30+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "LaunchLab trade E#1",
+   "payload": {
+    "blockTime": 1796126630,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          15
+         ],
+         "data": "EwDfpErTWwQhCAycT1hw3koyRTET5eupGHcSWzN5cPHj8MdnMNw8eudJ3yLWquQ2qV4xuYtjsP6jkyeXTcTNuQHiJurG36foadU49aD84CTJAkx2QQftxApjdpZp59w2e5UcEbYcpz8ybL57rooMA5u93UZco1bHybba2hkb5i9VAkNPasJwfFT652wXiNnLucJ8RkCDdN13oLfKLiH6",
+         "programIdIndex": 16,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "4B829s1P9rVk5g4pRzx3BwUkEP7TKc3Wf9rnzKVrZd4Y",
+       "LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj invoke [2]",
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj success",
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj consumed 50000 of 200000 compute units",
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj success"
+     ]
+    },
+    "slot": 380000460,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "DymyeJEe2fK4CqqKDWi8gUbUNxh37KusanC66bdzoUgj",
+       "BpXKjgS2ufFLavsACjTgFvmFtHKpgzaHN1Tb1qCL3ezR",
+       "FqAmkFprXtnNUwUXwFXVv8BusZ37KF2xU5nrodbhM2cT",
+       "34FyCToPh3EcR4pVDoDHiML4JnvdnitqJCP7TmdWBgiF",
+       "8r3u3B5LqgsjtwNaF1MH2c3R9atr4TH1BM9xeX7eEgQy",
+       "Bp1hzEaMhSnRSdkjQUTB6tE1N9wgxEdL6DCSFv4YGkgQ",
+       "So11111111111111111111111111111111111111112",
+       "am6G5bFEhk4S6GbMJdHupcb7z9c3eAfj8GtxJw4L8m6",
+       "6MtuvUmuVqjJoYNEnhEnDaQm5VpeUsxXYg6wYS3nn8Zd",
+       "73uqKqW4RSqhFJUXkQsSn7TsUM2JDi8GzhKbP2USHvAT",
+       "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+       "BFY6WhurteWJmDA6MbaXgcCBwX3jyKRpJ7NfkUM8yyFW",
+       "CRoTSBR86BP6ujQqhXrjE4LKBVaUrC9fHxuBQdVJ6ctk",
+       "6v2qc7GC8eormghjX397zBdmK4ggAWNvFGv59ksfGyRC"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         0,
+         1,
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         10,
+         11,
+         11,
+         12,
+         13,
+         14,
+         15,
+         16
+        ],
+        "data": "iyBbduZhjrj",
+        "programIdIndex": 16,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "dG3ZEdbnABannJsj9QsNS1s7GiweNyvAvgpxzuuWvCZHGmC5wSx1L6M7gty6Lha5ayeNtfTBfAswavX81hSQxTo"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:03:53+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "pump.fun trade A#5",
+   "payload": {
+    "blockTime": 1796126640,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          4
+         ],
+         "data": "6i6m2EmKjfQKxsFKH6wP7JjgCbZsrp5Qx7K8EZzvxMWGS5zgCV59ZF4oDGqAUZKM6oNGS9KchxQD5A35VYSt9kD4eQVCVbDoXf8nF1v8Q54hkM8TV6CeFKWQxYZH8jSaKyqmcsEqDWvweNcieg3isJcZ8jNQKc3rXBBW2U5KD21jKYyFRreFZuqLKsDK4f9JHnL8auSibsYLeqUhPhm5Gu2j5R4CDvTbHuzspNaTKGJHPT4Vp4xU4HFHxKQgWvZVt5C3TBRA1np85JssAzV6hTMpCXx1rnafJcQQdFkHs2gPe8vSJhfMsJRF42SBmxREPUh9cG4SkP2FN6BMLPSSCJU76eAQLfh8oAModak9EvneZYv8UgoLP8mHKNfmPZwZG7UHmoQrJoc2uhiY65ociX2XRDAfh12yZqakV74LH88iF2pyvmu2kDreQts4JknABNceayXrAm3tq7dLmKvjTN4YZsgnu2j22gmoAv7UVaVjArtcqDPSP5hW4jxnaRdLfmoVyEriZXvr8xBghjrtj811KNto4TLrLapfLycg1zF",
+         "programIdIndex": 3,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+       "5HUVSFAFtngRonEi8CmPxGxEfZwZwsvgxAavxHKoK9M7"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: vdt/007mYe6DcC2TYPcSgWCrak0+7IvM9kVVfkSJH0LPrfoTA7Ho2ABlzR0AAAAAgU7b6CMLAAABPN6sRi4boXY7Rp9IxYRE0OMEnGE/lc5KuWBUP/FgO8iwtw5rAAAAAADNkX8IAAAAKBSufRkiAwAAIW6DAQAAAAB4xftR0QIAFKbOMq6IW6DEQdIBzxDgnNxYZPP5/dF59q6PFpo56V9fAAAAAAAAALB6SAAAAAAARgB8RtojzK7LvjLbFisU85OgNY+eLGP6S6RBK0bcUEUeAAAAAAAAAGDjFgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALC3DmsAAAAAAwAAAGJ1eQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGm4hX/quBhPtof2NGGMA12sQ53BrrO1WYoPAAAAAAAQBlzR0AAAAAAM2RfwgAAAAAIW6DAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [2]",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ]
+    },
+    "slot": 380000480,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "9r5cv5GQbLuPWomYofhmFHBVfCULTDKW3i6GaqDo8d4b",
+       "GgnkkeCKbiEUCkmMztBg61RJwjeb9JMcEyijvrDVS5wD"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2
+        ],
+        "data": "J4mKiQqJzCZ",
+        "programIdIndex": 3,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "64sC8AVhByNgLnAupBLNrQnHqjZsCmEx4hMHUCWk3erShLH47XZVirpwDdkTfq47Ef83jFrXXrFTAEXo5tQjwVcd"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:04:02+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "pump.fun trade A#6",
+   "payload": {
+    "blockTime": 1796126680,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          4
+         ],
+         "data": "6i6m2EmKjfQKxsFKH6wP7JjgCbZsrp5Qx7K8EZzvxMWGS5zgCV59ZF4oDGqAUZKM6oNKxjf7BuvWeG9grYpk83KsWkvgYsHAaiA1dWeJiQgNNPCFiTasGCKCReAhpfimosi84HC7vfAZgmTuVKvsMPUjzW9hwGAinfcEBDZ4rLWfYoCMCzvLkdexMt57K8YqTZeQkwJcUaJtsjP6ZLvix1WAa71D2g7g8u2dswoLt3XqVVcU581jqjHPyXXdN79K4vqkTqczdAjcKF7S9oGKdi3CLLWszUmgGMVo9sYsrDL89yWxfZfHbNhbfcRhCqNyaK7N1S73mkxYJfH6vujpicLSLs8FZjR9JE5X3vyeqjonuV2nBTm9NvpCFxh2bTGWRpNa12xYp3LtgsdE6L1to3WqLp2FVQhjSGm1eNC4rADTSe4s9Ns5iGb4i5obukK14UMA17TzHwtH9T78eCwbpdrTjTr7Lag8AVxHrs5kjSRVyxxdYczkRHPJAZMikKbLUsqZkCfmyqJtJpMEnUpeMFWVAjiTjHtErng7VMeVPtj",
+         "programIdIndex": 3,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+       "5HUVSFAFtngRonEi8CmPxGxEfZwZwsvgxAavxHKoK9M7"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: vdt/007mYe6DcC2TYPcSgWCrak0+7IvM9kVVfkSJH0LPrfoTA7Ho2ADKmjsAAAAAK9SaqmMVAAABWcH6IL5u2YGziiMz6FuG4lLKKNrd1fKWUiRbAPe5nWrYtw5rAAAAAACXLLsIAAAA/T8T07UMAwAA6wi/AQAAAAB4xftR0QIAFKbOMq6IW6DEQdIBzxDgnNxYZPP5/dF59q6PFpo56V9fAAAAAAAAAGD1kAAAAAAARgB8RtojzK7LvjLbFisU85OgNY+eLGP6S6RBK0bcUEUeAAAAAAAAAMDGLQAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAANi3DmsAAAAAAwAAAGJ1eQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGm4hX/quBhPtof2NGGMA12sQ53BrrO1WYoPAAAAAAAQDKmjsAAAAAAJcsuwgAAAAA6wi/AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [2]",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ]
+    },
+    "slot": 380000560,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "9r5cv5GQbLuPWomYofhmFHBVfCULTDKW3i6GaqDo8d4b",
+       "GgnkkeCKbiEUCkmMztBg61RJwjeb9JMcEyijvrDVS5wD"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2
+        ],
+        "data": "J4mKiQqJzCZ",
+        "programIdIndex": 3,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "4wGoXZgWEuue9ji4eNLu2qJHXY5aSxwxAaWJPsodnUJihjKcCYMgfbR12WkPGBEBtYrZdhQqc5855zQwW51BYCo8"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:04:42+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "LaunchLab trade E#2",
+   "payload": {
+    "blockTime": 1796126690,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          15
+         ],
+         "data": "EwDfpErTWwQhCAycT1hw3koyRTET5eupGHcSWzN5cPHj8MdnMNw8eudJ3yLWquQ2qV4xuYtjsP6jkyeXTcTNuQHiJurG36foadU49aD84CTJAkwm3uUc6MEtJxBB1v9J6EMZ9iLjfRqps2y8d8tyJfGfoQsoCTiHD1SzDSvBdn2pD2wJ1KXr4yvCdrXcm5uNfjPoMkFAaAG8yCzMs512",
+         "programIdIndex": 16,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "4B829s1P9rVk5g4pRzx3BwUkEP7TKc3Wf9rnzKVrZd4Y",
+       "LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj invoke [2]",
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj success",
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj consumed 50000 of 200000 compute units",
+      "Program LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj success"
+     ]
+    },
+    "slot": 380000580,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "DymyeJEe2fK4CqqKDWi8gUbUNxh37KusanC66bdzoUgj",
+       "BpXKjgS2ufFLavsACjTgFvmFtHKpgzaHN1Tb1qCL3ezR",
+       "FqAmkFprXtnNUwUXwFXVv8BusZ37KF2xU5nrodbhM2cT",
+       "34FyCToPh3EcR4pVDoDHiML4JnvdnitqJCP7TmdWBgiF",
+       "8r3u3B5LqgsjtwNaF1MH2c3R9atr4TH1BM9xeX7eEgQy",
+       "Bp1hzEaMhSnRSdkjQUTB6tE1N9wgxEdL6DCSFv4YGkgQ",
+       "So11111111111111111111111111111111111111112",
+       "am6G5bFEhk4S6GbMJdHupcb7z9c3eAfj8GtxJw4L8m6",
+       "6MtuvUmuVqjJoYNEnhEnDaQm5VpeUsxXYg6wYS3nn8Zd",
+       "73uqKqW4RSqhFJUXkQsSn7TsUM2JDi8GzhKbP2USHvAT",
+       "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+       "BFY6WhurteWJmDA6MbaXgcCBwX3jyKRpJ7NfkUM8yyFW",
+       "CRoTSBR86BP6ujQqhXrjE4LKBVaUrC9fHxuBQdVJ6ctk",
+       "6v2qc7GC8eormghjX397zBdmK4ggAWNvFGv59ksfGyRC"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         0,
+         1,
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         10,
+         11,
+         11,
+         12,
+         13,
+         14,
+         15,
+         16
+        ],
+        "data": "iyBbduZhjrj",
+        "programIdIndex": 16,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "DkmEibNYzHayQxXET56Fht78HyRxfpcJB2c8ELjokpGRLL22zbAKJrEbUpQZ2XaAZAWU7gsLybF6czQZFkmf93E"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:04:53+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "complete-C",
+   "payload": {
+    "blockTime": 1796126700,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          4
+         ],
+         "data": "AQA3vpnUMVgmaFTLTeMPuZ9hsvnSwa97pfdUwmSqX2voyzVTaP1tewTfWDpGMctb8ptdWqeb7gsRrsaogdciga1wCN7CQFLb9yog116fxsRKGDYHnHQXtfVvdDSUyezB9nwWFVsW9kdsnDoGjsrvWUzAK6FoBDCrEez7GX38mz1B2DXye7tiMNPgNTp7wTZwmVNvxJNLhhKLB3HS",
+         "programIdIndex": 3,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+       "5HUVSFAFtngRonEi8CmPxGxEfZwZwsvgxAavxHKoK9M7"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: X3JhnNQumAj2Zm11YL08JPSsJuwXq4wimrETtGYKXsYvgcJiPLtGberKCK7kRV1hLljp0V7h9I6l93cBU1Xw0RvPqLmB+mRGwjrwZq2WVN/948D00tClg6BLCoCJOoLKUXylfcZdtGvstw5rAAAAAAabiFf+q4GE+2h/Y0YYwDXaxDncGus7VZig8AAAAAAB",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [2]",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ]
+    },
+    "slot": 380000600,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "GoX5hpBjopYQ5qUaDAXYAHxjcnrt4hTk1Ft3DMETUvkV",
+       "E5CDiyiNrNhiaq7H9XxhsTMsNkLBLJUjZz83Dtmd7SeN"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2
+        ],
+        "data": "J4mKiQqJzCZ",
+        "programIdIndex": 3,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "5egc2oYrTfvBzViV1z4gXgNUNagNZWjZ8TcKpaWKg8FMoMQmgWL81tLeptR1EtXUmhYiyoaRa3atJezHoxmCUn7v"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:05:01+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "migrate-C",
+   "payload": {
+    "blockTime": 1796126710,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          4
+         ],
+         "data": "28AUVybe3Jro3a5o6vV4ukBHdBLGxRggAsWPozYZGQjtgSMqeZqbBLYVg17r9ix5WFjaSLv23dqcpLt92W3p3wENmm5rxwLLB8EaUUXS1JTEYnyRcgopXSoFrV7fujfSZw7ERVD8oQH9iGu2NBVyaGu7HobmaLTN1dku3o44sa4hpNcpCuDQR6nHGTFh1yLxuJ1a5t7D4B5nv2sQE8M7AomyYpMZvgCuzx6n75KuLwJBcuG56JFdSNdo9eHZyHqKSbFd63ozYLyyP3RmGFAFHvhbMbvFJ",
+         "programIdIndex": 3,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+       "5HUVSFAFtngRonEi8CmPxGxEfZwZwsvgxAavxHKoK9M7"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: velduVyU6pQoFhkMWiNt/yIP/1FPZeMkrpsdsWcscN13yITE+VuH1erKCK7kRV1hLljp0V7h9I6l93cBU1Xw0RvPqLmB+mRGAAgBqSy8AAAAEmXKEwAAAMDh5AAAAAAAwjrwZq2WVN/948D00tClg6BLCoCJOoLKUXylfcZdtGv2tw5rAAAAAB9tlU9N/LSlEOff+vg8HiQWaeHUO7rmJ9rpp2WvQVVnBpuIV/6rgYT7aH9jRhjANdrEOdwa6ztVmKDwAAAAAAE=",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [2]",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ]
+    },
+    "slot": 380000620,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "GoX5hpBjopYQ5qUaDAXYAHxjcnrt4hTk1Ft3DMETUvkV",
+       "E5CDiyiNrNhiaq7H9XxhsTMsNkLBLJUjZz83Dtmd7SeN"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2
+        ],
+        "data": "J4mKiQqJzCZ",
+        "programIdIndex": 3,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "4eHDKcyNmKZGkqRAEdTEAaFiuMaYuZZcVKBubDhtT19RbXWSsBx5yRPXhujU21daYn21iT41pvyyC6xHodR4cwJ8"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:05:11+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "pump.fun trade A#7",
+   "payload": {
+    "blockTime": 1796126720,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          4
+         ],
+         "data": "SCQRJTkdhJVxhanBg5D2aqHN2Ba7UrnUiErzvteh9KWB7j3a1guJmK5kyAsapddyibes7yjAbmXSKM4pBdfYyLQQFfiCRjCxCEi87trKiCpWmb98iyFcYws7T92ShDeRMq424np9WbfFaiy5QgjvkkYSTzonHfDudzUEHt3xGXdasEGuMHLc6u3AQn2eZL3nrGeLdPReBHyjVW9Xq5umYnwmBiu4ZUdyeXbws8TKzzwLxUWzZSaff8RRuN9XzV9YA55pFBgdSH4tuzn1MVQiccpKKqF4mzUfYzTbEcMHxkJsRjuAaRMj6PxgD2ZtbNcW75DXrW3ntJ3mkSBGqAeRkqJvYeGF5YpLS3akghXujPxVHtFN879cksePKaYy9PowGYF55AwV9VAUzutWK4K6hMsWeWEqbscJjbSTZq7FyZMv1CTMKUShyW7eFamddmeYnorJw125J3HQraPfApLwbjnNpd6NotDnU6Ncdw8aHPMZgLwDZ8qGLyU8B25s735CmGp3UrpkWC4Vf7T7ERcLHg4w88omuAUyv2CHo6hQodmR",
+         "programIdIndex": 3,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+       "5HUVSFAFtngRonEi8CmPxGxEfZwZwsvgxAavxHKoK9M7"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: vdt/007mYe6DcC2TYPcSgWCrak0+7IvM9kVVfkSJH0LPrfoTA7Ho2ABlzR0AAAAA/x/h1YwKAAAAlbbaK6xIs8T3H9+V8d449mVrbEGgX5XYIh5hJhqFf9oAuA5rAAAAAAAyX50IAAAA/F/0qEIXAwAAhjuhAQAAAAB4xftR0QIAFKbOMq6IW6DEQdIBzxDgnNxYZPP5/dF59q6PFpo56V9fAAAAAAAAALB6SAAAAAAARgB8RtojzK7LvjLbFisU85OgNY+eLGP6S6RBK0bcUEUeAAAAAAAAAGDjFgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC4DmsAAAAABAAAAHNlbGwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABpuIV/6rgYT7aH9jRhjANdrEOdwa6ztVmKDwAAAAAAEAZc0dAAAAAAAyX50IAAAAAIY7oQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [2]",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ]
+    },
+    "slot": 380000640,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "9r5cv5GQbLuPWomYofhmFHBVfCULTDKW3i6GaqDo8d4b",
+       "GgnkkeCKbiEUCkmMztBg61RJwjeb9JMcEyijvrDVS5wD"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2
+        ],
+        "data": "J4mKiQqJzCZ",
+        "programIdIndex": 3,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "4dcpU7hRUxrj1iZovd3MTwDPAMSEyrtqqi6stmoFTAyHNyZSqK4GSUd5XoEm6KMu6FvNpZcYBeijibHdMvPVJ5GG"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:05:22+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "pump.fun trade A#8",
+   "payload": {
+    "blockTime": 1796126760,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          4
+         ],
+         "data": "6i6m2EmKjfQKxsFKH6wP7JjgCbZsrp5Qx7K8EZzvxMWGS5zgCV59ZF4oDGqAUZKM6oNJ4LS7JfRZt7Z5czwrMoLMkE7SsDkzQ5Vq9ezPJ8LZRrHJ4aUpVUvmiqyKUUN5WhvvWSx2KAE1GpWnga4kdmE8eP6jCubSPrkRWdRp7NbXdXjASjfN62h9ygEDYxcr2LPVXiK2FQmJRpF92Ymm6CKFhykRUj45mGdvqnnX7qR8gqhaLqSYWQpVPPecc5BbDgL58aj6QicgmuudPFLXttPRT8LfZjnJ1CtzuoTHiVa1CQMR8JGZM32GBtej3NuQNWrjZBrDwFiJU2d6p5ThgPQzXcC9sSEo7eDwbt3LFbg34cJQHEiWAyGc4Fx5Yv7xwDcG3aoLQFj49MB6WPNH5ar6rzJcVBE5XmvKsBfGX4skZw1H8roWz6yguLeku1BYZFoZE8JZF8NPvFLQKaAM3VuQuuhxgHoKFSQxsm6b9ekdrPF3axVKkRRTcLSM9CoDhcqZCZFehFZcgtKiq38EMtiedLCNJ3J1k7NptAz5hQT",
+         "programIdIndex": 3,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+       "5HUVSFAFtngRonEi8CmPxGxEfZwZwsvgxAavxHKoK9M7"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: vdt/007mYe6DcC2TYPcSgWCrak0+7IvM9kVVfkSJH0LPrfoTA7Ho2ACUNXcAAAAA2ckm1JMoAAABRoI1IXjAv0ULb1o9+K226XqrFNQWD+RsgiF82SMF0BsouA5rAAAAAADGlBQJAAAAI5bN1K7uAgAAGnEYAgAAAAB4xftR0QIAFKbOMq6IW6DEQdIBzxDgnNxYZPP5/dF59q6PFpo56V9fAAAAAAAAAMDqIQEAAAAARgB8RtojzK7LvjLbFisU85OgNY+eLGP6S6RBK0bcUEUeAAAAAAAAAICNWwAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACi4DmsAAAAAAwAAAGJ1eQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGm4hX/quBhPtof2NGGMA12sQ53BrrO1WYoPAAAAAAAQCUNXcAAAAAAMaUFAkAAAAAGnEYAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [2]",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ]
+    },
+    "slot": 380000720,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "9r5cv5GQbLuPWomYofhmFHBVfCULTDKW3i6GaqDo8d4b",
+       "GgnkkeCKbiEUCkmMztBg61RJwjeb9JMcEyijvrDVS5wD"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2
+        ],
+        "data": "J4mKiQqJzCZ",
+        "programIdIndex": 3,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "Q5e6YVoEwMTP1XadqWSeut5Cub6UFKBpNYmDfXZyWPdt4h4EQVxToDWxkF8HDh4tyiugzgS4CHsbCvMvjtPkHkx"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:06:02+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "Meteora DBC curve complete G",
+   "payload": {
+    "blockTime": 1796126795,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          13
+         ],
+         "data": "2Mdmj2S19dqZXBXqNSdry5CRWeTPYyukDT83jmhHxbWDPRe7PHJHL3DjBsoZFUBoL824aABwV7mxpFQw4KYBsPTC5ve4128PZmK24tiGHxvHmMFhQnAN1sA9VVvdBaEQc2xX",
+         "programIdIndex": 14,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "FmEevPPBFUbmmmREUxejCL95z5DV2mCZNWGZ85UoWVn6",
+       "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN invoke [2]",
+      "Program dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN success",
+      "Program dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN consumed 50000 of 200000 compute units",
+      "Program dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN success"
+     ]
+    },
+    "slot": 380000790,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "CvhFd3KTK8AyMGB5SmY65xCbsoVfmE7WxsXDhnXrQKZz",
+       "HUWosoNpw2oKskwnMnGWE5EUFpxFeeLKH7vEUHbBGyLU",
+       "HEAG2s86BPibZBcAi4GPc7Q2umvHvUPocCD2PRwVnKTh",
+       "3wukPQKXpk7N77fYoyLRMVtwGCjBHQgSoprWjZM85ijW",
+       "So11111111111111111111111111111111111111112",
+       "HSCUSzGU6uL21KBkySzP4kaYWG88usjxgqVZJxgFXAui",
+       "D1vkFWYznhGcFJSxra6YHf9N3XRHQAdAsKe3HTr7MuBH",
+       "DW7pD1Vxz7raA9yfwB13DzTeGPVW76crUvEicLtta8Fp",
+       "ckrbsVSDG4mhDQMTLe9mcvJPJvPbwgy5wYynzooG5DG",
+       "JQZuEFaa14M5S3hMrW8mVYVMoYV4FwD48YfHncHT7Qt",
+       "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+       "3izk9obdETQEas5e59VmkB8aSx3QGFXsihkx93CD2npU"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         10,
+         0,
+         11,
+         11,
+         12,
+         13,
+         14
+        ],
+        "data": "QURrCbQfYF9",
+        "programIdIndex": 14,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "4f6c8XCkjGF6Bk2XmXvZrDGn8tQA6KBwYSWpXhaWmVxtMgRK5T7smQ7ia436UNA8TdT8bAULnpewy8X3agEFPXB2"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:06:40+00:00"
+  },
+  {
+   "kind": "GET_TRANSACTION",
+   "note": "pump.fun trade A#9",
+   "payload": {
+    "blockTime": 1796126800,
+    "meta": {
+     "err": null,
+     "innerInstructions": [
+      {
+       "index": 0,
+       "instructions": [
+        {
+         "accounts": [
+          4
+         ],
+         "data": "6i6m2EmKjfQKxsFKH6wP7JjgCbZsrp5Qx7K8EZzvxMWGS5zgCV59ZF4oDGqAUZKM6oNKxjf7BuvWeFTnsT1BgXqPqCSzDG1JV2wJvhWUuE9hcGrxKFY6stnP5ry3euVtjcME3cpV9aq8UCij3cuT1hFKYXoPcNnF3aBbfHr6SUETEZwaPN9LGW1o2RsUysk88Z7MQFZdTn7QmHhaJ6S3dS2y4PZoLcPJyUSACwGdV9teZMDPJzDKz9WNB6ry2VTuJCgZZDxpt4NMSnW4QVBQrhSL7DoP94mHjYbC4N65Nmup3aeYPSZyupim9cNCTNonpfG5S4X1fMaCvoDviJcmFMYFxfG7rVBYo62QkVEPgUVA3XACfpvEPfF8ESSTC1RPmyUSAfVDYWBEXGnBD5uhmZ9De64fG6MoyNZYYNPvJ6LKasAfFdU4optm29oWnTZJCuChePoB1vmZ2agLFHZag2ByNgBBGVLEcbadzSbx9X6hAQ1FQbhMnz5SJteMBKDWg5Ned5cMyuaXjTejELKuFkm8mFmm6xH4mm8Zi4fQiEs",
+         "programIdIndex": 3,
+         "stackHeight": 2
+        }
+       ]
+      }
+     ],
+     "loadedAddresses": {
+      "readonly": [
+       "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+       "5HUVSFAFtngRonEi8CmPxGxEfZwZwsvgxAavxHKoK9M7"
+      ],
+      "writable": []
+     },
+     "logMessages": [
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+      "Program log: Instruction: fixture",
+      "Program data: vdt/007mYe6DcC2TYPcSgWCrak0+7IvM9kVVfkSJH0LPrfoTA7Ho2ADKmjsAAAAAKIrrXsQSAAABOCBYxwuBOGUUohLE1rAMlgadH7i+lERstaFe+Lt/u01QuA5rAAAAAACQL1AJAAAA+wviderbAgAA5AtUAgAAAAB4xftR0QIAFKbOMq6IW6DEQdIBzxDgnNxYZPP5/dF59q6PFpo56V9fAAAAAAAAAGD1kAAAAAAARgB8RtojzK7LvjLbFisU85OgNY+eLGP6S6RBK0bcUEUeAAAAAAAAAMDGLQAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFC4DmsAAAAAAwAAAGJ1eQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGm4hX/quBhPtof2NGGMA12sQ53BrrO1WYoPAAAAAAAQDKmjsAAAAAAJAvUAkAAAAA5AtUAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [2]",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P consumed 50000 of 200000 compute units",
+      "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P success"
+     ]
+    },
+    "slot": 380000800,
+    "transaction": {
+     "message": {
+      "accountKeys": [
+       "89jugV7nTeiLkzYe7oaVLNSjVYvk3s4kfkoZCRzmXHnq",
+       "9r5cv5GQbLuPWomYofhmFHBVfCULTDKW3i6GaqDo8d4b",
+       "GgnkkeCKbiEUCkmMztBg61RJwjeb9JMcEyijvrDVS5wD"
+      ],
+      "instructions": [
+       {
+        "accounts": [
+         1,
+         2
+        ],
+        "data": "J4mKiQqJzCZ",
+        "programIdIndex": 3,
+        "stackHeight": null
+       }
+      ]
+     },
+     "signatures": [
+      "49DyqonfFxGpMWPm8G6gMUP9FCZZ4dAijNuzjVTiGtjC2kH1zEpy5tYQMr3Pbj2jUxabBHKhibXh4Cwy8Bdn2qj6"
+     ]
+    }
+   },
+   "received_at": "2026-12-01T12:06:42+00:00"
+  }
+ ],
+ "now": "2026-12-01T12:07:00+00:00",
+ "t0": "2026-12-01T12:00:00+00:00"
+}
