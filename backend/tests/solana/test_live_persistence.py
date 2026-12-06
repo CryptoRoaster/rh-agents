@@ -81,9 +81,36 @@ async def test_migrations_must_be_numbered_without_gaps(live_sessions):
 
 
 @pytest.mark.skipif(not os.environ.get("TEST_DATABASE_URL"), reason="PostgreSQL databases")
-async def test_the_isolation_guard_on_real_postgresql_databases():
+async def test_the_isolation_guard_refuses_the_shared_test_database():
+    # Runs wherever PostgreSQL tests run (CI included): the shared test database
+    # is either not Solana-named or carries the Robinhood Alembic table, and the
+    # guard must refuse it on the real server.
+    engine = create_async_engine(os.environ["TEST_DATABASE_URL"])
+    try:
+        async with engine.connect() as connection:
+            with pytest.raises(IsolationError, match="not a Solana|Robinhood"):
+                await assert_isolated(connection)
+            with pytest.raises(IsolationError):
+                await migrate(connection)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.skipif(not os.environ.get("TEST_DATABASE_URL"), reason="needs PostgreSQL")
+async def test_the_isolation_guard_on_dedicated_postgresql_databases():
+    # The accepting path needs databases of its own. A role without CREATEDB
+    # (the CI role) cannot make them: that is reported as a skip, never a pass.
     base = make_url(os.environ["TEST_DATABASE_URL"])
     admin = create_async_engine(base, isolation_level="AUTOCOMMIT")
+    async with admin.connect() as connection:
+        may_create = (
+            await connection.execute(
+                text("SELECT rolcreatedb OR rolsuper FROM pg_roles WHERE rolname = current_user")
+            )
+        ).scalar_one()
+    if not may_create:
+        await admin.dispose()
+        pytest.skip("the PostgreSQL test role lacks CREATEDB")
     suffix = uuid4().hex[:12]
     names = {"solana": f"solana_iso_{suffix}", "runtime": f"rh_iso_{suffix}"}
     try:
