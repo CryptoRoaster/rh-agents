@@ -1,0 +1,175 @@
+"""Bounded Solana JSON-RPC over HTTP.
+
+The client speaks through an `HttpPort` (a real one lives in `live.net`; tests
+and fixture runs use in-process ports), and every request passes the budget:
+one logical request, then one counted HTTP attempt per try. Retries happen
+only for transport failures, HTTP 429/5xx and the JSON-RPC errors listed in
+`RETRYABLE_RPC_ERRORS`; each retry is counted against the retry budget and
+waits a deterministic, capped backoff (or the provider's Retry-After, up to a
+cap). Anything else is an `RpcError`; authentication failures are fatal.
+There is no provider fallback: one configured endpoint, or none.
+"""
+
+import asyncio
+import json
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Final, Protocol
+
+from src.solana.live.budget import Budget
+
+# -32005 node behind, -32004 block not available (transient on a lagging node),
+# -32603 internal error.
+RETRYABLE_RPC_ERRORS: Final = frozenset({-32005, -32004, -32603})
+MAX_RESPONSE_BYTES: Final = 8 * 1024 * 1024
+FATAL_HTTP: Final = frozenset({401, 403})
+
+
+class HttpTransportError(Exception):
+    """The request did not complete (connect, TLS, timeout, reset)."""
+
+
+class RpcError(Exception):
+    def __init__(self, code: str, *, fatal: bool = False) -> None:
+        super().__init__(code)
+        self.code = code
+        self.fatal = fatal
+
+
+@dataclass(frozen=True)
+class HttpReply:
+    status: int
+    body: bytes
+    headers: Mapping[str, str] = field(default_factory=dict)
+
+
+class HttpPort(Protocol):
+    async def post(self, url: str, body: bytes, *, timeout_seconds: float) -> HttpReply: ...
+
+
+class RpcClient:
+    def __init__(
+        self,
+        port: HttpPort,
+        url: str,
+        budget: Budget,
+        *,
+        monotonic: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        timeout: float = 15.0,
+    ) -> None:
+        self._port, self._url, self.budget = port, url, budget
+        self._monotonic, self._sleep, self._timeout = monotonic, sleep, timeout
+        self._semaphore = asyncio.Semaphore(budget.limits.max_concurrency)
+        self._admission = asyncio.Lock()
+        self._next_id = 0
+
+    async def call(self, method: str, params: Sequence[Any]) -> Any:
+        # Admission is serialised: concurrent callers (backfill, finality,
+        # enrichment) wait for the rolling minute one after another, so none of
+        # them ever finds the window full after waiting for it.
+        async with self._admission:
+            self.budget.ensure_open()
+            while (wait := self.budget.rpc_wait(self._monotonic())) > 0:
+                await self._sleep(wait)
+            self.budget.rpc_request(method, self._monotonic())
+        self._next_id += 1
+        request_id = self._next_id
+        body = json.dumps(
+            {"jsonrpc": "2.0", "id": request_id, "method": method, "params": list(params)},
+            separators=(",", ":"),
+        ).encode()
+        async with self._semaphore:
+            attempt = 0
+            while True:
+                self.budget.http_attempt()
+                delay, reason = await self._attempt(body, request_id, attempt)
+                if reason is None:
+                    return delay  # the result, on success
+                self.budget.retry(reason)
+                await self._sleep(float(delay))
+                attempt += 1
+
+    async def _attempt(self, body: bytes, request_id: int, attempt: int) -> tuple[Any, str | None]:
+        """(result, None) on success, (delay, reason) for a retry; raises otherwise."""
+        try:
+            # The port's timeout is per read; this one bounds the whole exchange.
+            async with asyncio.timeout(self._timeout * 2):
+                reply = await self._port.post(self._url, body, timeout_seconds=self._timeout)
+        except (HttpTransportError, TimeoutError, OSError):
+            return self.budget.backoff_seconds(attempt), "TRANSPORT_ERROR"
+        if reply.status == 429:
+            self.budget.rate_limited()
+            retry_after = {k.lower(): v for k, v in reply.headers.items()}.get("retry-after")
+            return self.budget.retry_after_seconds(retry_after, attempt), "HTTP_429"
+        if 500 <= reply.status < 600:
+            return self.budget.backoff_seconds(attempt), f"HTTP_{reply.status}"
+        if reply.status != 200:
+            self.budget.provider_error(f"HTTP_{reply.status}")
+            raise RpcError(f"HTTP_{reply.status}", fatal=reply.status in FATAL_HTTP)
+        if len(reply.body) > MAX_RESPONSE_BYTES:
+            self.budget.provider_error("RESPONSE_TOO_LARGE")
+            raise RpcError("RESPONSE_TOO_LARGE")
+        try:
+            message = json.loads(reply.body)
+        except ValueError:
+            self.budget.provider_error("RESPONSE_NOT_JSON")
+            raise RpcError("RESPONSE_NOT_JSON") from None
+        if not isinstance(message, dict) or message.get("id") != request_id:
+            self.budget.provider_error("RESPONSE_ID_MISMATCH")
+            raise RpcError("RESPONSE_ID_MISMATCH")
+        error = message.get("error")
+        if error is not None:
+            raw = error.get("code") if isinstance(error, dict) else None
+            # Only a plain integer is echoed into counters and the cockpit.
+            valid = isinstance(raw, int) and not isinstance(raw, bool) and -(2**31) <= raw < 2**31
+            code = raw if valid else "MALFORMED"
+            if code in RETRYABLE_RPC_ERRORS:
+                return self.budget.backoff_seconds(attempt), f"RPC_{code}"
+            self.budget.provider_error(f"RPC_{code}")
+            raise RpcError(f"RPC_{code}")
+        if "result" not in message:
+            self.budget.provider_error("RESPONSE_WITHOUT_RESULT")
+            raise RpcError("RESPONSE_WITHOUT_RESULT")
+        return message["result"], None
+
+    # -- the three methods this stage uses -------------------------------------
+
+    async def get_transaction(self, signature: str, *, commitment: str) -> Any:
+        return await self.call(
+            "getTransaction",
+            [
+                signature,
+                {
+                    "encoding": "json",
+                    "commitment": commitment,
+                    "maxSupportedTransactionVersion": 0,
+                },
+            ],
+        )
+
+    async def get_signatures_for_address(
+        self, address: str, *, until: str | None, limit: int, commitment: str
+    ) -> Any:
+        options: dict[str, Any] = {"limit": limit, "commitment": commitment}
+        if until is not None:
+            options["until"] = until
+        return await self.call("getSignaturesForAddress", [address, options])
+
+    async def get_signature_statuses(self, signatures: Sequence[str]) -> Any:
+        if not 0 < len(signatures) <= 256:
+            raise ValueError("getSignatureStatuses takes 1..256 signatures")
+        return await self.call(
+            "getSignatureStatuses", [list(signatures), {"searchTransactionHistory": False}]
+        )
+
+
+__all__ = [
+    "RETRYABLE_RPC_ERRORS",
+    "HttpPort",
+    "HttpReply",
+    "HttpTransportError",
+    "RpcClient",
+    "RpcError",
+]

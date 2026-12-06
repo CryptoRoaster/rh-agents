@@ -9,10 +9,12 @@ import {
   Settings2,
   ShieldCheck,
   Radar,
+  Sparkles,
 } from "lucide-react";
 const links = [
   ["Dashboard", "dashboard", LayoutDashboard],
   ["Discovery", "scout", Radar],
+  ["Solana", "solana", Sparkles],
   ["Agents", "agents", UsersRound],
   ["Trading", "trades", ArrowLeftRight],
   ["Analytics", "analytics", ChartNoAxesCombined],
@@ -21,11 +23,13 @@ const links = [
   ["Logs", "activity", ScrollText],
   ["Settings", "controls", Settings2],
 ] as const;
-// `scout` is its own page; every other entry is a section of the dashboard.
+// `scout` and `solana` are their own pages; every other entry is a section of
+// the dashboard.
+const PAGES = new Set<string>(["scout", "solana"]);
 export function Sidebar({
   current = "dashboard",
 }: {
-  current?: "dashboard" | "scout";
+  current?: "dashboard" | "scout" | "solana";
 }) {
   return (
     <aside className="sidebar">
@@ -38,16 +42,14 @@ export function Sidebar({
       </a>
       <nav aria-label="Main navigation">
         {links.map(([name, id, Icon], i) => {
-          const active =
-            id === "scout"
-              ? current === "scout"
-              : current === "dashboard" && i === 0;
-          const href =
-            id === "scout"
-              ? "/scout"
-              : current === "dashboard"
-                ? `#${id}`
-                : `/#${id}`;
+          const active = PAGES.has(id)
+            ? current === id
+            : current === "dashboard" && i === 0;
+          const href = PAGES.has(id)
+            ? `/${id}`
+            : current === "dashboard"
+              ? `#${id}`
+              : `/#${id}`;
           return (
             <a
               key={name}

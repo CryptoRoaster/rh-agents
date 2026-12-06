@@ -2265,3 +2265,156 @@ main {
 .scout-shadow-signal {
   display: contents;
 }
+
+/* --- Solana discovery cockpit (read-only) --------------------------------- */
+.solana-actions {
+  display: flex;
+  gap: 6px;
+}
+.solana-mode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  font-size: 11px;
+}
+.solana-mode strong {
+  letter-spacing: 0.04em;
+}
+.solana-mode-fixture {
+  background: var(--purple-soft);
+  color: var(--purple);
+  border-color: var(--purple);
+}
+.solana-mode-live_observe {
+  background: var(--green-soft);
+  color: var(--success);
+  border-color: var(--success);
+}
+.solana-mode-disconnected {
+  background: var(--red-soft);
+  color: var(--danger);
+  border-color: var(--danger);
+}
+.solana-meters {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  padding: 0 var(--panel-padding) 10px;
+}
+.solana-meter {
+  display: grid;
+  gap: 3px;
+  font-size: 10px;
+}
+.solana-meter span,
+.solana-meter small {
+  color: var(--text-secondary);
+}
+.solana-meter-track {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--slate-soft);
+  overflow: hidden;
+}
+.solana-meter-fill {
+  height: 100%;
+  background: var(--accent);
+}
+.solana-errors {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--panel-padding) var(--panel-padding);
+  font-size: 10px;
+}
+.solana-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 10px;
+}
+.solana-filters label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+}
+.solana-filters select {
+  font: inherit;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-primary);
+}
+.solana-bands {
+  display: inline-flex;
+  gap: 2px;
+}
+.solana-band {
+  display: inline-block;
+  min-width: 20px;
+  padding: 1px 3px;
+  border-radius: 4px;
+  background: var(--tint);
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 600;
+  text-align: center;
+}
+.solana-score-block {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.solana-dimensions,
+.solana-history,
+.solana-trades {
+  list-style: none;
+  margin: 4px 0;
+  padding: 0;
+  display: grid;
+  gap: 3px;
+}
+.solana-history li {
+  display: grid;
+  grid-template-columns: 60px 30px 70px 1fr;
+  gap: 6px;
+}
+.solana-radar {
+  flex: none;
+}
+.solana-radar text {
+  font-size: 8px;
+  fill: var(--text-secondary);
+}
+.solana-radar text.unknown {
+  fill: var(--danger);
+}
+.solana-radar-ring {
+  fill: none;
+  stroke: var(--border);
+}
+.solana-radar-axis {
+  stroke: var(--border);
+}
+.solana-radar-axis.unknown {
+  stroke: var(--danger);
+  stroke-dasharray: 3 3;
+}
+.solana-radar-shape {
+  fill: color-mix(in srgb, var(--info) 18%, transparent);
+  stroke: var(--info);
+}
+.solana-radar-point {
+  fill: var(--info);
+}
+@media (max-width: 900px) {
+  .solana-meters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

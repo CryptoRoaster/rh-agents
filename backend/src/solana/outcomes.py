@@ -1,28 +1,78 @@
-"""Outcome tracking, prepared: which later readings each launch is owed.
+"""Outcome tracking: what followed a discovery, measured only from evidence.
 
-A discovery is only worth its score if what followed can be measured. This
-module plans, per launch, the windows after first detection at which a later
-stage will read the launch again (phase, price, liquidity) and records them as
-PENDING. Nothing here measures, fetches or fills a result; a window stays
-PENDING until a reading exists, and no performance figure is ever derived
-from a window that has none.
+Every launch is owed a reading at fixed windows after its first detection
+(5 min … 72 h). A window is PENDING until it ends; then it is measured from
+the curve trades this system itself observed, or it says why it cannot be:
+
+- `MEASURED`: a reference price and trades inside the window exist.
+- `NO_ACTIVITY`: the window passed under full observation and the launch
+  traded not once — an illiquid or abandoned token is a result, not a gap.
+- `NO_REFERENCE`: trades exist but none states a price.
+- `CURVE_CLOSED`: the bonding curve completed or migrated inside the window;
+  later trading happens elsewhere (e.g. an AMM pool) and is not observed, so
+  the window's end is UNKNOWN rather than the curve's last price.
+- `INCOMPLETE_OBSERVATION`: no observer run covered the whole window; a
+  missing reading is not "nothing happened".
+
+No launch is ever left out (no survivorship bias): a window that cannot be
+measured keeps its status and reason. Price ratios are exact fractions of the
+observed curve price, rounded once for storage. **A price change is not a
+realisable trading result**: fees, slippage, the price impact of one's own
+trade, latency and exit liquidity are not part of it.
 """
 
-from datetime import timedelta
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from enum import StrEnum
+from fractions import Fraction
 from typing import Final
 from uuid import UUID
 
 from pydantic import AwareDatetime, Field
 
 from src.core.models import Contract
+from src.solana.discovery.models import LaunchPhase, Side, TradeObserved
 from src.solana.discovery.store import LaunchRecord
 
-DEFAULT_WINDOWS_SECONDS: Final = (300, 900, 3_600, 14_400)
+DEFAULT_WINDOWS_SECONDS: Final = (300, 900, 1_800, 3_600, 21_600, 86_400, 259_200)
+# Gaps between an observer's heartbeats up to this long still count as observed.
+COVERAGE_TOLERANCE: Final = timedelta(seconds=30)
+_RATIO = Decimal("0.000001")
+NOT_REALISABLE: Final = (
+    "Observed curve price change; not a realisable trading result "
+    "(fees, slippage, own price impact, latency and exit liquidity excluded)."
+)
 
 
 class OutcomeStatus(StrEnum):
     PENDING = "PENDING"
+    MEASURED = "MEASURED"
+    NO_ACTIVITY = "NO_ACTIVITY"
+    NO_REFERENCE = "NO_REFERENCE"
+    CURVE_CLOSED = "CURVE_CLOSED"
+    INCOMPLETE_OBSERVATION = "INCOMPLETE_OBSERVATION"
+
+
+class OutcomeMeasurement(Contract):
+    """One window's facts. `None` is UNKNOWN, never zero."""
+
+    reference_price: str | None = None  # quote base units per token base unit
+    end_price: str | None = None
+    price_change: str | None = None  # end / reference - 1
+    max_rise: str | None = None  # highest observed / reference - 1
+    max_drawdown: str | None = None  # lowest observed / reference - 1
+    liquidity_start_quote_raw: int | None = None
+    liquidity_end_quote_raw: int | None = None
+    trades: int = 0
+    buys: int = 0
+    sells: int = 0
+    distinct_traders: int | None = None
+    score_start: int | None = None
+    score_end: int | None = None
+    last_trade_at: AwareDatetime | None = None
+    reasons: tuple[str, ...] = ()
+    note: str = NOT_REALISABLE
 
 
 class OutcomeWindow(Contract):
@@ -30,6 +80,8 @@ class OutcomeWindow(Contract):
     window_seconds: int = Field(strict=True, gt=0)
     due_at: AwareDatetime
     status: OutcomeStatus = OutcomeStatus.PENDING
+    measured_at: AwareDatetime | None = None
+    measurement: OutcomeMeasurement | None = None
 
 
 def plan_outcome_windows(
@@ -47,4 +99,132 @@ def plan_outcome_windows(
     )
 
 
-__all__ = ["DEFAULT_WINDOWS_SECONDS", "OutcomeStatus", "OutcomeWindow", "plan_outcome_windows"]
+def covered(start: datetime, end: datetime, runs: Sequence[tuple[datetime, datetime]]) -> bool:
+    """Whether observer runs, joined, cover [start, end] without a longer gap."""
+    reached = start
+    for run_start, run_end in sorted(runs):
+        if run_start - reached > COVERAGE_TOLERANCE:
+            break
+        reached = max(reached, run_end)
+        if reached + COVERAGE_TOLERANCE >= end:
+            return True
+    return reached + COVERAGE_TOLERANCE >= end
+
+
+def _when(trade: TradeObserved) -> datetime:
+    return trade.occurred_at if trade.occurred_at is not None else trade.evidence.received_at
+
+
+def _price(trade: TradeObserved) -> Fraction | None:
+    if trade.price is None:
+        return None
+    return Fraction(trade.price.quote_raw, trade.price.base_raw)
+
+
+def _decimal(value: Fraction, quantum: Decimal = Decimal("1E-30")) -> str:
+    """A rational as a plain decimal string, rounded once (half even)."""
+    places = -quantum.as_tuple().exponent  # type: ignore[operator]
+    digits = len(str(abs(value.numerator) // value.denominator)) + int(places) + 10
+    with localcontext(prec=max(100, digits)):
+        exact = Decimal(value.numerator) / Decimal(value.denominator)
+        return format(exact.quantize(quantum, rounding=ROUND_HALF_EVEN).normalize(), "f")
+
+
+def _ratio(value: Fraction) -> str:
+    return _decimal(value, _RATIO)
+
+
+def measure_window(
+    window: OutcomeWindow,
+    record: LaunchRecord,
+    trades: Sequence[TradeObserved],
+    *,
+    now: datetime,
+    runs: Sequence[tuple[datetime, datetime]],
+    score_start: int | None = None,
+    score_end: int | None = None,
+) -> OutcomeWindow:
+    """The window's reading at `now`, from observed trades only."""
+    if now < window.due_at:
+        return window.model_copy(update={"status": OutcomeStatus.PENDING})
+    start, end = record.first_detected_at, window.due_at
+    inside = sorted(
+        (trade for trade in trades if start <= _when(trade) <= end),
+        key=lambda trade: (_when(trade), trade.evidence.slot),
+    )
+    reasons: list[str] = []
+    traders = {trade.trader for trade in inside}
+    facts: dict[str, object] = {
+        "trades": len(inside),
+        "buys": sum(trade.side == Side.BUY for trade in inside),
+        "sells": sum(trade.side == Side.SELL for trade in inside),
+        "distinct_traders": None if None in traders else len(traders),
+        "score_start": score_start,
+        "score_end": score_end,
+        "last_trade_at": _when(inside[-1]) if inside else None,
+    }
+    if not covered(start, end, runs):
+        reasons.append("OBSERVER_NOT_RUNNING_FOR_WHOLE_WINDOW")
+        return _done(window, OutcomeStatus.INCOMPLETE_OBSERVATION, now, facts, reasons)
+    # The phase at measurement time, which is at most one pass after the window
+    # ends (an unobserved end is INCOMPLETE_OBSERVATION above).
+    closed = record.phase in (LaunchPhase.CURVE_COMPLETE, LaunchPhase.MIGRATED)
+    if not inside:
+        if record.phase != LaunchPhase.BONDING_CURVE:
+            reasons.append(f"PHASE_{record.phase.value}")
+            return _done(window, OutcomeStatus.CURVE_CLOSED, now, facts, reasons)
+        reasons.append("NO_TRADE_OBSERVED_IN_WINDOW")
+        return _done(window, OutcomeStatus.NO_ACTIVITY, now, facts, reasons)
+    priced = [(trade, price) for trade in inside if (price := _price(trade)) is not None]
+    liquid = [
+        trade.liquidity_quote_raw for trade in inside if trade.liquidity_quote_raw is not None
+    ]
+    facts["liquidity_start_quote_raw"] = liquid[0] if liquid else None
+    facts["liquidity_end_quote_raw"] = liquid[-1] if liquid and not closed else None
+    if not priced:
+        reasons.append("NO_PRICED_TRADE")
+        return _done(window, OutcomeStatus.NO_REFERENCE, now, facts, reasons)
+    reference = priced[0][1]
+    prices = [price for _, price in priced]
+    facts["reference_price"] = _decimal(reference)
+    if reference > 0:
+        facts["max_rise"] = _ratio(max(prices) / reference - 1)
+        facts["max_drawdown"] = _ratio(min(prices) / reference - 1)
+    else:
+        reasons.append("REFERENCE_PRICE_ZERO")
+    if closed:
+        # The curve's last price is not the token's price at the window's end.
+        reasons.append("CURVE_CLOSED_INSIDE_WINDOW")
+        return _done(window, OutcomeStatus.CURVE_CLOSED, now, facts, reasons)
+    facts["end_price"] = _decimal(prices[-1])
+    if reference > 0:
+        facts["price_change"] = _ratio(prices[-1] / reference - 1)
+    if len(priced) == 1:
+        reasons.append("SINGLE_PRICED_TRADE")
+    return _done(window, OutcomeStatus.MEASURED, now, facts, reasons)
+
+
+def _done(
+    window: OutcomeWindow,
+    status: OutcomeStatus,
+    now: datetime,
+    facts: dict[str, object],
+    reasons: list[str],
+) -> OutcomeWindow:
+    measurement = OutcomeMeasurement.model_validate({**facts, "reasons": tuple(reasons)})
+    return window.model_copy(
+        update={"status": status, "measured_at": now, "measurement": measurement}
+    )
+
+
+__all__ = [
+    "COVERAGE_TOLERANCE",
+    "DEFAULT_WINDOWS_SECONDS",
+    "NOT_REALISABLE",
+    "OutcomeMeasurement",
+    "OutcomeStatus",
+    "OutcomeWindow",
+    "covered",
+    "measure_window",
+    "plan_outcome_windows",
+]
