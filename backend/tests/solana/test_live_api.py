@@ -36,6 +36,11 @@ def test_every_route_is_a_get():
         "/api/solana/launches",
         "/api/solana/launches/{launch_id}",
         "/api/solana/outcomes",
+        "/api/solana/wallets/summary",
+        "/api/solana/wallets",
+        "/api/solana/wallets/{address}",
+        "/api/solana/wallets/{address}/graph",
+        "/api/solana/wallet-incidents",
     }
     assert all(route.methods == {"GET"} for route in routes)
     assert app.openapi_url is None and app.docs_url is None

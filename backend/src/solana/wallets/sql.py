@@ -1,0 +1,432 @@
+"""The wallet memory's tables: its own database, its own schema, its own versions.
+
+The memory outlives any single observation run, so it is not a table set
+inside an observation database (LIVE01, LIVE02 …): it is a separate database
+(`SOLANA_WALLET_DATABASE_URL`, see `persistence.py`) that imports from
+observation databases, read-only, and keeps where every row came from.
+
+Append-only by design:
+
+- `wi_evidence` rows are never updated; a later judgement about one is a row
+  in `wi_evidence_status`.
+- Reputation is a history (`wi_reputation`): a correction is a new row that
+  names the row it supersedes.
+- An incident's status changes are rows in `wi_incident_history`; the
+  `status` column of `wi_incidents` mirrors the latest of them for indexing.
+
+Idempotency: every imported row has a deterministic key (`evidence_key`,
+`edge_key`, `incident_key`, unique (chain, mint) per launch); inserts are
+ON CONFLICT DO NOTHING, so a repeated import adds no business duplicate.
+
+Look-ahead: every evidence, role, edge, label and reputation row carries
+`known_at` — when this system (or the source it was imported from) first
+knew it. "As of T" queries only see rows with `known_at <= T`.
+"""
+
+from typing import Final
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    Column,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    MetaData,
+    Numeric,
+    String,
+    Table,
+    UniqueConstraint,
+    Uuid,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+
+SCHEMA: Final = "solana_wallet_intel"
+Json = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
+Raw = Numeric(39, 0)
+Address = String(44)
+Signature = String(88)
+
+metadata = MetaData(schema=SCHEMA)
+
+schema_versions = Table(
+    "wi_schema_version",
+    metadata,
+    Column("version", Integer, primary_key=True, autoincrement=False),
+    Column("description", String(300), nullable=False),
+    Column("applied_at", DateTime(timezone=True), nullable=False),
+)
+
+# Where data came from: an observation database (identified by its observer
+# run ids, so that a copy and its original are the same source), a dataset,
+# a fixture.
+sources = Table(
+    "wi_sources",
+    metadata,
+    Column("source_key", String(80), primary_key=True),
+    Column("kind", String(30), nullable=False),
+    Column("label", String(80), nullable=False),
+    Column("fingerprint", String(64), nullable=False),
+    Column("provenance", Json, nullable=False),
+    Column("license", String(120)),
+    Column("first_imported_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+)
+
+import_runs = Table(
+    "wi_import_runs",
+    metadata,
+    Column("run_id", Uuid, primary_key=True),
+    Column("source_key", String(80), ForeignKey(f"{SCHEMA}.wi_sources.source_key"), nullable=False),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("status", String(20), nullable=False),
+    Column("rules_version", String(20), nullable=False),
+    Column("limits", Json, nullable=False),
+    Column("counts", Json, nullable=False),
+    Column("truncated", Boolean, nullable=False),
+)
+
+evidence = Table(
+    "wi_evidence",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("evidence_key", String(64), nullable=False, unique=True),
+    Column("chain", String(20), nullable=False),
+    Column("evidence_type", String(30), nullable=False),
+    Column("source_key", String(80), ForeignKey(f"{SCHEMA}.wi_sources.source_key"), nullable=False),
+    Column("provider", String(40)),
+    Column("subject_kind", String(20), nullable=False),  # WALLET, LAUNCH, EDGE, INCIDENT
+    Column("subject", String(88), nullable=False),
+    Column("launch_mint", Address),
+    Column("observed_at", DateTime(timezone=True)),  # when the fact held on chain
+    Column("observed_at_basis", String(30)),
+    Column("known_at", DateTime(timezone=True), nullable=False),  # when it was first known
+    Column("imported_at", DateTime(timezone=True), nullable=False),
+    Column("slot", BigInteger),
+    Column("signature", Signature),
+    Column("finality", String(20), nullable=False),
+    Column("verification", String(30), nullable=False),  # as recorded; later: wi_evidence_status
+    Column("quality", String(10), nullable=False),
+    Column("content", Json, nullable=False),
+    Column("content_sha256", String(64), nullable=False),
+    Column("rules_version", String(20), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_evidence_subject", "chain", "subject"),
+    Index("ix_wi_evidence_mint", "launch_mint"),
+    Index("ix_wi_evidence_type", "evidence_type", "quality"),
+)
+
+evidence_status = Table(
+    "wi_evidence_status",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("evidence_id", Uuid, ForeignKey(f"{SCHEMA}.wi_evidence.id"), nullable=False),
+    Column("status", String(30), nullable=False),
+    Column("reason", String(500), nullable=False),
+    Column("changed_at", DateTime(timezone=True), nullable=False),
+    Column("actor", String(80), nullable=False),
+    Column("rules_version", String(20), nullable=False),
+    Index("ix_wi_evidence_status", "evidence_id", "changed_at"),
+)
+
+wallets = Table(
+    "wi_wallets",
+    metadata,
+    Column("chain", String(20), primary_key=True),
+    Column("address", Address, primary_key=True),
+    Column("address_kind", String(20), nullable=False),
+    Column("first_seen_at", DateTime(timezone=True)),
+    Column("last_seen_at", DateTime(timezone=True)),
+    Column("first_known_at", DateTime(timezone=True), nullable=False),
+    Column("last_known_at", DateTime(timezone=True), nullable=False),
+    Column("last_verified_slot", BigInteger),
+    Column("verification", String(30), nullable=False),  # best evidence so far
+    Column("roles", Json, nullable=False),  # sorted distinct roles (summary of wi_wallet_roles)
+    # Launches this address is the on-chain creator of / was claimed to have sent.
+    Column("creator_launches", Integer, nullable=False),
+    Column("claimed_launches", Integer, nullable=False),
+    Column("sources", Json, nullable=False),  # sorted distinct source keys (bounded)
+    Column("last_analyzed_at", DateTime(timezone=True)),
+    Column("last_analysis_rules", String(20)),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_wallets_seen", "last_seen_at"),
+    Index("ix_wi_wallets_kind", "address_kind"),
+    Index("ix_wi_wallets_creator", "creator_launches", "claimed_launches"),
+    Index("ix_wi_wallets_known", "last_known_at"),
+)
+
+wallet_roles = Table(
+    "wi_wallet_roles",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("chain", String(20), nullable=False),
+    Column("address", Address, nullable=False),
+    Column("role", String(30), nullable=False),
+    Column("launch_mint", Address),
+    Column("evidence_id", Uuid, ForeignKey(f"{SCHEMA}.wi_evidence.id"), nullable=False),
+    Column("observed_at", DateTime(timezone=True)),
+    Column("known_at", DateTime(timezone=True), nullable=False),
+    Column("verification", String(30), nullable=False),
+    UniqueConstraint("chain", "address", "role", "evidence_id", name="uq_wi_wallet_role"),
+    Index("ix_wi_roles_address", "chain", "address", "role"),
+    Index("ix_wi_roles_mint", "launch_mint", "role"),
+)
+
+launches = Table(
+    "wi_launches",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("chain", String(20), nullable=False),
+    Column("mint", Address, nullable=False),
+    Column("curve_account", Address),
+    Column("program_id", Address),
+    Column("launch_signature", Signature),
+    Column("launch_slot", BigInteger),
+    Column("launched_at", DateTime(timezone=True)),
+    Column("launched_at_basis", String(30)),
+    Column("first_known_at", DateTime(timezone=True), nullable=False),
+    Column("launch_mode", String(10), nullable=False),
+    Column("mode_basis", String(60), nullable=False),
+    Column("mode_evidence_at", DateTime(timezone=True)),
+    Column("price_quality", String(20), nullable=False),
+    Column("liquidity_quality", String(20), nullable=False),
+    Column("quality_evidence_at", DateTime(timezone=True)),
+    Column("quality_rules_version", String(20)),
+    Column("creator_address", Address),  # established on chain, else NULL
+    Column("creator_status", String(30), nullable=False),
+    Column("creator_claimed", Address),  # what a provider stated (unverified)
+    Column("mint_authority", Address),
+    Column("freeze_authority", Address),
+    Column("authority_status", String(20), nullable=False),  # READ / NOT_READ
+    Column("authority_evidence_at", DateTime(timezone=True)),
+    Column("holder_evidence", Json),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    UniqueConstraint("chain", "mint", name="uq_wi_launch_mint"),
+    Index("ix_wi_launches_creator", "chain", "creator_address", "launched_at"),
+    Index("ix_wi_launches_claimed", "chain", "creator_claimed"),
+    Index("ix_wi_launches_time", "launched_at"),
+)
+
+launch_sources = Table(
+    "wi_launch_sources",
+    metadata,
+    Column("launch_id", Uuid, ForeignKey(f"{SCHEMA}.wi_launches.id"), primary_key=True),
+    Column(
+        "source_key",
+        String(80),
+        ForeignKey(f"{SCHEMA}.wi_sources.source_key"),
+        primary_key=True,
+    ),
+    Column("source_launch_id", Uuid, nullable=False),
+    Column("first_detected_at", DateTime(timezone=True), nullable=False),
+    Column("first_signature", Signature),
+    Column("facts", Json, nullable=False),  # this source's view, kept even if others differ
+    Column("imported_at", DateTime(timezone=True), nullable=False),
+)
+
+launch_outcomes = Table(
+    "wi_launch_outcomes",
+    metadata,
+    Column("launch_id", Uuid, ForeignKey(f"{SCHEMA}.wi_launches.id"), primary_key=True),
+    Column("source_key", String(80), primary_key=True),
+    Column("window_seconds", Integer, primary_key=True),
+    Column("stored_status", String(30), nullable=False),
+    Column("measured_at", DateTime(timezone=True)),
+    Column("comparable", Boolean, nullable=False),
+    Column("launch_mode", String(10), nullable=False),
+    Column("price_evidence", String(20), nullable=False),
+    Column("price_change", String(60)),
+    Column("reasons", Json, nullable=False),
+    Column("rules_version", String(20), nullable=False),
+)
+
+incidents = Table(
+    "wi_incidents",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("incident_key", String(64), nullable=False, unique=True),
+    Column("chain", String(20), nullable=False),
+    Column("mint", Address),
+    Column("pool_or_curve", Address),
+    Column("event_at", DateTime(timezone=True)),
+    Column("event_slot", BigInteger),
+    Column("incident_type", String(40), nullable=False),
+    Column("status", String(30), nullable=False),  # mirrors the latest history row
+    Column("evidence_quality", String(10), nullable=False),
+    Column("source_key", String(80), ForeignKey(f"{SCHEMA}.wi_sources.source_key"), nullable=False),
+    Column("summary", String(500), nullable=False),
+    Column("rules_version", String(20), nullable=False),
+    Column("known_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_incidents_mint", "chain", "mint"),
+    Index("ix_wi_incidents_status", "status", "incident_type"),
+)
+
+incident_history = Table(
+    "wi_incident_history",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("incident_id", Uuid, ForeignKey(f"{SCHEMA}.wi_incidents.id"), nullable=False),
+    Column("from_status", String(30)),
+    Column("to_status", String(30), nullable=False),
+    Column("rationale", String(1000), nullable=False),
+    Column("rule", String(80)),
+    Column("evidence_ids", Json, nullable=False),
+    Column("changed_at", DateTime(timezone=True), nullable=False),
+    Column("actor", String(80), nullable=False),
+    Column("rules_version", String(20), nullable=False),
+    Index("ix_wi_incident_history", "incident_id", "changed_at"),
+)
+
+incident_wallets = Table(
+    "wi_incident_wallets",
+    metadata,
+    Column("incident_id", Uuid, ForeignKey(f"{SCHEMA}.wi_incidents.id"), primary_key=True),
+    Column("chain", String(20), primary_key=True),
+    Column("address", Address, primary_key=True),
+    Column("role", String(30), primary_key=True),
+    Column("evidence_id", Uuid, ForeignKey(f"{SCHEMA}.wi_evidence.id")),
+    Index("ix_wi_incident_wallets_address", "chain", "address"),
+)
+
+incident_evidence = Table(
+    "wi_incident_evidence",
+    metadata,
+    Column("incident_id", Uuid, ForeignKey(f"{SCHEMA}.wi_incidents.id"), primary_key=True),
+    Column("evidence_id", Uuid, ForeignKey(f"{SCHEMA}.wi_evidence.id"), primary_key=True),
+)
+
+reputation = Table(
+    "wi_reputation",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("chain", String(20), nullable=False),
+    Column("address", Address, nullable=False),
+    Column("kind", String(20), nullable=False),  # ASSESSMENT / CORRECTION / RETRACTION
+    Column("level", String(20), nullable=False),
+    Column("rationale", String(1000), nullable=False),
+    Column("confidence", Numeric(4, 3), nullable=False),
+    Column("assessed_at", DateTime(timezone=True), nullable=False),
+    Column("known_at", DateTime(timezone=True), nullable=False),
+    Column("valid_from", DateTime(timezone=True), nullable=False),
+    Column("valid_until", DateTime(timezone=True)),
+    Column("rules_version", String(20), nullable=False),
+    Column("scope", Json, nullable=False),
+    Column("evidence_ids", Json, nullable=False),
+    Column("incident_ids", Json, nullable=False),
+    Column("supersedes_id", Uuid, ForeignKey(f"{SCHEMA}.wi_reputation.id")),
+    Column("actor", String(80), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_reputation_address", "chain", "address", "known_at"),
+    Index("ix_wi_reputation_level", "level"),
+)
+
+service_labels = Table(
+    "wi_service_labels",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("chain", String(20), nullable=False),
+    Column("address", Address, nullable=False),
+    Column("service_kind", String(20), nullable=False),
+    Column("label", String(120), nullable=False),
+    Column("source_key", String(80), ForeignKey(f"{SCHEMA}.wi_sources.source_key"), nullable=False),
+    Column("verification", String(30), nullable=False),
+    Column("evidence_id", Uuid, ForeignKey(f"{SCHEMA}.wi_evidence.id"), nullable=False),
+    Column("known_at", DateTime(timezone=True), nullable=False),
+    UniqueConstraint("chain", "address", "service_kind", "source_key", name="uq_wi_service"),
+    Index("ix_wi_service_address", "chain", "address"),
+)
+
+external_labels = Table(
+    "wi_external_labels",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("chain", String(20), nullable=False),
+    Column("subject_kind", String(20), nullable=False),  # MINT, WALLET, POOL
+    Column("subject", Address, nullable=False),
+    Column("label", String(60), nullable=False),
+    Column("detail", Json, nullable=False),
+    Column("source_key", String(80), ForeignKey(f"{SCHEMA}.wi_sources.source_key"), nullable=False),
+    Column("row_key", String(64), nullable=False),
+    Column("verification", String(30), nullable=False),
+    Column("evidence_id", Uuid, ForeignKey(f"{SCHEMA}.wi_evidence.id"), nullable=False),
+    Column("known_at", DateTime(timezone=True), nullable=False),
+    UniqueConstraint("source_key", "row_key", name="uq_wi_external_label"),
+    Index("ix_wi_external_subject", "chain", "subject"),
+)
+
+edges = Table(
+    "wi_edges",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("edge_key", String(64), nullable=False, unique=True),
+    Column("chain", String(20), nullable=False),
+    Column("source_address", Address, nullable=False),
+    Column("target_address", Address, nullable=False),
+    Column("relation", String(30), nullable=False),
+    Column("asset", Address),  # NULL = SOL; else the token mint
+    Column("amount_raw", Raw),
+    Column("signature", Signature),
+    Column("instruction_index", Integer),
+    Column("inner_instruction_index", Integer),
+    Column("slot", BigInteger),
+    Column("occurred_at", DateTime(timezone=True)),
+    Column("known_at", DateTime(timezone=True), nullable=False),
+    Column("source_key", String(80), ForeignKey(f"{SCHEMA}.wi_sources.source_key"), nullable=False),
+    Column("finality", String(20), nullable=False),
+    Column("evidence_quality", String(10), nullable=False),
+    Column("evidence_id", Uuid, ForeignKey(f"{SCHEMA}.wi_evidence.id"), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_edges_out", "chain", "source_address", "occurred_at"),
+    Index("ix_wi_edges_in", "chain", "target_address", "occurred_at"),
+)
+
+V1_TABLES: Final = (
+    sources,
+    import_runs,
+    evidence,
+    evidence_status,
+    wallets,
+    wallet_roles,
+    launches,
+    launch_sources,
+    launch_outcomes,
+    incidents,
+    incident_history,
+    incident_wallets,
+    incident_evidence,
+    reputation,
+    service_labels,
+    external_labels,
+    edges,
+)
+
+__all__ = [
+    "SCHEMA",
+    "V1_TABLES",
+    "edges",
+    "evidence",
+    "evidence_status",
+    "external_labels",
+    "import_runs",
+    "incident_evidence",
+    "incident_history",
+    "incident_wallets",
+    "incidents",
+    "launch_outcomes",
+    "launch_sources",
+    "launches",
+    "metadata",
+    "reputation",
+    "schema_versions",
+    "service_labels",
+    "sources",
+    "wallet_roles",
+    "wallets",
+]
