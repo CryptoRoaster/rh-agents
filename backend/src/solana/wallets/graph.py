@@ -166,56 +166,52 @@ async def neighbourhood(
     if not 1 <= depth <= min(limits.max_depth, HARD_MAX_DEPTH):
         raise GraphLimitError(f"depth must be 1..{min(limits.max_depth, HARD_MAX_DEPTH)}")
 
-    async def walk() -> dict[str, Any]:
-        async with sessions() as session, session.begin():
-            await _timeout(session, limits.timeout_seconds)
-            clauses = _filters(relations, since, until, as_of)
-            nodes: dict[str, dict[str, Any]] = {address: {"address": address, "depth": 0}}
-            found_edges: dict[str, dict[str, Any]] = {}
-            reasons: list[str] = []
-            frontier = [address]
-            full = False  # a global limit was reached: stop querying altogether
-            for level in range(1, depth + 1):
+    async def walk(session: AsyncSession) -> dict[str, Any]:
+        clauses = _filters(relations, since, until, as_of)
+        nodes: dict[str, dict[str, Any]] = {address: {"address": address, "depth": 0}}
+        found_edges: dict[str, dict[str, Any]] = {}
+        reasons: list[str] = []
+        frontier = [address]
+        full = False  # a global limit was reached: stop querying altogether
+        for level in range(1, depth + 1):
+            if full:
+                break
+            services = await _services(session, frontier)
+            next_frontier: list[str] = []
+            for node in frontier:
                 if full:
                     break
-                services = await _services(session, frontier)
-                next_frontier: list[str] = []
-                for node in frontier:
-                    if full:
+                nodes[node]["service"] = node in services
+                if node in services and node != address:
+                    nodes[node]["expanded"] = False
+                    continue
+                nodes[node]["expanded"] = True
+                rows, cut = await _edges_of(
+                    session, node, direction, clauses, limits.per_node_edges
+                )
+                if cut:
+                    reasons.append(f"PER_NODE_EDGE_LIMIT:{node}")
+                for row in rows:
+                    if len(found_edges) >= limits.max_edges:
+                        reasons.append("MAX_EDGES")
+                        full = True
                         break
-                    nodes[node]["service"] = node in services
-                    if node in services and node != address:
-                        nodes[node]["expanded"] = False
-                        continue
-                    nodes[node]["expanded"] = True
-                    rows, cut = await _edges_of(
-                        session, node, direction, clauses, limits.per_node_edges
-                    )
-                    if cut:
-                        reasons.append(f"PER_NODE_EDGE_LIMIT:{node}")
-                    for row in rows:
-                        if len(found_edges) >= limits.max_edges:
-                            reasons.append("MAX_EDGES")
+                    other = row.target_address if row.source_address == node else row.source_address
+                    if other not in nodes:
+                        if len(nodes) >= limits.max_nodes:
+                            reasons.append("MAX_NODES")
                             full = True
                             break
-                        other = (
-                            row.target_address if row.source_address == node else row.source_address
-                        )
-                        if other not in nodes:
-                            if len(nodes) >= limits.max_nodes:
-                                reasons.append("MAX_NODES")
-                                full = True
-                                break
-                            nodes[other] = {"address": other, "depth": level}
-                            next_frontier.append(other)
-                        # Only edges whose both ends are returned; a cycle is walked once.
-                        found_edges.setdefault(str(row.id), _edge_json(row))
-                frontier = next_frontier
-            for node in await _services(session, nodes):
-                nodes[node]["service"] = True
-            for item in nodes.values():
-                item.setdefault("service", False)
-                item.setdefault("expanded", False)
+                        nodes[other] = {"address": other, "depth": level}
+                        next_frontier.append(other)
+                    # Only edges whose both ends are returned; a cycle is walked once.
+                    found_edges.setdefault(str(row.id), _edge_json(row))
+            frontier = next_frontier
+        for node in await _services(session, nodes):
+            nodes[node]["service"] = True
+        for item in nodes.values():
+            item.setdefault("service", False)
+            item.setdefault("expanded", False)
         return {
             "root": address,
             "depth": depth,
@@ -229,7 +225,11 @@ async def neighbourhood(
         }
 
     try:
-        return await asyncio.wait_for(walk(), timeout=limits.timeout_seconds)
+        async with sessions() as session, session.begin():
+            # The connection is taken (and the server-side statement timeout set)
+            # before the clock starts: the limit bounds the query work, not the pool.
+            await _timeout(session, limits.timeout_seconds)
+            return await asyncio.wait_for(walk(session), timeout=limits.timeout_seconds)
     except (TimeoutError, DBAPIError) as error:
         if isinstance(error, DBAPIError) and "statement timeout" not in str(error.orig):
             raise
