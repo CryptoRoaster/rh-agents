@@ -1,6 +1,7 @@
 import { StatusBadge } from "@/components/console/ui";
 import {
   budgetsByProvider,
+  creditLabel,
   formatBytes,
   originLabel,
   originTone,
@@ -123,6 +124,11 @@ function PeriodBlock({
           used={row.reconnects}
           limit={row.reconnects_limit}
         />
+      ) : null}
+      {row.provider === "HELIUS_FREE" ? (
+        <small aria-label={`${row.provider} ${period} credits`}>
+          {creditLabel(row.credits)}
+        </small>
       ) : null}
       {Object.keys(row.by_method).length ? (
         <small className="scout-muted">

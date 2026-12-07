@@ -29,7 +29,14 @@ from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.schema import CreateSchema
 
-from src.solana.discovery.sql import SCHEMA, V1_TABLES, V2_TABLES, metadata, schema_versions
+from src.solana.discovery.sql import (
+    SCHEMA,
+    V1_TABLES,
+    V2_TABLES,
+    V3_TABLES,
+    metadata,
+    schema_versions,
+)
 
 DATABASE_URL_ENV: Final = "SOLANA_DISCOVERY_DATABASE_URL"
 _IDENTIFIER: Final = re.compile(r"[a-z_][a-z0-9_]{0,62}")
@@ -59,6 +66,12 @@ def _v2(sync: Connection) -> None:
     metadata.create_all(sync, tables=list(V2_TABLES))
 
 
+def _v3(sync: Connection) -> None:
+    # Additive only: derived quality, bounded diagnostics and schema findings
+    # live in new tables; no earlier table, column or row is changed.
+    metadata.create_all(sync, tables=list(V3_TABLES))
+
+
 MIGRATIONS: Final = (
     Migration(
         1,
@@ -72,22 +85,30 @@ MIGRATIONS: Final = (
         "account snapshots (additive)",
         _v2,
     ),
+    Migration(
+        3,
+        "Data quality: launch and outcome quality, bounded diagnostic samples, "
+        "provider schema findings (additive)",
+        _v3,
+    ),
 )
 # The oldest version the read-only cockpit can still show (schema v1 = LIVE01).
 OLDEST_READABLE: Final = 1
 
 
-def database_url(environ: Mapping[str, str] | None = None) -> str:
+def database_url(
+    environ: Mapping[str, str] | None = None, *, variable: str = DATABASE_URL_ENV
+) -> str:
     """The observation database URL, validated; raises IsolationError otherwise."""
-    value = (environ if environ is not None else os.environ).get(DATABASE_URL_ENV, "").strip()
+    value = (environ if environ is not None else os.environ).get(variable, "").strip()
     if not value:
-        raise IsolationError(f"{DATABASE_URL_ENV} is not set; DATABASE_URL is never used")
+        raise IsolationError(f"{variable} is not set; DATABASE_URL is never used")
     try:
         url = make_url(value)
     except ArgumentError as error:
-        raise IsolationError(f"{DATABASE_URL_ENV} is not a database URL") from error
+        raise IsolationError(f"{variable} is not a database URL") from error
     if url.drivername != "postgresql+asyncpg":
-        raise IsolationError(f"{DATABASE_URL_ENV} must use postgresql+asyncpg")
+        raise IsolationError(f"{variable} must use postgresql+asyncpg")
     if not url.database or "solana" not in url.database:
         raise IsolationError("The observation database name must contain 'solana'")
     return value

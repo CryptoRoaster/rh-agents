@@ -35,6 +35,7 @@ def test_every_route_is_a_get():
         "/api/solana/status",
         "/api/solana/launches",
         "/api/solana/launches/{launch_id}",
+        "/api/solana/outcomes",
     }
     assert all(route.methods == {"GET"} for route in routes)
     assert app.openapi_url is None and app.docs_url is None
@@ -162,3 +163,18 @@ async def test_the_api_engine_cannot_write_on_postgresql():
                 await connection_.execute(text("CREATE TEMP TABLE should_fail (x int)"))
     finally:
         await engine.dispose()
+
+
+async def test_outcome_ranking_and_quality_filters_are_read_only_and_validated(api):
+    reply = await api.get("/api/solana/outcomes", params={"window_seconds": 300})
+    assert reply.status_code == 200, reply.text
+    ranked = reply.json()
+    assert ranked["ranking_basis"].startswith("STANDARD")
+    assert all(entry["comparable"] for entry in ranked["ranking"])
+    assert "not a realisable" in ranked["note"]
+    assert (await api.get("/api/solana/outcomes", params={"window_seconds": 7})).status_code == 422
+    for params in ({"mode": "FRAUD"}, {"price_quality": "GOOD"}):
+        assert (await api.get("/api/solana/launches", params=params)).status_code == 422
+    listing = (await api.get("/api/solana/launches", params={"mode": "UNKNOWN"})).json()
+    assert all(row["launch_mode"] == "UNKNOWN" for row in listing["items"])
+    assert (await api.post("/api/solana/outcomes")).status_code == 405

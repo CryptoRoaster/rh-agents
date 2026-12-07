@@ -50,6 +50,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.accounts import (
+    BONDING_CURVE_FIELDS,
     AccountLayoutError,
     CurveFacts,
     MintFacts,
@@ -80,6 +81,10 @@ READ_COMMITMENT: Final = "confirmed"
 CLAIM_ONLY_FLAGS: Final = frozenset({"UNVERIFIED_ON_CHAIN", "SLOT_UNKNOWN"})
 MAX_NOT_FOUND_READS: Final = 3
 MAX_LATENCY_ATTEMPTS: Final = 2
+# An account carries `is_mayhem_mode` when at least this many fields were present.
+MAYHEM_FIELD_POSITION: Final = [name for name, _ in BONDING_CURVE_FIELDS].index(
+    "is_mayhem_mode"
+) + 1
 
 
 class TaskKind(StrEnum):
@@ -364,9 +369,13 @@ def curve_facts_json(facts: CurveFacts) -> dict[str, Any]:
         "creator": facts.creator,
         "quote_mint": facts.quote_mint,
         "quote_mint_basis": "ACCOUNT" if facts.quote_mint else "IDL_DEFAULT_SOL",
-        "is_mayhem_mode": facts.is_mayhem_mode,
+        # None when the account predates the field: its default is not evidence.
+        "is_mayhem_mode": facts.is_mayhem_mode if facts.mayhem_field_present else None,
         "created_at_slot": facts.created_at_slot,
         "fields_present": facts.fields_present,
+        "initial_virtual_quote_reserves": None
+        if facts.initial_virtual_quote_reserves is None
+        else str(facts.initial_virtual_quote_reserves),
     }
 
 
@@ -384,14 +393,42 @@ def mint_facts_json(facts: MintFacts) -> dict[str, Any]:
     }
 
 
+def _optional_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
+    text = str(value)
+    return int(text) if text.isdigit() and len(text) <= 39 else None
+
+
 def sample_from_snapshot(read_at: datetime, slot: int | None, facts: dict[str, Any]) -> CurveSample:
+    """A stored curve read as a sample; facts a newer schema added may be absent.
+
+    Snapshots written before `initial_virtual_quote_reserves` was stored (the
+    LIVE02 observation) read it as UNKNOWN, never as zero; `is_mayhem_mode`
+    counts only where the account carried the field.
+    """
     vt, vq = int(facts["virtual_token_reserves"]), int(facts["virtual_quote_reserves"])
+    mayhem = facts.get("is_mayhem_mode")
+    present = facts.get("fields_present")
+    fields = present if isinstance(present, int) and not isinstance(present, bool) else None
+    basis = facts.get("quote_mint_basis")
+    quote = facts.get("quote_mint")
     return CurveSample(
         read_at=read_at,
         slot=slot,
         price=Fraction(vq, vt) if vt > 0 else None,
         liquidity_quote_raw=int(facts["real_quote_reserves"]),
         complete=bool(facts["complete"]),
+        virtual_quote_raw=vq,
+        virtual_token_raw=vt,
+        real_token_raw=int(facts["real_token_reserves"]),
+        initial_virtual_quote_raw=_optional_int(facts.get("initial_virtual_quote_reserves")),
+        is_mayhem_mode=mayhem
+        if isinstance(mayhem, bool) and (fields is None or fields >= MAYHEM_FIELD_POSITION)
+        else None,
+        quote_mint=quote if isinstance(quote, str) else None,
+        quote_basis=basis if isinstance(basis, str) else None,
+        fields_present=fields,
     )
 
 

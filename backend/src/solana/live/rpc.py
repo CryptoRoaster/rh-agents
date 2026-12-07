@@ -30,6 +30,11 @@ class HttpTransportError(Exception):
     """The request did not complete (connect, TLS, timeout, reset)."""
 
 
+class ProviderWindowClosed(Exception):
+    """The approved observation window is over (or the run is stopping): no new
+    provider request is sent. Not a provider error; nothing was charged."""
+
+
 class RpcError(Exception):
     def __init__(self, code: str, *, fatal: bool = False) -> None:
         super().__init__(code)
@@ -59,12 +64,18 @@ class RpcClient:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         timeout: float = 15.0,
         charge: Callable[[str], Awaitable[None]] | None = None,
+        closed: Callable[[], bool] | None = None,
     ) -> None:
         # `charge` (optional) spends the provider's day/month/run credits for
         # one HTTP attempt of `method` before it is sent, and raises
         # `BudgetExhausted` instead when they are used up.
         self._port, self._url, self.budget = port, url, budget
         self._charge = charge
+        # `closed()` is true once the approved window ended or the run stops:
+        # checked before admission and before every attempt (retries included).
+        self._closed = closed or (lambda: False)
+        self.refused_after_close = 0
+        self.in_flight = 0
         self._monotonic, self._sleep, self._timeout = monotonic, sleep, timeout
         self._semaphore = asyncio.Semaphore(budget.limits.max_concurrency)
         self._admission = asyncio.Lock()
@@ -74,7 +85,9 @@ class RpcClient:
         # Admission is serialised: concurrent callers (backfill, finality,
         # enrichment) wait for the rolling minute one after another, so none of
         # them ever finds the window full after waiting for it.
+        self._refuse_if_closed()
         async with self._admission:
+            self._refuse_if_closed()
             self.budget.ensure_open()
             while (wait := self.budget.rpc_wait(self._monotonic())) > 0:
                 await self._sleep(wait)
@@ -88,15 +101,27 @@ class RpcClient:
         async with self._semaphore:
             attempt = 0
             while True:
+                self._refuse_if_closed()
                 self.budget.http_attempt()
                 if self._charge is not None:
                     await self._charge(method)
-                delay, reason = await self._attempt(body, request_id, attempt)
+                    # The charge awaited the ledger: the window may have closed.
+                    self._refuse_if_closed()
+                self.in_flight += 1
+                try:
+                    delay, reason = await self._attempt(body, request_id, attempt)
+                finally:
+                    self.in_flight -= 1
                 if reason is None:
                     return delay  # the result, on success
                 self.budget.retry(reason)
                 await self._sleep(float(delay))
                 attempt += 1
+
+    def _refuse_if_closed(self) -> None:
+        if self._closed():
+            self.refused_after_close += 1
+            raise ProviderWindowClosed("provider window closed")
 
     async def _attempt(self, body: bytes, request_id: int, attempt: int) -> tuple[Any, str | None]:
         """(result, None) on success, (delay, reason) for a retry; raises otherwise."""
@@ -188,6 +213,7 @@ __all__ = [
     "HttpPort",
     "HttpReply",
     "HttpTransportError",
+    "ProviderWindowClosed",
     "RpcClient",
     "RpcError",
 ]

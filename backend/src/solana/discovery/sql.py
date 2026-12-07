@@ -30,6 +30,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     MetaData,
@@ -310,6 +311,99 @@ account_snapshots = Table(
 )
 
 V2_TABLES: Final = (provider_claims, provider_budgets, account_snapshots)
+
+# --- schema v3: data quality, bounded diagnostics, provider schema findings ------
+
+# The assessed quality of a launch's evidence (`src.solana.quality`): derived
+# from its curve reads, recomputed by later passes, never a raw fact itself.
+launch_quality = Table(
+    "solana_launch_quality",
+    metadata,
+    Column("launch_id", Uuid, ForeignKey(f"{SCHEMA}.solana_launches.id"), primary_key=True),
+    Column("rules_version", String(20), nullable=False),
+    Column("assessed_at", DateTime(timezone=True), nullable=False),
+    Column("launch_mode", String(10), nullable=False),
+    Column("mode_basis", String(60), nullable=False),
+    Column("mode_evidence_at", DateTime(timezone=True)),
+    Column("mode_evidence_slot", BigInteger),
+    Column("mode_reads", Integer, nullable=False),
+    Column("real_quote_raw", Raw),
+    Column("real_token_raw", Raw),
+    Column("virtual_quote_raw", Raw),
+    Column("virtual_token_raw", Raw),
+    Column("quote_basis", String(20)),
+    Column("reserve_evidence_at", DateTime(timezone=True)),
+    Column("reserve_evidence_slot", BigInteger),
+    Column("price_quality", String(20), nullable=False),
+    Column("liquidity_quality", String(20), nullable=False),
+    Column("reasons", Json, nullable=False),
+    Index("ix_solana_launch_quality_mode", "launch_mode", "price_quality"),
+)
+
+# A window's comparability, kept apart from its stored measurement (which is
+# never rewritten): unreliable windows are marked here, not deleted.
+outcome_quality = Table(
+    "solana_outcome_quality",
+    metadata,
+    Column("launch_id", Uuid, primary_key=True),
+    Column("window_seconds", Integer, primary_key=True),
+    Column("rules_version", String(20), nullable=False),
+    Column("assessed_at", DateTime(timezone=True), nullable=False),
+    Column("stored_status", String(30), nullable=False),
+    Column("launch_mode", String(10), nullable=False),
+    Column("price_evidence", String(20), nullable=False),
+    Column("comparable", Boolean, nullable=False),
+    Column("reasons", Json, nullable=False),
+    Column("reference_price_quality", String(20)),
+    Column("end_price_quality", String(20)),
+    Column("reference_real_quote_raw", Raw),
+    Column("end_real_quote_raw", Raw),
+    Column("price_change", String(60)),
+    ForeignKeyConstraint(
+        ["launch_id", "window_seconds"],
+        [
+            f"{SCHEMA}.solana_outcome_windows.launch_id",
+            f"{SCHEMA}.solana_outcome_windows.window_seconds",
+        ],
+    ),
+    Index("ix_solana_outcome_quality_rank", "window_seconds", "comparable"),
+)
+
+# Bounded samples of provider frames the parser refused or did not fully
+# understand (`src.solana.live.diagnostics`): projected, length-capped, no
+# headers or credentials, a fixed number per class and per run.
+diagnostic_samples = Table(
+    "solana_diagnostic_samples",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("run_id", Uuid, nullable=False),
+    Column("provider", String(40), nullable=False),
+    Column("event_class", String(60), nullable=False),
+    Column("received_at", DateTime(timezone=True), nullable=False),
+    Column("payload_sha256", String(64), nullable=False),
+    Column("frame_bytes", Integer, nullable=False),
+    Column("sample_bytes", Integer, nullable=False),
+    Column("sample", Json, nullable=False),
+    Column("diagnosis", Json, nullable=False),
+    Index("ix_solana_diagnostics_run", "run_id", "event_class"),
+)
+
+# Counted schema findings per run: unknown fields, missing fields, type
+# mismatches, unknown event types. Bounded cardinality (overflow is one row).
+schema_findings = Table(
+    "solana_provider_schema_findings",
+    metadata,
+    Column("run_id", Uuid, primary_key=True),
+    Column("provider", String(40), primary_key=True),
+    Column("finding", String(30), primary_key=True),
+    Column("subject", String(64), primary_key=True),
+    Column("count", BigInteger, nullable=False),
+    Column("first_seen_at", DateTime(timezone=True), nullable=False),
+    Column("last_seen_at", DateTime(timezone=True), nullable=False),
+    Column("example_type", String(20)),
+)
+
+V3_TABLES: Final = (launch_quality, outcome_quality, diagnostic_samples, schema_findings)
 
 
 def _utc(value: datetime) -> datetime:
@@ -667,18 +761,23 @@ __all__ = [
     "SCHEMA",
     "V1_TABLES",
     "V2_TABLES",
+    "V3_TABLES",
     "SqlLaunchStore",
     "account_snapshots",
     "budget_ledger",
     "checkpoints",
     "create_schema",
+    "diagnostic_samples",
     "events",
+    "launch_quality",
     "launches",
     "metadata",
     "observer_runs",
+    "outcome_quality",
     "outcome_windows",
     "provider_budgets",
     "provider_claims",
+    "schema_findings",
     "schema_versions",
     "scores",
     "signature_finality",

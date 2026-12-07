@@ -26,7 +26,7 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Final
 from uuid import UUID, uuid4
@@ -34,6 +34,7 @@ from uuid import UUID, uuid4
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.discovery.sql import SqlLaunchStore
+from src.solana.live import diagnostics_store
 from src.solana.live.backfill import check_finality
 from src.solana.live.budget import Budget, BudgetExhausted, BudgetLimits
 from src.solana.live.claims import ClaimSink
@@ -42,12 +43,15 @@ from src.solana.live.enrichment import Enricher, EnrichmentCaps
 from src.solana.live.ledger import ProviderLedger, Spend
 from src.solana.live.passes import Passes
 from src.solana.live.pumpportal import Claim, PumpPortalSubscriber
-from src.solana.live.rpc import HttpPort, RpcClient, RpcError
+from src.solana.live.rpc import HttpPort, ProviderWindowClosed, RpcClient, RpcError
 from src.solana.live.state import ObserverState, RunRecord
 from src.solana.live.ws import WsPort, WsState
 from src.solana.programs import PUMP_FUN_PROGRAM
 
 DRAIN_SECONDS: Final = 15.0
+# The local close after the approved window (task drain + final database pass),
+# bounded separately from the window itself: no provider request belongs to it.
+LOCAL_DRAIN_LIMIT_SECONDS: Final = 2 * DRAIN_SECONDS
 DISCOVERY_COMMITMENT: Final = "processed"
 
 
@@ -166,13 +170,43 @@ class CombinedObserver:
         self.discovery_budget: Budget | None = None
         self.helius_budget: Budget | None = None
         self.subscriber: PumpPortalSubscriber | None = None
+        # The approved window, fixed when `run` starts (monotonic), and when
+        # each part of the stop happened (wall clock, for the run record).
+        self._window_end: float | None = None
+        self.diagnostics_errors: dict[str, int] = {}
+        self.timeline: dict[str, Any] = {
+            "approved_seconds": config.duration_seconds,
+            "local_drain_limit_seconds": LOCAL_DRAIN_LIMIT_SECONDS,
+            "started_at": None,
+            "window_end_at": None,
+            "halted_at": None,
+            "last_helius_request_at": None,
+            "helius_requests_after_window": 0,
+            "helius_charged_not_sent": 0,
+            "last_pumpportal_frame_at": None,
+            "socket_closed_at": None,
+            "drain_started_at": None,
+            "tasks_drained_at": None,
+            "final_pass_seconds": None,
+            "stopped_at": None,
+            "local_drain_seconds": None,
+        }
 
     # -- stopping -------------------------------------------------------------------
 
     def _stop(self, reason: str) -> None:
         if self._reason is None:
             self._reason = reason
+        if not self._halt.is_set():
+            self.timeline["halted_at"] = self._wall().isoformat()
         self._halt.set()
+
+    def window_closed(self) -> bool:
+        """No new provider request or subscription once the approved window
+        ended, or once the run is stopping for any other reason."""
+        if self._halt.is_set():
+            return True
+        return self._window_end is not None and self._monotonic() >= self._window_end
 
     def _fail(self, error: BaseException) -> None:
         if isinstance(error, BudgetExhausted):
@@ -185,12 +219,22 @@ class CombinedObserver:
     # -- ledger hooks -----------------------------------------------------------------
 
     async def _charge_helius(self, method: str) -> None:
+        # Charged immediately before the request is sent (conservative: a charge
+        # is never skipped). The RPC client checks the window again after this
+        # charge; a request it then refuses is counted as charged, not sent.
         await self.ledger.spend(
             Provider.HELIUS_FREE,
             Spend(credits=helius_credits(method), requests=1, http_attempts=1, method=method),
         )
+        if self.window_closed():
+            self.timeline["helius_charged_not_sent"] += 1
+            return
+        if self._window_end is not None and self._monotonic() >= self._window_end:
+            self.timeline["helius_requests_after_window"] += 1  # a defect: must stay 0
+        self.timeline["last_helius_request_at"] = self._wall().isoformat()
 
     async def _charge_frame(self, size: int) -> None:
+        self.timeline["last_pumpportal_frame_at"] = self._wall().isoformat()
         await self.ledger.spend(Provider.PUMPPORTAL_FREE, Spend(ws_messages=1, ws_bytes=size))
 
     async def _charge_connect(self, reconnect: bool) -> None:
@@ -232,6 +276,9 @@ class CombinedObserver:
         except BudgetExhausted as error:
             # Helius ran out: enrichment pauses, discovery goes on.
             self.helius_paused = error.code
+        except ProviderWindowClosed:
+            # The approved window ended inside the pass: nothing more is sent.
+            self.reports["enrichment"].append({"at": now.isoformat(), "window_closed": True})
 
     async def _passes(self, *, with_rpc: bool) -> None:
         now = self._wall()
@@ -239,6 +286,7 @@ class CombinedObserver:
             await self._helius_pass()
         scored = await self.passes.score(now)
         outcomes = await self.passes.outcomes(now)
+        assessed = await self.passes.quality(now)
         self.reports["passes"].append(
             {
                 "at": now.isoformat(),
@@ -246,6 +294,7 @@ class CombinedObserver:
                 "snapshots_saved": scored.snapshots_saved,
                 "windows_planned": outcomes.windows_planned,
                 "windows_measured": outcomes.windows_measured,
+                "quality_assessed": assessed,
             }
         )
         for name in self.reports:
@@ -253,6 +302,18 @@ class CombinedObserver:
 
     async def _flush(self, *, stopped: bool = False) -> None:
         assert self.subscriber is not None
+        try:  # diagnostics are secondary: they never keep the run from being recorded
+            await diagnostics_store.flush(
+                self.sessions,
+                self.run_id,
+                Provider.PUMPPORTAL_FREE.value,
+                self.subscriber.schema,
+                self.subscriber.samples,
+            )
+        except Exception as error:  # noqa: BLE001 - counted in the run record
+            self.diagnostics_errors[type(error).__name__[:40]] = (
+                self.diagnostics_errors.get(type(error).__name__[:40], 0) + 1
+            )
         await self.state.heartbeat(
             self.run_id,
             now=self._wall(),
@@ -270,21 +331,24 @@ class CombinedObserver:
             task.cancel()
         await asyncio.gather(sleeper, halted, return_exceptions=True)
 
+    def _remaining(self) -> float:
+        assert self._window_end is not None
+        return max(0.0, self._window_end - self._monotonic())
+
     async def _deadline(self) -> None:
-        await self._pause(self.config.duration_seconds)
+        # Measured from the start of `run` (not from when this task starts), so
+        # setup time never extends the approved window.
+        await self._pause(self._remaining())
         self._stop("DURATION_REACHED")
 
     async def _maintain(self) -> None:
-        started = self._monotonic()
-        last_pass = started
+        last_pass = self._monotonic()
         while not self._halt.is_set():
-            elapsed = self._monotonic() - started
-            if elapsed >= self.config.duration_seconds:
+            remaining = self._remaining()
+            if remaining <= 0:
                 self._stop("DURATION_REACHED")
                 break
-            await self._pause(
-                min(self.config.heartbeat_seconds, self.config.duration_seconds - elapsed)
-            )
+            await self._pause(min(self.config.heartbeat_seconds, remaining))
             if self._halt.is_set():
                 break
             try:
@@ -314,6 +378,10 @@ class CombinedObserver:
             "helius_guard": self.helius_budget.counters().model_dump(mode="json"),
             "budget_exhausted": self.discovery_budget.exhausted,
             "duration_seconds": self.config.duration_seconds,
+            "window": self._window_report(),
+            "provider_schema": self.subscriber.schema.summary(),
+            "diagnostic_samples": self.subscriber.samples.summary()
+            | {"flush_errors": dict(self.diagnostics_errors)},
             "coverage_note": (
                 "PumpPortal has no sequence numbers or replay: launches during a gap "
                 "are not recovered and completeness is not claimed."
@@ -321,7 +389,28 @@ class CombinedObserver:
             **{name: list(items) for name, items in self.reports.items()},
         }
 
+    def _window_report(self) -> dict[str, Any]:
+        report = dict(self.timeline)
+        if self.subscriber is not None:
+            report["socket_closed_at"] = (
+                self.subscriber.socket_closed_at.isoformat()
+                if self.subscriber.socket_closed_at
+                else None
+            )
+            report["pumpportal_subscriptions_sent"] = self.subscriber.subscriptions_sent
+        rpc = getattr(self, "_rpc", None)
+        if rpc is not None:
+            report["helius_refused_after_window"] = rpc.refused_after_close
+            report["helius_in_flight"] = rpc.in_flight
+        return report
+
     async def run(self, stop: asyncio.Event) -> CombinedResult:
+        self._window_end = self._monotonic() + self.config.duration_seconds
+        began = self._wall()
+        self.timeline["started_at"] = began.isoformat()
+        self.timeline["window_end_at"] = (
+            began + timedelta(seconds=self.config.duration_seconds)
+        ).isoformat()
         if await self.state.has_launches(is_fixture=not self.config.is_fixture):
             raise CombinedRefused(
                 "This database holds "
@@ -362,6 +451,7 @@ class CombinedObserver:
             monotonic=self._monotonic,
             sleep=self._sleep,
             charge=self._charge_helius,
+            closed=self.window_closed,
         )
         self.enricher = Enricher(self.sessions, self._rpc, caps=self.config.caps, wall=self._wall)
         self.subscriber = PumpPortalSubscriber(
@@ -375,6 +465,7 @@ class CombinedObserver:
             wall=self._wall,
             monotonic=self._monotonic,
             sleep=self._sleep,
+            closed=self.window_closed,
         )
         subscriber = asyncio.create_task(
             self.subscriber.run(self._halt, self._on_claim, self._on_gap)
@@ -392,8 +483,10 @@ class CombinedObserver:
                 failure = task.exception() if task in done and not task.cancelled() else None
                 if failure is not None:
                     self._fail(failure)
-            self._halt.set()
+            self._stop("STOPPED")
+            self.timeline["drain_started_at"] = self._wall().isoformat()
             await asyncio.wait({subscriber, maintenance}, timeout=DRAIN_SECONDS)
+            self.timeline["tasks_drained_at"] = self._wall().isoformat()
         finally:
             for task in tasks:
                 if not task.done():
@@ -403,11 +496,22 @@ class CombinedObserver:
                 if task.done() and not task.cancelled() and task.exception() is not None:
                     self._fail(task.exception())  # type: ignore[arg-type]
         self._stop("STOPPED")
+        final_started = self._monotonic()
         try:
             async with asyncio.timeout(DRAIN_SECONDS):  # database only, and bounded
                 await self._passes(with_rpc=False)
         except Exception as error:  # noqa: BLE001 - recorded, the stop still completes
             self.reports["passes"].append({"final_pass_error": type(error).__name__})
+        self.timeline["final_pass_seconds"] = round(self._monotonic() - final_started, 3)
+        stopped = self._wall()
+        self.timeline["stopped_at"] = stopped.isoformat()
+        closed_at = min(
+            datetime.fromisoformat(self.timeline["window_end_at"]),
+            datetime.fromisoformat(self.timeline["halted_at"] or stopped.isoformat()),
+        )
+        self.timeline["local_drain_seconds"] = round(
+            max(0.0, (stopped - closed_at).total_seconds()), 3
+        )
         await self.state.save_budget(
             self.config.approval_key, self.discovery_budget, now=self._wall()
         )
@@ -421,6 +525,7 @@ class CombinedObserver:
 
 __all__ = [
     "HELIUS_RUN_GUARD",
+    "LOCAL_DRAIN_LIMIT_SECONDS",
     "PUMPPORTAL_RUN_GUARD",
     "CombinedConfig",
     "CombinedMode",

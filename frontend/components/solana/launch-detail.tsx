@@ -7,7 +7,10 @@ import {
   formatRatio,
   formatSol,
   formatWindow,
+  launchModeTone,
+  priceQualityTone,
   qualityTone,
+  untrustedText,
   type LaunchDetail,
 } from "@/lib/solana";
 import { ScoreRadar } from "./radar";
@@ -17,12 +20,15 @@ export function LaunchDetailView({ launch }: { launch: LaunchDetail }) {
   return (
     <div
       className="scout-detail"
-      aria-label={`Launch ${launch.symbol ?? launch.id}`}
+      aria-label={`Launch ${launch.symbol === null ? launch.id : untrustedText(launch.symbol, 16)}`}
     >
       <header>
         <h3>
-          {launch.name ?? "UNKNOWN"} ({launch.symbol ?? "?"})
+          {untrustedText(launch.name)} ({untrustedText(launch.symbol, 16)})
         </h3>
+        <StatusBadge tone={launchModeTone(launch.launch_mode)}>
+          {launch.launch_mode ?? "MODE UNKNOWN"}
+        </StatusBadge>
         {launch.is_fixture ? (
           <StatusBadge tone="purple">FIXTURE</StatusBadge>
         ) : null}
@@ -89,8 +95,28 @@ export function LaunchDetailView({ launch }: { launch: LaunchDetail }) {
             ? " (per-token SOL price UNKNOWN: decimals not evidenced)"
             : ""}
         </dd>
+        <dt>Price quality</dt>
+        <dd>
+          <StatusBadge tone={priceQualityTone(launch.price_quality)}>
+            {launch.price_quality ?? "UNKNOWN"}
+          </StatusBadge>{" "}
+          {(launch.data_quality?.price_reasons ?? []).join(", ")} · computed
+          from the curve; executable price not assessed (no quote simulated)
+        </dd>
         <dt>Liquidity</dt>
-        <dd>{formatSol(launch.liquidity?.sol)}</dd>
+        <dd>
+          {formatSol(launch.liquidity?.sol)} ·{" "}
+          {launch.liquidity_quality ?? "UNKNOWN"}{" "}
+          {(launch.data_quality?.liquidity_reasons ?? []).join(", ")}
+        </dd>
+        <dt>Reserves</dt>
+        <dd className="scout-mono" aria-label="Curve reserves">
+          {launch.data_quality?.reserves
+            ? `real quote ${launch.data_quality.reserves.real_quote_raw ?? "UNKNOWN"} · real token ${launch.data_quality.reserves.real_token_raw ?? "UNKNOWN"} · virtual quote ${launch.data_quality.reserves.virtual_quote_raw ?? "UNKNOWN"} · virtual token ${launch.data_quality.reserves.virtual_token_raw ?? "UNKNOWN"} (virtual: curve parameters, never exit liquidity) · slot ${launch.data_quality.reserves.evidence_slot ?? "UNKNOWN"}`
+            : "UNKNOWN: no decoded curve read"}
+        </dd>
+        <dt>Mode basis</dt>
+        <dd>{launch.data_quality?.mode_basis ?? "not reported"}</dd>
         <dt>FDV</dt>
         <dd>
           {formatSol(launch.fdv?.sol)}{" "}
@@ -144,6 +170,7 @@ export function LaunchDetailView({ launch }: { launch: LaunchDetail }) {
               <th>Max drawdown</th>
               <th>Trades</th>
               <th>Score</th>
+              <th>Comparable</th>
               <th>Basis</th>
             </tr>
           </thead>
@@ -178,6 +205,19 @@ export function LaunchDetailView({ launch }: { launch: LaunchDetail }) {
                   {item.measurement
                     ? `${item.measurement.score_start ?? "?"} → ${item.measurement.score_end ?? "?"}`
                     : "—"}
+                </td>
+                <td title={(item.quality?.exclusion_reasons ?? []).join(", ")}>
+                  {item.quality ? (
+                    <StatusBadge
+                      tone={item.quality.comparable ? "green" : "slate"}
+                    >
+                      {item.quality.comparable
+                        ? "yes"
+                        : `no · ${item.quality.price_evidence}`}
+                    </StatusBadge>
+                  ) : (
+                    "—"
+                  )}
                 </td>
                 <td className="scout-muted">
                   {item.derived

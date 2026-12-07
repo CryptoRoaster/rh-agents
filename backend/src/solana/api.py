@@ -26,6 +26,7 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from src.solana.live.views import Views
+from src.solana.outcomes import DEFAULT_WINDOWS_SECONDS
 from src.solana.persistence import (
     MIGRATIONS,
     OLDEST_READABLE,
@@ -38,6 +39,8 @@ from src.solana.persistence import (
 
 Phase = Literal["BONDING_CURVE", "CURVE_COMPLETE", "MIGRATED"]
 Quality = Literal["HIGH", "MEDIUM", "LOW", "UNSCORED"]
+Mode = Literal["STANDARD", "MAYHEM", "UNKNOWN"]
+PriceQualityName = Literal["VERIFIED", "VIRTUAL_ADJUSTED", "UNVERIFIED", "UNKNOWN"]
 
 
 def read_only(engine: AsyncEngine) -> None:
@@ -107,11 +110,32 @@ def create_app(
         sort: Literal["age", "score"] = "age",
         phase: Phase | None = None,
         quality: Quality | None = None,
+        mode: Mode | None = None,
+        price_quality: PriceQualityName | None = None,
         limit: Annotated[int, Query(ge=1, le=200)] = 100,
         offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
     ) -> dict[str, Any]:
         return await views(request).launches(
-            now=clock(), sort=sort, phase=phase, quality=quality, limit=limit, offset=offset
+            now=clock(),
+            sort=sort,
+            phase=phase,
+            quality=quality,
+            mode=mode,
+            price_quality=price_quality,
+            limit=limit,
+            offset=offset,
+        )
+
+    @app.get("/api/solana/outcomes")
+    async def outcomes(
+        request: Request,
+        window_seconds: Annotated[int, Query(ge=1, le=259_200)] = 300,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    ) -> dict[str, Any]:
+        if window_seconds not in DEFAULT_WINDOWS_SECONDS:
+            raise HTTPException(status_code=422, detail="Unknown outcome window")
+        return await views(request).outcomes(
+            now=clock(), window_seconds=window_seconds, limit=limit
         )
 
     @app.get("/api/solana/launches/{launch_id}")

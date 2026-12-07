@@ -8,6 +8,11 @@ added. No provider was called while building this stage; every provider fact
 below was read from official documentation on 2026-12-06 and is marked where
 it is not confirmed.
 
+> Follow-up: `docs/solana-discovery-data-quality.md` (launch mode, price and
+> liquidity quality, outcome comparability, the expected / reserved / billed
+> credit model confirmed by LIVE02, the approved-window enforcement, and the
+> consumption of approval `RH_SOLANA_LIVE_OBSERVATION_02`).
+
 ## Boundaries (unchanged, enforced in code and tests)
 
 - No signing, no wallet, no transaction building, no PAPER or LIVE trade

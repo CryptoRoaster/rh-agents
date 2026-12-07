@@ -37,7 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.discovery.sql import provider_budgets
 from src.solana.live.budget import BudgetExhausted
-from src.solana.live.costs import PeriodLimits, Provider, ProviderPlan
+from src.solana.live.costs import PeriodLimits, Provider, ProviderPlan, credit_report
 
 COUNTERS: Final = ("credits", "requests", "ws_messages", "ws_bytes", "reconnects")
 _USED: Final = {
@@ -302,6 +302,13 @@ async def ledger_rows(sessions: async_sessionmaker[AsyncSession]) -> list[dict[s
                 "by_method": dict(sorted((row.by_method or {}).items())),
                 "exhausted": row.exhausted,
                 "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+                "credits": credit_report(
+                    row.provider,
+                    row.period,
+                    row.period_start,
+                    int(row.credits_used),
+                    {str(k): int(v) for k, v in (row.by_method or {}).items()},
+                ),
             }
             for row in rows
         ]

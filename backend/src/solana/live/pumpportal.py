@@ -46,6 +46,13 @@ from urllib.parse import urlsplit
 from src.solana.accounts import is_bonding_curve_of
 from src.solana.address import Base58Error, b58decode
 from src.solana.live.budget import Budget
+from src.solana.live.diagnostics import (
+    DiagnosticSampler,
+    Finding,
+    Observation,
+    SchemaTracker,
+    schema_observations,
+)
 from src.solana.live.ws import WsClosed, WsPort, WsState
 
 PROVIDER: Final = "PUMPPORTAL"
@@ -112,6 +119,8 @@ class Claim:
 class ParseOutcome:
     claim: Claim | None = None
     event: str | None = None  # what to count when there is no claim
+    # How the message deviates from the fields the parser knows (counted, never facts).
+    schema: tuple[Observation, ...] = ()
 
 
 def _address(value: Any, *, size: int = 32) -> str | None:
@@ -181,6 +190,7 @@ def parse_message(text: str | bytes, received_at: datetime) -> ParseOutcome:
             return ParseOutcome(event="acknowledgement")
         return ParseOutcome(event="unknown_message")
     tx_type = message.get("txType")
+    schema = schema_observations(message)
     if tx_type == "create":
         kind = ClaimKind.NEW_TOKEN
     elif tx_type == "migrate":
@@ -188,27 +198,27 @@ def parse_message(text: str | bytes, received_at: datetime) -> ParseOutcome:
     else:
         # Trades only come from the metered subscriptions, which are never sent.
         # A fixed counter key: provider text never becomes a key.
-        return ParseOutcome(event="unexpected_tx_type")
+        return ParseOutcome(event="unexpected_tx_type", schema=schema)
     signature = _address(message.get("signature"), size=64)
     mint = _address(message.get("mint"))
     if signature is None or mint is None:
-        return ParseOutcome(event="claim_without_signature_or_mint")
+        return ParseOutcome(event="claim_without_signature_or_mint", schema=schema)
     pool = message.get("pool")
     flags: list[str] = ["PROVIDER_CLAIM_PUMPPORTAL", "PROCESSED_COMMITMENT_STATED"]
     if pool is None:
         flags.append("POOL_UNSTATED")
     elif not isinstance(pool, str) or len(pool) > 40 or not _storable(pool):
-        return ParseOutcome(event="pool_invalid")
+        return ParseOutcome(event="pool_invalid", schema=schema)
     elif kind == ClaimKind.NEW_TOKEN and pool != PUMP_POOL:
-        return ParseOutcome(event="foreign_pool")
+        return ParseOutcome(event="foreign_pool", schema=schema)
     curve = _address(message.get("bondingCurveKey"))
     if kind == ClaimKind.NEW_TOKEN and curve is None:
-        return ParseOutcome(event="new_token_without_bonding_curve")
+        return ParseOutcome(event="new_token_without_bonding_curve", schema=schema)
     if curve is not None and not is_bonding_curve_of(curve, mint):
         # The stated curve is not the pump.fun curve of the stated mint: the
-        # claim would link one token's curve to another's mint.
+        # claim would link one token's curve to another's mint. Never relaxed.
         if kind == ClaimKind.NEW_TOKEN:
-            return ParseOutcome(event="curve_not_derived_from_mint")
+            return ParseOutcome(event="curve_not_derived_from_mint", schema=schema)
         flags.append("CURVE_NOT_DERIVED_FROM_MINT")
         curve = None
     facts: dict[str, Any] = {
@@ -238,7 +248,8 @@ def parse_message(text: str | bytes, received_at: datetime) -> ParseOutcome:
             payload_sha256=hashlib.sha256(raw).hexdigest(),
             facts=facts,
             flags=tuple(dict.fromkeys(flags)),
-        )
+        ),
+        schema=schema,
     )
 
 
@@ -302,8 +313,16 @@ class PumpPortalSubscriber:
         wall: Callable[[], datetime] = lambda: datetime.now(UTC),
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        closed: Callable[[], bool] | None = None,
     ) -> None:
         self._port, self._url, self.budget = port, checked_url(url), budget
+        # `closed()`: the approved window is over. No connection, subscription
+        # or further receive happens after it; the open socket is closed.
+        self._closed = closed or (lambda: False)
+        self.connected_at: datetime | None = None
+        self.socket_closed_at: datetime | None = None
+        self.last_frame_at: datetime | None = None
+        self.subscriptions_sent = 0
         # `on_frame` and `on_connect` charge the provider ledger: every frame
         # (count and bytes) and every reconnect, before it is processed/made.
         self._on_frame, self._on_connect = on_frame, on_connect
@@ -312,13 +331,15 @@ class PumpPortalSubscriber:
         self._wall, self._monotonic, self._sleep = wall, monotonic, sleep
         self.state = WsState.DISCONNECTED
         self.stats = SubscriberStats()
+        self.schema = SchemaTracker()
+        self.samples = DiagnosticSampler()
         self._down_since: datetime | None = None
 
     async def run(self, stop: asyncio.Event, on_claim: OnClaim, on_gap: OnGap) -> None:
         """Subscribe and deliver until `stop`; BudgetExhausted propagates."""
         first, attempt = True, 0
         try:
-            while not stop.is_set():
+            while not stop.is_set() and not self._closed():
                 if not first:
                     self.budget.reconnect()
                     self.stats.events["reconnect"] += 1
@@ -326,10 +347,12 @@ class PumpPortalSubscriber:
                     # clients that open connections in quick succession.
                     delay = max(self._min_reconnect, self.budget.backoff_seconds(attempt))
                     await self._sleep(delay)
-                    if stop.is_set():
+                    if stop.is_set() or self._closed():
                         break
                 if self._on_connect is not None:
                     await self._on_connect(not first)
+                if self._closed():
+                    break  # the window closed while the connection was charged
                 first = False
                 self.state = WsState.CONNECTING
                 try:
@@ -350,9 +373,13 @@ class PumpPortalSubscriber:
         connection = GuardedConnection(
             await self._port.connect(self._url, timeout_seconds=self._connect_timeout)
         )
+        self.connected_at = self._wall()
         try:
             for method in sorted(ALLOWED_METHODS):
+                if self._closed():
+                    return False  # the window closed while connecting: subscribe nothing
                 await connection.send(subscription_message(method))
+                self.subscriptions_sent += 1
             self.state = WsState.SUBSCRIBED
             self.stats.events["subscribed"] += 1
             if self._down_since is not None:
@@ -364,7 +391,7 @@ class PumpPortalSubscriber:
                 self._down_since = None
             last = self._monotonic()
             delivered = False
-            while not stop.is_set():
+            while not stop.is_set() and not self._closed():
                 try:
                     frame = await asyncio.wait_for(connection.recv(), POLL_SECONDS)
                 except TimeoutError:
@@ -372,17 +399,35 @@ class PumpPortalSubscriber:
                         self.stats.events["idle_timeout"] += 1
                         return delivered
                     continue
+                if self._closed():
+                    # Arrived while the window closed: not charged, parsed or claimed.
+                    self.stats.events["frame_after_window"] += 1
+                    break
                 last = self._monotonic()
+                self.last_frame_at = self._wall()
                 size = len(frame.encode() if isinstance(frame, str) else frame)
                 self.budget.ws_message(size, self._monotonic())
                 await self._on_frame(size)
+                now = self._wall()
                 if size > MAX_FRAME_BYTES:
                     self.stats.events["frame_too_large"] += 1
+                    self.schema.refused("frame_too_large", now)
+                    self.samples.offer("frame_too_large", frame, now)
                     continue
-                outcome = parse_message(frame, self._wall())
+                outcome = parse_message(frame, now)
+                for observation in outcome.schema:
+                    self.schema.observe(observation, now)
                 if outcome.claim is None:
-                    self.stats.events[outcome.event or "unparsed"] += 1
+                    event = outcome.event or "unparsed"
+                    self.stats.events[event] += 1
+                    if event != "acknowledgement":
+                        self.schema.refused(event, now)
+                        self.samples.offer(event, frame, now)
                     continue
+                if any(item.finding != Finding.FIELD_SET for item in outcome.schema):
+                    # Accepted, but with fields the parser does not know (or lacks):
+                    # a bounded sample, the claim itself is unaffected.
+                    self.samples.offer("schema_deviation", frame, now)
                 delivered = True
                 self.stats.events[f"claim:{outcome.claim.kind.value}"] += 1
                 await on_claim(outcome.claim)
@@ -392,6 +437,7 @@ class PumpPortalSubscriber:
                 await connection.close()
             except (WsClosed, OSError):
                 self.stats.events["close_error"] += 1
+            self.socket_closed_at = self._wall()
 
 
 __all__ = [

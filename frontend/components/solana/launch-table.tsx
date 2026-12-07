@@ -1,9 +1,14 @@
 import { StatusBadge } from "@/components/console/ui";
 import {
   DIMENSIONS,
+  LAUNCH_MODES,
   PHASES,
+  PRICE_QUALITIES,
   QUALITIES,
   bandTone,
+  launchModeTone,
+  priceQualityTone,
+  untrustedText,
   dimensionMap,
   formatAge,
   formatSol,
@@ -11,7 +16,9 @@ import {
   qualityTone,
   shortKey,
   type Launch,
+  type LaunchMode,
   type Phase,
+  type PriceQuality,
   type Quality,
   type SortKey,
 } from "@/lib/solana";
@@ -20,16 +27,24 @@ export function LaunchFilters({
   sort,
   phase,
   quality,
+  launchMode = null,
+  priceQuality = null,
   onSort,
   onPhase,
   onQuality,
+  onLaunchMode = () => undefined,
+  onPriceQuality = () => undefined,
 }: {
   sort: SortKey;
   phase: Phase | null;
   quality: Quality | null;
+  launchMode?: LaunchMode | null;
+  priceQuality?: PriceQuality | null;
   onSort: (value: SortKey) => void;
   onPhase: (value: Phase | null) => void;
   onQuality: (value: Quality | null) => void;
+  onLaunchMode?: (value: LaunchMode | null) => void;
+  onPriceQuality?: (value: PriceQuality | null) => void;
 }) {
   return (
     <div className="solana-filters">
@@ -67,6 +82,38 @@ export function LaunchFilters({
         >
           <option value="">All qualities</option>
           {QUALITIES.map((item) => (
+            <option key={item} value={item}>
+              {item}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Mode
+        <select
+          value={launchMode ?? ""}
+          onChange={(e) =>
+            onLaunchMode((e.target.value || null) as LaunchMode | null)
+          }
+        >
+          <option value="">All modes</option>
+          {LAUNCH_MODES.map((item) => (
+            <option key={item} value={item}>
+              {item}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Price quality
+        <select
+          value={priceQuality ?? ""}
+          onChange={(e) =>
+            onPriceQuality((e.target.value || null) as PriceQuality | null)
+          }
+        >
+          <option value="">All price qualities</option>
+          {PRICE_QUALITIES.map((item) => (
             <option key={item} value={item}>
               {item}
             </option>
@@ -117,7 +164,9 @@ export function LaunchTable({
             <th>Age</th>
             <th>Platform</th>
             <th>Phase</th>
-            <th>Liquidity</th>
+            <th>Mode</th>
+            <th>Price q.</th>
+            <th>Real liquidity</th>
             <th>FDV</th>
             <th>Score</th>
             <th>G L S W P</th>
@@ -138,13 +187,13 @@ export function LaunchTable({
                 <button
                   type="button"
                   className="scout-link"
-                  aria-label={`Open launch ${launch.symbol ?? launch.id}`}
+                  aria-label={`Open launch ${launch.symbol === null ? launch.id : untrustedText(launch.symbol, 16)}`}
                   onClick={(event) => {
                     event.stopPropagation();
                     onSelect(launch.id);
                   }}
                 >
-                  <strong>{launch.symbol ?? "UNKNOWN"}</strong>
+                  <strong>{untrustedText(launch.symbol, 16)}</strong>
                 </button>
                 {launch.is_fixture ? (
                   <StatusBadge tone="purple">FIXTURE</StatusBadge>
@@ -158,7 +207,21 @@ export function LaunchTable({
               </td>
               <td>{launch.source}</td>
               <td>{launch.phase}</td>
-              <td>{formatSol(launch.liquidity?.sol)}</td>
+              <td title={launch.data_quality?.mode_basis ?? "not reported"}>
+                <StatusBadge tone={launchModeTone(launch.launch_mode)}>
+                  {launch.launch_mode ?? "UNKNOWN"}
+                </StatusBadge>
+              </td>
+              <td title={(launch.data_quality?.price_reasons ?? []).join(", ")}>
+                <StatusBadge tone={priceQualityTone(launch.price_quality)}>
+                  {launch.price_quality ?? "UNKNOWN"}
+                </StatusBadge>
+              </td>
+              <td
+                title={`${launch.liquidity_quality ?? "UNKNOWN"}: real reserves only, never virtual`}
+              >
+                {formatSol(launch.liquidity?.sol)}
+              </td>
               <td>{formatSol(launch.fdv?.sol)}</td>
               <td>
                 <strong>{launch.score?.total ?? "—"}</strong>{" "}

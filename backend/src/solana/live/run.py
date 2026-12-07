@@ -8,6 +8,16 @@
     uv run python -m src.solana.live.run stop
     uv run python -m src.solana.live.run status
     uv run python -m src.solana.live.run budgets
+    uv run python -m src.solana.live.run quality-replay [--dry-run]  # offline, a DB copy
+
+`quality-replay` re-assesses launch and outcome quality of a recorded database
+**copy** (no network module is loaded, no provider is called) and prints the
+before/after report. It reads its own variable `SOLANA_REPLAY_DATABASE_URL`,
+never the observer's: the database name must mark it as a copy (contain
+`replay` or `copy`) and differ from `SOLANA_DISCOVERY_DATABASE_URL`. It writes
+only the schema-v3 quality tables; a recording at an older schema (LIVE01 v1,
+LIVE02 v2) is refused for writing, and `--dry-run` reads it inside READ ONLY
+transactions instead.
 
 Every command uses `SOLANA_DISCOVERY_DATABASE_URL` (a Solana-named database
 without Robinhood migration state; see `src.solana.persistence`).
@@ -20,16 +30,20 @@ reach a provider, and it refuses to start unless
   (`RH_SOLANA_LIVE_OBSERVATION_01`), and
 - `SOLANA_RPC_HTTP_URL` (https) and `SOLANA_RPC_WS_URL` (wss) are set.
 
-`discovery-live` (cost-optimised discovery) refuses to start unless
+`discovery-live` (cost-optimised discovery) ran once, under
+`RH_SOLANA_LIVE_OBSERVATION_02` (LIVE02, 2026-12-06). That approval is
+**consumed** like approval 01: no further run starts under it, on any
+database (a fresh database would otherwise open a fresh run budget for the
+same key, multiplying one approval). A new run needs a new, explicit approval
+added here by a separately approved order; until then `discovery-live`
+refuses before any database or network is touched. The checks a future
+approval still passes through stay in place: an https Helius URL, at most
+`MAX_DISCOVERY_LIVE_DURATION` seconds, the fixed key-less PumpPortal URL with
+only the two free subscriptions.
 
-- `SOLANA_LIVE_OBSERVATION_APPROVAL` equals `RH_SOLANA_LIVE_OBSERVATION_02`,
-- `SOLANA_RPC_HTTP_URL` (https, Helius) is set; the PumpPortal URL is fixed
-  (`wss://pumpportal.fun/api/data`, no API key) and only the two free
-  subscriptions are ever sent.
-
-Approval 01's key stays exhausted and is never reused; approval 02 has its
-own run budget (`LIVE02_RUN_LIMITS`) on top of the Helius/PumpPortal day and
-month budgets in `src.solana.live.costs`.
+Approval keys are never reused; each approval has its own run budget
+(`LIVE02_RUN_LIMITS`) on top of the Helius/PumpPortal day and month budgets
+in `src.solana.live.costs`.
 
 URLs are never printed or stored beyond scheme and host (they may carry an
 API key). A run stops at its duration, on SIGINT/SIGTERM, when the stop file
@@ -50,6 +64,8 @@ from pathlib import Path
 from typing import Final
 from urllib.parse import urlsplit
 
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from src.solana.live.budget import BudgetLimits
@@ -114,7 +130,9 @@ def provider_url(environ: Mapping[str, str], name: str, scheme: str) -> str:
 # Approval 01 was used by LIVE01 and its budget key is exhausted for good; no
 # further run may start under it, whatever database is configured (a fresh
 # database would otherwise open a fresh budget for the same key).
-CONSUMED_APPROVALS: Final = frozenset({APPROVED_ORDER})
+CONSUMED_APPROVALS: Final = frozenset({APPROVED_ORDER, DISCOVERY_APPROVED_ORDER})
+# Approvals `discovery-live` accepts now: none (approval 02 is consumed).
+DISCOVERY_APPROVALS: Final = frozenset[str]()
 
 
 def approve_live(environ: Mapping[str, str]) -> tuple[str, str]:
@@ -185,13 +203,88 @@ async def _observe(observer: Observer) -> int:
     return 0 if result.stop_reason in {"DURATION_REACHED", "STOP_REQUESTED"} else 3
 
 
-def approve_discovery(environ: Mapping[str, str]) -> str:
-    if environ.get(APPROVAL_ENV) != DISCOVERY_APPROVED_ORDER:
+REPLAY_URL_ENV: Final = "SOLANA_REPLAY_DATABASE_URL"
+COPY_MARKERS: Final = ("replay", "copy")
+
+
+def replay_url(environ: Mapping[str, str]) -> str:
+    """The replay copy's URL: a variable of its own, a name marked as a copy,
+    and never the observer's database."""
+    value = database_url(environ, variable=REPLAY_URL_ENV)
+    name = make_url(value).database or ""
+    if not any(marker in name for marker in COPY_MARKERS):
         raise Refused(
-            f"Cost-optimised live discovery is not approved: {APPROVAL_ENV} must be "
-            f"{DISCOVERY_APPROVED_ORDER}. Real provider calls need that separate approval."
+            f"{REPLAY_URL_ENV} must name a database copy (its name contains "
+            f"{' or '.join(COPY_MARKERS)}); a recording is never replayed in place"
+        )
+    observer = environ.get("SOLANA_DISCOVERY_DATABASE_URL", "").strip()
+    try:
+        same = bool(observer) and make_url(observer).database == name
+    except ArgumentError:
+        same = observer == value
+    if same or (observer and observer == value):
+        raise Refused(f"{REPLAY_URL_ENV} names the observer's own database")
+    return value
+
+
+async def _quality_replay(url: str, *, dry_run: bool) -> int:
+    from src.solana.api import read_only
+    from src.solana.live.replay import replay_report
+    from src.solana.live.state import ObserverState
+    from src.solana.live.views import HEARTBEAT_STALE_SECONDS
+
+    engine = create_engine(url)
+    if dry_run:
+        read_only(engine)  # every transaction READ ONLY: nothing can be written
+    try:
+        async with engine.connect() as connection:
+            await assert_isolated(connection)
+            version = await schema_version(connection)
+        readable = version is not None and 2 <= version <= len(MIGRATIONS)
+        if not readable or (not dry_run and version != len(MIGRATIONS)):
+            raise Refused(
+                f"quality-replay needs schema {len(MIGRATIONS)} to store results "
+                f"(found {version}); use --dry-run on an older copy, never migrate a recording"
+            )
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        now = datetime.now(UTC)
+        runs = await ObserverState(sessions).runs(limit=1)
+        if (
+            runs
+            and runs[0].stopped_at is None
+            and ((now - runs[0].heartbeat_at).total_seconds() <= HEARTBEAT_STALE_SECONDS)
+        ):
+            raise Refused("An observer is writing to this database: replay only a stopped copy")
+        report = await replay_report(sessions, now=now, store=not dry_run)
+    finally:
+        await engine.dispose()
+    print(json.dumps(report, indent=2, sort_keys=True, default=str))
+    return 0
+
+
+def approve_discovery(
+    environ: Mapping[str, str], approvals: frozenset[str] = DISCOVERY_APPROVALS
+) -> str:
+    given = environ.get(APPROVAL_ENV)
+    if given in CONSUMED_APPROVALS:
+        raise Refused(
+            f"{given} is consumed: its run budget belongs to its one run and no further "
+            "run starts under it, on any database. A new run needs a new, explicit approval."
+        )
+    if given not in approvals:
+        raise Refused(
+            "Cost-optimised live discovery is not approved: no approval is open for "
+            f"`discovery-live` ({DISCOVERY_APPROVED_ORDER} is consumed). Real provider "
+            "calls need a new, separately approved order."
         )
     return provider_url(environ, HTTP_URL_ENV, "https")
+
+
+def check_discovery_duration(duration: float) -> None:
+    if not 0 < duration <= MAX_DISCOVERY_LIVE_DURATION:
+        raise Refused(
+            f"A live discovery run lasts at most {MAX_DISCOVERY_LIVE_DURATION} s in this stage"
+        )
 
 
 async def _observe_combined(observer: CombinedObserver) -> int:
@@ -225,10 +318,9 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
             raise Refused(f"A live observation lasts at most {MAX_LIVE_DURATION} s in this stage")
     if args.command == "discovery-live":  # likewise refused before anything is touched
         approve_discovery(environ)
-        if not 0 < args.duration <= MAX_DISCOVERY_LIVE_DURATION:
-            raise Refused(
-                f"A live discovery run lasts at most {MAX_DISCOVERY_LIVE_DURATION} s in this stage"
-            )
+        check_discovery_duration(args.duration)
+    if args.command == "quality-replay":  # its own URL: never the observer's database
+        return await _quality_replay(replay_url(environ), dry_run=args.dry_run)
     url = database_url(environ)
     if args.command == "migrate":
         engine = create_engine(url)
@@ -275,6 +367,8 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
         )
     if args.command == "discovery-live":
         helius_url = approve_discovery(environ)
+        # Its own key: a run budget (and any billing record) belongs to one approval.
+        approved = environ[APPROVAL_ENV]
         from src.solana.live import net  # the only network import, after the approval
 
         helius = net.HttpxPort()
@@ -283,7 +377,7 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
                 CombinedObserver(
                     CombinedConfig(
                         mode=CombinedMode.LIVE_OBSERVE,
-                        approval_key=DISCOVERY_APPROVED_ORDER,
+                        approval_key=approved,
                         duration_seconds=args.duration,
                         run_limits=dict(LIVE02_RUN_LIMITS),
                     ),
@@ -362,6 +456,10 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("stop", help="ask a running observer to stop")
     commands.add_parser("status", help="print the cockpit status as JSON")
     commands.add_parser("budgets", help="print the provider day/month/run budgets as JSON")
+    replay = commands.add_parser(
+        "quality-replay", help="re-assess data quality of a recorded database copy (offline)"
+    )
+    replay.add_argument("--dry-run", action="store_true", help="read only, store nothing")
     return root
 
 
