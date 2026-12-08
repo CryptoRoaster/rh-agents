@@ -173,21 +173,39 @@ describe("cost-optimised discovery helpers", () => {
 });
 
 describe("analysis run counts", () => {
-  it("separates attempts from analyses and marks legacy summaries", () => {
+  it("separates attempts from analyses and marks recounted summaries", () => {
+    expect(
+      analysisRunCounts({
+        summary_version: 3,
+        planned: 25,
+        attempted: 5,
+        analysed: 0,
+        partially_analysed: 5,
+        not_reached: 21,
+      }),
+    ).toBe(
+      "planned 25 · attempted 5 · analysed 0 · partially 5 · not reached 21",
+    );
+    // LIVE02's stored version 2 summary, as the API shows it recounted.
     expect(
       analysisRunCounts({
         summary_version: 2,
+        recounted_from: 2,
         planned: 25,
-        attempted: 1,
+        attempted: 5,
         analysed: 0,
+        partially_analysed: 5,
+        not_reached: 21,
       }),
-    ).toBe("planned 25 · attempted 1 · analysed 0");
+    ).toBe(
+      "planned 25 · attempted 5 · analysed 0 · partially 5 · not reached 21 (summary v2, recounted)",
+    );
     expect(analysisRunCounts({ planned: 25, attempted: 1, analysed: 0 })).toBe(
       "planned 25 · attempted 1 · analysed 0 (legacy summary)",
     );
     expect(
       analysisRunCounts({
-        summary_version: 2,
+        summary_version: 3,
         planned: Number.NaN,
         attempted: undefined,
         analysed: 2.7,

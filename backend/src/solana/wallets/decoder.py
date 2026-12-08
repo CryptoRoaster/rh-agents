@@ -246,7 +246,10 @@ def decode(
         raise DecodeError("signer count outside the static account keys")
     signers = tuple(keys[:required])
     version = result.get("version", "legacy")
-    if isinstance(version, bool) or version not in ("legacy", 0):
+    # Only what `maxSupportedTransactionVersion: 0` can return and this decoder
+    # reads: "legacy" or the integer 0. Any other value (1, a newer version, 0.0,
+    # "0", a bool) is refused, never read as if it were version 0.
+    if not (version == "legacy" or (type(version) is int and version == 0)):
         raise DecodeError("unsupported transaction version")
     pre = _balances(meta, "preBalances", len(keys))
     tokens = _token_accounts(meta, keys)

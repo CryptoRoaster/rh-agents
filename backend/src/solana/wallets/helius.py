@@ -38,11 +38,23 @@ What the port enforces, per request:
   otherwise it stops the run (`PROVIDER_DATE_MISSING`). An HTTP `Date` is no
   trusted time source; it is a plausibility check on top of the attested host
   clock, never a substitute.
+- **Pace** (`wallets.pacing`): at most 8 HTTP attempts in any rolling second,
+  120 in any rolling minute, and 0.125 s between two starts, for all three
+  methods together. The caller waits before it reserves; the transport
+  records each start just before sending and refuses one the pace does not
+  admit (`PaceViolation`, not sent). Helius Free documents 10 per second.
 - **Halts**: HTTP 429, 401/403, a redirect, a wrong response id, a provider
-  clock that cannot be trusted or the client's own caps stop the whole run
-  (`ProviderHalt`); nothing is retried automatically. Transport failures
-  and 5xx are a wallet's failed attempt; their send status is unknown, so
-  their credits stay counted.
+  clock that cannot be trusted, an unpaced attempt or the client's own caps
+  stop the whole run (`ProviderHalt`); nothing is retried automatically, and
+  a 429's `Retry-After` never schedules a retry. Transport failures and 5xx
+  are a wallet's failed attempt; their send status is unknown, so their
+  credits stay counted.
+- **Transaction versions**: `getTransaction` declares
+  `maxSupportedTransactionVersion: 0` (legacy and version 0, what the decoder
+  reads). A newer transaction (e.g. version 1, SIMD-0385) is answered with
+  JSON-RPC error -32015: `UnsupportedTransactionVersion`, one transaction set
+  aside as a coverage gap, never a provider outage, never asked again with
+  another version.
 - **Diagnostics**: every attempt leaves a bounded `Exchange` (method, request
   id, HTTP status, answer size, duration, number of `Date` headers and how
   they parsed, provider clock, skew when verified, a safe category and the
@@ -53,6 +65,7 @@ What the port enforces, per request:
   are re-raised by type name only, outside the original exception's context).
 """
 
+import asyncio
 import email.utils
 import json
 import os
@@ -75,8 +88,15 @@ from src.solana.live.rpc import (
     RpcError,
 )
 from src.solana.wallets.address import AddressError, canonical
-from src.solana.wallets.analysis import ProviderHalt, ProviderUnavailable, RunStop
+from src.solana.wallets.analysis import (
+    UNSUPPORTED_TRANSACTION_VERSION,
+    ProviderHalt,
+    ProviderUnavailable,
+    RunStop,
+    UnsupportedTransactionVersion,
+)
 from src.solana.wallets.history import MAX_PAGE_SIZE, HistoryError, checked_signature
+from src.solana.wallets.pacing import PaceViolation, SendPacer
 
 PROVIDER: Final = "HELIUS_FREE"
 ALLOWED_METHODS: Final = frozenset(
@@ -111,6 +131,8 @@ CLOCK_UNTRUSTED: Final = "UNTRUSTED"
 # An account read may lag the newest context already seen by this much (slots).
 STALE_SLOT_TOLERANCE: Final = 150
 CONNECT_READ_TIMEOUT_SECONDS: Final = 10.0  # per read; the whole exchange ≤ 2× this
+# JSON-RPC: the transaction is newer than the declared maxSupportedTransactionVersion.
+RPC_UNSUPPORTED_TRANSACTION_VERSION: Final = "RPC_-32015"
 
 
 class KeyFileRefused(RuntimeError):
@@ -298,8 +320,12 @@ class GuardedTransport:
         host_clock_attested: bool = False,
         attested_until: float | None = None,
         monotonic: Callable[[], float] = time.monotonic,
+        pacer: SendPacer | None = None,
     ) -> None:
         self._inner, self._endpoint, self._clock = inner, endpoint, clock
+        # Every attempt's start is recorded here before it is sent; one the
+        # pace does not admit is refused (never sent). Always present.
+        self.pacer = pacer if pacer is not None else SendPacer(monotonic=monotonic)
         self._max_skew = max_skew_seconds
         # True only when the pilot verified a fresh, independent attestation of
         # the host clock before the run: then (and only then) an answer without
@@ -341,6 +367,7 @@ class GuardedTransport:
             raise TransportRefused("BODY_NOT_JSON_RPC") from None
         if sent_method != method:
             raise TransportRefused("METHOD_NOT_THE_RESERVED_ONE")
+        self.pacer.record()  # the start of this attempt; PaceViolation: not sent
         raw_id = request.get("id")
         request_id = raw_id if isinstance(raw_id, int) and not isinstance(raw_id, bool) else None
         exchange = Exchange(
@@ -435,7 +462,12 @@ class GuardedTransport:
 
 
 def pilot_client_limits(max_requests: int, duration_seconds: int) -> BudgetLimits:
-    """The client's own caps for one pilot run: no retries, one at a time."""
+    """The client's own caps for one pilot run: no retries, one at a time.
+
+    `max_rpc_per_minute` is a rolling-minute window: on its own it admits a
+    whole minute's requests at once (LIVE02 sent 17 and 20 in its first two
+    seconds and was answered 429). The per-second pace (8 per rolling second,
+    0.125 s apart) is the transport's `SendPacer`, which every attempt passes."""
     return BudgetLimits(
         max_rpc_requests=max_requests,
         max_http_attempts=max_requests,
@@ -443,7 +475,7 @@ def pilot_client_limits(max_requests: int, duration_seconds: int) -> BudgetLimit
         max_ws_messages=1,
         max_ws_bytes=1,
         max_reconnects=0,
-        max_rpc_per_minute=120,  # Helius Free allows 10/s; the pilot stays far below
+        max_rpc_per_minute=120,  # a minute's cap only; the per-second pace is the SendPacer
         max_ws_messages_per_minute=1,
         max_concurrency=1,
         max_backfill_signatures=1,
@@ -469,9 +501,15 @@ class HeliusProviderPort:
     ) -> None:
         self.transport = transport
         self.window_closed = window_closed or (lambda: False)
+        self._sleep: Callable[[float], Awaitable[None]] = sleep or asyncio.sleep
         extra: dict[str, Any] = {} if sleep is None else {"sleep": sleep}
         if monotonic is not None:
             extra["monotonic"] = monotonic
+            if transport.pacer.monotonic is not monotonic:
+                # The pace is waited for and recorded on one clock.
+                if transport.pacer.starts:
+                    raise ValueError("The transport's pace already runs on another clock")
+                transport.pacer = SendPacer(transport.pacer.pace, monotonic=monotonic)
         self.client = RpcClient(
             transport,
             endpoint.url,
@@ -505,6 +543,11 @@ class HeliusProviderPort:
     def disarm(self) -> None:
         self.transport.disarm()
 
+    async def pace(self, gate: Callable[[], str | None]) -> str | None:
+        """Wait until the transport's pace admits the next attempt; None then,
+        or the gate's reason not to send (asked before each sleep and after)."""
+        return await self.transport.pacer.wait(self._sleep, gate)
+
     # -- the three methods -------------------------------------------------------
 
     async def signatures(
@@ -535,9 +578,20 @@ class HeliusProviderPort:
         signature = _signature(signature)
         if commitment not in COMMITMENTS:
             raise ValueError("Transactions are read at confirmed or finalized only")
-        result = await self._rpc(
-            lambda: self.client.get_transaction(signature, commitment=commitment)
-        )
+        try:
+            result = await self._rpc(
+                lambda: self.client.get_transaction(signature, commitment=commitment)
+            )
+        except ProviderUnavailable as error:
+            if str(error) == RPC_UNSUPPORTED_TRANSACTION_VERSION:
+                # Newer than the declared version 0: this one transaction is a
+                # coverage gap. Not retried with another version parameter.
+                raise _fault(
+                    UnsupportedTransactionVersion,
+                    UNSUPPORTED_TRANSACTION_VERSION,
+                    UNSUPPORTED_TRANSACTION_VERSION,
+                ) from None
+            raise
         if result is None:
             return None
         if not isinstance(result, Mapping):
@@ -609,6 +663,11 @@ class HeliusProviderPort:
     # -- error mapping -----------------------------------------------------------
 
     async def _rpc(self, send: Callable[[], Awaitable[Any]]) -> Any:
+        # A caller that did not wait for the pace (the budgeted caller does,
+        # before it reserves) waits here; the window is asked again after it.
+        reason = await self.pace(lambda: "TIME_LIMIT" if self.window_closed() else None)
+        if reason is not None:
+            raise RunStop(reason)  # nothing sent
         try:
             return await send()
         except ProviderWindowClosed:
@@ -629,7 +688,7 @@ class HeliusProviderPort:
             raise _fault(ProviderUnavailable, code, outcome) from None
         except AnswerRefused as error:
             raise _fault(ProviderUnavailable, error.code, "SENT_ANSWER_REFUSED") from None
-        except (UnbudgetedAttempt, TransportRefused) as error:
+        except (UnbudgetedAttempt, TransportRefused, PaceViolation) as error:
             # Refused before sending: a wiring fault, never worked around.
             code = f"TRANSPORT_GUARD:{type(error).__name__}"
             raise _fault(ProviderHalt, code, "NOT_SENT") from None

@@ -108,40 +108,59 @@ def _risk_level(row: Any | None, moment: datetime) -> str:
     return str(row.level)
 
 
-# Coverages that mean a history was read (completely or in part).
-ANALYSED_COVERAGE: Final = frozenset(
+# Coverages of a history that was read: completely, or in part.
+READ_COVERAGE: Final = frozenset(
     {
         Coverage.HISTORY_COMPLETE.value,
         Coverage.HISTORY_PARTIAL.value,
         Coverage.HISTORY_TRUNCATED.value,
     }
 )
+PARTIAL_COVERAGE: Final = frozenset(
+    {Coverage.HISTORY_PARTIAL.value, Coverage.HISTORY_TRUNCATED.value}
+)
+
+
+def _int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def run_summary(summary: Any) -> Any:
     """A run's stored summary as shown, never rewritten in the store.
 
-    Version 2 summaries (summary_version 2) are shown as stored. An earlier
-    one counted every wallet the run reached as "analysed"; it is shown with
-    that number as "attempted" and "analysed" re-derived from its coverage
-    (histories read), marked as a legacy summary."""
-    if not isinstance(summary, Mapping) or not summary or summary.get("summary_version") == 2:
+    Version 3 is shown as stored: analysed = histories read completely (an
+    empty one included), partially analysed apart. Version 2 (LIVE02) counted
+    partial histories inside "analysed" and kept the complete ones as
+    `analysed_complete`: shown with analysed = that number. Version 1 (LIVE01)
+    counted every wallet the run reached as "analysed": shown as attempted,
+    with analysed and partially analysed re-derived from its coverage. Both
+    older ones are marked (`recounted_from`)."""
+    if not isinstance(summary, Mapping) or not summary or summary.get("summary_version") == 3:
         return summary  # an empty one: the run is running, or was closed by close-run
     shown = dict(summary)
+    if summary.get("summary_version") == 2:
+        shown["analysed"] = _int(summary.get("analysed_complete"))
+        shown["recounted_from"] = 2
+        shown["legacy_note"] = (
+            "Recorded as summary version 2: its 'analysed' counted partial histories "
+            "too. Shown with 'analysed' = histories read completely (its "
+            "analysed_complete); partially analysed apart."
+        )
+        return shown
     coverage = summary.get("coverage")
     counts = coverage if isinstance(coverage, Mapping) else {}
-    read = sum(
-        int(value)
-        for key, value in counts.items()
-        if key in ANALYSED_COVERAGE and isinstance(value, int) and not isinstance(value, bool)
-    )
+    complete = _int(counts.get(Coverage.HISTORY_COMPLETE.value)) or 0
+    partial = sum(_int(counts.get(key)) or 0 for key in sorted(PARTIAL_COVERAGE))
     if "analysed" in summary:
         shown["attempted"] = summary["analysed"]
-    shown["analysed"] = read
+    shown["analysed"] = complete
+    shown["partially_analysed"] = partial
     shown["summary_version"] = 1
+    shown["recounted_from"] = 1
     shown["legacy_note"] = (
         "Recorded before summary version 2: its 'analysed' counted every wallet the run "
-        "reached; shown as 'attempted', and 'analysed' re-derived from the coverage."
+        "reached; shown as 'attempted', and analysed / partially analysed re-derived "
+        "from the coverage."
     )
     return shown
 
@@ -837,16 +856,39 @@ class WalletViews:
                 )
             ).all():
                 (fixture_coverage if is_fixture else coverage)[str(key)] = int(value)
-            analysed_eligible = await self._scalar(
+            # Eligible creators (the selection's population), real memory only.
+            creator: dict[str, int] = {}
+            creator_attempted = creator_empty = 0
+            for key, value, tried, empty in (
+                await session.execute(
+                    select(
+                        analysis_checkpoints.c.coverage,
+                        func.count(),
+                        func.count().filter(analysis_checkpoints.c.requests > 0),
+                        func.count().filter(
+                            analysis_checkpoints.c.coverage == Coverage.HISTORY_COMPLETE.value,
+                            analysis_checkpoints.c.signatures_seen == 0,
+                        ),
+                    )
+                    .join(wallets, wallets.c.address == analysis_checkpoints.c.address)
+                    .where(
+                        eligible,
+                        wallets.c.creator_launches > 0,
+                        analysis_checkpoints.c.is_fixture.is_(False),
+                    )
+                    .group_by(analysis_checkpoints.c.coverage)
+                )
+            ).all():
+                creator[str(key)] = int(value)
+                creator_attempted += int(tried)
+                creator_empty += int(empty)
+            funders_followed = await self._scalar(
                 session,
                 select(func.count())
                 .select_from(analysis_checkpoints)
-                .join(wallets, wallets.c.address == analysis_checkpoints.c.address)
                 .where(
-                    eligible,
-                    wallets.c.creator_launches > 0,
+                    analysis_checkpoints.c.hop > 0,
                     analysis_checkpoints.c.is_fixture.is_(False),
-                    analysis_checkpoints.c.coverage.in_(sorted(ANALYSED_COVERAGE)),
                 ),
             )
             attempted_by: dict[bool, int] = {}
@@ -1003,32 +1045,48 @@ class WalletViews:
                 session,
                 select(func.count()).select_from(tx_cache).where(tx_cache.c.is_fixture.is_(True)),
             )
+        # Analysed: a history read completely (an empty one included). Partially
+        # analysed: read in part. Disjoint; both differ from attempted.
         complete = coverage.get(Coverage.HISTORY_COMPLETE.value, 0)
-        partial = coverage.get(Coverage.HISTORY_PARTIAL.value, 0) + coverage.get(
-            Coverage.HISTORY_TRUNCATED.value, 0
-        )
+        partial = sum(coverage.get(key, 0) for key in sorted(PARTIAL_COVERAGE))
+        creator_complete = creator.get(Coverage.HISTORY_COMPLETE.value, 0)
+        creator_partial = sum(creator.get(key, 0) for key in sorted(PARTIAL_COVERAGE))
+        never_read = max(0, eligible_count - creator_complete - creator_partial)
         return {
             "eligible_creators": eligible_count,
-            # A wallet is analysed only once a history was read (complete or in
-            # part); a request that was stopped or refused is an attempt.
-            "analysed": complete + partial,
-            "analysed_eligible": analysed_eligible,
-            "not_analysed": max(0, eligible_count - analysed_eligible),
+            # Every real address with an analysis (creators and followed funders).
+            "analysed": complete,
             "partially_analysed": partial,
+            # Eligible creators only.
+            "analysed_eligible": creator_complete,
+            "partially_analysed_eligible": creator_partial,
+            "not_analysed": never_read,
             "progress": {
+                "scope": "ELIGIBLE_CREATORS",
+                "eligible": eligible_count,
                 "selected": selected,
+                "attempted": creator_attempted,
+                "analysed": creator_complete,
+                "analysed_empty_history": creator_empty,
+                "partially_analysed": creator_partial,
+                "stopped": stopped_wallets,
+                "pending": never_read,
+                "unavailable": creator.get(Coverage.HISTORY_UNAVAILABLE.value, 0),
+                "budget_exhausted": creator.get(Coverage.ANALYSIS_BUDGET_EXHAUSTED.value, 0),
+                "note": "Eligible creators over all runs. Attempted: a request was made. "
+                "Analysed: the history was read completely (an empty history read "
+                "completely is a result, counted apart too). Partially analysed: read in "
+                "part, open work remains. Pending: no history read yet. Stopped: the latest "
+                "selection of the wallet ended stopped; it is also partially analysed or "
+                "pending. Followed funders are counted under 'addresses'.",
+            },
+            "addresses": {
+                "scope": "EVERY_ANALYSED_ADDRESS",
                 "attempted": attempted,
-                "analysed": complete + partial,
-                "analysed_complete": complete,
+                "analysed": complete,
                 "analysed_empty_history": empty_histories,
                 "partially_analysed": partial,
-                "stopped": stopped_wallets,
-                "pending": max(0, eligible_count - analysed_eligible),
-                "unavailable": coverage.get(Coverage.HISTORY_UNAVAILABLE.value, 0),
-                "budget_exhausted": coverage.get(Coverage.ANALYSIS_BUDGET_EXHAUSTED.value, 0),
-                "note": "Attempted: a request was made for the wallet. Analysed: its history "
-                "was read, completely or in part; an empty history read completely is a "
-                "result too. A request that was stopped or refused leaves the wallet pending.",
+                "funders_followed": funders_followed,
             },
             "coverage": dict(sorted(coverage.items())),
             "queue": dict(sorted(queue.items())),
@@ -1036,8 +1094,9 @@ class WalletViews:
             "transactions_fetched": work.get("real", {}).get("transactions_fetched", 0),
             "cache_hits": work.get("real", {}).get("cache_hits", 0),
             "fixture": {
-                "analysed": sum(
-                    value for key, value in fixture_coverage.items() if key in ANALYSED_COVERAGE
+                "analysed": fixture_coverage.get(Coverage.HISTORY_COMPLETE.value, 0),
+                "partially_analysed": sum(
+                    fixture_coverage.get(key, 0) for key in sorted(PARTIAL_COVERAGE)
                 ),
                 "attempted": attempted_by.get(True, 0),
                 "analysed_empty_history": empty_by.get(True, 0),

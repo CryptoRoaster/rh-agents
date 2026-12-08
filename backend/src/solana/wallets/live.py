@@ -94,6 +94,7 @@ from src.solana.wallets.helius import (
     load_key,
 )
 from src.solana.wallets.history import LEAN_PILOT, ApprovalCaps, effective_limits
+from src.solana.wallets.pacing import PILOT_PACE
 from src.solana.wallets.persistence import (
     MIGRATIONS,
     WalletIsolationError,
@@ -513,6 +514,13 @@ async def _preflight(
             "hard_maximum": effective["hard_maximum"],
             "duration_seconds": effective["duration_seconds"],
             "max_total_addresses": LEAN_PILOT.max_total_addresses,
+            "send_pace": {
+                "per_rolling_second": PILOT_PACE.per_second,
+                "per_rolling_minute": PILOT_PACE.per_minute,
+                "min_interval_ms": round(PILOT_PACE.min_interval * 1000),
+                "scope": "this pilot process (exclusive: one process holds the key)",
+                "http_429": "STOPS_THE_RUN (no retry, Retry-After not used)",
+            },
         },
         "exclusivity": excl,
         "key_file": key_status,
@@ -617,8 +625,9 @@ async def run_pilot(
     )
     pacing: dict[str, Any] = {}
     if simulated:
-        # SIMULATED only: the client's rolling-minute limit is kept and
-        # exercised, but its waits pass on a virtual clock instead of real time.
+        # SIMULATED only: the client's rolling-minute limit and the send pace
+        # are kept and exercised, but their waits pass on a virtual clock
+        # instead of real time.
         offset = [0.0]
 
         async def virtual_sleep(seconds: float) -> None:
@@ -691,6 +700,8 @@ async def run_pilot(
         "not_reached": len(report.not_reached),
         "local_finish_seconds": report.local_finish_seconds,
         "http_attempts": transport.attempts,
+        # What the send pace held over this run's attempts (one process).
+        "send_pace": transport.pacer.stats(),
         "unbudgeted_attempts_refused": transport.refused_unbudgeted,
         "provider_clock_skew_seconds": transport.last_skew_seconds,
         "provider_clock": dict(sorted(transport.provider_clock.items())),

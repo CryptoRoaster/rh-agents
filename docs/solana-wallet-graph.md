@@ -288,10 +288,12 @@ Confirmed billing is always `UNKNOWN` there: the cockpit holds no budget
 credentials. The cockpit's wallet panel shows these sections; flagged
 counterparties read "a relation, not proof of fraud"; fixtures are badged.
 No control starts, approves or pays for anything.
-Progress is counted as selected · attempted · analysed (complete; empty
-histories shown apart) · partially analysed · stopped · pending: a request
-that was stopped or refused is an attempt, not an analysis (see
-`docs/solana-wallet-graph-live-ready.md` §11).
+Progress is counted as selected · attempted · analysed (history read
+completely; empty histories shown apart) · partially analysed (never inside
+analysed) · stopped · pending, over eligible creators; every analysed address
+(followed funders included) is counted apart. A request that was stopped or
+refused is an attempt, not an analysis (see
+`docs/solana-wallet-graph-live-ready.md` §11 and §13).
 
 ## 11. Offline proof (phase N)
 
