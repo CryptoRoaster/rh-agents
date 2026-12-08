@@ -797,5 +797,23 @@ def test_a_process_list_without_this_process_is_not_exclusive(monkeypatch):
         stderr = ""
 
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: Done())
+    monkeypatch.setattr(live, "_binary", lambda candidates: candidates[0])  # never vacuous
     assert live.process_consumers(os.getpid()) is None
     assert live.exclusivity(None)["exclusive"] is False
+
+
+async def test_a_real_run_never_takes_an_injected_process_list(pilot):
+    """Found in review: `listing` could replace the real scan on a real run."""
+    await pilot.setup()
+    assert pilot.context is not None
+    for call in (live.preflight, live.run_pilot):
+        with pytest.raises(live.Refused, match="SIMULATION_HOOKS_ON_A_REAL_RUN"):
+            await call(
+                pilot.context,
+                pilot.manifest,
+                "RH_SOLANA_WALLET_GRAPH_LIVE_01",
+                simulated=False,
+                environ=pilot.environ,
+                listing="",
+            )
+    assert await pilot.reservations() == []

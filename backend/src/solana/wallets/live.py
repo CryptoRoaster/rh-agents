@@ -396,6 +396,8 @@ async def _preflight(
     listing: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
     """The checks, and the manifest as read once (the run uses exactly this)."""
+    if not simulated and listing is not None:
+        raise Refused("SIMULATION_HOOKS_ON_A_REAL_RUN")
     approval_id = _approval_id(approval_id, simulated=simulated)
     manifest, addresses = _read_manifest(manifest_path, simulated=simulated)
     info = check_approval(await context.budget.approval(approval_id))
@@ -458,7 +460,12 @@ async def run_pilot(
 ) -> dict[str, Any]:
     """One pilot run. `simulated_*` and `lock` exist for the offline proof
     (a SQLite test memory has no advisory locks); the command line never sets them."""
-    if not simulated and (simulated_faults or simulated_on_send or lock is not advisory_lock):
+    if not simulated and (
+        simulated_faults
+        or simulated_on_send
+        or lock is not advisory_lock
+        or listing is not None  # a real run always scans the real process list
+    ):
         raise Refused("SIMULATION_HOOKS_ON_A_REAL_RUN")
     checked, manifest, addresses = await _preflight(
         context, manifest_path, approval_id, simulated=simulated, environ=environ, listing=listing

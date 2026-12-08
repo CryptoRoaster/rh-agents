@@ -1988,27 +1988,38 @@ async def test_a_long_halt_reason_fits_the_audit_and_the_run_closes_stopped(
 async def test_an_audit_row_written_twice_stays_one_row_with_the_last_outcome(
     wallet_sessions, ledger_db
 ):
-    """Found in review: an insert committed but not acknowledged was inserted again."""
-    from src.solana.wallets.sql import provider_calls
+    """Found in review: a row committed but not acknowledged was inserted again
+    (primary key conflict: the run's close failed and the run stayed RUNNING)."""
+    from src.solana.wallets.sql import analysis_runs, provider_calls
 
     clock = Clock()
     creator = key("twice")
-    port = FixturePort({creator: []})
+
+    class Counting(FixturePort):
+        attempts = 0  # counts HTTP attempts: an unsent request is provably unsent
+
+    port = Counting({creator: []})
     budget = await _budget(ledger_db, clock, credit_limit=400, request_limit=100)
     analyzer = _analyzer(wallet_sessions, budget, port, clock)
-    seen: list[Any] = []
     original = analyzer._audit
 
-    async def sink(record: Any) -> None:
-        await original(record)
-        seen.append(record)
-        record.persisted = False  # as if the acknowledgement had been lost
+    async def committed_but_unacknowledged(record: Any) -> None:
+        await original(record)  # the row is committed ...
+        raise ConnectionError("... but the acknowledgement is lost")
 
-    analyzer._audit = sink  # type: ignore[method-assign]  # the run wires it as the sink
-    try:
-        await analyzer.run([creator])
-    finally:
-        analyzer._audit = original  # type: ignore[method-assign]
+    analyzer._audit = committed_but_unacknowledged  # type: ignore[method-assign]
+    report = await analyzer.run([creator])
+    assert report.stop_reason == "AUDIT_UNAVAILABLE"
+    assert port.calls == []  # the request was never sent
     rows = await _rows(wallet_sessions, provider_calls)
-    assert len(rows) == len({record.audit_id for record in seen}) >= 1
-    assert all(row.outcome == "OK" for row in rows)
+    assert [row.outcome for row in rows] == ["NOT_SENT:AUDIT_UNAVAILABLE"]
+    (run,) = await _rows(wallet_sessions, analysis_runs)
+    assert run.status == "STOPPED"
+
+
+def test_the_audit_bounds_equal_their_columns():
+    from src.solana.wallets.analysis import AUDIT_OUTCOME_CHARS, STOP_REASON_CHARS
+    from src.solana.wallets.sql import analysis_runs, provider_calls
+
+    assert provider_calls.c.outcome.type.length == AUDIT_OUTCOME_CHARS
+    assert analysis_runs.c.stop_reason.type.length == STOP_REASON_CHARS

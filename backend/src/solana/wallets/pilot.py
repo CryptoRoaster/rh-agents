@@ -324,7 +324,7 @@ async def verify_against_queue(
             )
             for item in manifest["entries"]
         }
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         raise ManifestRefused("MANIFEST_MALFORMED") from None
     if len(rows) != len(queued) or queued != stated:
         raise ManifestRefused("MANIFEST_DOES_NOT_MATCH_THE_QUEUE")

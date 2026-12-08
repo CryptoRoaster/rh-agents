@@ -111,7 +111,8 @@ from src.solana.wallets.store import (
 MAX_WINDOWS: Final = 50  # page reads kept per checkpoint (most recent)
 HUB_FAN_OUT: Final = 100  # a funder with more outgoing value edges is a potential hub
 EVIDENCE_TRANSFERS: Final = 20  # transfers kept in one evidence row's content (at most)
-AUDIT_OUTCOME_CHARS: Final = 40  # the audit table's outcome column
+AUDIT_OUTCOME_CHARS: Final = 40  # = provider_calls.outcome (a test holds them equal)
+STOP_REASON_CHARS: Final = 60  # = analysis_runs.stop_reason
 EVIDENCE_BYTES: Final = 3_500  # below the store's 4096-byte content bound, with room
 MAX_GAPS: Final = 20  # known gaps kept per checkpoint; beyond, the two newest merge
 MAX_EVIDENCE_PARTS: Final = 32  # evidence rows per transaction; transfers beyond make no edge
@@ -252,7 +253,9 @@ class BudgetedPort:
                 except RunStop as audit:
                     if isinstance(error, RunStop) and error.reason != audit.reason:
                         # Keep why the run stopped.
-                        raise RunStop(f"{audit.reason} after {error.reason}"[:60]) from None
+                        raise RunStop(
+                            f"{audit.reason} after {error.reason}"[:STOP_REASON_CHARS]
+                        ) from None
                     raise
             if isinstance(error, RunStop):
                 raise
@@ -602,7 +605,7 @@ class WalletAnalyzer:
                 .values(
                     finished_at=now,
                     status="FAILED" if failed else "STOPPED" if report.stop_reason else "FINISHED",
-                    stop_reason=report.stop_reason,
+                    stop_reason=report.stop_reason and report.stop_reason[:STOP_REASON_CHARS],
                     summary=report.summary(),
                 )
             )
