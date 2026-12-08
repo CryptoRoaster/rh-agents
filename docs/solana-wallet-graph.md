@@ -287,14 +287,15 @@ No control starts, approves or pays for anything.
 
 ## 11. Offline proof (phase N)
 
-On `solana_wallet_intel_wg01c`, a fresh `pg_dump` copy of
-`solana_wallet_intel_wi04` taken after the review fixes (wi04 unchanged before
-and after, row digests compared; the earlier copies `…_wg01` and `…_wg01b`
-were left in place), migrated to schema 2, with a test ledger
-`solana_budget_wg01c_offline`:
+On `solana_wallet_intel_wg01d`, a fresh `pg_dump` copy of
+`solana_wallet_intel_wi04` run with the committed code (wi04 unchanged before
+and after, row digests compared; the earlier copies `…_wg01`, `…_wg01b` and
+`…_wg01c` were left in place — `…_wg01c` gave the same figures before the
+last review fixes), migrated to schema 2, with a test ledger
+`solana_budget_wg01d_offline`:
 
 * queue from **real** creators: 124 eligible signing-key creators → 25 by
-  priority + 5 comparison sample (deterministic: identical on all three
+  priority + 5 comparison sample (deterministic: identical on all four
   copies);
   the real creators were not analysed (no provider).
 * fixture runs on **synthetic** wallets only: direct funding, indirect chain,
