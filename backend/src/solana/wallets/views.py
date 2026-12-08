@@ -10,7 +10,7 @@ Risk levels: a wallet without a valid assessment is UNKNOWN — and UNKNOWN is
 shown as UNKNOWN, never as clean.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -106,6 +106,44 @@ def _risk_level(row: Any | None, moment: datetime) -> str:
     if until is not None and until <= moment:
         return RiskLevel.UNKNOWN
     return str(row.level)
+
+
+# Coverages that mean a history was read (completely or in part).
+ANALYSED_COVERAGE: Final = frozenset(
+    {
+        Coverage.HISTORY_COMPLETE.value,
+        Coverage.HISTORY_PARTIAL.value,
+        Coverage.HISTORY_TRUNCATED.value,
+    }
+)
+
+
+def run_summary(summary: Any) -> Any:
+    """A run's stored summary as shown, never rewritten in the store.
+
+    Version 2 summaries (summary_version 2) are shown as stored. An earlier
+    one counted every wallet the run reached as "analysed"; it is shown with
+    that number as "attempted" and "analysed" re-derived from its coverage
+    (histories read), marked as a legacy summary."""
+    if not isinstance(summary, Mapping) or not summary or summary.get("summary_version") == 2:
+        return summary  # an empty one: the run is running, or was closed by close-run
+    shown = dict(summary)
+    coverage = summary.get("coverage")
+    counts = coverage if isinstance(coverage, Mapping) else {}
+    read = sum(
+        int(value)
+        for key, value in counts.items()
+        if key in ANALYSED_COVERAGE and isinstance(value, int) and not isinstance(value, bool)
+    )
+    if "analysed" in summary:
+        shown["attempted"] = summary["analysed"]
+    shown["analysed"] = read
+    shown["summary_version"] = 1
+    shown["legacy_note"] = (
+        "Recorded before summary version 2: its 'analysed' counted every wallet the run "
+        "reached; shown as 'attempted', and 'analysed' re-derived from the coverage."
+    )
+    return shown
 
 
 class WalletViews:
@@ -808,8 +846,27 @@ class WalletViews:
                     eligible,
                     wallets.c.creator_launches > 0,
                     analysis_checkpoints.c.is_fixture.is_(False),
+                    analysis_checkpoints.c.coverage.in_(sorted(ANALYSED_COVERAGE)),
                 ),
             )
+            attempted_by: dict[bool, int] = {}
+            empty_by: dict[bool, int] = {}
+            for is_fixture, attempted_count, empty_count in (
+                await session.execute(
+                    select(
+                        analysis_checkpoints.c.is_fixture,
+                        func.count().filter(analysis_checkpoints.c.requests > 0),
+                        func.count().filter(
+                            analysis_checkpoints.c.coverage == Coverage.HISTORY_COMPLETE.value,
+                            analysis_checkpoints.c.signatures_seen == 0,
+                        ),
+                    ).group_by(analysis_checkpoints.c.is_fixture)
+                )
+            ).all():
+                attempted_by[bool(is_fixture)] = int(attempted_count)
+                empty_by[bool(is_fixture)] = int(empty_count)
+            attempted = attempted_by.get(False, 0)
+            empty_histories = empty_by.get(False, 0)
             queue = {
                 str(key): int(value)
                 for key, value in (
@@ -820,6 +877,21 @@ class WalletViews:
                     )
                 ).all()
             }
+            # A wallet selected again by a later manifest (after a stop) is one
+            # wallet: selected and stopped count addresses, not queue rows, over
+            # every batch that was not superseded.
+            selected = await self._scalar(
+                session,
+                select(func.count(func.distinct(analysis_queue.c.address))).where(
+                    analysis_queue.c.state != "SUPERSEDED"
+                ),
+            )
+            stopped_wallets = await self._scalar(
+                session,
+                select(func.count(func.distinct(analysis_queue.c.address))).where(
+                    analysis_queue.c.state == "STOPPED"
+                ),
+            )
             work = {
                 ("fixture" if row.is_fixture else "real"): {
                     "transactions_fetched": int(row.fetched or 0),
@@ -918,21 +990,44 @@ class WalletViews:
                 session,
                 select(func.count()).select_from(tx_cache).where(tx_cache.c.is_fixture.is_(True)),
             )
-        analysed_total = sum(coverage.values())
+        complete = coverage.get(Coverage.HISTORY_COMPLETE.value, 0)
+        partial = coverage.get(Coverage.HISTORY_PARTIAL.value, 0) + coverage.get(
+            Coverage.HISTORY_TRUNCATED.value, 0
+        )
         return {
             "eligible_creators": eligible_count,
-            "analysed": analysed_total,
+            # A wallet is analysed only once a history was read (complete or in
+            # part); a request that was stopped or refused is an attempt.
+            "analysed": complete + partial,
             "analysed_eligible": analysed_eligible,
             "not_analysed": max(0, eligible_count - analysed_eligible),
-            "partially_analysed": coverage.get(Coverage.HISTORY_PARTIAL.value, 0)
-            + coverage.get(Coverage.HISTORY_TRUNCATED.value, 0),
+            "partially_analysed": partial,
+            "progress": {
+                "selected": selected,
+                "attempted": attempted,
+                "analysed": complete + partial,
+                "analysed_complete": complete,
+                "analysed_empty_history": empty_histories,
+                "partially_analysed": partial,
+                "stopped": stopped_wallets,
+                "pending": max(0, eligible_count - analysed_eligible),
+                "unavailable": coverage.get(Coverage.HISTORY_UNAVAILABLE.value, 0),
+                "budget_exhausted": coverage.get(Coverage.ANALYSIS_BUDGET_EXHAUSTED.value, 0),
+                "note": "Attempted: a request was made for the wallet. Analysed: its history "
+                "was read, completely or in part; an empty history read completely is a "
+                "result too. A request that was stopped or refused leaves the wallet pending.",
+            },
             "coverage": dict(sorted(coverage.items())),
             "queue": dict(sorted(queue.items())),
             "transactions_cached": cached,
             "transactions_fetched": work.get("real", {}).get("transactions_fetched", 0),
             "cache_hits": work.get("real", {}).get("cache_hits", 0),
             "fixture": {
-                "analysed": sum(fixture_coverage.values()),
+                "analysed": sum(
+                    value for key, value in fixture_coverage.items() if key in ANALYSED_COVERAGE
+                ),
+                "attempted": attempted_by.get(True, 0),
+                "analysed_empty_history": empty_by.get(True, 0),
                 "coverage": dict(sorted(fixture_coverage.items())),
                 "transactions_cached": cached_fixture,
                 **work.get("fixture", {"transactions_fetched": 0, "cache_hits": 0}),
@@ -966,7 +1061,7 @@ class WalletViews:
                     "stop_reason": row.stop_reason,
                     "started_at": _iso(row.started_at),
                     "finished_at": _iso(row.finished_at),
-                    "summary": row.summary,
+                    "summary": run_summary(row.summary),
                     "is_fixture": row.is_fixture,
                 }
                 for row in runs

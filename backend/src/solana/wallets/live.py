@@ -24,7 +24,14 @@ Nothing here runs by itself and nothing here issues an approval. A real run
   the ledger and on the wallet memory for the whole run);
 - the key in its private file (`SOLANA_HELIUS_KEY_FILE`, default
   `~/.config/rh-solana-observer/helius-api-key`): read here, never from argv
-  or the environment, never printed.
+  or the environment, never printed;
+- the host clock attested by the run itself: the operator states the UTC time
+  read from an independent source (`--stated-utc`, `--clock-source`,
+  `--operator`); this process compares it with the host clock (60 s), records
+  it in the pinned ledger and from then on holds the host clock with its own
+  monotonic clock (drift, deadline). Until 30 minutes after that attestation
+  (monotonic), an answer without a provider `Date` is accepted (provider
+  clock UNKNOWN); a `Date` that is there is still checked.
 
 Only then is the network module (`src.solana.live.net`) imported. The run
 stops at its deadline, on `stop` (a stop file in
@@ -62,8 +69,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.ext.asyncio import create_async_engine as create_budget_engine
 
 from src.solana.providerbudget.ledger import (
-    CONSUMED_APPROVALS,
+    CLOCK_ATTESTATION_MAX_AGE_SECONDS,
     HELIUS_FREE,
+    RETIRED_APPROVALS,
     ApprovalState,
     BudgetRefused,
     SharedBudget,
@@ -260,7 +268,7 @@ async def advisory_lock(engine: AsyncEngine, name: str) -> Any:
 
 
 def _approval_id(value: str, *, simulated: bool) -> str:
-    if value in CONSUMED_APPROVALS:
+    if value in RETIRED_APPROVALS:
         raise Refused("APPROVAL_CONSUMED")
     pattern = FIXTURE_APPROVAL_PATTERN if simulated else LIVE_APPROVAL_PATTERN
     if not pattern.fullmatch(value):
@@ -370,6 +378,55 @@ def _state_dir(environ: Mapping[str, str]) -> Path:
     return path
 
 
+OPERATOR_NAME: Final = re.compile(r"[A-Za-z0-9_.@ -]{1,60}")  # as providerbudget.cli
+
+
+@dataclass(frozen=True)
+class ClockStatement:
+    """The UTC time an operator read from a source outside this host."""
+
+    stated: datetime
+    source: str
+    operator: str
+
+
+async def host_clock_evidence(
+    budget: SharedBudget,
+    *,
+    required: bool,
+    statement: ClockStatement | None = None,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> dict[str, Any] | None:
+    """The host clock attestation a run's time checks stand on, made here.
+
+    With a statement, this process attests the host clock in the ledger
+    (`SharedBudget.attest_clock`: 60 s, no regression, no unvouched jump, no
+    drift) and reads it back fresh; `attested_until` is then this process's
+    monotonic clock plus the attestation's lifetime, so a host clock that
+    stopped or slept before the run cannot stretch it. An attestation made
+    by another process is not enough for a real run: it cannot be bound to
+    this process's monotonic clock. Fail closed: a real run without one is
+    refused; a simulated run without one gets None (an answer without a
+    provider `Date` then stops it, as before)."""
+    if statement is None:
+        if required:
+            raise Refused(
+                "HOST_CLOCK_NOT_ATTESTED: a real run states the time read from an "
+                "independent source (--stated-utc, --clock-source, --operator)"
+            )
+        return None
+    try:
+        await budget.attest_clock(
+            actor=statement.operator, stated=statement.stated, source=statement.source
+        )
+        anchor = monotonic()
+        evidence = await budget.fresh_clock_attestation()
+    except BudgetRefused as refused:
+        raise Refused(f"{refused.code}: the host clock attestation was refused") from None
+    remaining = CLOCK_ATTESTATION_MAX_AGE_SECONDS - float(evidence["age_seconds"])
+    return {**evidence, "attested_until": anchor + max(0.0, remaining)}
+
+
 async def preflight(
     context: Context,
     manifest_path: Path,
@@ -379,9 +436,18 @@ async def preflight(
     environ: Mapping[str, str],
     listing: str | None = None,
 ) -> dict[str, Any]:
-    """Everything a run checks before it may send anything; sends nothing."""
+    """Everything a run checks before it may send anything; sends nothing.
+
+    The host clock is attested by the run itself; the preflight only says
+    that a real run will require it."""
     checked, _, _ = await _preflight(
-        context, manifest_path, approval_id, simulated=simulated, environ=environ, listing=listing
+        context,
+        manifest_path,
+        approval_id,
+        simulated=simulated,
+        environ=environ,
+        listing=listing,
+        attest=False,
     )
     return checked
 
@@ -394,6 +460,8 @@ async def _preflight(
     simulated: bool,
     environ: Mapping[str, str],
     listing: str | None = None,
+    attest: bool = True,
+    statement: ClockStatement | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
     """The checks, and the manifest as read once (the run uses exactly this)."""
     if not simulated and listing is not None:
@@ -427,6 +495,11 @@ async def _preflight(
     state = _state_dir(environ)
     if (state / STOP_FILE).exists():
         raise Refused("STOP_FILE_PRESENT: remove it before a new run")
+    attestation = (
+        await host_clock_evidence(context.budget, required=not simulated, statement=statement)
+        if attest
+        else None
+    )
     checked = {
         "approval": {k: v for k, v in info.items() if k not in ("claimed", "claimed_by")},
         "manifest_digest": manifest["digest"],
@@ -439,6 +512,20 @@ async def _preflight(
         },
         "exclusivity": excl,
         "key_file": key_status,
+        "host_clock": {
+            "attested": attestation is not None,
+            "attested_at": None if attestation is None else attestation["attested_at"],
+            "detail": None if attestation is None else attestation["detail"],
+            "attested_until_monotonic": (
+                None if attestation is None else attestation["attested_until"]
+            ),
+            "missing_provider_date": (
+                "ACCEPTED_PROVIDER_CLOCK_UNKNOWN_UNTIL_30_MIN_AFTER_ATTESTATION"
+                if attestation is not None
+                else "STOPS_THE_RUN"
+            ),
+            "real_run_requires": "--stated-utc, --clock-source, --operator (attested by the run)",
+        },
         "transport": "simulated" if simulated else "helius",
         "ledger_id": str(context.budget.ledger_id),
         "wallet_database": context.database,
@@ -457,6 +544,7 @@ async def run_pilot(
     simulated_faults: Mapping[str, Sequence[str]] | None = None,
     simulated_on_send: Callable[[str], None] | None = None,
     lock: Callable[[AsyncEngine, str], Any] = advisory_lock,
+    statement: ClockStatement | None = None,
 ) -> dict[str, Any]:
     """One pilot run. `simulated_*` and `lock` exist for the offline proof
     (a SQLite test memory has no advisory locks); the command line never sets them."""
@@ -468,7 +556,13 @@ async def run_pilot(
     ):
         raise Refused("SIMULATION_HOOKS_ON_A_REAL_RUN")
     checked, manifest, addresses = await _preflight(
-        context, manifest_path, approval_id, simulated=simulated, environ=environ, listing=listing
+        context,
+        manifest_path,
+        approval_id,
+        simulated=simulated,
+        environ=environ,
+        listing=listing,
+        statement=statement,
     )
     state = _state_dir(environ)
     stop_flag = asyncio.Event()
@@ -509,7 +603,12 @@ async def run_pilot(
         from src.solana.live import net  # the network, only past every check above
 
         inner = net.HttpxPort()
-    transport = GuardedTransport(inner, endpoint)
+    transport = GuardedTransport(
+        inner,
+        endpoint,
+        host_clock_attested=bool(checked["host_clock"]["attested"]),
+        attested_until=checked["host_clock"]["attested_until_monotonic"],
+    )
     pacing: dict[str, Any] = {}
     if simulated:
         # SIMULATED only: the client's rolling-minute limit is kept and
@@ -585,6 +684,8 @@ async def run_pilot(
         "http_attempts": transport.attempts,
         "unbudgeted_attempts_refused": transport.refused_unbudgeted,
         "provider_clock_skew_seconds": transport.last_skew_seconds,
+        "provider_clock": dict(sorted(transport.provider_clock.items())),
+        "host_clock_attested": transport.host_clock_attested,
         "requests_audited": len(audited),
         "reserved_credits": sum(
             int(row.reserved) for row in audited if not str(row.outcome).startswith("NOT_SENT:")
@@ -664,6 +765,9 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
         command.add_argument("--transport", choices=["helius", "simulated"], default="helius")
         if name == "run":
             command.add_argument("--confirm-live-provider-calls", default=None)
+            command.add_argument("--stated-utc", default=None)
+            command.add_argument("--clock-source", default=None)
+            command.add_argument("--operator", default=None)
     commands.add_parser("stop")
     close = commands.add_parser("close-run")
     close.add_argument("--run-id", required=True, type=UUID)
@@ -684,13 +788,16 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
         if args.command == "manifest":
             if args.out.exists():
                 raise Refused("MANIFEST_FILE_EXISTS: never overwritten")
-            manifest = await build_manifest(
-                context.wallet_sessions,
-                now=datetime.now(UTC),
-                seed=args.seed,
-                fixture=args.fixture,
-                database=context.database,
-            )
+            # Under the memory lock: a manifest never supersedes the batch of a
+            # pilot that is running.
+            async with advisory_lock(context.wallet_engine, "WALLET_MEMORY"):
+                manifest = await build_manifest(
+                    context.wallet_sessions,
+                    now=datetime.now(UTC),
+                    seed=args.seed,
+                    fixture=args.fixture,
+                    database=context.database,
+                )
             args.out.write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n")
             _print({"manifest": str(args.out), "digest": manifest["digest"], **manifest["counts"]})
             return 0
@@ -711,7 +818,12 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
         ):
             raise Refused("LIVE_CALLS_NOT_CONFIRMED")
         result = await run_pilot(
-            context, args.manifest, args.approval_id, simulated=simulated, environ=environ
+            context,
+            args.manifest,
+            args.approval_id,
+            simulated=simulated,
+            environ=environ,
+            statement=_statement(args.stated_utc, args.clock_source, args.operator),
         )
         _print(result)
         return STOPPED if result["summary"]["stop_reason"] else 0
@@ -735,6 +847,27 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     finally:
         if context is not None:
             await _close(context)
+
+
+def _statement(
+    stated: str | None, source: str | None, operator: str | None
+) -> ClockStatement | None:
+    """The operator's time statement from the command line; all three or none."""
+    given = [item is not None for item in (stated, source, operator)]
+    if not any(given):
+        return None
+    if not all(given):
+        raise Refused("CLOCK_STATEMENT_INCOMPLETE: --stated-utc, --clock-source and --operator")
+    assert stated is not None and source is not None and operator is not None
+    try:
+        moment = datetime.fromisoformat(stated.replace("Z", "+00:00"))
+    except ValueError:
+        raise Refused("STATED_TIME_INVALID") from None
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        raise Refused("STATED_TIME_NEEDS_A_TIME_ZONE")
+    if not OPERATOR_NAME.fullmatch(operator):
+        raise Refused("OPERATOR_NAME_INVALID")
+    return ClockStatement(stated=moment.astimezone(UTC), source=source, operator=operator)
 
 
 def main() -> None:

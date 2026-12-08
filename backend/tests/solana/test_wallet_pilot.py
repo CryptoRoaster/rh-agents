@@ -18,7 +18,7 @@ import pytest
 from sqlalchemy import func, select
 
 from src.solana.providerbudget.ledger import (
-    CONSUMED_APPROVALS,
+    RETIRED_APPROVALS,
     ApprovalSpec,
     ApprovalState,
     BillingPeriodSpec,
@@ -280,14 +280,14 @@ def test_an_unverifiable_key_file_holder_means_no_exclusivity(tmp_path, monkeypa
 
 
 def test_approval_ids_are_bound_to_their_transport_and_never_reused():
-    assert live._approval_id("RH_SOLANA_WALLET_GRAPH_LIVE_01", simulated=False)
+    assert live._approval_id("RH_SOLANA_WALLET_GRAPH_LIVE_03", simulated=False)
     assert live._approval_id("FIXTURE_E2E", simulated=True)
     for value, simulated in (
         ("FIXTURE_E2E", False),
-        ("RH_SOLANA_WALLET_GRAPH_LIVE_01", True),
+        ("RH_SOLANA_WALLET_GRAPH_LIVE_03", True),
         ("RH_SOLANA_WALLET_GRAPH_LIVE_1", False),
         ("anything", False),
-        *((item, False) for item in CONSUMED_APPROVALS),
+        *((item, False) for item in RETIRED_APPROVALS),
     ):
         with pytest.raises(live.Refused):
             live._approval_id(value, simulated=simulated)
@@ -582,13 +582,13 @@ def test_only_a_pilot_approval_with_fixed_caps_can_be_issued_from_the_command_li
 
     assert cli.PILOT_CAPS == PILOT_CAPS and cli.PILOT_METHODS == METHODS
     assert cli._checked_id("FIXTURE_X", "FIXTURE_X", {}) == "FIXTURE_X"
-    live_id = "RH_SOLANA_WALLET_GRAPH_LIVE_01"
+    live_id = "RH_SOLANA_WALLET_GRAPH_LIVE_03"
     operator = {cli.OPERATOR_APPROVAL_ENV: live_id}
     assert cli._checked_id(live_id, live_id, operator) == live_id
     for value, confirm, environ, code in (
         ("FIXTURE_X", "FIXTURE_Y", {}, "APPROVAL_ID_NOT_CONFIRMED"),
         (live_id, live_id, {}, "LIVE_APPROVAL_WITHOUT_OPERATOR_APPROVAL"),
-        (live_id, live_id, {cli.OPERATOR_APPROVAL_ENV: "RH_SOLANA_WALLET_GRAPH_LIVE_02"}, None),
+        (live_id, live_id, {cli.OPERATOR_APPROVAL_ENV: "RH_SOLANA_WALLET_GRAPH_LIVE_04"}, None),
         ("RH_SOLANA_LIVE_OBSERVATION_02", "RH_SOLANA_LIVE_OBSERVATION_02", {}, "APPROVAL_CONSUMED"),
         ("ANYTHING_ELSE", "ANYTHING_ELSE", {}, "APPROVAL_ID_NOT_A_WALLET_GRAPH_PILOT"),
     ):
@@ -630,7 +630,7 @@ def test_the_pilot_command_refuses_without_its_databases_and_never_overwrites(tm
     for argv in (
         ["manifest", "--out", str(tmp_path / "m.json")],
         ["preflight", "--manifest", "m", "--approval-id", "FIXTURE_X"],
-        ["run", "--manifest", "m", "--approval-id", "RH_SOLANA_WALLET_GRAPH_LIVE_01"],
+        ["run", "--manifest", "m", "--approval-id", "RH_SOLANA_WALLET_GRAPH_LIVE_03"],
     ):
         assert asyncio.run(live.run(argv, environ)) == live.REFUSED
     assert "REFUSED" in capsys.readouterr().err
@@ -738,11 +738,11 @@ async def test_a_manifest_pointed_at_another_queue_batch_or_reordered_is_refused
     ("flag", "env", "allowed"),
     [
         (None, None, False),
-        ("RH_SOLANA_WALLET_GRAPH_LIVE_01", None, False),
-        (None, "RH_SOLANA_WALLET_GRAPH_LIVE_01", False),
-        ("RH_SOLANA_WALLET_GRAPH_LIVE_01", "RH_SOLANA_WALLET_GRAPH_LIVE_02", False),
-        ("RH_SOLANA_WALLET_GRAPH_LIVE_02", "RH_SOLANA_WALLET_GRAPH_LIVE_01", False),
-        ("RH_SOLANA_WALLET_GRAPH_LIVE_01", "RH_SOLANA_WALLET_GRAPH_LIVE_01", True),
+        ("RH_SOLANA_WALLET_GRAPH_LIVE_03", None, False),
+        (None, "RH_SOLANA_WALLET_GRAPH_LIVE_03", False),
+        ("RH_SOLANA_WALLET_GRAPH_LIVE_03", "RH_SOLANA_WALLET_GRAPH_LIVE_04", False),
+        ("RH_SOLANA_WALLET_GRAPH_LIVE_04", "RH_SOLANA_WALLET_GRAPH_LIVE_03", False),
+        ("RH_SOLANA_WALLET_GRAPH_LIVE_03", "RH_SOLANA_WALLET_GRAPH_LIVE_03", True),
     ],
 )
 async def test_a_real_run_needs_both_confirmations_naming_its_approval(
@@ -772,7 +772,7 @@ async def test_a_real_run_needs_both_confirmations_naming_its_approval(
         "--manifest",
         str(tmp_path / "manifest.json"),
         "--approval-id",
-        "RH_SOLANA_WALLET_GRAPH_LIVE_01",
+        "RH_SOLANA_WALLET_GRAPH_LIVE_03",
         "--transport",
         "helius",
     ]
@@ -781,7 +781,7 @@ async def test_a_real_run_needs_both_confirmations_naming_its_approval(
     environ = {} if env is None else {live.LIVE_CONFIRM_ENV: env}
     code = await live.run(argv, environ)
     if allowed:
-        assert code == 0 and reached == ["RH_SOLANA_WALLET_GRAPH_LIVE_01"]
+        assert code == 0 and reached == ["RH_SOLANA_WALLET_GRAPH_LIVE_03"]
     else:
         assert code == live.REFUSED and reached == []
         assert "LIVE_CALLS_NOT_CONFIRMED" in capsys.readouterr().err
@@ -811,7 +811,7 @@ async def test_a_real_run_never_takes_an_injected_process_list(pilot):
             await call(
                 pilot.context,
                 pilot.manifest,
-                "RH_SOLANA_WALLET_GRAPH_LIVE_01",
+                "RH_SOLANA_WALLET_GRAPH_LIVE_03",
                 simulated=False,
                 environ=pilot.environ,
                 listing="",

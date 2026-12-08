@@ -23,12 +23,15 @@ USER_AGENT: Final = "rh-agents-solana-observer/0.3"
 
 
 class HttpxPort:
-    def __init__(self) -> None:
+    def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        # `transport` is for tests only (httpx.MockTransport): the same client,
+        # the same reading of the answer, no socket.
         self._client = httpx.AsyncClient(
             follow_redirects=False,
             trust_env=False,  # no proxy or .netrc from the environment
             limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
             headers={"user-agent": USER_AGENT, "content-type": "application/json"},
+            transport=transport,
         )
 
     async def post(self, url: str, body: bytes, *, timeout_seconds: float) -> HttpReply:
@@ -42,7 +45,12 @@ class HttpxPort:
                     size += len(chunk)
                     if size > MAX_RESPONSE_BYTES:
                         break  # the client refuses an over-long body
-                return HttpReply(reply.status_code, b"".join(chunks), dict(reply.headers))
+                return HttpReply(
+                    reply.status_code,
+                    b"".join(chunks),
+                    dict(reply.headers),  # repeated names joined by httpx
+                    header_items=tuple(reply.headers.multi_items()),  # kept apart
+                )
         except httpx.HTTPError as error:
             raise HttpTransportError(type(error).__name__) from None
 

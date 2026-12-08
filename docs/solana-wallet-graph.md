@@ -288,6 +288,10 @@ Confirmed billing is always `UNKNOWN` there: the cockpit holds no budget
 credentials. The cockpit's wallet panel shows these sections; flagged
 counterparties read "a relation, not proof of fraud"; fixtures are badged.
 No control starts, approves or pays for anything.
+Progress is counted as selected · attempted · analysed (complete; empty
+histories shown apart) · partially analysed · stopped · pending: a request
+that was stopped or refused is an attempt, not an analysis (see
+`docs/solana-wallet-graph-live-ready.md` §11).
 
 ## 11. Offline proof (phase N)
 
@@ -318,7 +322,14 @@ last review fixes), migrated to schema 2, with a test ledger
   bound and aborted the run without closing it (first attempt on
   `solana_wallet_intel_wg01`, left in place as evidence).
 
-## 12. Pilot RH_SOLANA_WALLET_GRAPH_LIVE_01 (ready, not started)
+## 12. Pilot RH_SOLANA_WALLET_GRAPH_LIVE_01 (run, stopped after one request)
+
+Run on 2026-12-08: stopped after its first request with
+`PROVIDER_DATE_MISSING` (HTTP status not recorded, UNKNOWN); one
+`getSignaturesForAddress` billed 1 credit (operator's dashboard, one
+sample). The approval is CONSUMED and refused by code. The cause in the
+transport, the fix and the runbook for LIVE02 are in
+`docs/solana-wallet-graph-live-ready.md` §11–§12.
 
 Made executable by RH_SOLANA_WALLET_GRAPH_LIVE_READY_01: provider port,
 launcher, selection manifest, approval issuance, runbook and the offline proof

@@ -241,7 +241,7 @@ async def test_answers_over_the_method_cap_or_without_a_trusted_date_are_refused
     cases: list[tuple[HttpReply, type[Exception], str]] = [
         (big, AnswerRefused, "RESPONSE_TOO_LARGE"),
         (HttpReply(200, b"{}", {}), ProviderHalt, "PROVIDER_DATE_MISSING"),
-        (HttpReply(200, b"{}", {"date": "garbage"}), ProviderHalt, "PROVIDER_DATE_MISSING"),
+        (HttpReply(200, b"{}", {"date": "garbage"}), ProviderHalt, "PROVIDER_DATE_MALFORMED"),
         (
             HttpReply(200, b"{}", {"date": "Tue, 08 Dec 2026 10:05:00 GMT"}),
             ProviderHalt,

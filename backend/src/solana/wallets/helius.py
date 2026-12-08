@@ -19,15 +19,35 @@ What the port enforces, per request:
   armed (`UnbudgetedAttempt`) and disarms after one. The client's own retries
   are switched off (`retry=False`): a retry would be a new request, reserved
   again by the caller, and the analysis makes none. So attempts = requests.
+- **Status first**: the HTTP status is judged before anything else in the
+  answer. Only a 200 is an answer; 401/403, 429, a redirect and every other
+  status go to the client's own classification unchanged (a missing `Date`
+  never hides an HTTP error). No redirect is followed, nothing is retried.
 - **Answers**: the request id must come back (the client checks it),
   per-method size caps, a method-specific shape check, a listing that is not
   newest-first-finalized or an account read older than one already seen is
-  refused, and the provider's `Date` header must agree with the host clock
-  (120 s) — a provider or host clock that cannot be trusted stops the run.
-- **Halts**: HTTP 429, 401/403, a redirect, a wrong response id, a clock
-  skew or the client's own caps stop the whole run (`ProviderHalt`); nothing
-  is retried automatically. Transport failures and 5xx are a wallet's failed
-  attempt; their send status is unknown, so their credits stay counted.
+  refused.
+- **Provider clock** (a 200 only): one `Date`, or repeated identical ones,
+  within 120 s of the host clock is VERIFIED; a skew beyond stops the run
+  (`PROVIDER_CLOCK_SKEW`). A `Date` that does not parse to a zoned time
+  stops it (`PROVIDER_DATE_MALFORMED`), so do differing or unparseable
+  repeated ones (`PROVIDER_DATE_AMBIGUOUS`). An answer without `Date` leaves
+  the provider clock UNKNOWN: accepted only while the run holds an
+  independent attestation of the host clock (made by the run process itself
+  before it sends anything, and bounded on its monotonic clock to 30 min);
+  otherwise it stops the run (`PROVIDER_DATE_MISSING`). An HTTP `Date` is no
+  trusted time source; it is a plausibility check on top of the attested host
+  clock, never a substitute.
+- **Halts**: HTTP 429, 401/403, a redirect, a wrong response id, a provider
+  clock that cannot be trusted or the client's own caps stop the whole run
+  (`ProviderHalt`); nothing is retried automatically. Transport failures
+  and 5xx are a wallet's failed attempt; their send status is unknown, so
+  their credits stay counted.
+- **Diagnostics**: every attempt leaves a bounded `Exchange` (method, request
+  id, HTTP status, answer size, duration, number of `Date` headers and how
+  they parsed, provider clock, skew when verified, a safe category and the
+  validated header *names*): kept also when the answer is refused. Never a
+  header value, URL, body, cookie or the key.
 - **Secrets**: the API key lives only inside `HeliusEndpoint` (never in argv,
   the environment, logs, reprs, exceptions or tracebacks: transport errors
   are re-raised by type name only, outside the original exception's context).
@@ -38,7 +58,9 @@ import json
 import os
 import re
 import stat
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -72,6 +94,20 @@ RESPONSE_CAPS: Final = {
     "getMultipleAccounts": 256 * 1024,
 }
 MAX_CLOCK_SKEW_SECONDS: Final = 120.0
+# Header names kept in a diagnostic: lower-case tokens, a bounded number of them.
+HEADER_NAME_PATTERN: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+MAX_HEADER_NAMES: Final = 32
+MAX_DATE_CHARS: Final = 64
+# Date verdicts (`Exchange.date_status`) and provider clock states.
+DATE_VALID: Final = "VALID"
+DATE_MISSING: Final = "MISSING"
+DATE_MALFORMED: Final = "MALFORMED"
+DATE_AMBIGUOUS: Final = "AMBIGUOUS"
+NOT_CHECKED: Final = "NOT_CHECKED"
+CLOCK_VERIFIED: Final = "VERIFIED"
+CLOCK_UNKNOWN: Final = "UNKNOWN"
+CLOCK_SKEWED: Final = "SKEWED"
+CLOCK_UNTRUSTED: Final = "UNTRUSTED"
 # An account read may lag the newest context already seen by this much (slots).
 STALE_SLOT_TOLERANCE: Final = 150
 CONNECT_READ_TIMEOUT_SECONDS: Final = 10.0  # per read; the whole exchange ≤ 2× this
@@ -113,6 +149,10 @@ class HeliusEndpoint:
 
     def redact(self, text: str) -> str:
         return text.replace(self._key, "<redacted>")
+
+    def appears_in(self, text: str) -> bool:
+        """Whether the key (any case) is part of `text`: such a text is never kept."""
+        return self._key.lower() in text.lower()
 
     def __repr__(self) -> str:
         return f"HeliusEndpoint(https://{HELIUS_HOST}/?api-key=<redacted>)"
@@ -173,10 +213,80 @@ def _fault(kind: type[Exception], code: str, outcome: str) -> Exception:
     return error
 
 
+@dataclass
+class Exchange:
+    """One HTTP attempt, safe to persist: no header value, URL, body or key."""
+
+    method: str
+    request_id: int | None
+    http_status: int | None = None
+    response_bytes: int | None = None
+    elapsed_ms: int | None = None
+    date_headers: int = 0
+    date_status: str = NOT_CHECKED
+    provider_clock: str = NOT_CHECKED
+    clock_skew_seconds: float | None = None
+    category: str = "IN_FLIGHT"
+    header_names: list[str] = field(default_factory=list)
+    header_names_dropped: int = 0
+    host_clock_attested: bool = False
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _status_category(status: int) -> str:
+    """The safe category of a non-200 answer (the client raises the matching error)."""
+    if status in (401, 403):
+        return "PROVIDER_AUTH_REFUSED"
+    if status == 429:
+        return "PROVIDER_RATE_LIMITED"
+    if 300 <= status < 400:
+        return "PROVIDER_REDIRECT_REFUSED"
+    if 500 <= status < 600:
+        return "PROVIDER_SERVER_ERROR"
+    return f"HTTP_{status}" if 100 <= status < 600 else "HTTP_STATUS_INVALID"
+
+
+def evaluate_date(values: Sequence[str]) -> tuple[str, datetime | None]:
+    """How the `Date` headers of one answer read: VALID with the instant, or why not.
+
+    Several identical instants are one clock reading; differing ones, or any
+    that does not parse, cannot be told apart and are AMBIGUOUS. A single
+    value holding two dates (a port that joined repeated headers) is too."""
+    if not values:
+        return DATE_MISSING, None
+    stamps: list[datetime | None] = []
+    for raw in values:
+        text = raw.strip() if isinstance(raw, str) else ""
+        stamp: datetime | None = None
+        if 0 < len(text) <= MAX_DATE_CHARS and text.isprintable() and text.count(":") == 2:
+            try:
+                stamp = email.utils.parsedate_to_datetime(text)
+            except Exception:  # noqa: BLE001 - any parse failure is no reading
+                stamp = None
+            if stamp is not None and (stamp.tzinfo is None or stamp.utcoffset() is None):
+                stamp = None  # a time without a zone ("-0000") is no reading
+        stamps.append(stamp)
+    if len(stamps) == 1:
+        joined = values[0].upper().count("GMT") > 1 or values[0].count(":") > 2
+        if stamps[0] is None:
+            return (DATE_AMBIGUOUS if joined else DATE_MALFORMED), None
+        return DATE_VALID, stamps[0]
+    if any(item is None for item in stamps):
+        return DATE_AMBIGUOUS, None
+    instants = {item for item in stamps if item is not None}
+    if len(instants) != 1:
+        return DATE_AMBIGUOUS, None
+    return DATE_VALID, next(iter(instants))
+
+
 class GuardedTransport:
     """The only door to the network for this port: one armed attempt at a time,
-    to the one endpoint, with an allowed method; answers checked for size and
-    the provider's clock. Exceptions leave without the transport's own text."""
+    to the one endpoint, with an allowed method; the HTTP status judged first,
+    then the answer checked for size and the provider's clock. Every attempt
+    leaves an `Exchange` (`last_exchange`). Exceptions leave without the
+    transport's own text."""
 
     def __init__(
         self,
@@ -185,13 +295,26 @@ class GuardedTransport:
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         max_skew_seconds: float = MAX_CLOCK_SKEW_SECONDS,
+        host_clock_attested: bool = False,
+        attested_until: float | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._inner, self._endpoint, self._clock = inner, endpoint, clock
         self._max_skew = max_skew_seconds
+        # True only when the pilot verified a fresh, independent attestation of
+        # the host clock before the run: then (and only then) an answer without
+        # a `Date` is accepted, its provider clock recorded as UNKNOWN.
+        # `attested_until` (this process's monotonic clock) ends that: past it
+        # an answer without `Date` halts the run again, as without attestation.
+        self.host_clock_attested = host_clock_attested
+        self._attested_until = attested_until
+        self._monotonic = monotonic
         self._armed: str | None = None
         self.attempts = 0  # HTTP attempts handed to the inner transport
         self.refused_unbudgeted = 0
         self.last_skew_seconds: float | None = None
+        self.last_exchange: Exchange | None = None
+        self.provider_clock: dict[str, int] = {}  # per state, over the 200 answers
 
     def arm(self, method: str) -> None:
         if method not in ALLOWED_METHODS:
@@ -199,6 +322,7 @@ class GuardedTransport:
         if self._armed is not None:
             raise UnbudgetedAttempt("an attempt is already armed")
         self._armed = method
+        self.last_exchange = None
 
     def disarm(self) -> None:
         self._armed = None
@@ -211,43 +335,98 @@ class GuardedTransport:
         if url != self._endpoint.url:
             raise TransportRefused("ENDPOINT_NOT_ALLOWED")
         try:
-            sent_method = json.loads(body).get("method")
+            request = json.loads(body)
+            sent_method = request.get("method")
         except (ValueError, AttributeError):
             raise TransportRefused("BODY_NOT_JSON_RPC") from None
         if sent_method != method:
             raise TransportRefused("METHOD_NOT_THE_RESERVED_ONE")
+        raw_id = request.get("id")
+        request_id = raw_id if isinstance(raw_id, int) and not isinstance(raw_id, bool) else None
+        exchange = Exchange(
+            method=method, request_id=request_id, host_clock_attested=self.host_clock_attested
+        )
+        self.last_exchange = exchange
         self.attempts += 1
         failure: str | None = None
         reply: HttpReply | None = None
+        started = self._monotonic()
         try:
             reply = await self._inner.post(url, body, timeout_seconds=timeout_seconds)
         except Exception as error:  # noqa: BLE001 - re-raised below without its text
             failure = type(error).__name__
+        exchange.elapsed_ms = max(0, round((self._monotonic() - started) * 1000))
         if failure is not None or reply is None:
+            exchange.category = "TRANSPORT_ERROR"
             # Outside the except block: no context chain carries the URL along.
             raise HttpTransportError(failure or "NO_REPLY")
-        if len(reply.body) > RESPONSE_CAPS[method]:
-            raise AnswerRefused("RESPONSE_TOO_LARGE")
-        self._check_date(reply)
+        items = reply.header_items or tuple(reply.headers.items())
+        self._describe(reply, items, exchange)
         headers = {k.lower(): v for k, v in reply.headers.items()}
         kept = {"retry-after": headers["retry-after"]} if "retry-after" in headers else {}
+        if reply.status != 200:
+            # The status decides: the client raises auth, rate limit, redirect,
+            # server error or any other status as what it is. The provider
+            # clock is not judged on an answer that is not one.
+            exchange.category = _status_category(reply.status)
+            return HttpReply(reply.status, reply.body, kept)
+        if len(reply.body) > RESPONSE_CAPS[method]:
+            exchange.category = "RESPONSE_TOO_LARGE"
+            raise AnswerRefused("RESPONSE_TOO_LARGE")
+        self._judge_clock(exchange, items)
+        exchange.category = "ANSWERED"
         return HttpReply(reply.status, reply.body, kept)
 
-    def _check_date(self, reply: HttpReply) -> None:
-        if reply.status in (301, 302, 303, 307, 308):
-            return  # refused as a redirect by the port; no clock reading in it
-        headers = {k.lower(): v for k, v in reply.headers.items()}
-        raw = headers.get("date")
-        try:
-            stamp = None if raw is None else email.utils.parsedate_to_datetime(raw)
-        except (TypeError, ValueError):
-            stamp = None
-        if stamp is None or stamp.tzinfo is None:
-            raise _fault(ProviderHalt, "PROVIDER_DATE_MISSING", "SENT_ANSWER_REFUSED")
+    def _describe(
+        self, reply: HttpReply, items: Sequence[tuple[str, str]], exchange: Exchange
+    ) -> None:
+        """Status, size, header names (validated, without the key) and the dates' reading."""
+        exchange.http_status = reply.status
+        exchange.response_bytes = len(reply.body)
+        names: set[str] = set()
+        dropped = 0
+        for name, _ in items:
+            low = name.lower() if isinstance(name, str) else ""
+            if not HEADER_NAME_PATTERN.fullmatch(low) or self._endpoint.appears_in(low):
+                dropped += 1
+                continue
+            names.add(low)
+        kept = sorted(names)
+        exchange.header_names = kept[:MAX_HEADER_NAMES]
+        exchange.header_names_dropped = dropped + max(0, len(kept) - MAX_HEADER_NAMES)
+        dates = [value for name, value in items if isinstance(name, str) and name.lower() == "date"]
+        exchange.date_headers = len(dates)
+        exchange.date_status, _ = evaluate_date(dates)
+
+    def _judge_clock(self, exchange: Exchange, items: Sequence[tuple[str, str]]) -> None:
+        dates = [value for name, value in items if isinstance(name, str) and name.lower() == "date"]
+        verdict, stamp = evaluate_date(dates)
+        exchange.date_status = verdict
+        if verdict == DATE_MISSING:
+            if self.host_clock_attested and (
+                self._attested_until is None or self._monotonic() < self._attested_until
+            ):
+                self._clock_state(exchange, CLOCK_UNKNOWN)
+                return
+            self._clock_state(exchange, CLOCK_UNTRUSTED, "PROVIDER_DATE_MISSING")
+        if verdict == DATE_MALFORMED:
+            self._clock_state(exchange, CLOCK_UNTRUSTED, "PROVIDER_DATE_MALFORMED")
+        if verdict == DATE_AMBIGUOUS or stamp is None:
+            self._clock_state(exchange, CLOCK_UNTRUSTED, "PROVIDER_DATE_AMBIGUOUS")
+        assert stamp is not None
         skew = (stamp - self._clock()).total_seconds()
         self.last_skew_seconds = skew
+        exchange.clock_skew_seconds = round(skew, 3)
         if abs(skew) > self._max_skew:
-            raise _fault(ProviderHalt, "PROVIDER_CLOCK_SKEW", "SENT_ANSWER_REFUSED")
+            self._clock_state(exchange, CLOCK_SKEWED, "PROVIDER_CLOCK_SKEW")
+        self._clock_state(exchange, CLOCK_VERIFIED)
+
+    def _clock_state(self, exchange: Exchange, state: str, halt: str | None = None) -> None:
+        exchange.provider_clock = state
+        self.provider_clock[state] = self.provider_clock.get(state, 0) + 1
+        if halt is not None:
+            exchange.category = halt
+            raise _fault(ProviderHalt, halt, "SENT_ANSWER_REFUSED")
 
 
 def pilot_client_limits(max_requests: int, duration_seconds: int) -> BudgetLimits:
@@ -308,6 +487,12 @@ class HeliusProviderPort:
     @property
     def attempts(self) -> int:
         return self.transport.attempts
+
+    @property
+    def last_exchange(self) -> dict[str, Any] | None:
+        """The bounded diagnostic of the last armed attempt (None: nothing was sent)."""
+        exchange = self.transport.last_exchange
+        return None if exchange is None else exchange.as_dict()
 
     def arm(self, method: str) -> None:
         self.transport.arm(method)
@@ -465,12 +650,14 @@ __all__ = [
     "PROVIDER",
     "RESPONSE_CAPS",
     "AnswerRefused",
+    "Exchange",
     "GuardedTransport",
     "HeliusEndpoint",
     "HeliusProviderPort",
     "KeyFileRefused",
     "TransportRefused",
     "UnbudgetedAttempt",
+    "evaluate_date",
     "load_key",
     "pilot_client_limits",
 ]

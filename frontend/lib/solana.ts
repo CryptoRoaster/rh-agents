@@ -729,6 +729,46 @@ export interface PilotProjection {
   discovery_room_left_today: number;
 }
 
+/** A wallet the run reached is attempted; only a history read counts as analysed. */
+export interface AnalysisProgress {
+  selected: number;
+  attempted: number;
+  /** History read, completely or in part. */
+  analysed: number;
+  analysed_complete: number;
+  analysed_empty_history: number;
+  partially_analysed: number;
+  stopped: number;
+  pending: number;
+  unavailable: number;
+  budget_exhausted: number;
+  note: string;
+}
+
+/** A run's summary as the API shows it (version 1 runs are marked legacy). */
+export interface AnalysisRunSummary {
+  summary_version?: number;
+  planned?: number;
+  attempted?: number;
+  analysed?: number;
+  not_reached?: number;
+  legacy_note?: string;
+}
+
+function count(value: unknown): string {
+  return typeof value === "number" && Number.isFinite(value)
+    ? String(Math.trunc(value))
+    : "?";
+}
+
+/** "planned 25 · attempted 1 · analysed 0" for a run; legacy summaries say so. */
+export function analysisRunCounts(summary: AnalysisRunSummary): string {
+  const text = `planned ${count(summary.planned)} · attempted ${count(
+    summary.attempted,
+  )} · analysed ${count(summary.analysed)}`;
+  return summary.summary_version === 2 ? text : `${text} (legacy summary)`;
+}
+
 export interface WalletAnalysis {
   available?: boolean;
   reason?: string;
@@ -737,6 +777,7 @@ export interface WalletAnalysis {
   analysed_eligible: number;
   not_analysed: number;
   partially_analysed: number;
+  progress?: AnalysisProgress;
   coverage: Record<string, number>;
   queue: Record<string, number>;
   transactions_cached: number;
@@ -779,6 +820,7 @@ export interface WalletAnalysis {
     stop_reason: string | null;
     started_at: string | null;
     finished_at: string | null;
+    summary?: AnalysisRunSummary | null;
     is_fixture: boolean;
   }[];
   cost_model?: PilotProjection[];

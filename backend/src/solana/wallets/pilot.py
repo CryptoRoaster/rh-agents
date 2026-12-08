@@ -26,7 +26,7 @@ from datetime import datetime
 from typing import Any, Final
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.wallets.address import AddressError, AddressKind, canonical
@@ -184,6 +184,19 @@ async def build_manifest(
         manifest["digest"] = manifest_digest(manifest)
         # Checked before anything is queued: a refused manifest leaves no batch.
         verify_manifest(manifest, expect_fixture=fixture, limits=limits)
+        # A new manifest supersedes what earlier batches left QUEUED (a stopped
+        # run's creators that were never reached): the new batch is the one
+        # open selection. Rows an earlier run finished, stopped or skipped
+        # keep their state and note (that run's evidence).
+        await session.execute(
+            update(analysis_queue)
+            .where(analysis_queue.c.chain == CHAIN, analysis_queue.c.state == "QUEUED")
+            .values(
+                state="SUPERSEDED",
+                note=f"SUPERSEDED_BY_MANIFEST:{manifest['digest'][:16]}:{batch}",
+                updated_at=now,
+            )
+        )
         # Each queued creator carries the manifest it was chosen for (digest and
         # rank, in `reasons`, which no run rewrites): a manifest is accepted only
         # with exactly this batch.
@@ -306,9 +319,13 @@ async def verify_against_queue(
                     analysis_queue.c.address,
                     analysis_queue.c.comparison_sample,
                     analysis_queue.c.reasons,
+                    analysis_queue.c.state,
                 ).where(analysis_queue.c.batch_id == batch, analysis_queue.c.chain == CHAIN)
             )
         ).all()
+    if any(row.state == "SUPERSEDED" for row in rows):
+        # A later manifest replaced this one: only the newest selection runs.
+        raise ManifestRefused("MANIFEST_SUPERSEDED")
     digest = str(manifest["digest"])
 
     def tags(reasons: Any) -> list[str]:

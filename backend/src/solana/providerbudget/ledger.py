@@ -57,6 +57,7 @@ to be tamper-proof against its own operator.
 
 import hashlib
 import json
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -88,6 +89,10 @@ from src.solana.providerbudget.sql import (
 CONSUMED_APPROVALS: Final = frozenset(
     {"RH_SOLANA_LIVE_OBSERVATION_01", "RH_SOLANA_LIVE_OBSERVATION_02"}
 )
+# Refused by code in every ledger as well: those, and the approval the wallet
+# graph pilot RH_SOLANA_WALLET_GRAPH_LIVE_01 ran under (consumed in its own
+# ledger; a fresh ledger does not know it and could otherwise issue it again).
+RETIRED_APPROVALS: Final = CONSUMED_APPROVALS | frozenset({"RH_SOLANA_WALLET_GRAPH_LIVE_01"})
 HELIUS_FREE: Final = "HELIUS_FREE"
 HELIUS_FREE_PLAN_CREDITS: Final = 1_000_000
 # Wall clock against the process's monotonic clock: a larger drift is a clock
@@ -95,6 +100,13 @@ HELIUS_FREE_PLAN_CREDITS: Final = 1_000_000
 MONOTONIC_DRIFT_SECONDS: Final = 30
 # An operator's statement of the current time must match the host clock this closely.
 CLOCK_CONFIRMATION_TOLERANCE_SECONDS: Final = 120
+# A host clock attestation (`attest_clock`): the operator reads the time from an
+# independent source; it must match the host clock this closely, and a run
+# accepts it only this fresh (by the host clock, which must not have gone back).
+CLOCK_ATTESTATION_TOLERANCE_SECONDS: Final = 60
+CLOCK_ATTESTATION_MAX_AGE_SECONDS: Final = 1800
+CLOCK_ATTESTED: Final = "CLOCK_ATTESTED"
+_ATTESTATION_SOURCE: Final = re.compile(r"[A-Za-z0-9 ._:/()+,-]{3,120}")
 
 
 def _system_now() -> datetime:
@@ -473,7 +485,7 @@ class SharedBudget:
         wallet: str | None = None,
         claim: str | None = None,
     ) -> Reservation:
-        if approval_id in CONSUMED_APPROVALS:
+        if approval_id in RETIRED_APPROVALS:
             raise BudgetRefused("APPROVAL_CONSUMED")
         if reserved <= 0 or not 0 <= expected <= reserved:
             raise ValueError("A reservation is positive and covers what is expected")
@@ -853,7 +865,7 @@ class SharedBudget:
 
     async def issue(self, spec: ApprovalSpec) -> None:
         """Record a one-time approval as ISSUED. Never re-issues an existing id."""
-        if spec.approval_id in CONSUMED_APPROVALS:
+        if spec.approval_id in RETIRED_APPROVALS:
             raise BudgetRefused("APPROVAL_CONSUMED")
         if not 0 < spec.max_duration_seconds <= 24 * 3600:
             raise ValueError("An approval lasts 1 s .. 24 h")
@@ -896,7 +908,7 @@ class SharedBudget:
 
         The activation time passes the clock watermark like a reservation: a
         clock set back is refused, so the effective end cannot be stretched."""
-        if approval_id in CONSUMED_APPROVALS:
+        if approval_id in RETIRED_APPROVALS:
             raise BudgetRefused("APPROVAL_CONSUMED")
         events: list[tuple[str, datetime, str]] = []
         try:
@@ -947,7 +959,7 @@ class SharedBudget:
 
     async def claim(self, approval_id: str, *, run_token: str, actor: str) -> None:
         """Bind an ACTIVE approval to one run, once. Its reservations then need the token."""
-        if approval_id in CONSUMED_APPROVALS:
+        if approval_id in RETIRED_APPROVALS:
             raise BudgetRefused("APPROVAL_CONSUMED")
         if not 8 <= len(run_token) <= 80:
             raise ValueError("A run token is 8..80 characters")
@@ -1047,6 +1059,84 @@ class SharedBudget:
         if mono is not None:
             self._seen = (now, mono)
         return now
+
+    async def attest_clock(self, *, actor: str, stated: datetime, source: str) -> dict[str, Any]:
+        """An operator attests the host clock against an independent source.
+
+        `stated` is the UTC time the operator read from `source` (a phone, a
+        radio clock, `sntp` run by the operator: never this host's own clock);
+        it must match the host clock within 60 s. The ledger's own clock checks
+        run as for a reservation (no time before the watermark, no unvouched
+        jump forward, no drift in this process) and the attestation is recorded
+        as a clock event with actor, statement, offset and source. A run that
+        may meet answers without a provider `Date` requires one, fresh
+        (`fresh_clock_attestation`). It moves nothing back and opens nothing."""
+        if not _ATTESTATION_SOURCE.fullmatch(source or ""):
+            raise BudgetRefused("CLOCK_ATTESTATION_SOURCE_INVALID")
+        stated = aware(stated)
+        events: list[tuple[str, datetime, str]] = []
+        try:
+            now, mono = self._guarded_now(events)
+            offset = (stated - now).total_seconds()
+            if abs(offset) > CLOCK_ATTESTATION_TOLERANCE_SECONDS:
+                events.append(
+                    ("CLOCK_ATTESTATION_REFUSED", now, f"refused: offset {offset:+.1f} s")
+                )
+                raise _Refused("CLOCK_ATTESTATION_MISMATCH")
+            async with self.sessions.begin() as session:
+                plan = await self._plan(session)
+                await self._tick(session, plan, now, events, mono)
+                await session.execute(
+                    clock_events.insert().values(
+                        id=uuid4(),
+                        kind=CLOCK_ATTESTED,
+                        observed=now,
+                        watermark=now,
+                        detail=(
+                            f"actor={actor[:40]} stated={stated.isoformat()} "
+                            f"offset={offset:+.1f}s source={source}"
+                        )[:300],
+                    )
+                )
+        except _Refused as refused:
+            await self._events(events)
+            raise BudgetRefused(refused.code) from None
+        except BudgetRefused:
+            await self._events(events)  # the clock audit survives a refusal
+            raise
+        await self._events(events)
+        return {"attested_at": now, "offset_seconds": round(offset, 1), "source": source}
+
+    async def fresh_clock_attestation(
+        self, *, max_age_seconds: float = CLOCK_ATTESTATION_MAX_AGE_SECONDS
+    ) -> dict[str, Any]:
+        """The latest host clock attestation, if fresh: recorded at most
+        `max_age_seconds` ago and not after now (a host clock that went back
+        since is refused). Fail closed: none, stale or from the future refuses."""
+        now = self._now()
+        async with self.sessions() as session:
+            tolerance = (await self._plan(session)).clock_tolerance_seconds
+            row = (
+                await session.execute(
+                    select(clock_events.c.observed, clock_events.c.detail)
+                    .where(clock_events.c.kind == CLOCK_ATTESTED)
+                    .order_by(clock_events.c.observed.desc())
+                    .limit(1)
+                )
+            ).one_or_none()
+        if row is None:
+            raise BudgetRefused("HOST_CLOCK_NOT_ATTESTED")
+        observed = _stored(row.observed)
+        age = (now - observed).total_seconds()
+        if age < -tolerance:
+            raise BudgetRefused("HOST_CLOCK_ATTESTATION_IN_THE_FUTURE")
+        if age > max_age_seconds:
+            raise BudgetRefused("HOST_CLOCK_ATTESTATION_STALE")
+        return {
+            "attested_at": observed,
+            "age_seconds": round(max(age, 0.0), 1),
+            "detail": row.detail,
+        }
 
     async def finish(
         self, approval_id: str, *, actor: str, state: ApprovalState = ApprovalState.CONSUMED
@@ -1177,8 +1267,12 @@ class SharedBudget:
 
 
 __all__ = [
+    "CLOCK_ATTESTATION_MAX_AGE_SECONDS",
+    "CLOCK_ATTESTATION_TOLERANCE_SECONDS",
+    "CLOCK_ATTESTED",
     "CLOCK_CONFIRMATION_TOLERANCE_SECONDS",
     "CONSUMED_APPROVALS",
+    "RETIRED_APPROVALS",
     "MONOTONIC_DRIFT_SECONDS",
     "HELIUS_FREE",
     "HELIUS_PERIOD_2026_12",
