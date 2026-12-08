@@ -1083,12 +1083,13 @@ class SharedBudget:
                     ("CLOCK_ATTESTATION_REFUSED", now, f"refused: offset {offset:+.1f} s")
                 )
                 raise _Refused("CLOCK_ATTESTATION_MISMATCH")
+            event_id = uuid4()
             async with self.sessions.begin() as session:
                 plan = await self._plan(session)
                 await self._tick(session, plan, now, events, mono)
                 await session.execute(
                     clock_events.insert().values(
-                        id=uuid4(),
+                        id=event_id,
                         kind=CLOCK_ATTESTED,
                         observed=now,
                         watermark=now,
@@ -1105,10 +1106,18 @@ class SharedBudget:
             await self._events(events)  # the clock audit survives a refusal
             raise
         await self._events(events)
-        return {"attested_at": now, "offset_seconds": round(offset, 1), "source": source}
+        return {
+            "event_id": event_id,
+            "attested_at": now,
+            "offset_seconds": round(offset, 1),
+            "source": source,
+        }
 
     async def fresh_clock_attestation(
-        self, *, max_age_seconds: float = CLOCK_ATTESTATION_MAX_AGE_SECONDS
+        self,
+        *,
+        max_age_seconds: float = CLOCK_ATTESTATION_MAX_AGE_SECONDS,
+        event_id: UUID | None = None,
     ) -> dict[str, Any]:
         """The latest host clock attestation, if fresh: recorded at most
         `max_age_seconds` ago and not after now (a host clock that went back
@@ -1118,8 +1127,11 @@ class SharedBudget:
             tolerance = (await self._plan(session)).clock_tolerance_seconds
             row = (
                 await session.execute(
-                    select(clock_events.c.observed, clock_events.c.detail)
-                    .where(clock_events.c.kind == CLOCK_ATTESTED)
+                    select(clock_events.c.id, clock_events.c.observed, clock_events.c.detail)
+                    .where(
+                        clock_events.c.kind == CLOCK_ATTESTED,
+                        *(() if event_id is None else (clock_events.c.id == event_id,)),
+                    )
                     .order_by(clock_events.c.observed.desc())
                     .limit(1)
                 )
@@ -1133,6 +1145,7 @@ class SharedBudget:
         if age > max_age_seconds:
             raise BudgetRefused("HOST_CLOCK_ATTESTATION_STALE")
         return {
+            "event_id": row.id,
             "attested_at": observed,
             "age_seconds": round(max(age, 0.0), 1),
             "detail": row.detail,

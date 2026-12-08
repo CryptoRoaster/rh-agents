@@ -555,7 +555,13 @@ async def test_a_real_run_attests_the_host_clock_itself_and_bounds_it_monotonica
         budget, required=True, statement=right, monotonic=lambda: 500.0
     )
     assert evidence is not None and evidence["age_seconds"] == 0.0
-    assert evidence["attested_until"] == 500.0 + 1800
+    assert evidence["attested_until"] == 500.0 + live.ATTESTATION_RUN_LIFETIME_SECONDS
+    assert evidence["attested_until"] - 500.0 >= 1800 + 300  # the whole run and its start
+    # Its own event, even when another process attests later.
+    clock.move(seconds=5)
+    await budget.attest_clock(actor="other", stated=clock(), source="radio clock")
+    mine = await budget.fresh_clock_attestation(event_id=evidence["event_id"])
+    assert "actor=op " in mine["detail"]
 
 
 async def test_an_expired_attestation_no_longer_accepts_answers_without_date(ledger_db):
@@ -715,6 +721,9 @@ async def test_a_stopped_pilot_is_resumed_under_a_new_approval_with_the_same_sel
         rows = (await session.execute(select(analysis_queue))).all()
     old = [row.state for row in rows if str(row.batch_id) == first["queue_batch"]]
     assert sorted(old) == ["STOPPED"] + ["SUPERSEDED"] * 24  # the resumed run revived none
+    progress = (await WalletViews(pilot.wallet_sessions).analysis_summary())["progress"]
+    assert progress["stopped"] == 0  # selected again and analysed: no longer stopped
+    assert progress["selected"] == 25
 
 
 async def test_the_consumed_approval_cannot_be_issued_again(pilot):
@@ -750,3 +759,31 @@ async def test_the_live01_wallet_approval_is_refused_by_name_even_in_a_fresh_led
     assert live._approval_id(live02, simulated=False) == live02
     with pytest.raises(BudgetRefused, match="LIVE_APPROVAL_WITHOUT_OPERATOR_APPROVAL"):
         cli._checked_id(live02, live02, {})
+
+
+async def test_a_manifest_superseded_after_the_preflight_never_runs(pilot):
+    await pilot.setup()
+    assert pilot.context is not None
+
+    @contextlib.asynccontextmanager
+    async def racing(engine: Any, name: str) -> AsyncIterator[None]:
+        # Another manifest is made between the preflight and the run's locks.
+        if name == "WALLET_MEMORY":
+            await build_manifest(
+                pilot.wallet_sessions, now=datetime.now(UTC), fixture=True, database="test"
+            )
+        yield
+
+    with pytest.raises(ManifestRefused, match="MANIFEST_SUPERSEDED"):
+        await live.run_pilot(
+            pilot.context,
+            pilot.manifest,
+            APPROVAL,
+            simulated=True,
+            environ=pilot.environ,
+            listing="",
+            lock=racing,
+        )
+    async with pilot.wallet_sessions() as session:
+        sent = (await session.execute(select(provider_calls))).all()
+    assert sent == []  # nothing was sent for the superseded selection

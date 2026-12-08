@@ -364,7 +364,7 @@ first `git rev-parse HEAD` must equal the reviewed PR head.
   record names the source; it is evidence, not proof, and no second person
   confirms it). After the attestation the run process holds the host clock
   with its own monotonic clock (drift over 30 s refuses, deadline monotonic)
-  for at most 30 min; a clock moved by less than the drift threshold inside
+  for at most 35 min; a clock moved by less than the drift threshold inside
   that window is not seen. Without a provider `Date` the provider's clock is UNKNOWN for that
   answer, and the cockpit and the run report say so.
 
@@ -424,9 +424,11 @@ compares it with the host clock (60 s), runs the ledger's clock checks
 (`CLOCK_ATTESTED`; a mismatch as `CLOCK_ATTESTATION_REFUSED`) and notes its
 own monotonic time. An attestation by another process is not enough: it
 cannot be bound to the run's monotonic clock (a host that slept or stood
-still in between would go unseen). Until 30 min after the attestation
-(monotonic) answers without `Date` are accepted; after that they halt the
-run again. A simulated run needs no statement (it then halts on a missing
+still in between would go unseen). Until 35 min after the attestation
+(monotonic: the run's 30 min and 5 for its start) answers without `Date`
+are accepted; after that they halt the run again. The run's queue rows are
+checked again under its locks, so a manifest made after the preflight
+cannot be run superseded. A simulated run needs no statement (it then halts on a missing
 `Date`, as before).
 
 **Diagnostics (schema 3, additive).** Every request that reached the

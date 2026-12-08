@@ -168,7 +168,9 @@ export function WalletAnalysisOverview({
               {run.stop_reason
                 ? ` · ${untrustedText(run.stop_reason, 60)}`
                 : ""}
-              {run.summary ? ` · ${analysisRunCounts(run.summary)}` : ""}
+              {run.summary && Object.keys(run.summary).length > 0
+                ? ` · ${analysisRunCounts(run.summary)}`
+                : ""}
               {run.is_fixture ? " · FIXTURE" : ""}
             </li>
           ))}

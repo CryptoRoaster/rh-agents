@@ -886,10 +886,23 @@ class WalletViews:
                     analysis_queue.c.state != "SUPERSEDED"
                 ),
             )
+            # Stopped: wallets whose latest selection (not superseded) stopped;
+            # one selected again and analysed later is no longer stopped.
+            latest = (
+                select(
+                    analysis_queue.c.address,
+                    func.max(analysis_queue.c.enqueued_at).label("enqueued_at"),
+                )
+                .where(analysis_queue.c.state != "SUPERSEDED")
+                .group_by(analysis_queue.c.address)
+                .subquery()
+            )
             stopped_wallets = await self._scalar(
                 session,
                 select(func.count(func.distinct(analysis_queue.c.address))).where(
-                    analysis_queue.c.state == "STOPPED"
+                    analysis_queue.c.state == "STOPPED",
+                    analysis_queue.c.address == latest.c.address,
+                    analysis_queue.c.enqueued_at == latest.c.enqueued_at,
                 ),
             )
             work = {

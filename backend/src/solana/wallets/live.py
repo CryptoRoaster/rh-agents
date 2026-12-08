@@ -29,9 +29,10 @@ Nothing here runs by itself and nothing here issues an approval. A real run
   read from an independent source (`--stated-utc`, `--clock-source`,
   `--operator`); this process compares it with the host clock (60 s), records
   it in the pinned ledger and from then on holds the host clock with its own
-  monotonic clock (drift, deadline). Until 30 minutes after that attestation
-  (monotonic), an answer without a provider `Date` is accepted (provider
-  clock UNKNOWN); a `Date` that is there is still checked.
+  monotonic clock (drift, deadline). Until 35 minutes after that attestation
+  (monotonic: the run's 30 and 5 for its start), an answer without a
+  provider `Date` is accepted (provider clock UNKNOWN); a `Date` that is
+  there is still checked.
 
 Only then is the network module (`src.solana.live.net`) imported. The run
 stops at its deadline, on `stop` (a stop file in
@@ -69,7 +70,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.ext.asyncio import create_async_engine as create_budget_engine
 
 from src.solana.providerbudget.ledger import (
-    CLOCK_ATTESTATION_MAX_AGE_SECONDS,
     HELIUS_FREE,
     RETIRED_APPROVALS,
     ApprovalState,
@@ -378,6 +378,9 @@ def _state_dir(environ: Mapping[str, str]) -> Path:
     return path
 
 
+# An attestation made by the run lasts for the run: its 30 minutes plus 5 for
+# its start (claim, scans), measured on the run's own monotonic clock.
+ATTESTATION_RUN_LIFETIME_SECONDS: Final = 2_100
 OPERATOR_NAME: Final = re.compile(r"[A-Za-z0-9_.@ -]{1,60}")  # as providerbudget.cli
 
 
@@ -416,14 +419,15 @@ async def host_clock_evidence(
             )
         return None
     try:
-        await budget.attest_clock(
+        made = await budget.attest_clock(
             actor=statement.operator, stated=statement.stated, source=statement.source
         )
         anchor = monotonic()
-        evidence = await budget.fresh_clock_attestation()
+        # Exactly this process's attestation, not the latest of any process.
+        evidence = await budget.fresh_clock_attestation(event_id=made["event_id"])
     except BudgetRefused as refused:
         raise Refused(f"{refused.code}: the host clock attestation was refused") from None
-    remaining = CLOCK_ATTESTATION_MAX_AGE_SECONDS - float(evidence["age_seconds"])
+    remaining = ATTESTATION_RUN_LIFETIME_SECONDS - float(evidence["age_seconds"])
     return {**evidence, "attested_until": anchor + max(0.0, remaining)}
 
 
@@ -520,9 +524,11 @@ async def _preflight(
                 None if attestation is None else attestation["attested_until"]
             ),
             "missing_provider_date": (
-                "ACCEPTED_PROVIDER_CLOCK_UNKNOWN_UNTIL_30_MIN_AFTER_ATTESTATION"
+                "ACCEPTED_PROVIDER_CLOCK_UNKNOWN_WHILE_THE_ATTESTATION_HOLDS"
                 if attestation is not None
                 else "STOPS_THE_RUN"
+                if simulated
+                else "ACCEPTED_ONCE_THE_RUN_ATTESTS_THE_HOST_CLOCK"
             ),
             "real_run_requires": "--stated-utc, --clock-source, --operator (attested by the run)",
         },
@@ -662,6 +668,9 @@ async def run_pilot(
             lock(ledger_engine, "LEDGER"),
             lock(context.wallet_engine, "WALLET_MEMORY"),
         ):
+            # Again under the locks: no manifest superseded this one since the
+            # preflight (a manifest is built under the memory lock).
+            await verify_against_queue(context.wallet_sessions, manifest)
             report = await analyzer.run(addresses, queue_batch=queue_batch(manifest))
     finally:
         aclose = getattr(inner, "aclose", None)

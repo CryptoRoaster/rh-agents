@@ -593,6 +593,16 @@ describe("wallet intelligence panel", () => {
           },
         },
         {
+          run_id: "r-running",
+          profile: "LEAN_PILOT",
+          status: "RUNNING",
+          stop_reason: null,
+          started_at: "2026-12-09T13:00:00+00:00",
+          finished_at: null,
+          is_fixture: false,
+          summary: {},
+        },
+        {
           run_id: "r-current",
           profile: "LEAN_PILOT",
           status: "FINISHED",
@@ -631,6 +641,10 @@ describe("wallet intelligence panel", () => {
     expect(runs.textContent).toMatch(
       /planned 25 · attempted 25 · analysed 24 · FIXTURE/,
     );
+    const running = within(runs)
+      .getAllByRole("listitem")
+      .find((item) => item.textContent?.includes("RUNNING"));
+    expect(running?.textContent).not.toMatch(/planned|legacy/);
   });
 
   it("shows funding coverage, UNKNOWN reasons and flags without calling it fraud", async () => {

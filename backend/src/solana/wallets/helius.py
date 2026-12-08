@@ -34,7 +34,7 @@ What the port enforces, per request:
   repeated ones (`PROVIDER_DATE_AMBIGUOUS`). An answer without `Date` leaves
   the provider clock UNKNOWN: accepted only while the run holds an
   independent attestation of the host clock (made by the run process itself
-  before it sends anything, and bounded on its monotonic clock to 30 min);
+  before it sends anything, and bounded on its monotonic clock to 35 min);
   otherwise it stops the run (`PROVIDER_DATE_MISSING`). An HTTP `Date` is no
   trusted time source; it is a plausibility check on top of the attested host
   clock, never a substitute.
@@ -344,7 +344,7 @@ class GuardedTransport:
         raw_id = request.get("id")
         request_id = raw_id if isinstance(raw_id, int) and not isinstance(raw_id, bool) else None
         exchange = Exchange(
-            method=method, request_id=request_id, host_clock_attested=self.host_clock_attested
+            method=method, request_id=request_id, host_clock_attested=self.attested_now()
         )
         self.last_exchange = exchange
         self.attempts += 1
@@ -403,9 +403,8 @@ class GuardedTransport:
         verdict, stamp = evaluate_date(dates)
         exchange.date_status = verdict
         if verdict == DATE_MISSING:
-            if self.host_clock_attested and (
-                self._attested_until is None or self._monotonic() < self._attested_until
-            ):
+            exchange.host_clock_attested = self.attested_now()
+            if exchange.host_clock_attested:
                 self._clock_state(exchange, CLOCK_UNKNOWN)
                 return
             self._clock_state(exchange, CLOCK_UNTRUSTED, "PROVIDER_DATE_MISSING")
@@ -420,6 +419,12 @@ class GuardedTransport:
         if abs(skew) > self._max_skew:
             self._clock_state(exchange, CLOCK_SKEWED, "PROVIDER_CLOCK_SKEW")
         self._clock_state(exchange, CLOCK_VERIFIED)
+
+    def attested_now(self) -> bool:
+        """The host clock attestation holds (and has not run out) right now."""
+        return self.host_clock_attested and (
+            self._attested_until is None or self._monotonic() < self._attested_until
+        )
 
     def _clock_state(self, exchange: Exchange, state: str, halt: str | None = None) -> None:
         exchange.provider_clock = state
