@@ -224,9 +224,12 @@ downloaded; tests use synthetic CSV files.
   ATLAS 1,000, MONITORING 1,000 (day 20,000; month 600,000).
 * **Clock**: a watermark row (`FOR UPDATE`) refuses a clock that runs
   backwards beyond 5 s (`CLOCK_REGRESSION`) — for reservations and for
-  approval activation alike; a forward jump over 6 h is allowed and audited
-  (`CLOCK_FORWARD_JUMP`). The host clock is never set; tests simulate both
-  with test clocks.
+  approval activation alike. A forward step over 6 h is refused
+  (`CLOCK_FORWARD_JUMP`) unless the process's monotonic clock watched the time
+  pass or an operator confirmed the time (`confirm-clock`); a wall clock
+  drifting from the monotonic clock by over 30 s refuses the process
+  (`CLOCK_DRIFT`). The host clock is never set; tests simulate all of it with
+  test clocks (LIVE_READY_01, `docs/solana-wallet-graph-live-ready.md` §4).
 * **Billing period**: only a registered period can be charged
   (`BILLING_PERIOD_UNREGISTERED` otherwise). Registered: HELIUS_FREE
   2026-12-06 → 2027-01-06, plan 1,000,000, internal cap 600,000; operator
@@ -235,19 +238,20 @@ downloaded; tests use synthetic CSV files.
   / credit limits, start/end, state `ISSUED → ACTIVE → CONSUMED / EXPIRED /
   REVOKED`. A consumed, expired or revoked approval is never reused;
   `RH_SOLANA_LIVE_OBSERVATION_01` and `_02` are recorded as CONSUMED at init
-  and refused by name. There is **no command to issue an approval**: that is
-  the decision of the order that grants it.
+  and refused by name. The only approval the command line can issue is a
+  wallet graph pilot approval with fixed caps, under a synthetic `FIXTURE_`
+  id or, with the operator's written approval, `RH_SOLANA_WALLET_GRAPH_LIVE_NN`
+  (LIVE_READY_01); a run claims its approval once.
 * **Settlement**: a reservation is settled after the call; it is released
   only if the request was provably not sent.
 
 Residual risks: a database superuser or the ledger owner can edit rows,
 counters or the plan digest (the digest makes plan edits visible, not
 impossible); a second ledger on another database can be pinned by changing
-the environment; the host clock can be set forward up to the audit threshold
-unnoticed; a clock jumping far ahead is accepted (audited) and then holds the
-watermark there, so every consumer is refused with `CLOCK_REGRESSION` until
-real time catches up — fail closed, but an outage for all, with no reset
-command (deliberately: a reset would be a way around the watermark). The running discovery runtime was **not migrated** to this ledger
+the environment; the host clock can be set forward by less than the 6 h
+threshold between two processes unnoticed; an operator can confirm a wrong
+time within the host clock's tolerance (there is no reset command:
+deliberately, a reset would be a way around the watermark). The running discovery runtime was **not migrated** to this ledger
 (its budget still lives in the observation database).
 
 ## 9. Cost model (`costs.py`, `pilot-cost-model`)
@@ -314,7 +318,11 @@ last review fixes), migrated to schema 2, with a test ledger
   bound and aborted the run without closing it (first attempt on
   `solana_wallet_intel_wg01`, left in place as evidence).
 
-## 12. Pilot RH_SOLANA_WALLET_GRAPH_LIVE_01 (prepared, not started)
+## 12. Pilot RH_SOLANA_WALLET_GRAPH_LIVE_01 (ready, not started)
+
+Made executable by RH_SOLANA_WALLET_GRAPH_LIVE_READY_01: provider port,
+launcher, selection manifest, approval issuance, runbook and the offline proof
+are in `docs/solana-wallet-graph-live-ready.md`. The original planning notes:
 
 * ≤ 25 primaries, `LEAN_PILOT`, ≤ 30 min, Helius Free, ≤ 5,000 reserved
   credits (hard maximum 4,275; ≤ 450 requests; ≤ 50 wallets incl. funders).
@@ -349,6 +357,9 @@ runs; nothing here opens a subscription.
 4. No PumpSwap coverage after migration; no recorded trade evidence.
 5. No 24 h observation has been run.
 6. getSignaturesForAddress billing is unconfirmed (1 vs 10).
-7. No live `ProviderPort` adapter yet; no approval workflow beyond the
-   ledger's records.
+7. ~~No live `ProviderPort` adapter yet~~ — done offline in LIVE_READY_01
+   (adapter, launcher, controlled pilot approval); its real behaviour against
+   Helius is NOT_VERIFIED until the pilot runs.
 8. Real funding coverage is 0: no real creator history has been read.
+9. The pilot's exclusivity is the absence of other consumers' processes (scan
+   at start and every 30 s), not a shared lock with the discovery runtime.

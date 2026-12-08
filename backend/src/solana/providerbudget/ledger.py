@@ -25,15 +25,26 @@ read from there; editing code or configuration does not raise them.
 
 Time: the ledger keeps a persistent watermark (the latest time it accepted).
 A clock earlier than the watermark (beyond a small tolerance) is refused
-(`CLOCK_REGRESSION`) until real time passes the watermark again. A clock far
-ahead of the watermark is accepted but recorded (`CLOCK_FORWARD_JUMP`): moving
-the clock forward spends *future* days' rows — it cannot create budget,
-because each day row exists once and the registered billing period caps the
-total. No billing period is ever opened from the clock: past the registered
-period's end every reservation is refused (`BILLING_PERIOD_UNREGISTERED`).
+(`CLOCK_REGRESSION`) until real time passes the watermark again. A clock more
+than `forward_jump_audit_seconds` (6 h) ahead of the watermark is **refused**
+(`CLOCK_FORWARD_JUMP`) unless this process's own monotonic clock vouches for
+the time that passed since it last read the ledger (a long-running process
+idling across a quiet night), or an operator confirmed the current time
+against an independent source (`confirm_clock`, recorded with actor and the
+stated time). Within one process the wall clock is compared with the
+monotonic clock at every reservation: a drift beyond 30 s, either way, is
+refused (`CLOCK_DRIFT`) for the rest of the process. So an implausible jump
+never opens a new day, month or approval window; regular transitions (a UTC
+day or month change while time passes) still work. No billing period is ever
+opened from the clock: past the registered period's end every reservation is
+refused (`BILLING_PERIOD_UNREGISTERED`). A clock moved forward by less than
+6 h between two processes cannot be told from real time (stated residual).
 
 Approvals: issued once, activated once (its effective end is then fixed at
-`min(ends_at, activation + max_duration)`), consumed once. A consumed,
+`min(ends_at, activation + max_duration)`), claimed by exactly one run (a
+run token; every reservation of a claimed approval must present it, so no
+second process or memory spends it by mistake — the token is derived from
+the run id and is no secret against a deliberate misuser), consumed once. A consumed,
 expired or revoked approval is never usable again, and the approvals LIVE01
 and LIVE02 used are refused by code whatever any database says.
 
@@ -46,6 +57,7 @@ to be tamper-proof against its own operator.
 
 import hashlib
 import json
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -78,6 +90,15 @@ CONSUMED_APPROVALS: Final = frozenset(
 )
 HELIUS_FREE: Final = "HELIUS_FREE"
 HELIUS_FREE_PLAN_CREDITS: Final = 1_000_000
+# Wall clock against the process's monotonic clock: a larger drift is a clock
+# that was set (either way) while the process ran.
+MONOTONIC_DRIFT_SECONDS: Final = 30
+# An operator's statement of the current time must match the host clock this closely.
+CLOCK_CONFIRMATION_TOLERANCE_SECONDS: Final = 120
+
+
+def _system_now() -> datetime:
+    return datetime.now(UTC)
 
 
 class Consumer(StrEnum):
@@ -373,12 +394,50 @@ class SharedBudget:
         sessions: async_sessionmaker[AsyncSession],
         *,
         ledger_id: UUID,
-        clock_source: Callable[[], datetime] = lambda: datetime.now(UTC),
+        clock_source: Callable[[], datetime] | None = None,
+        monotonic: Callable[[], float] | None = None,
     ) -> None:
-        self.sessions, self.ledger_id, self._clock = sessions, ledger_id, clock_source
+        self.sessions, self.ledger_id = sessions, ledger_id
+        self._clock = clock_source or _system_now
+        # The system clock is always checked against the monotonic one; a test
+        # clock only when the test hands its own monotonic clock in.
+        if monotonic is None and clock_source is None:
+            monotonic = time.monotonic
+        self._monotonic = monotonic
+        self._anchor: tuple[datetime, float] | None = None
+        self._seen: tuple[datetime, float] | None = None  # our last accepted tick
+        self._clock_fault: str | None = None
 
     def _now(self) -> datetime:
         return aware(self._clock())
+
+    def _guarded_now(
+        self, events: list[tuple[str, datetime, str]]
+    ) -> tuple[datetime, float | None]:
+        """The wall time and this process's monotonic reading (refused once drifted)."""
+        now = self._now()
+        if self._clock_fault is not None:
+            raise _Refused(self._clock_fault)
+        if self._monotonic is None:
+            return now, None
+        mono = self._monotonic()
+        if self._anchor is None:
+            self._anchor = (now, mono)
+        return now, mono
+
+    def _check_drift(
+        self, now: datetime, mono: float | None, events: list[tuple[str, datetime, str]]
+    ) -> None:
+        """The wall clock against the monotonic clock since this process's first reading."""
+        if mono is None or self._anchor is None:
+            return
+        wall0, mono0 = self._anchor
+        drift = (now - wall0).total_seconds() - (mono - mono0)
+        if abs(drift) > MONOTONIC_DRIFT_SECONDS:
+            # For good in this process: a restart starts from the watermark again.
+            self._clock_fault = "CLOCK_DRIFT"
+            events.append(("CLOCK_DRIFT", now, f"refused: wall clock drifted {drift:+.0f} s"))
+            raise _Refused("CLOCK_DRIFT")
 
     async def _plan(self, session: AsyncSession) -> LedgerPlan:
         try:
@@ -412,18 +471,22 @@ class SharedBudget:
         reserved: int,
         expected: int,
         wallet: str | None = None,
+        claim: str | None = None,
     ) -> Reservation:
         if approval_id in CONSUMED_APPROVALS:
             raise BudgetRefused("APPROVAL_CONSUMED")
         if reserved <= 0 or not 0 <= expected <= reserved:
             raise ValueError("A reservation is positive and covers what is expected")
-        now = self._now()
         events: list[tuple[str, datetime, str]] = []
+        now = self._now()
         try:
+            now, mono = self._guarded_now(events)
             async with self.sessions.begin() as session:
                 plan = await self._plan(session)
-                await self._tick(session, plan, now, events)
-                approval = await self._approval_in_use(session, plan, approval_id, method, now)
+                await self._tick(session, plan, now, events, mono)
+                approval = await self._approval_in_use(
+                    session, plan, approval_id, method, now, claim
+                )
                 period = await self._period(session, plan.provider, now)
                 day = _day(now)
                 share = plan.consumer_day_limits.get(consumer.value)
@@ -466,10 +529,12 @@ class SharedBudget:
                         created_at=now,
                     )
                 )
+                # The clock events commit with the reservation: no second
+                # transaction that could fail after the reservation exists.
+                await self._insert_events(session, events)
         except _Refused as refused:
             await self._after_refusal(refused, approval_id, now, events)
             raise BudgetRefused(refused.code) from None
-        await self._events(events)
         return reservation
 
     async def _tick(
@@ -478,6 +543,7 @@ class SharedBudget:
         plan: LedgerPlan,
         now: datetime,
         events: list[tuple[str, datetime, str]],
+        mono: float | None = None,
     ) -> None:
         row = (
             await session.execute(select(clock).where(clock.c.singleton == 1).with_for_update())
@@ -485,18 +551,40 @@ class SharedBudget:
         if row is None:
             raise _Refused("CLOCK_UNINITIALISED")
         watermark = _stored(row.watermark)
-        if now < watermark - timedelta(seconds=plan.clock_tolerance_seconds):
+        tolerance = plan.clock_tolerance_seconds
+        if now < watermark - timedelta(seconds=tolerance):
             events.append(("CLOCK_REGRESSION", watermark, "refused: before the watermark"))
             raise _Refused("CLOCK_REGRESSION")
         if now > watermark + timedelta(seconds=plan.forward_jump_audit_seconds):
-            events.append(("CLOCK_FORWARD_JUMP", watermark, "accepted and recorded"))
+            # Only time this process watched pass (its monotonic clock) explains
+            # a long gap; anything else needs an operator's confirmation.
+            vouched = (
+                self._seen is not None
+                and mono is not None
+                and (now - self._seen[0]).total_seconds() <= (mono - self._seen[1]) + tolerance
+            )
+            if not vouched:
+                events.append(
+                    ("CLOCK_FORWARD_JUMP", watermark, "refused: not vouched; confirm the clock")
+                )
+                raise _Refused("CLOCK_FORWARD_JUMP")
+            events.append(("CLOCK_FORWARD_IDLE", watermark, "accepted: vouched by monotonic time"))
+        self._check_drift(now, mono, events)
+        if mono is not None:
+            self._seen = (now, mono)
         if now > watermark:
             await session.execute(
                 update(clock).where(clock.c.singleton == 1).values(watermark=now, updated_at=now)
             )
 
     async def _approval_in_use(
-        self, session: AsyncSession, plan: LedgerPlan, approval_id: str, method: str, now: datetime
+        self,
+        session: AsyncSession,
+        plan: LedgerPlan,
+        approval_id: str,
+        method: str,
+        now: datetime,
+        claim: str | None = None,
     ) -> Any:
         row = (
             await session.execute(
@@ -515,7 +603,26 @@ class SharedBudget:
             raise _Refused("APPROVAL_NOT_STARTED")
         if row.effective_end is None or now >= _stored(row.effective_end):
             raise _Refused("APPROVAL_EXPIRED")
+        claimed = await self._claim_of(session, approval_id)
+        if claimed is not None and claimed != claim:
+            raise _Refused("APPROVAL_CLAIMED_BY_ANOTHER_RUN")
+        if claimed is None and claim is not None:
+            raise _Refused("APPROVAL_NOT_CLAIMED")
         return row
+
+    async def _claim_of(self, session: AsyncSession, approval_id: str) -> str | None:
+        rows = (
+            await session.execute(
+                select(approval_events.c.detail)
+                .where(
+                    approval_events.c.approval_id == approval_id,
+                    approval_events.c.event == "CLAIMED",
+                )
+                .order_by(approval_events.c.at, approval_events.c.id)
+            )
+        ).scalars()
+        tokens = list(rows)
+        return tokens[0] if tokens else None
 
     async def _period(self, session: AsyncSession, provider: str, now: datetime) -> Any:
         row = (
@@ -668,16 +775,21 @@ class SharedBudget:
         if not events:
             return
         async with self.sessions.begin() as session:
-            for kind, watermark, detail in events:
-                await session.execute(
-                    clock_events.insert().values(
-                        id=uuid4(),
-                        kind=kind,
-                        observed=self._now(),
-                        watermark=watermark,
-                        detail=detail,
-                    )
+            await self._insert_events(session, events)
+
+    async def _insert_events(
+        self, session: AsyncSession, events: list[tuple[str, datetime, str]]
+    ) -> None:
+        for kind, watermark, detail in events:
+            await session.execute(
+                clock_events.insert().values(
+                    id=uuid4(),
+                    kind=kind,
+                    observed=self._now(),
+                    watermark=watermark,
+                    detail=detail,
                 )
+            )
 
     # -- settling ------------------------------------------------------------
 
@@ -786,10 +898,10 @@ class SharedBudget:
         clock set back is refused, so the effective end cannot be stretched."""
         if approval_id in CONSUMED_APPROVALS:
             raise BudgetRefused("APPROVAL_CONSUMED")
-        now = self._now()
         events: list[tuple[str, datetime, str]] = []
         try:
-            end = await self._activate(approval_id, actor=actor, now=now, events=events)
+            now, mono = self._guarded_now(events)
+            end = await self._activate(approval_id, actor=actor, now=now, events=events, mono=mono)
         except _Refused as refused:
             await self._events(events)
             raise BudgetRefused(refused.code) from None
@@ -806,10 +918,11 @@ class SharedBudget:
         actor: str,
         now: datetime,
         events: list[tuple[str, datetime, str]],
+        mono: float | None = None,
     ) -> datetime:
         async with self.sessions.begin() as session:
             plan = await self._plan(session)
-            await self._tick(session, plan, now, events)
+            await self._tick(session, plan, now, events, mono)
             row = (
                 await session.execute(
                     select(approvals)
@@ -831,6 +944,109 @@ class SharedBudget:
             )
             await self._approval_event(session, approval_id, "ACTIVATED", actor, now)
             return end
+
+    async def claim(self, approval_id: str, *, run_token: str, actor: str) -> None:
+        """Bind an ACTIVE approval to one run, once. Its reservations then need the token."""
+        if approval_id in CONSUMED_APPROVALS:
+            raise BudgetRefused("APPROVAL_CONSUMED")
+        if not 8 <= len(run_token) <= 80:
+            raise ValueError("A run token is 8..80 characters")
+        now = self._now()
+        async with self.sessions.begin() as session:
+            await self._plan(session)
+            row = (
+                await session.execute(
+                    select(approvals.c.state)
+                    .where(approvals.c.approval_id == approval_id)
+                    .with_for_update()
+                )
+            ).one_or_none()
+            if row is None:
+                raise BudgetRefused("APPROVAL_UNKNOWN")
+            if row.state != ApprovalState.ACTIVE:
+                raise BudgetRefused(f"APPROVAL_{row.state}")
+            if await self._claim_of(session, approval_id) is not None:
+                raise BudgetRefused("APPROVAL_ALREADY_CLAIMED")
+            await session.execute(
+                approval_events.insert().values(
+                    id=uuid4(),
+                    approval_id=approval_id,
+                    event="CLAIMED",
+                    at=now,
+                    actor=actor[:80],
+                    detail=run_token,
+                )
+            )
+
+    async def approval(self, approval_id: str) -> dict[str, Any] | None:
+        """One approval as recorded (state, window, caps, methods, claim)."""
+        async with self.sessions() as session:
+            await self._plan(session)
+            row = (
+                await session.execute(
+                    select(approvals).where(approvals.c.approval_id == approval_id)
+                )
+            ).one_or_none()
+            if row is None:
+                return None
+            claimed = await self._claim_of(session, approval_id)
+        return {
+            "approval_id": row.approval_id,
+            "scope": row.scope,
+            "provider": row.provider,
+            "state": row.state,
+            "methods": list(row.methods or []),
+            "max_duration_seconds": int(row.max_duration_seconds),
+            "wallet_limit": int(row.wallet_limit),
+            "request_limit": int(row.request_limit),
+            "credit_limit": int(row.credit_limit),
+            "starts_at": _stored(row.starts_at),
+            "ends_at": _stored(row.ends_at),
+            "effective_end": None if row.effective_end is None else _stored(row.effective_end),
+            "claimed": claimed is not None,
+            "claimed_by": claimed,  # the run token (not a secret): who may close it
+        }
+
+    async def confirm_clock(self, *, actor: str, stated: datetime) -> datetime:
+        """An operator confirms the current time after a long, unvouched gap.
+
+        `stated` is the time read from an independent source (the provider
+        dashboard, a phone); it must match the host clock within 120 s. The
+        watermark then moves to now, recorded with actor and statement. Only
+        forward, only past the jump threshold: never a way back."""
+        events: list[tuple[str, datetime, str]] = []
+        try:
+            now, mono = self._guarded_now(events)
+            self._check_drift(now, mono, events)
+        except _Refused as refused:
+            await self._events(events)
+            raise BudgetRefused(refused.code) from None
+        stated = aware(stated)
+        if abs((stated - now).total_seconds()) > CLOCK_CONFIRMATION_TOLERANCE_SECONDS:
+            raise BudgetRefused("CLOCK_CONFIRMATION_MISMATCH")
+        async with self.sessions.begin() as session:
+            plan = await self._plan(session)
+            row = (
+                await session.execute(select(clock).where(clock.c.singleton == 1).with_for_update())
+            ).one()
+            watermark = _stored(row.watermark)
+            if now <= watermark + timedelta(seconds=plan.forward_jump_audit_seconds):
+                raise BudgetRefused("CLOCK_CONFIRMATION_NOT_NEEDED")
+            await session.execute(
+                update(clock).where(clock.c.singleton == 1).values(watermark=now, updated_at=now)
+            )
+            await session.execute(
+                clock_events.insert().values(
+                    id=uuid4(),
+                    kind="CLOCK_FORWARD_CONFIRMED",
+                    observed=now,
+                    watermark=watermark,
+                    detail=f"actor={actor[:60]} stated={stated.isoformat()}",
+                )
+            )
+        if mono is not None:
+            self._seen = (now, mono)
+        return now
 
     async def finish(
         self, approval_id: str, *, actor: str, state: ApprovalState = ApprovalState.CONSUMED
@@ -878,6 +1094,7 @@ class SharedBudget:
         now = self._now()
         async with self.sessions() as session:
             plan = await self._plan(session)
+            plan_sha256 = (await session.execute(select(identity.c.plan_sha256))).scalar_one()
             rows = (await session.execute(select(counters).order_by(counters.c.kind))).all()
             watermark = (await session.execute(select(clock.c.watermark))).scalar_one()
             open_reservations = (
@@ -915,6 +1132,7 @@ class SharedBudget:
         return {
             "ledger_id": str(self.ledger_id),
             "plan": plan.document(),
+            "plan_sha256": plan_sha256,
             "watermark": _stored(watermark).isoformat(),
             "counters": [
                 {
@@ -947,6 +1165,8 @@ class SharedBudget:
                     "period_id": row.period_id,
                     "credits_used": int(row.credits_used),
                     "basis": row.basis,
+                    "as_of": None if row.as_of is None else _stored(row.as_of).isoformat(),
+                    "recorded_at": _stored(row.recorded_at).isoformat(),
                     "provenance": row.provenance,
                 }
                 for row in statements
@@ -957,7 +1177,9 @@ class SharedBudget:
 
 
 __all__ = [
+    "CLOCK_CONFIRMATION_TOLERANCE_SECONDS",
     "CONSUMED_APPROVALS",
+    "MONOTONIC_DRIFT_SECONDS",
     "HELIUS_FREE",
     "HELIUS_PERIOD_2026_12",
     "OPERATOR_STATEMENT_2026_12",

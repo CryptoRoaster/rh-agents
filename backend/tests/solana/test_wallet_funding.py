@@ -39,7 +39,7 @@ from src.solana.wallets.history import (
     parse_page,
 )
 from src.solana.wallets.priority import build_queue, select_queue
-from src.solana.wallets.rules import Finality, Verification
+from src.solana.wallets.rules import Finality, Verification, canonical_json
 from src.solana.wallets.sql import (
     analysis_checkpoints,
     analysis_queue,
@@ -51,7 +51,7 @@ from src.solana.wallets.sql import (
     tx_cache,
     wallet_signatures,
 )
-from src.solana.wallets.store import SourceSpec, set_evidence_status
+from src.solana.wallets.store import SourceSpec, ensure_source, set_evidence_status
 from tests.solana.test_provider_budget import PERIOD, Clock, _approval
 from tests.solana.test_provider_budget import T0 as LEDGER_T0
 from tests.solana.test_wallet_intelligence import key, sig
@@ -199,9 +199,14 @@ class FixturePort:
         transactions: Mapping[str, Mapping[str, Any]] | None = None,
         accounts: Mapping[str, Mapping[str, Any]] | None = None,
         failing: frozenset[str] = frozenset(),
+        consistent_slots: bool = True,
     ) -> None:
         self.histories = {k: list(v) for k, v in (histories or {}).items()}
         self.transactions = dict(transactions or {})
+        # A node answers a transaction at the slot its listing named; the
+        # synthetic builders default to slot 100, so the listing's slot is
+        # served (consistent_slots=False keeps a contradiction on purpose).
+        self.consistent_slots = consistent_slots
         self.accounts = dict(accounts or {})
         self.failing = failing
         self.calls: list[tuple[Any, ...]] = []
@@ -230,7 +235,19 @@ class FixturePort:
         assert commitment in ("confirmed", "finalized")
         self.commitments.add(commitment)
         self.calls.append(("transaction", signature))
-        return self.transactions.get(signature)
+        found = self.transactions.get(signature)
+        if found is None or not self.consistent_slots:
+            return found
+        listed = next(
+            (
+                item["slot"]
+                for items in self.histories.values()
+                for item in items
+                if item["signature"] == signature
+            ),
+            None,
+        )
+        return found if listed is None else {**found, "slot": listed}
 
     async def multiple_accounts(self, addresses: Sequence[str]) -> Sequence[object]:
         self.calls.append(("accounts", tuple(addresses)))
@@ -597,7 +614,7 @@ async def test_one_page_is_not_a_history_and_never_names_a_first_funder(wallet_s
     assert state.coverage == Coverage.HISTORY_TRUNCATED.value and state.reached_start is False
     assert state.signatures_seen == 3 and report.results[0].transactions_fetched == 3
     funding_view = await views_module.WalletViews(wallet_sessions).funding(creator)
-    assert funding_view["original_funding"]["status"] == "UNKNOWN"
+    assert funding_view["first_listed_funding"]["status"] == "UNKNOWN"
     assert "HISTORY_TRUNCATED" in " ".join(funding_view["unknown_reasons"])
 
 
@@ -635,8 +652,8 @@ async def test_a_wallet_grows_incrementally_and_old_work_is_not_repeated(
     assert state.reached_start is True and state.coverage == Coverage.HISTORY_COMPLETE.value
     assert second.results[0].transactions_fetched == 2
     funding_view = await views_module.WalletViews(wallet_sessions).funding(creator)
-    assert funding_view["original_funding"]["status"] == "PROVEN"
-    assert funding_view["original_funding"]["funder"] == funder
+    assert funding_view["first_listed_funding"]["status"] == "EARLIEST_LISTED_FUNDING"
+    assert funding_view["first_listed_funding"]["funder"] == funder
 
 
 async def test_new_signatures_beyond_one_page_leave_a_known_gap(wallet_sessions, ledger_db):
@@ -855,7 +872,7 @@ async def test_contradicted_transaction_evidence_withdraws_the_funding(wallet_se
         )
     after = await views.funding(creator)
     assert after["incoming"] == [] and after["withdrawn_edges"] == 1
-    assert after["original_funding"]["status"] == "FIRST_TRANSACTION_EVIDENCE_WITHDRAWN"
+    assert after["first_listed_funding"]["status"] == "FIRST_TRANSACTION_EVIDENCE_WITHDRAWN"
     then = await views.funding(creator, as_of=clock() - timedelta(minutes=1))
     assert then["incoming"] == [] and then["checkpoint"] is None  # nothing was known then
 
@@ -871,6 +888,46 @@ async def test_the_run_has_a_time_limit(wallet_sessions, ledger_db):
     )
     report = await analyzer.run(creators)
     assert report.stop_reason == "TIME_LIMIT" and report.not_reached == [creators[1]]
+
+
+class SlowPort(FixturePort):
+    """Each listing takes 40 s of (test) time."""
+
+    def __init__(self, clock: Clock, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.clock = clock
+
+    async def signatures(
+        self, address: str, *, before: str | None, until: str | None, limit: int
+    ) -> object:
+        self.clock.move(seconds=40)
+        return await super().signatures(address, before=before, until=until, limit=limit)
+
+
+@pytest.mark.parametrize(("ends_in", "reached"), [(60, 2), (3 * 86_400, 3)])
+async def test_the_deadline_is_the_run_limit_or_the_approval_end_whichever_is_first(
+    wallet_sessions, ledger_db, ends_in, reached
+):
+    clock = Clock()
+    creators = [key("deadline-a"), key("deadline-b"), key("deadline-c")]
+    port = SlowPort(clock, {item: [] for item in creators})
+    budget = await _budget(
+        ledger_db,
+        clock,
+        credit_limit=400,
+        request_limit=100,
+        ends_at=T0 + timedelta(seconds=ends_in),
+    )
+    analyzer = _analyzer(wallet_sessions, budget, port, clock, monotonic=clock.monotonic)
+    report = await analyzer.run(creators)
+    assert len(port.calls) == reached  # nothing is sent past the deadline
+    interrupted = [item.address for item in report.results if item.interrupted == "TIME_LIMIT"]
+    if reached < 3:
+        assert report.stop_reason == "TIME_LIMIT" and interrupted == creators[reached:]
+    else:
+        assert report.stop_reason is None and interrupted == []
+    # Fixed at the start from the monotonic clock: min(run limit 600 s, approval end).
+    assert analyzer._deadline == 1_000.0 + min(600, ends_in)
 
 
 async def test_only_signing_keys_are_investigated(wallet_sessions, ledger_db):
@@ -967,7 +1024,7 @@ async def test_the_analysis_api_is_read_only_bounded_and_marks_fixtures(
     assert summary["budget_ledger"]["connected"] is False
     assert queue.status_code == 200 and queue.json()["limit"] == 1
     assert funding_view["incoming"][0]["is_fixture"] is True
-    assert funding_view["original_funding"]["status"] == "PROVEN"
+    assert funding_view["first_listed_funding"]["status"] == "EARLIEST_LISTED_FUNDING"
     assert [item.status_code for item in refused] == [422, 422, 422]
     assert all(item.status_code == 405 for item in writes)
 
@@ -1063,9 +1120,24 @@ async def test_a_batch_withdrawal_stays_within_the_evidence_bound(wallet_session
     budget = await _budget(ledger_db, clock, credit_limit=400, request_limit=100)
     report = await _analyzer(wallet_sessions, budget, port, clock).run([creator])
     assert report.stop_reason is None and report.results[0].edges_added == 120
-    (proof,) = await _rows(wallet_sessions, evidence, evidence.c.signature == sig("batch"))
-    assert proof.content["transfers_total"] == 120
-    assert 0 < proof.content["transfers_kept"] < 120
+    parts = await _rows(wallet_sessions, evidence, evidence.c.signature == sig("batch"))
+    assert len(parts) > 1  # one 3.5 KB row cannot state 120 movements
+    by_id = {row.id: row for row in parts}
+    for row in parts:
+        content = row.content
+        assert len(canonical_json(content).encode()) <= 3_500
+        assert content["transfers_total"] == 120 and content["parts_total"] == len(parts)
+        assert content["provider_answer_sha256"] and content["decoder_version"]
+    assert sum(row.content["transfers_kept"] for row in parts) == 120
+    # Every stored edge rests on the part that states its own movement in full.
+    for edge in await _rows(wallet_sessions, edges, edges.c.signature == sig("batch")):
+        stated = by_id[edge.evidence_id].content["transfers"]
+        assert any(
+            item["position"] == [edge.instruction_index, edge.inner_instruction_index]
+            and item["target"] == edge.target_address
+            and item["amount_raw"] == str(edge.amount_raw)
+            for item in stated
+        ), edge
     assert [call for call in port.calls if call[0] == "signatures"] == [
         ("signatures", creator, None, None, SMALL.page_size)
     ]  # the hub (fan-out above the hub bound) is never followed
@@ -1153,7 +1225,7 @@ async def test_a_clean_pass_resets_the_attempts_and_a_later_failure_keeps_what_w
     assert state.attempts == 2 and state.coverage == Coverage.HISTORY_COMPLETE.value
     assert state.analysed_at == read_at  # failed passes read nothing new
     view = await views_module.WalletViews(wallet_sessions).funding(creator)
-    assert view["original_funding"]["status"] == "PROVEN"
+    assert view["first_listed_funding"]["status"] == "EARLIEST_LISTED_FUNDING"
     assert any(reason.startswith("LAST_READ_FAILED") for reason in view["unknown_reasons"])
 
 
@@ -1207,11 +1279,13 @@ async def test_the_first_transaction_within_one_slot_follows_the_listing(
     budget = await _budget(ledger_db, clock, credit_limit=400, request_limit=100)
     await _analyzer(wallet_sessions, budget, port, clock).run([creator])
     view = await views_module.WalletViews(wallet_sessions).funding(creator)
-    assert view["original_funding"] == {
-        "status": "PROVEN",
+    assert view["first_listed_funding"] == {
+        "status": "EARLIEST_LISTED_FUNDING",
         "funder": funder,
         "signature": sig(older),
+        "kind": "DEPOSIT_AT_ZERO_BALANCE",
     }
+    assert view["original_funding"]["status"] == "NOT_VERIFIED"
 
     lone = key("ss-lone")
     listing = [entry("ss-p", 30), entry("ss-q", 30), entry("ss-r", 30, failed=True)]
@@ -1223,7 +1297,7 @@ async def test_the_first_transaction_within_one_slot_follows_the_listing(
         wallet_sessions, budget, port, clock, approval_id=approval, profile=TWO_PAGES
     ).run([lone])  # a full first page: the second, empty one reaches the start
     view = await views_module.WalletViews(wallet_sessions).funding(lone)
-    assert view["original_funding"]["status"] == "UNKNOWN"
+    assert view["first_listed_funding"]["status"] == "UNKNOWN"
     assert any(
         reason.startswith("FIRST_TRANSACTION_ORDER_UNKNOWN") for reason in view["unknown_reasons"]
     )
@@ -1289,7 +1363,7 @@ async def test_an_empty_history_is_asked_again(wallet_sessions, ledger_db):
     state = await _checkpoint(wallet_sessions, creator)
     assert state.newest_signature == sig("empty-later") and state.reached_start is True
     view = await views_module.WalletViews(wallet_sessions).funding(creator)
-    assert view["original_funding"]["status"] == "PROVEN"
+    assert view["first_listed_funding"]["status"] == "EARLIEST_LISTED_FUNDING"
 
 
 async def test_one_page_profiles_read_toward_the_start_before_newer_signatures(
@@ -1440,7 +1514,7 @@ async def test_an_answer_for_another_signature_is_a_provider_fault_not_evidence(
     approval = await _next_approval(budget, "SWAP_2")
     await _analyzer(wallet_sessions, budget, port, clock, approval_id=approval).run([creator])
     view = await views_module.WalletViews(wallet_sessions).funding(creator)
-    assert view["original_funding"]["status"] == "PROVEN"
+    assert view["first_listed_funding"]["status"] == "EARLIEST_LISTED_FUNDING"
 
 
 def test_a_program_accounts_first_payment_is_not_handed_to_a_later_sender():
@@ -1547,3 +1621,336 @@ async def test_a_pass_that_read_pages_before_failing_moves_the_read_time(
         return value if value.tzinfo else value.replace(tzinfo=UTC)
 
     assert utc(state.analysed_at) > utc(first)  # the newer page was read in this pass
+
+
+# --- live hardening ----------------------------------------------------------------
+
+
+async def test_a_transaction_answered_at_another_slot_than_listed_is_no_evidence(
+    wallet_sessions, ledger_db
+):
+    clock = Clock()
+    creator, funder = key("slot-creator"), key("slot-funder")
+    port = FixturePort(
+        {creator: [entry("slot-fund", 50)]},
+        {sig("slot-fund"): funding("slot-fund", funder, creator, 7, slot=100)},
+        consistent_slots=False,  # the node contradicts its own listing
+    )
+    budget = await _budget(ledger_db, clock, credit_limit=400, request_limit=100)
+    report = await _analyzer(wallet_sessions, budget, port, clock).run([creator])
+    assert await _rows(wallet_sessions, edges) == []
+    assert await _rows(wallet_sessions, tx_cache) == []
+    assert report.results[0].coverage != Coverage.HISTORY_COMPLETE.value
+
+
+async def test_a_zero_balance_after_a_withdrawal_is_a_deposit_not_the_origin(
+    wallet_sessions, ledger_db
+):
+    clock = Clock()
+    creator, first, second, sink = key("zb-creator"), key("zb-a"), key("zb-b"), key("zb-sink")
+    keys = [creator, sink, SYSTEM_PROGRAM]
+    port = FixturePort(
+        {creator: [entry("zb-3", 30), entry("zb-2", 20), entry("zb-1", 10)]},
+        {
+            sig("zb-1"): funding("zb-1", first, creator, 5, slot=10),
+            sig("zb-2"): tx(
+                "zb-2",
+                keys,
+                [ix(keys, SYSTEM_PROGRAM, [creator, sink], system_transfer(5))],
+                slot=20,
+            ),
+            sig("zb-3"): funding("zb-3", second, creator, 9, slot=30),
+        },
+    )
+    budget = await _budget(ledger_db, clock, credit_limit=400, request_limit=100)
+    await _analyzer(wallet_sessions, budget, port, clock, profile=TWO_PAGES).run([creator])
+    view = await views_module.WalletViews(wallet_sessions).funding(creator)
+    assert view["zero_balance_deposits"] == 2  # two deposits into an empty wallet
+    assert view["first_listed_funding"]["funder"] == first
+    assert view["earliest_observed_inflow"]["source"] == first
+    assert view["earliest_observed_inflow"]["basis"].startswith("EARLIEST_IN_MEMORY")
+    assert view["original_funding"]["status"] == "NOT_VERIFIED"  # never claimed from RPC
+
+
+async def test_a_failed_transaction_before_the_first_deposit_leaves_the_first_unknown(
+    wallet_sessions, ledger_db
+):
+    clock = Clock()
+    creator, funder = key("fb-creator"), key("fb-funder")
+    port = FixturePort(
+        {creator: [entry("fb-fund", 20), entry("fb-failed", 10, failed=True)]},
+        {sig("fb-fund"): funding("fb-fund", funder, creator, 5, slot=20)},
+    )
+    budget = await _budget(ledger_db, clock, credit_limit=400, request_limit=100)
+    await _analyzer(wallet_sessions, budget, port, clock, profile=TWO_PAGES).run([creator])
+    view = await views_module.WalletViews(wallet_sessions).funding(creator)
+    assert view["first_listed_funding"]["status"] == "UNKNOWN"
+    assert any(item.startswith("FAILED_TRANSACTION_BEFORE") for item in view["unknown_reasons"])
+    assert view["zero_balance_deposits"] == 1  # the deposit is still proven as a movement
+
+
+async def test_the_address_limit_holds_primaries_and_funders_together(wallet_sessions, ledger_db):
+    clock = Clock()
+    creators = [key(f"al-c{index}") for index in range(3)]
+    funders = [key(f"al-f{index}") for index in range(3)]
+    histories: dict[str, list[dict[str, Any]]] = {}
+    transactions: dict[str, Mapping[str, Any]] = {}
+    for index, (creator, funder) in enumerate(zip(creators, funders, strict=True)):
+        label = f"al-fund-{index}"
+        histories[creator] = [entry(label, 10 + index)]
+        histories[funder] = [entry(label, 10 + index)]
+        transactions[sig(label)] = funding(label, funder, creator, 5, slot=10 + index)
+    port = FixturePort(histories, transactions)
+    budget = await _budget(ledger_db, clock, credit_limit=400, request_limit=100)
+    capped = AnalysisProfile(**{**TWO_PAGES.__dict__, "max_total_addresses": 3})
+    report = await _analyzer(wallet_sessions, budget, port, clock, profile=capped).run(creators)
+    seen = {item.address for item in report.results}
+    assert len(seen) <= 3 and report.addresses_limit_hit >= 1
+    assert {call[1] for call in port.calls if call[0] == "signatures"} <= seen
+    assert report.summary()["distinct_addresses"] == len(seen)
+
+
+async def test_a_real_run_refuses_a_memory_holding_synthetic_analysis_data(
+    wallet_sessions, ledger_db
+):
+    from src.solana.wallets.analysis import AnalysisRefused
+
+    clock = Clock()
+    creator = key("rm-creator")
+    port = FixturePort({creator: []})
+    budget = await _budget(ledger_db, clock, credit_limit=400, request_limit=100)
+    await _analyzer(wallet_sessions, budget, port, clock).run([creator])  # a fixture run
+    approval = await _next_approval(budget, "RM_2")
+    real = SourceSpec(
+        source_key="provider:test-real",
+        kind="PROVIDER",
+        label="a real source (test)",
+        fingerprint="2" * 64,
+        provenance={"test": True},
+    )
+    analyzer = WalletAnalyzer(
+        wallet_sessions,
+        BudgetedPort(port, budget, approval_id=approval, clock=clock),
+        profile=SMALL,
+        source=real,
+        ledger_id=budget.ledger_id,
+        clock=clock,
+    )
+    calls = len(port.calls)
+    with pytest.raises(AnalysisRefused, match="FIXTURE_DATA_IN_REAL_MEMORY"):
+        await analyzer.run([creator])
+    assert len(port.calls) == calls  # refused before any request
+    info = await budget.approval(approval)
+    assert info is not None and info["state"] == "ACTIVE" and not info["claimed"]
+
+
+async def test_every_request_is_audited_as_it_happens_even_if_the_process_dies(
+    wallet_sessions, ledger_db
+):
+    clock = Clock()
+    creators = [key("crash-a"), key("crash-b")]
+
+    class Dying(FixturePort):
+        async def signatures(
+            self, address: str, *, before: str | None, until: str | None, limit: int
+        ) -> object:
+            if address == creators[1]:
+                raise SystemExit("killed")
+            return await super().signatures(address, before=before, until=until, limit=limit)
+
+    port = Dying({item: [] for item in creators})
+    budget = await _budget(ledger_db, clock, credit_limit=400, request_limit=100)
+    with pytest.raises(SystemExit):
+        await _analyzer(wallet_sessions, budget, port, clock).run(creators)
+    audited = await _rows(wallet_sessions, provider_calls)
+    # The request on the wire when the process died is in the audit, IN_FLIGHT.
+    assert sorted((row.address, row.outcome) for row in audited) == sorted(
+        [(creators[0], "OK"), (creators[1], "IN_FLIGHT")]
+    )
+    info = await budget.approval("FIXTURE_APPROVAL")
+    assert info is not None and info["state"] == "ACTIVE" and info["claimed"]
+    with pytest.raises(BudgetRefused, match="APPROVAL_ALREADY_CLAIMED"):
+        await budget.claim("FIXTURE_APPROVAL", run_token="another-run", actor="test")
+
+
+async def test_a_fixture_never_reads_or_replaces_a_real_cache_row_of_the_same_key(
+    wallet_sessions, ledger_db
+):
+    """The cache key has no `is_fixture`: a collision is never silent and never mixes."""
+    from src.solana.wallets.decoder import DECODER_VERSION
+
+    clock = Clock()
+    creator, funder = key("col-creator"), key("col-funder")
+    raw = funding("col-fund", funder, creator, 5, slot=40)
+    real = decode(raw, finality="FINALIZED", received_at=clock(), is_fixture=False)
+    provider = SourceSpec(
+        source_key="provider:test-real-cache",
+        kind="PROVIDER",
+        label="a real source (test)",
+        fingerprint="3" * 64,
+        provenance={"test": True},
+    )
+    async with wallet_sessions.begin() as session:
+        await ensure_source(session, provider, clock())  # PostgreSQL enforces the source
+        await session.execute(
+            tx_cache.insert().values(
+                chain="solana",
+                signature=sig("col-fund"),
+                finality="FINALIZED",
+                decoder_version=DECODER_VERSION,
+                slot=40,
+                block_time=real.block_time,
+                success=True,
+                raw_sha256="r" * 64,
+                decoded=real.document(),
+                fetched_at=clock(),
+                source_key=provider.source_key,
+                is_fixture=False,
+            )
+        )
+    port = FixturePort({creator: [entry("col-fund", 40)]}, {sig("col-fund"): raw})
+    budget = await _budget(ledger_db, clock, credit_limit=400, request_limit=100)
+    report = await _analyzer(wallet_sessions, budget, port, clock).run([creator])
+    assert port.count("transaction") == 1  # fetched: the real row was not read
+    assert report.cache_collisions == 1 and report.summary()["cache_collisions"] == 1
+    rows = await _rows(wallet_sessions, tx_cache)
+    assert [(row.is_fixture, row.raw_sha256) for row in rows] == [(False, "r" * 64)]
+    assert all(row.is_fixture for row in await _rows(wallet_sessions, edges))
+
+
+def test_every_evidence_part_with_its_totals_stays_within_the_bound():
+    """Found in review: the totals were added after measuring (a few bytes over)."""
+    from src.solana.wallets.analysis import EVIDENCE_BYTES, MAX_EVIDENCE_PARTS, _evidence_parts
+
+    hub = key("bound-hub")
+    for count in range(1, 140, 3):
+        targets = [key(f"bound-target-{count}-{index}") for index in range(count)]
+        keys = [hub, *targets, SYSTEM_PROGRAM]
+        raw = tx(
+            f"bound-{count}",
+            keys,
+            [
+                ix(keys, SYSTEM_PROGRAM, [hub, item], system_transfer(10**15 + index))
+                for index, item in enumerate(targets)
+            ],
+            pre=[10**18] + [0] * count + [1],
+            slot=50,
+        )
+        decoded = decode(raw, finality="FINALIZED", received_at=T0, is_fixture=True)
+        parts = _evidence_parts(decoded, [sig(f"skip-{n}") for n in range(12)], "a" * 64)
+        assert len(parts) <= MAX_EVIDENCE_PARTS
+        for content in parts:
+            assert len(canonical_json(content).encode()) <= EVIDENCE_BYTES, count
+            assert content["parts_total"] == len(parts)
+
+
+async def test_a_failing_stop_check_after_reserving_releases_the_reservation(
+    wallet_sessions, ledger_db
+):
+    """Found in review: an error between reserving and sending must not leave it RESERVED."""
+    from src.solana.providerbudget.sql import reservations
+
+    clock = Clock()
+    creator = key("closed-raises")
+
+    class Counting(FixturePort):
+        attempts = 0  # a port that counts its HTTP attempts (none happen here)
+
+    port = Counting({creator: []})
+    budget = await _budget(ledger_db, clock, credit_limit=400, request_limit=100)
+    budgeted = BudgetedPort(port, budget, approval_id="FIXTURE_APPROVAL", clock=clock)
+    await budget.claim("FIXTURE_APPROVAL", run_token="closed-run-token", actor="test")
+    budgeted.claim = "closed-run-token"
+    checks = iter([None])
+
+    def closed() -> str | None:
+        value = next(checks, "raise")
+        if value == "raise":
+            raise RuntimeError("ps failed")
+        return value
+
+    budgeted.closed = closed
+    with pytest.raises(Exception, match="failed"):
+        await budgeted.signatures(creator, before=None, until=None, limit=10)
+    assert port.calls == []
+    async with budget.sessions() as session:
+        states = [row.state for row in (await session.execute(select(reservations))).all()]
+    assert states == ["RELEASED"]
+
+
+async def test_an_inflow_without_block_time_is_never_taken_for_the_earliest(
+    wallet_sessions, ledger_db
+):
+    """Found in review: a missing blockTime sorted first."""
+    clock = Clock()
+    creator, early, late = key("bt-creator"), key("bt-early"), key("bt-late")
+    undated = funding("bt-late", late, creator, 3, slot=90, empty=False)
+    undated["blockTime"] = None
+    port = FixturePort(
+        {creator: [entry("bt-late", 90), entry("bt-early", 10)]},
+        {sig("bt-early"): funding("bt-early", early, creator, 5, slot=10), sig("bt-late"): undated},
+    )
+    budget = await _budget(ledger_db, clock, credit_limit=400, request_limit=100)
+    await _analyzer(wallet_sessions, budget, port, clock, profile=TWO_PAGES).run([creator])
+    view = await views_module.WalletViews(wallet_sessions).funding(creator)
+    assert view["earliest_observed_inflow"]["source"] == early
+    assert [item["slot"] for item in view["timeline"]] == [10, 90]
+
+
+async def test_an_audit_that_cannot_be_written_stops_the_run_with_one_record(
+    wallet_sessions, ledger_db
+):
+    """Found in review: a failed IN_FLIGHT write left two records for one reservation."""
+    from src.solana.providerbudget.sql import reservations
+    from src.solana.wallets.analysis import RunStop
+
+    clock = Clock()
+    creator = key("audit-down")
+
+    class Counting(FixturePort):
+        attempts = 0
+
+    port = Counting({creator: []})
+    budget = await _budget(ledger_db, clock, credit_limit=400, request_limit=100)
+    budgeted = BudgetedPort(port, budget, approval_id="FIXTURE_APPROVAL", clock=clock)
+    await budget.claim("FIXTURE_APPROVAL", run_token="audit-run-token", actor="test")
+    budgeted.claim = "audit-run-token"
+
+    async def broken_sink(record: Any) -> None:
+        raise RuntimeError("wallet database gone")
+
+    budgeted.sink = broken_sink
+    with pytest.raises(RunStop) as stopped:
+        await budgeted.signatures(creator, before=None, until=None, limit=10)
+    assert stopped.value.reason == "AUDIT_UNAVAILABLE"
+    assert port.calls == []  # nothing sent without its audit row
+    assert [(call.outcome, call.persisted) for call in budgeted.calls] == [
+        ("NOT_SENT:AUDIT_UNAVAILABLE", False)
+    ]
+    async with budget.sessions() as session:
+        states = [row.state for row in (await session.execute(select(reservations))).all()]
+    assert states == ["RELEASED"]
+
+
+async def test_the_detail_cap_never_cuts_the_earliest_inflow_without_block_time(
+    wallet_sessions, ledger_db, monkeypatch
+):
+    """Found in review: SQL ordered by time (NULL last), the view by slot."""
+    clock = Clock()
+    creator, early = key("cap-creator"), key("cap-early")
+    late, later = key("cap-late"), key("cap-later")
+    undated = funding("cap-early", early, creator, 5, slot=10)
+    undated["blockTime"] = None
+    port = FixturePort(
+        {creator: [entry("cap-later", 95), entry("cap-late", 90), entry("cap-early", 10)]},
+        {
+            sig("cap-early"): undated,
+            sig("cap-late"): funding("cap-late", late, creator, 3, slot=90, empty=False),
+            sig("cap-later"): funding("cap-later", later, creator, 2, slot=95, empty=False),
+        },
+    )
+    budget = await _budget(ledger_db, clock, credit_limit=400, request_limit=100)
+    await _analyzer(wallet_sessions, budget, port, clock, profile=TWO_PAGES).run([creator])
+    monkeypatch.setattr(views_module, "DETAIL_CAP", 1)  # the query reads 2 of 3 inflows
+    view = await views_module.WalletViews(wallet_sessions).funding(creator)
+    assert view["earliest_observed_inflow"]["source"] == early

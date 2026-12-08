@@ -268,7 +268,18 @@ function funding(edges: unknown[] = []) {
       credits_expected: 11,
       is_fixture: true,
     },
-    original_funding: { status: "UNKNOWN", funder: null, signature: null },
+    first_listed_funding: {
+      status: "UNKNOWN",
+      funder: null,
+      signature: null,
+      kind: null,
+    },
+    original_funding: {
+      status: "NOT_VERIFIED",
+      reason: "PROVIDER_ARCHIVE_COMPLETENESS_NOT_VERIFIED",
+    },
+    earliest_observed_inflow: null,
+    zero_balance_deposits: 1,
     incoming: edges,
     outgoing: [],
     timeline: edges,
@@ -277,7 +288,7 @@ function funding(edges: unknown[] = []) {
     proofs: [],
     unknown_reasons: [
       "HISTORY_TRUNCATED: older history exists that was not read",
-      "ORIGINAL_FUNDING_UNKNOWN: only a complete history can name it",
+      "FIRST_FUNDING_UNKNOWN: only a complete history can name it",
     ],
     note: "A connection to a flagged wallet is a relation, not proof of fraud.",
   };
@@ -557,6 +568,9 @@ describe("wallet intelligence panel", () => {
     const history = await screen.findByLabelText("Funding history");
     expect(history.textContent).toMatch(/HISTORY_TRUNCATED/);
     expect(history.textContent).toMatch(/First funding: UNKNOWN/);
+    expect(history.textContent).toMatch(/original funding NOT_VERIFIED/);
+    expect(history.textContent).toMatch(/1 deposit\(s\) at a zero balance/);
+    expect(history.textContent).not.toMatch(/PROVEN · original/);
     expect(
       within(history).getByLabelText("Unknown reasons").textContent,
     ).toMatch(/only a complete history can name it/);

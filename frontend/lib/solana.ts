@@ -839,11 +839,29 @@ export interface WalletFunding {
     credits_expected: number;
     is_fixture: boolean;
   } | null;
-  original_funding: {
-    status: "PROVEN" | "NOT_IN_FIRST_TRANSACTION" | "UNKNOWN";
+  // The earliest listed transaction's deposit into the empty wallet: the
+  // strongest statement an RPC history supports. Never the original funding.
+  first_listed_funding: {
+    status:
+      | "EARLIEST_LISTED_FUNDING"
+      | "NOT_IN_FIRST_TRANSACTION"
+      | "FIRST_TRANSACTION_EVIDENCE_WITHDRAWN"
+      | "UNKNOWN";
     funder: string | null;
     signature: string | null;
+    kind: "DEPOSIT_AT_ZERO_BALANCE" | null;
   };
+  // An exhausted listing is not a wallet's whole life: always NOT_VERIFIED.
+  original_funding: { status: "NOT_VERIFIED"; reason: string };
+  earliest_observed_inflow: {
+    source: string;
+    relation: string;
+    signature: string | null;
+    slot: number | null;
+    occurred_at: string | null;
+    basis: string;
+  } | null;
+  zero_balance_deposits: number;
   incoming: FundingEdge[];
   outgoing: FundingEdge[];
   timeline: FundingEdge[];

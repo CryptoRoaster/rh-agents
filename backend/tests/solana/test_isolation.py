@@ -53,6 +53,9 @@ NETWORK = frozenset(
 # package stays network-free; this module itself stays free of trading,
 # signing and model access.
 NETWORK_MODULE = SOLANA / "live" / "net.py"
+# The wallet pilot launcher: the one other module that may start a process,
+# and only `ps` and `lsof` (its exclusivity scan), with fixed argument lists.
+PILOT_LAUNCHER = SOLANA / "wallets" / "live.py"
 
 
 def _imports(path: Path) -> set[str]:
@@ -69,7 +72,13 @@ def _imports(path: Path) -> set[str]:
     "path", sorted(SOLANA.rglob("*.py")), ids=lambda p: str(p.relative_to(SRC))
 )
 def test_discovery_reaches_no_trading_signing_or_network_module(path):
-    allowed = NETWORK if path == NETWORK_MODULE else frozenset()
+    allowed = (
+        NETWORK
+        if path == NETWORK_MODULE
+        else frozenset({"subprocess"})
+        if path == PILOT_LAUNCHER
+        else frozenset()
+    )
     for name in _imports(path):
         assert not any(
             (name == item or name.startswith(f"{item}.")) and item not in allowed
@@ -91,9 +100,29 @@ def test_only_the_approved_live_command_imports_the_network_module():
                 names += [alias.name for alias in node.names]
                 assert "src.solana.live.net" not in names, path
     # Two approved branches import it: `live` (approval 01) and
-    # `discovery-live` (approval 02), each after its approval check.
-    assert {path for path, _ in importers} == {SOLANA / "live" / "run.py"}
-    assert len(importers) == 2
+    # `discovery-live` (approval 02), each after its approval check; and the
+    # wallet pilot launcher once, on its real path after every check.
+    assert {path for path, _ in importers} == {SOLANA / "live" / "run.py", PILOT_LAUNCHER}
+    assert sum(1 for path, _ in importers if path == PILOT_LAUNCHER) == 1
+    assert len(importers) == 3
+    pilot = PILOT_LAUNCHER.read_text()
+    pilot_tree = ast.parse(pilot)
+    for path, node in importers:
+        if path == PILOT_LAUNCHER:
+            assert ast.dump(node) not in {ast.dump(item) for item in pilot_tree.body}
+    body = pilot[pilot.index("async def run_pilot(") :]
+    body = body[: body.index("\nasync def ")]
+    checks = (
+        "SIMULATION_HOOKS_ON_A_REAL_RUN",
+        "await _preflight(",
+        "endpoint = load_key(",
+        "_quiet_transport_logs()",
+    )
+    import_at = body.index("from src.solana.live import net")
+    assert all(body.index(item) < import_at for item in checks)
+    command = pilot[pilot.index("async def run(argv") :]
+    assert command.index("LIVE_CALLS_NOT_CONFIRMED") < command.index("await run_pilot(")
+    importers = [item for item in importers if item[0] != PILOT_LAUNCHER]
     source = (SOLANA / "live" / "run.py").read_text()
     module = ast.parse(source)
     top_level = {ast.dump(item) for item in module.body}
@@ -102,6 +131,29 @@ def test_only_the_approved_live_command_imports_the_network_module():
     for approval in ("approve_live(environ)", "approve_discovery(environ)"):
         branch = source.index(approval, source.index("async def command("))
         assert branch < source.index("from src.solana.live import net", branch)
+
+
+def test_the_pilot_launcher_starts_only_ps_and_lsof():
+    tree = ast.parse(PILOT_LAUNCHER.read_text())
+    started = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "subprocess"
+        ):
+            assert node.func.attr == "run"
+            argv = node.args[0]
+            assert isinstance(argv, ast.List) and isinstance(argv.elts[0], ast.Name)
+            started.append(argv.elts[0].id)
+            assert not any(item.arg == "shell" for item in node.keywords)
+    assert sorted(started) == ["lsof_binary", "ps_binary"]
+    # Both come from fixed absolute paths, never from PATH.
+    from src.solana.wallets import live
+
+    assert all(item.startswith("/") and item.endswith("/ps") for item in live.PS_BINARIES)
+    assert all(item.startswith("/") and item.endswith("/lsof") for item in live.LSOF_BINARIES)
 
 
 def test_nothing_outside_the_solana_package_imports_it():

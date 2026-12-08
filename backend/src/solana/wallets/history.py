@@ -117,6 +117,9 @@ class AnalysisProfile:
     max_funder_transactions: int
     max_duration_seconds: int
     max_attempts_per_wallet: int
+    # Distinct addresses one run may investigate, funders included (None: no
+    # cap beyond primaries x (1 + funders)).
+    max_total_addresses: int | None = None
 
     def __post_init__(self) -> None:
         if not 1 <= self.page_size <= MAX_PAGE_SIZE:
@@ -125,6 +128,8 @@ class AnalysisProfile:
             raise ValueError("At most two hops are ever investigated")
         if self.max_funders_followed and self.max_hops < 1:
             raise ValueError("Following a funder is a hop")
+        if self.max_total_addresses is not None and self.max_total_addresses < 1:
+            raise ValueError("An address cap is positive")
 
 
 LEAN_PILOT: Final = AnalysisProfile(
@@ -140,6 +145,7 @@ LEAN_PILOT: Final = AnalysisProfile(
     max_funder_transactions=5,
     max_duration_seconds=1800,
     max_attempts_per_wallet=2,
+    max_total_addresses=50,
 )
 LEAN: Final = AnalysisProfile(
     name="LEAN",
@@ -154,6 +160,7 @@ LEAN: Final = AnalysisProfile(
     max_funder_transactions=5,
     max_duration_seconds=3600,
     max_attempts_per_wallet=2,
+    max_total_addresses=200,
 )
 # Defined for planning only: refused by every run (`enabled=False`).
 DEEP: Final = AnalysisProfile(
@@ -169,6 +176,7 @@ DEEP: Final = AnalysisProfile(
     max_funder_transactions=20,
     max_duration_seconds=7200,
     max_attempts_per_wallet=3,
+    max_total_addresses=4000,
 )
 PROFILES: Final = {item.name: item for item in (LEAN_PILOT, LEAN, DEEP)}
 
@@ -192,7 +200,15 @@ EXPECTED: Final = {"getSignaturesForAddress": 1, "getTransaction": 1, "getMultip
 
 
 def hard_maximum(profile: AnalysisProfile, primaries: int) -> dict[str, int]:
-    """The most a run can reserve: every limit used, no cache hit, no early stop."""
+    """The most a run can reserve: every limit used, no cache hit, no early stop.
+
+    Every request path of a run is in here: per primary its signature pages
+    (older, newer and gap pages share one page budget), its transactions and
+    one `getMultipleAccounts` check of its chosen funders; per funder its
+    pages and transactions. A request is one HTTP attempt: the live port does
+    not retry (a retry would be a new, separately reserved request, and none
+    is made), so attempts = requests. A funder that is also a primary is
+    counted in both roles, which only over-counts."""
     per_primary_requests = (
         profile.max_signature_pages + profile.max_transactions_per_wallet + 1
     )  # + one getMultipleAccounts check of the chosen funder

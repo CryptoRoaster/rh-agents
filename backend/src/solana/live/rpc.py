@@ -65,6 +65,8 @@ class RpcClient:
         timeout: float = 15.0,
         charge: Callable[[str], Awaitable[None]] | None = None,
         closed: Callable[[], bool] | None = None,
+        retry: bool = True,
+        max_response_bytes: int = MAX_RESPONSE_BYTES,
     ) -> None:
         # `charge` (optional) spends the provider's day/month/run credits for
         # one HTTP attempt of `method` before it is sent, and raises
@@ -74,6 +76,13 @@ class RpcClient:
         # `closed()` is true once the approved window ended or the run stops:
         # checked before admission and before every attempt (retries included).
         self._closed = closed or (lambda: False)
+        # `retry=False`: one HTTP attempt per request. A failure that would be
+        # retried is raised as `RpcError` instead (the caller decides; nothing
+        # is sent again behind its back).
+        self._retry = retry
+        if not 0 < max_response_bytes <= MAX_RESPONSE_BYTES:
+            raise ValueError("A response cap is positive and within the transport's cap")
+        self._max_response_bytes = max_response_bytes
         self.refused_after_close = 0
         self.in_flight = 0
         self._monotonic, self._sleep, self._timeout = monotonic, sleep, timeout
@@ -114,6 +123,9 @@ class RpcClient:
                     self.in_flight -= 1
                 if reason is None:
                     return delay  # the result, on success
+                if not self._retry:
+                    self.budget.provider_error(reason)
+                    raise RpcError(reason)
                 self.budget.retry(reason)
                 await self._sleep(float(delay))
                 attempt += 1
@@ -140,7 +152,7 @@ class RpcClient:
         if reply.status != 200:
             self.budget.provider_error(f"HTTP_{reply.status}")
             raise RpcError(f"HTTP_{reply.status}", fatal=reply.status in FATAL_HTTP)
-        if len(reply.body) > MAX_RESPONSE_BYTES:
+        if len(reply.body) > self._max_response_bytes:
             self.budget.provider_error("RESPONSE_TOO_LARGE")
             raise RpcError("RESPONSE_TOO_LARGE")
         try:
@@ -182,9 +194,17 @@ class RpcClient:
         )
 
     async def get_signatures_for_address(
-        self, address: str, *, until: str | None, limit: int, commitment: str
+        self,
+        address: str,
+        *,
+        until: str | None,
+        limit: int,
+        commitment: str,
+        before: str | None = None,
     ) -> Any:
         options: dict[str, Any] = {"limit": limit, "commitment": commitment}
+        if before is not None:
+            options["before"] = before
         if until is not None:
             options["until"] = until
         return await self.call("getSignaturesForAddress", [address, options])

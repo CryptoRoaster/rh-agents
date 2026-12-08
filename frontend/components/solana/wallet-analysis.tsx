@@ -304,12 +304,20 @@ export function WalletFundingView({ funding }: { funding: WalletFunding }) {
       </p>
       <p>
         First funding:{" "}
-        {funding.original_funding.status === "PROVEN" &&
-        funding.original_funding.funder ? (
-          <code>{shortKey(funding.original_funding.funder)}</code>
+        {funding.first_listed_funding.status === "EARLIEST_LISTED_FUNDING" &&
+        funding.first_listed_funding.funder ? (
+          <>
+            <code>{shortKey(funding.first_listed_funding.funder)}</code>{" "}
+            <StatusBadge tone="blue">EARLIEST_LISTED_FUNDING</StatusBadge>
+          </>
         ) : (
-          <strong>{funding.original_funding.status}</strong>
-        )}
+          <strong>{funding.first_listed_funding.status}</strong>
+        )}{" "}
+        · original funding{" "}
+        <StatusBadge tone="slate">
+          {funding.original_funding.status}
+        </StatusBadge>{" "}
+        · {funding.zero_balance_deposits} deposit(s) at a zero balance
       </p>
       {funding.unknown_reasons.length > 0 ? (
         <ul aria-label="Unknown reasons">
