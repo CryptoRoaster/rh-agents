@@ -182,6 +182,8 @@ async def build_manifest(
             "from the rest ordered by sha256(seed|address); launch mode is never a reason",
         }
         manifest["digest"] = manifest_digest(manifest)
+        # Checked before anything is queued: a refused manifest leaves no batch.
+        verify_manifest(manifest, expect_fixture=fixture, limits=limits)
         # Each queued creator carries the manifest it was chosen for (digest and
         # rank, in `reasons`, which no run rewrites): a manifest is accepted only
         # with exactly this batch.
@@ -201,7 +203,6 @@ async def build_manifest(
                     updated_at=now,
                 )
             )
-    verify_manifest(manifest, expect_fixture=fixture, limits=limits)
     return manifest
 
 
@@ -315,13 +316,16 @@ async def verify_against_queue(
         return [item for item in items if str(item).startswith(MANIFEST_TAG + ":")]
 
     queued = {row.address: (bool(row.comparison_sample), tuple(tags(row.reasons))) for row in rows}
-    stated = {
-        str(item["address"]): (
-            item["selection"] == "COMPARISON_SAMPLE",
-            (manifest_tag(digest, int(item["rank"])),),
-        )
-        for item in manifest["entries"]
-    }
+    try:
+        stated = {
+            str(item["address"]): (
+                item["selection"] == "COMPARISON_SAMPLE",
+                (manifest_tag(digest, int(item["rank"])),),
+            )
+            for item in manifest["entries"]
+        }
+    except (KeyError, TypeError, ValueError):
+        raise ManifestRefused("MANIFEST_MALFORMED") from None
     if len(rows) != len(queued) or queued != stated:
         raise ManifestRefused("MANIFEST_DOES_NOT_MATCH_THE_QUEUE")
 

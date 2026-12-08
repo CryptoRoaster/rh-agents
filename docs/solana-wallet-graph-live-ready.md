@@ -85,8 +85,10 @@ argument lists (also pinned).
   Default plan digest: `995e2cfd6013e850f174b178f56778c55c64c5c57475a4b2c91b2303bad2f1c8`.
 * **Audit as it happens**: each request is written to the run's audit
   `IN_FLIGHT` before its attempt and its outcome over it afterwards; a crash
-  leaves the request on the wire visible. An audit that cannot be written
-  stops the run (`AUDIT_UNAVAILABLE`, the request unsent). After the
+  leaves the request on the wire visible; one row per request (upserted by
+  its id), its outcome bounded to the column's 40 characters (the run's stop
+  reason keeps the full code). An audit that cannot be written stops the run
+  (`AUDIT_UNAVAILABLE`, the request unsent). After the
   reservation, settling is guaranteed on every error path (only the death or
   cancellation of the process leaves it RESERVED, i.e. counted); clock events
   commit in the reservation's own transaction.

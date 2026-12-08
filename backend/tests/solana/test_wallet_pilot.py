@@ -7,6 +7,7 @@ test ledger. No socket, no key, no real wallet.
 
 import contextlib
 import json
+import os
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -731,3 +732,70 @@ async def test_a_manifest_pointed_at_another_queue_batch_or_reordered_is_refused
     with pytest.raises(ManifestRefused, match="MANIFEST_DOES_NOT_MATCH_THE_QUEUE"):
         await verify_against_queue(pilot.wallet_sessions, reordered)
     await verify_against_queue(pilot.wallet_sessions, genuine)  # the real one still passes
+
+
+@pytest.mark.parametrize(
+    ("flag", "env", "allowed"),
+    [
+        (None, None, False),
+        ("RH_SOLANA_WALLET_GRAPH_LIVE_01", None, False),
+        (None, "RH_SOLANA_WALLET_GRAPH_LIVE_01", False),
+        ("RH_SOLANA_WALLET_GRAPH_LIVE_01", "RH_SOLANA_WALLET_GRAPH_LIVE_02", False),
+        ("RH_SOLANA_WALLET_GRAPH_LIVE_02", "RH_SOLANA_WALLET_GRAPH_LIVE_01", False),
+        ("RH_SOLANA_WALLET_GRAPH_LIVE_01", "RH_SOLANA_WALLET_GRAPH_LIVE_01", True),
+    ],
+)
+async def test_a_real_run_needs_both_confirmations_naming_its_approval(
+    tmp_path, monkeypatch, capsys, flag, env, allowed
+):
+    """Behaviour, not source order: the command line reaches `run_pilot` with
+    `--transport helius` only when flag and environment both name the approval.
+    `run_pilot` is a stub here; nothing is opened, read or sent."""
+    reached: list[str] = []
+
+    async def fake_open(environ: Any, *, ledger: bool = True) -> Any:
+        return object()
+
+    async def fake_close(context: Any) -> None:
+        return None
+
+    async def fake_run_pilot(context: Any, manifest: Any, approval_id: str, **kwargs: Any) -> Any:
+        assert kwargs["simulated"] is False
+        reached.append(approval_id)
+        return {"stub": True, "summary": {"stop_reason": None}}
+
+    monkeypatch.setattr(live, "_open", fake_open)
+    monkeypatch.setattr(live, "_close", fake_close)
+    monkeypatch.setattr(live, "run_pilot", fake_run_pilot)
+    argv = [
+        "run",
+        "--manifest",
+        str(tmp_path / "manifest.json"),
+        "--approval-id",
+        "RH_SOLANA_WALLET_GRAPH_LIVE_01",
+        "--transport",
+        "helius",
+    ]
+    if flag is not None:
+        argv += ["--confirm-live-provider-calls", flag]
+    environ = {} if env is None else {live.LIVE_CONFIRM_ENV: env}
+    code = await live.run(argv, environ)
+    if allowed:
+        assert code == 0 and reached == ["RH_SOLANA_WALLET_GRAPH_LIVE_01"]
+    else:
+        assert code == live.REFUSED and reached == []
+        assert "LIVE_CALLS_NOT_CONFIRMED" in capsys.readouterr().err
+
+
+def test_a_process_list_without_this_process_is_not_exclusive(monkeypatch):
+    """Found in review: `ps` exiting 0 with nothing usable counted as exclusive."""
+    import subprocess
+
+    class Done:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: Done())
+    assert live.process_consumers(os.getpid()) is None
+    assert live.exclusivity(None)["exclusive"] is False

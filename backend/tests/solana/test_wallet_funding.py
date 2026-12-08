@@ -1954,3 +1954,61 @@ async def test_the_detail_cap_never_cuts_the_earliest_inflow_without_block_time(
     monkeypatch.setattr(views_module, "DETAIL_CAP", 1)  # the query reads 2 of 3 inflows
     view = await views_module.WalletViews(wallet_sessions).funding(creator)
     assert view["earliest_observed_inflow"]["source"] == early
+
+
+async def test_a_long_halt_reason_fits_the_audit_and_the_run_closes_stopped(
+    wallet_sessions, ledger_db
+):
+    """Found in review: `NOT_SENT:TRANSPORT_GUARD:UnbudgetedAttempt` exceeded the
+    40-character outcome column (PostgreSQL refused it, the run stayed RUNNING)."""
+    from src.solana.wallets.analysis import AUDIT_OUTCOME_CHARS, ProviderHalt
+    from src.solana.wallets.sql import analysis_runs, provider_calls
+
+    clock = Clock()
+    creator = key("long-halt")
+
+    class Guarded(FixturePort):
+        attempts = 0  # the guard refuses before any attempt is counted
+
+        async def signatures(self, *args: Any, **kwargs: Any) -> Any:
+            raise ProviderHalt("TRANSPORT_GUARD:UnbudgetedAttempt")
+
+    port = Guarded({creator: []})
+    budget = await _budget(ledger_db, clock, credit_limit=400, request_limit=100)
+    report = await _analyzer(wallet_sessions, budget, port, clock).run([creator])
+    assert report.stop_reason == "TRANSPORT_GUARD:UnbudgetedAttempt"
+    audited = await _rows(wallet_sessions, provider_calls)
+    assert [row.outcome for row in audited] == [
+        "NOT_SENT:TRANSPORT_GUARD:UnbudgetedAttempt"[:AUDIT_OUTCOME_CHARS]
+    ]
+    (run,) = await _rows(wallet_sessions, analysis_runs)
+    assert run.status == "STOPPED"
+
+
+async def test_an_audit_row_written_twice_stays_one_row_with_the_last_outcome(
+    wallet_sessions, ledger_db
+):
+    """Found in review: an insert committed but not acknowledged was inserted again."""
+    from src.solana.wallets.sql import provider_calls
+
+    clock = Clock()
+    creator = key("twice")
+    port = FixturePort({creator: []})
+    budget = await _budget(ledger_db, clock, credit_limit=400, request_limit=100)
+    analyzer = _analyzer(wallet_sessions, budget, port, clock)
+    seen: list[Any] = []
+    original = analyzer._audit
+
+    async def sink(record: Any) -> None:
+        await original(record)
+        seen.append(record)
+        record.persisted = False  # as if the acknowledgement had been lost
+
+    analyzer._audit = sink  # type: ignore[method-assign]  # the run wires it as the sink
+    try:
+        await analyzer.run([creator])
+    finally:
+        analyzer._audit = original  # type: ignore[method-assign]
+    rows = await _rows(wallet_sessions, provider_calls)
+    assert len(rows) == len({record.audit_id for record in seen}) >= 1
+    assert all(row.outcome == "OK" for row in rows)

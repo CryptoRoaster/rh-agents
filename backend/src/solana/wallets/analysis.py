@@ -99,6 +99,7 @@ from src.solana.wallets.store import (
     EdgeSpec,
     EvidenceSpec,
     SourceSpec,
+    _insert,
     account_kind,
     add_edge,
     add_evidence,
@@ -110,6 +111,7 @@ from src.solana.wallets.store import (
 MAX_WINDOWS: Final = 50  # page reads kept per checkpoint (most recent)
 HUB_FAN_OUT: Final = 100  # a funder with more outgoing value edges is a potential hub
 EVIDENCE_TRANSFERS: Final = 20  # transfers kept in one evidence row's content (at most)
+AUDIT_OUTCOME_CHARS: Final = 40  # the audit table's outcome column
 EVIDENCE_BYTES: Final = 3_500  # below the store's 4096-byte content bound, with room
 MAX_GAPS: Final = 20  # known gaps kept per checkpoint; beyond, the two newest merge
 MAX_EVIDENCE_PARTS: Final = 32  # evidence rows per transaction; transfers beyond make no edge
@@ -244,8 +246,14 @@ class BudgetedPort:
                 # Sent, or not provably unsent: its credits stay counted.
                 await self.budget.settle(reservation.id, sent=sent, outcome=outcome)
             finally:
-                record.outcome = outcome[:60]
-                await self._write(record)
+                record.outcome = outcome[:AUDIT_OUTCOME_CHARS]
+                try:
+                    await self._write(record)
+                except RunStop as audit:
+                    if isinstance(error, RunStop) and error.reason != audit.reason:
+                        # Keep why the run stopped.
+                        raise RunStop(f"{audit.reason} after {error.reason}"[:60]) from None
+                    raise
             if isinstance(error, RunStop):
                 raise
             raise ProviderUnavailable(f"{method} failed: {type(error).__name__}") from None
@@ -403,27 +411,28 @@ class WalletAnalyzer:
         if report is None:
             return
         async with self.sessions.begin() as session:
-            if call.persisted:
-                await session.execute(
-                    update(provider_calls)
-                    .where(provider_calls.c.id == call.audit_id)
-                    .values(outcome=call.outcome)
-                )
-                return
-            await session.execute(
-                provider_calls.insert().values(
-                    id=call.audit_id,
-                    run_id=report.run_id,
-                    address=call.address,
-                    method=call.method,
-                    reservation_id=call.reservation_id,
-                    reserved=call.reserved,
-                    expected=call.expected,
-                    outcome=call.outcome,
-                    at=call.at,
-                    is_fixture=self.source.is_fixture,
-                )
+            await self._upsert_call(session, report.run_id, call)
+
+    async def _upsert_call(self, session: AsyncSession, run_id: UUID, call: CallRecord) -> None:
+        """One audit row per request (its id): inserted once, its outcome written
+        over it, whether or not an earlier write was acknowledged."""
+        outcome = call.outcome[:AUDIT_OUTCOME_CHARS]
+        await session.execute(
+            _insert(session, provider_calls)
+            .values(
+                id=call.audit_id,
+                run_id=run_id,
+                address=call.address,
+                method=call.method,
+                reservation_id=call.reservation_id,
+                reserved=call.reserved,
+                expected=call.expected,
+                outcome=outcome,
+                at=call.at,
+                is_fixture=self.source.is_fixture,
             )
+            .on_conflict_do_update(index_elements=["id"], set_={"outcome": outcome})
+        )
 
     async def _assert_real_memory(self) -> None:
         """A real run needs a memory without any synthetic analysis data."""
@@ -581,28 +590,8 @@ class WalletAnalyzer:
         now = self._now()
         async with self.sessions.begin() as session:
             for call in self.port.calls:
-                if call.persisted:
-                    # Its last outcome, in case writing it over the row failed.
-                    await session.execute(
-                        update(provider_calls)
-                        .where(provider_calls.c.id == call.audit_id)
-                        .values(outcome=call.outcome)
-                    )
-                    continue
-                await session.execute(
-                    provider_calls.insert().values(
-                        id=call.audit_id,
-                        run_id=report.run_id,
-                        address=call.address,
-                        method=call.method,
-                        reservation_id=call.reservation_id,
-                        reserved=call.reserved,
-                        expected=call.expected,
-                        outcome=call.outcome,
-                        at=call.at,
-                        is_fixture=self.source.is_fixture,
-                    )
-                )
+                # Every request once, with its last outcome (written or not before).
+                await self._upsert_call(session, report.run_id, call)
             self.port.calls.clear()
             await session.execute(
                 update(analysis_runs)

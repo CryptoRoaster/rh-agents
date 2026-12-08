@@ -162,6 +162,7 @@ def process_consumers(own_pid: int, listing: str | None = None) -> list[dict[str
     pattern's name are reported, never a command line (it might hold a secret).
     This process and its ancestors (the `uv run` that started it) are not others.
     None: the process list could not be read (not exclusive)."""
+    scanned = listing is None
     if listing is None:
         ps_binary = _binary(PS_BINARIES)
         if ps_binary is None:
@@ -184,6 +185,8 @@ def process_consumers(own_pid: int, listing: str | None = None) -> list[dict[str
         if len(parts) != 3 or not parts[0].isdigit() or not parts[1].isdigit():
             continue
         rows[int(parts[0])] = (int(parts[1]), parts[2])
+    if scanned and own_pid not in rows:
+        return None  # a listing without this process is no listing: not exclusive
     mine = set()
     pid = own_pid
     while pid in rows and pid not in mine and pid > 1:
