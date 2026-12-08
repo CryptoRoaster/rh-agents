@@ -51,6 +51,7 @@ Hardening for live use (RH_SOLANA_WALLET_GRAPH_LIVE_READY_01):
 """
 
 import asyncio
+import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -114,6 +115,10 @@ HUB_FAN_OUT: Final = 100  # a funder with more outgoing value edges is a potenti
 EVIDENCE_TRANSFERS: Final = 20  # transfers kept in one evidence row's content (at most)
 AUDIT_OUTCOME_CHARS: Final = 40  # = provider_calls.outcome (a test holds them equal)
 STOP_REASON_CHARS: Final = 60  # = analysis_runs.stop_reason
+# A gate's reason travels as a plain upper-case code (STOP_REQUESTED,
+# EXCLUSIVITY_LOST, TIME_LIMIT, ...): never free text, which could carry a
+# path, a URL or a key into the audit and the run's stop reason.
+_STOP_CODE: Final = re.compile(r"[A-Z][A-Z0-9_]{0,39}")
 EVIDENCE_BYTES: Final = 3_500  # below the store's 4096-byte content bound, with room
 MAX_GAPS: Final = 20  # known gaps kept per checkpoint; beyond, the two newest merge
 MAX_EVIDENCE_PARTS: Final = 32  # evidence rows per transaction; transfers beyond make no edge
@@ -149,6 +154,11 @@ class RunStop(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+def stop_code(value: object, default: str) -> str:
+    """`value` if it is a plain stop code (at most 40 characters), else `default`."""
+    return value if isinstance(value, str) and _STOP_CODE.fullmatch(value) else default
 
 
 class ProviderHalt(RunStop):
@@ -493,7 +503,7 @@ class WalletAnalyzer:
         stop = self._stop_requested()
         if stop:
             # A reason the caller names (e.g. EXCLUSIVITY_LOST), or a plain stop.
-            return stop[:40] if isinstance(stop, str) else "STOP_REQUESTED"
+            return stop_code(stop, "STOP_REQUESTED")
         if self._monotonic() >= self._deadline:
             return "TIME_LIMIT"
         return None
@@ -1530,4 +1540,5 @@ __all__ = [
     "RunStop",
     "WalletAnalyzer",
     "WalletResult",
+    "stop_code",
 ]

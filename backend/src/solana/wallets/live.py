@@ -146,6 +146,13 @@ class Refused(RuntimeError):
         self.code = code
 
 
+def bind_window(port: HeliusProviderPort, budgeted: BudgetedPort) -> None:
+    """The provider port asks the run's own gate before every attempt and keeps
+    the reason it names (late bound: the analyzer sets `budgeted.closed` for
+    its run)."""
+    port.window_closed = lambda: budgeted.closed()
+
+
 def _print(value: Any) -> None:
     sys.stdout.write(json.dumps(value, indent=1, sort_keys=True, default=str) + "\n")
 
@@ -643,7 +650,7 @@ async def run_pilot(
         **pacing,
     )
     budgeted = BudgetedPort(port, context.budget, approval_id=approval_id)
-    port.window_closed = lambda: budgeted.closed() is not None
+    bind_window(port, budgeted)
     source = SourceSpec(
         source_key=(
             "fixture:simulated-helius:wallet-graph-pilot"

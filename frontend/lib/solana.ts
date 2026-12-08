@@ -729,7 +729,6 @@ export interface PilotProjection {
   discovery_room_left_today: number;
 }
 
-/** A wallet the run reached is attempted; only a history read counts as analysed. */
 /** Progress over the eligible creators (all runs, real memory). */
 export interface AnalysisProgress {
   scope?: string;

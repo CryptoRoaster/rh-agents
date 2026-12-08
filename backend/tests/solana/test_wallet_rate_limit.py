@@ -36,6 +36,7 @@ from src.solana.wallets.helius import (
     pilot_client_limits,
 )
 from src.solana.wallets.history import LEAN_PILOT
+from src.solana.wallets.live import bind_window
 from src.solana.wallets.pacing import (
     MAX_SLEEP_SECONDS,
     MAX_WAIT_ROUNDS,
@@ -541,7 +542,7 @@ async def _analysis(
     )
     budget = await _ledger(ledger_db, clock, claim=False)
     budgeted = BudgetedPort(port, budget, approval_id=APPROVAL, clock=clock)
-    port.window_closed = lambda: budgeted.closed() is not None
+    bind_window(port, budgeted)
     analyzer = WalletAnalyzer(
         wallet_sessions,
         budgeted,

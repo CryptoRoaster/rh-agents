@@ -2,9 +2,10 @@
 
 LIVE02 got two HTTP 200 answers to `getTransaction` carrying JSON-RPC error
 -32015, the code Solana nodes give a transaction newer than the request's
-`maxSupportedTransactionVersion` (the pilot declares 0; version 1 transactions,
-SIMD-0385, are on mainnet since 2026-09-15). LIVE02 did not keep the answers'
-error text, so which version those two were is not known. Each stopped its
+`maxSupportedTransactionVersion` (the pilot declares 0; that version 1
+transactions, SIMD-0385, are on mainnet since 2026-09-15 is NOT_VERIFIED, one
+secondary source). LIVE02 did not keep the answers' error text, so which
+version those two were is not known. Each stopped its
 wallet as a provider failure ("ProviderUnavailable").
 
 Held here: the reader declares version 0 only and never asks again with
@@ -30,6 +31,7 @@ from src.solana.wallets.analysis import (
 from src.solana.wallets.decoder import DecodeError
 from src.solana.wallets.helius import GuardedTransport, HeliusEndpoint, HeliusProviderPort
 from src.solana.wallets.history import LEAN_PILOT
+from src.solana.wallets.live import bind_window
 from src.solana.wallets.simulated import (
     SimulatedHelius,
     SimulatedScenario,
@@ -178,7 +180,7 @@ async def _run(
     )
     budget = await _ledger(ledger_db, clock, claim=False, approval_id=approval_id)
     budgeted = BudgetedPort(port, budget, approval_id=approval_id, clock=clock)
-    port.window_closed = lambda: budgeted.closed() is not None
+    bind_window(port, budgeted)
     analyzer = WalletAnalyzer(
         wallet_sessions,
         budgeted,

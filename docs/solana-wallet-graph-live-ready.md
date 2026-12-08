@@ -466,6 +466,17 @@ Stored version 1 summaries (LIVE01) are not rewritten: the view shows their
 old "analysed" as attempted and recounts analysed from coverage (LIVE01:
 planned 25 · attempted 1 · analysed 0, marked legacy).
 
+**Run summary stopped/failed vs. cockpit stopped.** They count different
+things and need not add up. A run summary counts the wallets that run
+reached (primaries and followed funders): `stopped` = its pass was
+interrupted by the run's stop or a budget stop; `failed` = its pass ended
+with an error (e.g. the provider unavailable for it). The cockpit's
+`progress.stopped` counts eligible creators whose latest queue row (not
+superseded) is `STOPPED`, over all runs; a queue row becomes `STOPPED` for
+an interruption, a budget stop **and** an error (`ERROR:…`), so a run's
+failed wallets show there as stopped. LIVE02 (as counted by the RL01 final
+review): run summary stopped 1 and failed 2; cockpit stopped 2.
+
 **Resuming after a stop.** A new manifest on the same memory (built under
 the memory lock, so never while a pilot runs) supersedes the open `QUEUED`
 rows of earlier batches (`SUPERSEDED`, with the new digest); `STOPPED` rows
@@ -559,10 +570,13 @@ started in the first second, 20 in the second. No answer carried a `Date`
 header (37 of 37); the host clock had been attested (offset −6.2 s), so the
 date fix of §11 held live: the run went on under the attested host clock
 instead of stopping `PROVIDER_DATE_MISSING` as LIVE01 did. Provider dashboard
-1027 → 1063 (+36, the 429 not billed); ledger 37 requests, 352 credits
-reserved at the conservative tariffs. Approval `RH_SOLANA_WALLET_GRAPH_LIVE_02`
-is CONSUMED. Of 25 primaries 4 were attempted (all read in part, none
-completely), 1 funder was followed, 21 were not reached.
+1027 → 1063: +36 dashboard credits for 37 requests; whether the HTTP 429 was
+billed is NOT_VERIFIED (one sample, the dashboard read about 4 min after the
+run). Ledger: 37 requests, 352 credits reserved at the conservative tariffs
+(LIVE01 and LIVE02 together 362; all 38 reservations SETTLED, none open).
+Approval `RH_SOLANA_WALLET_GRAPH_LIVE_02` is CONSUMED. Of 25 primaries 4 were
+attempted (all read in part, none completely), 1 funder was followed, 21 were
+not reached.
 
 ### F1: the burst (cause and fix)
 
@@ -592,7 +606,16 @@ counts (recorded before it is sent).
   approval, its window and the request and credit limits again. A gate that
   closes during the wait ends the run (`RunStop`): nothing reserved, nothing
   sent. A clock that does not move ends the wait after 200 rounds
-  (`SEND_PACE_STALLED`), never a busy loop. Cancelling leaves no reservation.
+  (`SEND_PACE_STALLED`), never a busy loop. Cancelling during the wait leaves
+  no reservation; cancelling once the reservation is made (e.g. during the
+  audit write) can leave it `RESERVED`: counted, not released (conservative,
+  unchanged).
+* *Stop reason.* The gate's own reason (`STOP_REQUESTED`, `EXCLUSIVITY_LOST`,
+  `TIME_LIMIT`, ...) is kept at every check up to the transport, in the
+  provider port and its RPC client too: a request refused there is audited
+  `NOT_SENT:<reason>` and the run stops with that reason, never relabelled
+  `TIME_LIMIT`. Only a plain upper-case code travels; free text from a gate
+  becomes `STOP_REQUESTED` (RL01-FINAL-REVIEW P2-02).
 * *Enforce.* `GuardedTransport.post` records each start immediately before
   the attempt goes to the network and refuses one the pace does not admit
   (`PaceViolation` → `ProviderHalt TRANSPORT_GUARD:PaceViolation`, released
@@ -625,10 +648,11 @@ limit on a test clock, and the tests measure the starts.
 
 *Facts.* The reader sends `maxSupportedTransactionVersion: 0`; the decoder
 reads `"legacy"` and `0` only. -32015 is the error a node gives for a
-transaction newer than the version the request declares. Version 1
-transactions (SIMD-0385) are on mainnet since 2026-09-15 (Agave 4.2.2,
-source: the solana-dev-skill notes `transactions-v1.md`; solana.com's
-`getTransaction` and versions pages answered 429 twice and are NOT_VERIFIED).
+transaction newer than the version the request declares. That version 1
+transactions (SIMD-0385) are active on mainnet since 2026-09-15 (Agave 4.2.2)
+is **NOT_VERIFIED**: one secondary source only (the solana-dev-skill notes
+`transactions-v1.md`); solana.com's `getTransaction` and versions pages
+answered 429 twice, and the independent review did not confirm it either.
 LIVE02 did not keep the error text of the two answers, so **which version
 those two transactions were is not known**; version 1 is a hypothesis only.
 Before this fix the error became a generic `ProviderUnavailable` and stopped
@@ -650,8 +674,14 @@ it on a guess could invent or miss transfers. Instead:
   funding evidence, no first funding rests on it. The rest of the wallet is
   read within the same limits (safe: each edge rests on one decoded
   transaction; first funding needs a complete history, which a gap prevents).
-* Never asked again with another version, neither in the run nor later; the
-  run summary counts `transactions_unsupported_version`.
+* A transaction this code set aside is never asked again with another
+  version, neither in the run nor later; the run summary counts
+  `transactions_unsupported_version`.
+* The two LIVE02 -32015 signatures predate this code and were **not** set
+  aside by it (per the RL01 final review their `processed_at` is still
+  NULL). A future, separately authorised pilot may ask them once more
+  (conservatively 2 × 10 reserved credits). Their data is not changed here
+  and they are not asked again here.
 * The decoder refuses every version except `"legacy"` and the integer `0`
   (also `0.0`, `"0"`, booleans, `1`, any future version).
 
@@ -686,9 +716,10 @@ One reservation per HTTP attempt, reserved after the pace admits it; a wait
 reserves nothing. Not sent (gate closed, unpaced, refused before sending):
 released. Sent: settled at the conservative tariff whatever the answer (OK,
 -32015, 429, 5xx, transport failure with unknown send status). LIVE02's
-dashboard (+36 for 37 requests) suggests the 429 is not billed; the ledger
-keeps counting it (conservative). No ledger change, no tariff change, no
-new dashboard statement.
+dashboard (+36 dashboard credits for 37 requests) fits an unbilled 429, but
+whether the HTTP 429 was billed is NOT_VERIFIED (one sample, read about
+4 min after the run); the ledger keeps counting it (conservative). No ledger
+change, no tariff change, no new dashboard statement.
 
 ### Guarantees now held (offline tests)
 
@@ -706,7 +737,13 @@ on a provider limited to 10/s): the old pace stops on 429 within its first
 second, the pilot pace runs through. The simulated pilot reports its
 `send_pace`. `tests/solana/test_wallet_tx_versions.py`: the version declared,
 the decoder's versions, -32015 typed and set aside, the wallet goes on, no
-edge from the gap, not asked again. `tests/solana/test_wallet_counting.py`:
+edge from the gap, not asked again. `tests/solana/test_wallet_stop_reason.py`:
+the gate closing at each of the seven checks on one send (before the
+reservation, in the pace's wait, after it, during the audit write, in the
+RPC client's minute wait, just before the transport) with `STOP_REQUESTED`,
+`EXCLUSIVITY_LOST` or `TIME_LIMIT`: nothing sent, the reservation released
+`NOT_SENT:<reason>`, the run's report, run row and audit keep that reason;
+free text is never passed on. `tests/solana/test_wallet_counting.py`:
 LIVE01 and LIVE02 shapes, complete, empty, partial, earlier coverage, the
 cockpit's two scopes.
 
@@ -719,8 +756,11 @@ cockpit's two scopes.
 * -32015 transactions leave gaps; wallets with version 1 activity stay
   partial and cannot get a proven first funding until version 1 is read.
 * The two LIVE02 -32015 transactions are unidentified.
-* Run duration: 450 requests now take at least ~3 min 45 s (120 per
-  rolling minute); the 30 min window is unchanged.
+* Run duration: ~3 min 45 s for 450 requests is a planning figure
+  (450 ÷ 120 per minute), not a hard minimum of the rolling window: the
+  pace lets up to 120 start within the first 15 s of each minute, so on a
+  virtual clock the 450th start comes at about 3 min 11 s at the earliest,
+  answer times excluded. The 30 min window is unchanged.
 
 ### Possible follow-up (not authorised here)
 

@@ -94,6 +94,7 @@ from src.solana.wallets.analysis import (
     ProviderUnavailable,
     RunStop,
     UnsupportedTransactionVersion,
+    stop_code,
 )
 from src.solana.wallets.history import MAX_PAGE_SIZE, HistoryError, checked_signature
 from src.solana.wallets.pacing import PaceViolation, SendPacer
@@ -495,12 +496,14 @@ class HeliusProviderPort:
         *,
         max_requests: int,
         duration_seconds: int,
-        window_closed: Callable[[], bool] | None = None,
+        window_closed: Callable[[], bool | str | None] | None = None,
         sleep: Callable[[float], Awaitable[None]] | None = None,
         monotonic: Callable[[], float] | None = None,
     ) -> None:
         self.transport = transport
-        self.window_closed = window_closed or (lambda: False)
+        # The run's gate: its reason code (STOP_REQUESTED, EXCLUSIVITY_LOST,
+        # TIME_LIMIT, ...) when closed, or True for a gate that names none.
+        self.window_closed: Callable[[], bool | str | None] = window_closed or (lambda: False)
         self._sleep: Callable[[float], Awaitable[None]] = sleep or asyncio.sleep
         extra: dict[str, Any] = {} if sleep is None else {"sleep": sleep}
         if monotonic is not None:
@@ -515,7 +518,7 @@ class HeliusProviderPort:
             endpoint.url,
             Budget(pilot_client_limits(max_requests, duration_seconds)),
             timeout=CONNECT_READ_TIMEOUT_SECONDS,
-            closed=lambda: self.window_closed(),
+            closed=self._gate,
             retry=False,
             max_response_bytes=max(RESPONSE_CAPS.values()),
             **extra,
@@ -542,6 +545,17 @@ class HeliusProviderPort:
 
     def disarm(self) -> None:
         self.transport.disarm()
+
+    def _gate(self) -> str | None:
+        """Why no attempt may start now, if so: the code the run's gate names,
+        kept as it is; free text is a stop, never passed on; a bare True (a
+        gate that names no reason) is the closed time window, as before."""
+        closed = self.window_closed()
+        if not closed:
+            return None
+        if isinstance(closed, str):
+            return stop_code(closed, "STOP_REQUESTED")
+        return "TIME_LIMIT"
 
     async def pace(self, gate: Callable[[], str | None]) -> str | None:
         """Wait until the transport's pace admits the next attempt; None then,
@@ -665,13 +679,14 @@ class HeliusProviderPort:
     async def _rpc(self, send: Callable[[], Awaitable[Any]]) -> Any:
         # A caller that did not wait for the pace (the budgeted caller does,
         # before it reserves) waits here; the window is asked again after it.
-        reason = await self.pace(lambda: "TIME_LIMIT" if self.window_closed() else None)
+        reason = await self.pace(self._gate)
         if reason is not None:
             raise RunStop(reason)  # nothing sent
         try:
             return await send()
-        except ProviderWindowClosed:
-            raise RunStop("TIME_LIMIT") from None  # refused before the attempt: not sent
+        except ProviderWindowClosed as closed:
+            # Refused before the attempt: not sent. The gate's own reason.
+            raise RunStop(closed.reason or "TIME_LIMIT") from None
         except BudgetExhausted as error:
             raise _fault(ProviderHalt, f"RPC_LIMIT:{error.code}", "CLIENT_LIMIT") from None
         except RpcError as error:
