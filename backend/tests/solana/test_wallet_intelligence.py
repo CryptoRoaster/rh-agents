@@ -1792,6 +1792,9 @@ def test_every_wallet_route_is_a_get():
     assert wallet_routes == {
         "/api/solana/wallets/summary",
         "/api/solana/wallets",
+        "/api/solana/wallets/analysis",
+        "/api/solana/wallets/analysis/queue",
+        "/api/solana/wallets/{address}/funding",
         "/api/solana/wallets/{address}",
         "/api/solana/wallets/{address}/graph",
         "/api/solana/wallet-incidents",

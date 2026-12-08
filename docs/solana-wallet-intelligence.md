@@ -186,7 +186,11 @@ finality, evidence quality, fixture flag.
   are excluded from common funders/targets: a shared exchange is not shared
   control.
 
-Today: **0 real edges, 0 fixture edges** in the memory. The recordings hold no
+Update (RH_SOLANA_WALLET_GRAPH_01): the decoder, incremental analysis and
+graph extensions are in `docs/solana-wallet-graph.md`; still **0 real
+edges** — only synthetic fixture runs on a copy.
+
+At the end of this order: **0 real edges, 0 fixture edges** in the memory. The recordings hold no
 transfer history (no `getSignaturesForAddress` / `getTransaction` was ever
 run), so no funding edge exists and none was invented. The API and cockpit say
 "Funding evidence: NONE … missing evidence, not evidence of no funding".
@@ -282,9 +286,13 @@ should be cached or kept as counters.
 Credits per call, from the Helius documentation (2026-12-07, undated pages):
 `getSignaturesForAddress`, `getTransaction`, `getMultipleAccounts` 1 each;
 `accountSubscribe` 2 per 0.1 MB. The LIVE02 bill confirmed `getTransaction` at
-1 billed credit; the local ledger **reserves 10** per `getTransaction` by
-decision, so the reserved figure binds the internal limits (20,000/day,
-600,000/month; provider plan 1,000,000/month; no limit raised).
+1 billed credit; the local ledger **reserves 10** per `getTransaction` and per
+`getSignaturesForAddress` by decision (documentation conflict 1 vs 10), so the
+reserved figure binds the internal limits (20,000/day, 600,000/month; provider
+plan 1,000,000/month; no limit raised). Corrected in RH_SOLANA_WALLET_GRAPH_01:
+this model had reserved 1 for `getSignaturesForAddress`; it now reads the
+ledgers' own table. The pilot model per 10/25/50/100 wallets is in
+`docs/solana-wallet-graph.md` §9.
 
 Plans (assumptions, not facts): **LEAN** = 1,000 signatures and 10 transactions
 per new wallet, depth 1, 1 funder, 50 % already known, 50 % services; **DEEP** =
@@ -294,12 +302,12 @@ wallets per day and add 5 % / 10 % retries.
 
 | Plan | New wallets/day | Billed/day | Reserved/day | Billed/month | Fits 20k/day (reserved) | Fits 600k/month (reserved) | Within 1M plan (billed) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| LEAN | 100 | 1,475 | 13,461 | 44,250 | yes | yes | yes |
-| LEAN | 1,000 | 14,480 | 132,779 | 434,400 | no | no | yes |
-| LEAN | 10,000 | 144,536 | 1,325,960 | 4,336,080 | no | no | no |
-| DEEP | 100 | 32,945 | 309,157 | 988,350 | no | no | yes (barely) |
-| DEEP | 1,000 | 319,074 | 3,070,930 | 9,572,220 | no | no | no |
-| DEEP | 10,000 | 3,180,368 | 30,688,659 | 95,411,040 | no | no | no |
+| LEAN | 100 | 1,475 | 14,730 | 44,250 | yes | yes | yes |
+| LEAN | 1,000 | 14,480 | 144,679 | 434,400 | no | no | yes |
+| LEAN | 10,000 | 144,536 | 1,444,172 | 4,336,080 | no | no | no |
+| DEEP | 100 | 32,945 | 320,388 | 988,350 | no | no | yes (barely) |
+| DEEP | 1,000 | 319,074 | 3,181,187 | 9,572,220 | no | no | no |
+| DEEP | 10,000 | 3,180,368 | 31,789,173 | 95,411,040 | no | no | no |
 
 A projection is not guaranteed free capacity: prices, plans and history sizes
 change, and the per-wallet transaction cap is what bounds the cost.
@@ -320,7 +328,14 @@ documented, not migrated:
 
 New wallet queries were bounded from the start (limits, indexes, timeouts).
 
-## 13. Next: RH_SOLANA_WALLET_GRAPH_01 (proposal, not started)
+Status after RH_SOLANA_WALLET_GRAPH_01: blockers 1–2 have a replacement — the
+shared provider budget ledger on its own database with a clock watermark —
+but the running discovery runtime was not migrated to it. The current list is
+in `docs/solana-wallet-graph.md` §14.
+
+## 13. RH_SOLANA_WALLET_GRAPH_01 (done offline: see `docs/solana-wallet-graph.md`)
+
+The original proposal, kept for reference:
 
 Fill the funding graph for creator wallets only, within the LEAN plan:
 

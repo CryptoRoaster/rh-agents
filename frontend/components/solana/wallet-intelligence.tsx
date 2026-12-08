@@ -8,12 +8,14 @@ import {
   untrustedText,
   walletsPath,
   type WalletDetail,
+  type WalletFunding,
   type WalletGraph,
   type WalletPage,
   type WalletSummary,
 } from "@/lib/solana";
 import { Empty, Failed, Loading } from "@/components/scout/states";
 import { usePoll } from "./use-poll";
+import { WalletAnalysisOverview, WalletFundingView } from "./wallet-analysis";
 
 function Tally({
   title,
@@ -129,10 +131,14 @@ function WalletDetailView({
   detail,
   graph,
   graphError,
+  funding,
+  fundingError,
 }: {
   detail: WalletDetail;
   graph: WalletGraph | null;
   graphError: string | null;
+  funding: WalletFunding | null;
+  fundingError: string | null;
 }) {
   return (
     <div aria-label="Wallet detail">
@@ -237,6 +243,26 @@ function WalletDetailView({
           ))}
         </ul>
       )}
+      {detail.service_roles && detail.service_roles.length > 0 ? (
+        <>
+          <h4>Service roles</h4>
+          <ul aria-label="Service roles">
+            {detail.service_roles.map((role) => (
+              <li key={role.id}>
+                {role.service_kind} · {untrustedText(role.label, 60)} ·{" "}
+                {role.status}
+                {role.in_force ? "" : " (not in force)"} · {role.origin}
+                {role.is_fixture ? " · FIXTURE" : ""}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {fundingError !== null ? (
+        <Failed what="Funding history" message={fundingError} />
+      ) : funding ? (
+        <WalletFundingView funding={funding} />
+      ) : null}
       <h4>Connections</h4>
       {detail.connections.funding_evidence === "NONE" ? (
         <p className="scout-note" role="note">
@@ -281,6 +307,11 @@ export function WalletIntelligencePanel({
   );
   const graph = usePoll<WalletGraph>(
     safe ? `wallets/${safe}/graph?depth=1` : null,
+    slow,
+    version,
+  );
+  const funding = usePoll<WalletFunding>(
+    safe ? `wallets/${safe}/funding` : null,
     slow,
     version,
   );
@@ -348,6 +379,7 @@ export function WalletIntelligencePanel({
               <li key={item}>{item}</li>
             ))}
           </ul>
+          <WalletAnalysisOverview interval={interval} version={version} />
           <div className="solana-filters">
             <label>
               <input
@@ -428,6 +460,8 @@ export function WalletIntelligencePanel({
               detail={detail.data}
               graph={graph.state === "ready" ? graph.data : null}
               graphError={graph.state === "error" ? graph.message : null}
+              funding={funding.state === "ready" ? funding.data : null}
+              fundingError={funding.state === "error" ? funding.message : null}
             />
           ) : detail.state === "error" ? (
             <Failed what="Wallet" message={detail.message} />

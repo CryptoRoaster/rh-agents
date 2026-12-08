@@ -662,6 +662,18 @@ export interface WalletDetail {
     label: string;
     verification: string;
   }[];
+  service_roles?: {
+    id: string;
+    service_kind: string;
+    label: string;
+    origin: string;
+    verification: string;
+    status: string;
+    in_force: boolean;
+    valid_from: string;
+    valid_until: string | null;
+    is_fixture: boolean;
+  }[];
   external_labels: {
     label: string;
     source_key: string;
@@ -688,6 +700,178 @@ export interface WalletGraph {
   truncated: boolean;
   truncation_reasons: string[];
   note?: string;
+}
+
+// --- wallet analysis (incremental funding analysis, read-only) ------------------
+
+export type HistoryCoverage =
+  | "HISTORY_COMPLETE"
+  | "HISTORY_PARTIAL"
+  | "HISTORY_TRUNCATED"
+  | "HISTORY_UNAVAILABLE"
+  | "ANALYSIS_PENDING"
+  | "ANALYSIS_BUDGET_EXHAUSTED";
+
+export interface PilotProjection {
+  wallets_requested: number;
+  profile: string;
+  primaries: number;
+  funders_expected: number;
+  requests_expected: number;
+  expected_credits: {
+    if_signatures_bill_1: number;
+    if_signatures_bill_10: number;
+    basis: string;
+  };
+  reserved_credits_expected: number;
+  hard_maximum: { reserved_credits: number; requests: number; wallets: number };
+  fits_wallet_intel_day_share: boolean;
+  discovery_room_left_today: number;
+}
+
+export interface WalletAnalysis {
+  available?: boolean;
+  reason?: string;
+  eligible_creators: number;
+  analysed: number;
+  analysed_eligible: number;
+  not_analysed: number;
+  partially_analysed: number;
+  coverage: Record<string, number>;
+  queue: Record<string, number>;
+  transactions_cached: number;
+  transactions_fetched: number;
+  cache_hits: number;
+  fixture?: {
+    analysed: number;
+    coverage: Record<string, number>;
+    transactions_cached: number;
+    transactions_fetched: number;
+    cache_hits: number;
+    note: string;
+  };
+  provider_spend: Record<
+    string,
+    { requests: number; expected_credits: number; reserved_credits: number }
+  >;
+  billed_credits: string;
+  billed_note: string;
+  funding_edges: { real: number; fixture: number };
+  known_funders: number;
+  outgoing_transfers: number;
+  shared_funding_sources: {
+    count: number;
+    services_excluded: number;
+    truncated: boolean;
+    note: string;
+  };
+  open_work: {
+    queued: number;
+    pending_transactions: number;
+    partial_histories: number;
+  };
+  repeat_creators: number;
+  service_wallets: number;
+  runs: {
+    run_id: string;
+    profile: string;
+    status: string;
+    stop_reason: string | null;
+    started_at: string | null;
+    finished_at: string | null;
+    is_fixture: boolean;
+  }[];
+  cost_model?: PilotProjection[];
+  budget_ledger?: { connected: boolean; reason: string };
+  note: string;
+}
+
+export interface AnalysisQueuePage {
+  total: number;
+  limit: number;
+  offset: number;
+  items: {
+    batch_id: string;
+    address: string;
+    priority: number;
+    reasons: string[];
+    comparison_sample: boolean;
+    state: string;
+    note: string | null;
+    enqueued_at: string | null;
+  }[];
+}
+
+export interface FundingEdge {
+  direction: "incoming" | "outgoing";
+  source: string;
+  target: string;
+  counterparty: string;
+  relation: string;
+  asset: string | null;
+  amount_raw: string | null;
+  signature: string | null;
+  slot: number | null;
+  occurred_at: string | null;
+  finality: string;
+  evidence_quality: string;
+  counterparty_service: boolean;
+  counterparty_risk: RiskLevel | null;
+  is_fixture: boolean;
+}
+
+export interface WalletFunding {
+  address: string;
+  as_of: string | null;
+  checkpoint: {
+    profile: string;
+    hop: number;
+    analysed_at: string | null;
+    coverage: HistoryCoverage;
+    reached_start: boolean;
+    signatures_seen: number;
+    pending_transactions: number;
+    transactions_fetched: number;
+    cache_hits: number;
+    gaps: number;
+    requests: number;
+    credits_reserved: number;
+    credits_expected: number;
+    is_fixture: boolean;
+  } | null;
+  original_funding: {
+    status: "PROVEN" | "NOT_IN_FIRST_TRANSACTION" | "UNKNOWN";
+    funder: string | null;
+    signature: string | null;
+  };
+  incoming: FundingEdge[];
+  outgoing: FundingEdge[];
+  timeline: FundingEdge[];
+  truncated: boolean;
+  withdrawn_edges: number;
+  proofs: {
+    signature: string | null;
+    slot: number | null;
+    finality: string;
+    quality: string;
+    verification: string;
+    is_fixture: boolean;
+  }[];
+  unknown_reasons: string[];
+  note: string;
+}
+
+export function coverageTone(coverage: string | undefined): Tone {
+  if (coverage === "HISTORY_COMPLETE") return "blue";
+  if (coverage === "HISTORY_PARTIAL" || coverage === "HISTORY_TRUNCATED")
+    return "orange";
+  if (coverage === "ANALYSIS_BUDGET_EXHAUSTED") return "purple";
+  return "slate";
+}
+
+export function analysisQueuePath(offset: number): string {
+  const query = new URLSearchParams({ limit: "25", offset: String(offset) });
+  return `wallets/analysis/queue?${query}`;
 }
 
 const BASE58 = "[1-9A-HJ-NP-Za-km-z]{32,44}";
@@ -723,8 +907,11 @@ const ALLOWED = [
   /^outcomes$/,
   /^wallets$/,
   /^wallets\/summary$/,
+  /^wallets\/analysis$/,
+  /^wallets\/analysis\/queue$/,
   new RegExp(`^wallets/${BASE58}$`),
   new RegExp(`^wallets/${BASE58}/graph$`),
+  new RegExp(`^wallets/${BASE58}/funding$`),
   /^wallet-incidents$/,
 ];
 const QUERY: Record<string, RegExp> = {

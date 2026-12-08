@@ -8,25 +8,43 @@ bridge, program …: `wi_service_labels`) is shown but never expanded and never
 counts as a common funder or common target: thousands of unrelated wallets
 share an exchange, which says nothing about common control.
 
+An address with more evidenced relations than `per_node_edges` that is not a
+labelled service is reported as a potential **hub** (an unlabelled large
+distributor): it is shown, never expanded beyond the root, never a path's
+middle and never a common funder. It is not classified as an exchange.
+
 Only edges that exist are returned: an empty result means "no evidenced
 relation in the memory", not "no relation on chain".
+
+Time: every query is bounded twice. `setup_seconds` bounds waiting for a query
+slot (at most `MAX_CONCURRENT_QUERIES` graph queries run at once), the pool,
+the connection and the session setup (`BUSY` / `CONNECTION_TIMEOUT`);
+`timeout_seconds` then bounds the query work (`TIMEOUT`, client-side and as the
+server's `statement_timeout`). A cut-off query yields an empty, explicitly
+truncated result — never a guess and never a 500.
 """
 
 import asyncio
-from collections.abc import Iterable, Sequence
+import contextlib
+import weakref
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.wallets.address import canonical
 from src.solana.wallets.rules import CHAIN, FUNDING_RELATIONS, Relation
-from src.solana.wallets.sql import edges, service_labels
+from src.solana.wallets.sql import edges
+from src.solana.wallets.store import service_addresses
 
 HARD_MAX_DEPTH: Final = 2
+MAX_CONCURRENT_QUERIES: Final = 3
+QUERY_CANCELED: Final = "57014"  # PostgreSQL SQLSTATE of a statement timeout
 Direction = Literal["in", "out", "both"]
 
 
@@ -42,6 +60,7 @@ class GraphLimits:
     per_node_edges: int = 100
     max_paths: int = 20
     timeout_seconds: float = 2.0
+    setup_seconds: float = 1.0
 
 
 HARD_LIMITS: Final = GraphLimits()
@@ -84,23 +103,104 @@ def _edge_json(row: Any) -> dict[str, Any]:
     }
 
 
-async def _services(session: AsyncSession, addresses: Iterable[str]) -> set[str]:
-    wanted = sorted(set(addresses))
-    if not wanted:
-        return set()
-    rows = (
-        await session.execute(
-            select(service_labels.c.address).where(
-                service_labels.c.chain == CHAIN, service_labels.c.address.in_(wanted)
-            )
-        )
-    ).scalars()
-    return set(rows)
+async def _services(
+    session: AsyncSession, addresses: Iterable[str], as_of: datetime | None
+) -> set[str]:
+    """Service roles as they stood at `as_of`: no later role reaches back."""
+    return await service_addresses(session, addresses, as_of=as_of)
 
 
 async def _timeout(session: AsyncSession, seconds: float) -> None:
     if session.bind.dialect.name == "postgresql":
         await session.execute(text(f"SET LOCAL statement_timeout = {int(seconds * 1000)}"))
+
+
+_SLOTS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _slots() -> asyncio.Semaphore:
+    """The query slots of the running event loop (a semaphore is loop-bound)."""
+    loop = asyncio.get_running_loop()
+    slots = _SLOTS.get(loop)
+    if slots is None:
+        slots = _SLOTS[loop] = asyncio.Semaphore(MAX_CONCURRENT_QUERIES)
+    return slots
+
+
+def _is_statement_timeout(error: DBAPIError) -> bool:
+    return getattr(error.orig, "sqlstate", None) == QUERY_CANCELED
+
+
+class _Unread(Exception):
+    """The memory could not be read within its bounds; `reason` says which."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+async def _bounded[T](
+    sessions: async_sessionmaker[AsyncSession],
+    limits: GraphLimits,
+    work: Callable[[AsyncSession], Awaitable[T]],
+) -> T:
+    """Run `work` in one read transaction under both time bounds, or raise `_Unread`.
+
+    The slot, the pool, the connection and `SET LOCAL statement_timeout` must be
+    ready within `setup_seconds`; the work then has `timeout_seconds`. Closing
+    (the rollback that returns the connection) has its own bound: a connection
+    that does not close in time is invalidated, never returned to the pool.
+    """
+    slots = _slots()
+    try:
+        await asyncio.wait_for(slots.acquire(), timeout=limits.setup_seconds)
+    except TimeoutError:
+        raise _Unread("BUSY") from None
+    try:
+        session = sessions()
+        try:
+            try:
+                async with asyncio.timeout(limits.setup_seconds):
+                    await session.connection()  # pool wait and connect happen here
+                    await _timeout(session, limits.timeout_seconds)
+            except (TimeoutError, PoolTimeout):
+                raise _Unread("CONNECTION_TIMEOUT") from None
+            try:
+                async with asyncio.timeout(limits.timeout_seconds):
+                    return await work(session)
+            except TimeoutError:
+                raise _Unread("TIMEOUT") from None
+            except DBAPIError as error:
+                if _is_statement_timeout(error):
+                    raise _Unread("TIMEOUT") from None
+                raise
+        finally:
+            try:
+                async with asyncio.timeout(limits.timeout_seconds):
+                    await session.close()
+            except Exception:
+                # A connection that cannot be closed cleanly (timeout, or a
+                # driver error after a cancelled statement) is dropped, never
+                # pooled; a failure to drop it must not hide the query's outcome.
+                with contextlib.suppress(Exception):
+                    async with asyncio.timeout(limits.timeout_seconds):
+                        await session.invalidate()
+    finally:
+        slots.release()
+
+
+_UNREAD_NOTE: Final = {
+    "TIMEOUT": "The query timed out: nothing can be said about relations from this result.",
+    "CONNECTION_TIMEOUT": (
+        "The memory could not be reached in time: nothing can be said about relations "
+        "from this result."
+    ),
+    "BUSY": (
+        "Too many graph queries at once: nothing can be said about relations from this result."
+    ),
+}
 
 
 def _filters(
@@ -176,7 +276,7 @@ async def neighbourhood(
         for level in range(1, depth + 1):
             if full:
                 break
-            services = await _services(session, frontier)
+            services = await _services(session, frontier, as_of)
             next_frontier: list[str] = []
             for node in frontier:
                 if full:
@@ -189,8 +289,22 @@ async def neighbourhood(
                 rows, cut = await _edges_of(
                     session, node, direction, clauses, limits.per_node_edges
                 )
+                hub = cut and node not in services
+                nodes[node]["hub"] = hub
                 if cut:
                     reasons.append(f"PER_NODE_EDGE_LIMIT:{node}")
+                if hub and node != address:
+                    # An unlabelled large distributor: shown, not expanded. Only
+                    # its edges to nodes already returned are kept.
+                    nodes[node]["expanded"] = False
+                    reasons.append(f"POTENTIAL_HUB:{node}")
+                    for row in rows:
+                        other = (
+                            row.target_address if row.source_address == node else row.source_address
+                        )
+                        if other in nodes and len(found_edges) < limits.max_edges:
+                            found_edges.setdefault(str(row.id), _edge_json(row))
+                    continue
                 for row in rows:
                     if len(found_edges) >= limits.max_edges:
                         reasons.append("MAX_EDGES")
@@ -207,11 +321,12 @@ async def neighbourhood(
                     # Only edges whose both ends are returned; a cycle is walked once.
                     found_edges.setdefault(str(row.id), _edge_json(row))
             frontier = next_frontier
-        for node in await _services(session, nodes):
+        for node in await _services(session, nodes, as_of):
             nodes[node]["service"] = True
         for item in nodes.values():
             item.setdefault("service", False)
             item.setdefault("expanded", False)
+            item.setdefault("hub", None)  # None: not read, so not known
         return {
             "root": address,
             "depth": depth,
@@ -225,23 +340,18 @@ async def neighbourhood(
         }
 
     try:
-        async with sessions() as session, session.begin():
-            # The connection is taken (and the server-side statement timeout set)
-            # before the clock starts: the limit bounds the query work, not the pool.
-            await _timeout(session, limits.timeout_seconds)
-            return await asyncio.wait_for(walk(session), timeout=limits.timeout_seconds)
-    except (TimeoutError, DBAPIError) as error:
-        if isinstance(error, DBAPIError) and "statement timeout" not in str(error.orig):
-            raise
+        return await _bounded(sessions, limits, walk)
+    except _Unread as unread:
         return {
             "root": address,
             "depth": depth,
+            "direction": direction,
             "nodes": [],
             "edges": [],
             "truncated": True,
-            "truncation_reasons": ["TIMEOUT"],
+            "truncation_reasons": [unread.reason],
             "limits": asdict(limits),
-            "note": "The query timed out: nothing can be said about relations from this result.",
+            "note": _UNREAD_NOTE[unread.reason],
         }
 
 
@@ -268,7 +378,8 @@ async def paths(
         as_of=as_of,
         limits=limits,
     )
-    services = {node["address"] for node in graph["nodes"] if node["service"]}
+    # Neither a service nor a potential hub is a path's middle.
+    services = {node["address"] for node in graph["nodes"] if node["service"] or node["hub"]}
     outgoing: dict[str, list[dict[str, Any]]] = {}
     for edge in graph["edges"]:
         outgoing.setdefault(edge["source"], []).append(edge)
@@ -313,8 +424,10 @@ async def common_counterparties(
         raise GraphLimitError("Give 2..10 distinct addresses")
     limits = checked(limits)
     direction: Direction = "in" if role == "funders" else "out"
-    async with sessions() as session, session.begin():
-        await _timeout(session, limits.timeout_seconds)
+    # A counterparty's own fan-out: a funder's outgoing, a target's incoming.
+    fan: Direction = "out" if role == "funders" else "in"
+
+    async def work(session: AsyncSession) -> dict[str, Any]:
         clauses = _filters(sorted(FUNDING_RELATIONS), since, until, as_of)
         sets: list[set[str]] = []
         truncated = False
@@ -324,22 +437,48 @@ async def common_counterparties(
             sets.append(
                 {row.source_address if role == "funders" else row.target_address for row in rows}
             )
-        shared = set.intersection(*sets) - set(wanted)
-        services = await _services(session, shared)
-    return {
-        "addresses": wanted,
-        "role": role,
-        "common": sorted(shared - services)[: limits.max_nodes],
-        "excluded_service": sorted(services)[: limits.max_nodes],
-        "truncated": truncated,
-        "note": "A shared counterparty is a relation, not proof of common control.",
-    }
+        shared = sorted(set.intersection(*sets) - set(wanted))
+        if len(shared) > limits.max_nodes:
+            shared, truncated = shared[: limits.max_nodes], True
+        services = await _services(session, shared, as_of)
+        hubs: set[str] = set()
+        for candidate in shared:
+            if candidate in services:
+                continue
+            _, many = await _edges_of(session, candidate, fan, clauses, limits.per_node_edges)
+            if many:
+                hubs.add(candidate)
+        return {
+            "addresses": wanted,
+            "role": role,
+            "common": [item for item in shared if item not in services and item not in hubs],
+            "excluded_service": sorted(services),
+            "excluded_hub": sorted(hubs),
+            "truncated": truncated,
+            "truncation_reasons": ["MAX_NODES"] if truncated else [],
+            "note": "A shared counterparty is a relation, not proof of common control.",
+        }
+
+    try:
+        return await _bounded(sessions, limits, work)
+    except _Unread as unread:
+        return {
+            "addresses": wanted,
+            "role": role,
+            "common": [],
+            "excluded_service": [],
+            "excluded_hub": [],
+            "truncated": True,
+            "truncation_reasons": [unread.reason],
+            "note": _UNREAD_NOTE[unread.reason],
+        }
 
 
 __all__ = [
     "DEFAULT_LIMITS",
     "HARD_LIMITS",
     "HARD_MAX_DEPTH",
+    "MAX_CONCURRENT_QUERIES",
     "GraphLimitError",
     "GraphLimits",
     "checked",

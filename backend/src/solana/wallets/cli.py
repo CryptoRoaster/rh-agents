@@ -5,6 +5,15 @@
     uv run python -m src.solana.wallets.cli import-external --dataset solrpds --file F --label L
     uv run python -m src.solana.wallets.cli summary
     uv run python -m src.solana.wallets.cli cost-model [--known-wallets N]
+    uv run python -m src.solana.wallets.cli pilot-cost-model
+    uv run python -m src.solana.wallets.cli build-queue --limit N --sample N --seed S
+    uv run python -m src.solana.wallets.cli analysis
+    uv run python -m src.solana.wallets.cli funding ADDRESS
+    uv run python -m src.solana.wallets.cli external-summary
+    uv run python -m src.solana.wallets.cli retract-external --source-key K --reason R --actor A
+
+No command here runs a provider analysis: `WalletAnalyzer` needs a provider
+port and a live approval, which only a separately authorised order supplies.
 
 The wallet database comes from `SOLANA_WALLET_DATABASE_URL` (name must contain
 `solana` and `wallet`); an observation copy to import from comes from
@@ -27,7 +36,13 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from src.solana.persistence import IsolationError
-from src.solana.wallets.external import ExternalRefused, import_external
+from src.solana.wallets.address import AddressError, canonical
+from src.solana.wallets.external import (
+    ExternalRefused,
+    external_summary,
+    import_external,
+    retract_import,
+)
 from src.solana.wallets.importer import (
     ImportRefused,
     import_observation,
@@ -46,9 +61,11 @@ from src.solana.wallets.persistence import (
     source_url,
     wallet_url,
 )
+from src.solana.wallets.priority import build_queue
 from src.solana.wallets.views import WalletViews
 
 REFUSED = 2
+MAX_QUEUE = 1000
 
 
 def _print(value: Any) -> None:
@@ -95,11 +112,29 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     commands.add_parser("summary")
     cost = commands.add_parser("cost-model")
     cost.add_argument("--known-wallets", type=int, default=0)
+    commands.add_parser("pilot-cost-model")
+    queue = commands.add_parser("build-queue")
+    queue.add_argument("--limit", type=int, required=True)
+    queue.add_argument("--sample", type=int, default=0)
+    queue.add_argument("--seed", required=True)
+    commands.add_parser("analysis")
+    funding = commands.add_parser("funding")
+    funding.add_argument("address")
+    commands.add_parser("external-summary")
+    retract = commands.add_parser("retract-external")
+    retract.add_argument("--source-key", required=True)
+    retract.add_argument("--reason", required=True)
+    retract.add_argument("--actor", required=True)
     args = parser.parse_args(argv)
     if args.command == "cost-model":
         from src.solana.wallets.costs import scenarios
 
         _print(scenarios(known_wallets=args.known_wallets))
+        return 0
+    if args.command == "pilot-cost-model":
+        from src.solana.wallets.costs import pilot_scenarios
+
+        _print(pilot_scenarios())
         return 0
     now = datetime.now(UTC)
     engines: list[Any] = []
@@ -150,13 +185,54 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             )
             _print(result)
             return 0
+        if args.command == "build-queue":
+            if not 0 <= args.limit <= MAX_QUEUE or not 0 <= args.sample <= MAX_QUEUE:
+                raise ImportRefused(f"Queue sizes are 0..{MAX_QUEUE}")
+            engine, wallet_sessions = await _wallet_sessions(environ)
+            engines.append(engine)
+            batch, chosen = await build_queue(
+                wallet_sessions, now=now, limit=args.limit, sample_size=args.sample, seed=args.seed
+            )
+            _print(
+                {
+                    "batch_id": str(batch),
+                    "queued": len(chosen),
+                    "comparison_sample": sum(item.comparison_sample for item in chosen),
+                    "entries": [
+                        {
+                            "address": item.address,
+                            "priority": item.priority,
+                            "reasons": item.reasons,
+                        }
+                        for item in chosen
+                    ],
+                }
+            )
+            return 0
+        if args.command == "retract-external":
+            engine, wallet_sessions = await _wallet_sessions(environ)
+            engines.append(engine)
+            count = await retract_import(
+                wallet_sessions, args.source_key, reason=args.reason, actor=args.actor, at=now
+            )
+            _print({"source_key": args.source_key, "rows_retracted": count})
+            return 0
         engine = create_engine(wallet_url(environ))
         read_only(engine)
         engines.append(engine)
         async with engine.connect() as connection:
             await assert_wallet_database(connection)
-        views = WalletViews(async_sessionmaker(engine, expire_on_commit=False))
-        _print(await views.summary(now=now))
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        views = WalletViews(sessions)
+        if args.command == "analysis":
+            _print(await views.analysis_summary())
+        elif args.command == "funding":
+            _print(await views.funding(canonical(args.address)))
+        elif args.command == "external-summary":
+            async with sessions() as session:
+                _print(await external_summary(session))
+        else:
+            _print(await views.summary(now=now))
         return 0
     except (
         WalletIsolationError,
@@ -164,6 +240,7 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
         IsolationError,
         ImportRefused,
         ExternalRefused,
+        AddressError,
     ) as error:
         sys.stderr.write(f"REFUSED: {error}\n")
         return REFUSED

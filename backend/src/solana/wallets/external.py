@@ -30,11 +30,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.programs import WRAPPED_SOL_MINT
 from src.solana.wallets.address import AddressError, canonical
-from src.solana.wallets.rules import EvidenceType, digest
+from src.solana.wallets.rules import EvidenceType, Verification, digest
+from src.solana.wallets.sql import evidence, external_labels, launches, sources
 from src.solana.wallets.store import (
     EvidenceSpec,
     SourceSpec,
@@ -42,6 +44,8 @@ from src.solana.wallets.store import (
     add_external_label,
     bounded_text,
     ensure_source,
+    set_evidence_status,
+    withdrawn_evidence,
 )
 
 MAX_FILE_BYTES: Final = 64 * 1024 * 1024
@@ -208,4 +212,111 @@ async def import_external(
     return {"source_key": source.source_key, "dataset": "SolRPDS", "counts": counts}
 
 
-__all__ = ["MAX_FILE_BYTES", "MAX_ROWS", "SOLRPDS_COLUMNS", "ExternalRefused", "import_external"]
+async def retract_import(
+    sessions: async_sessionmaker[AsyncSession],
+    source_key: str,
+    *,
+    reason: str,
+    actor: str,
+    at: datetime,
+) -> int:
+    """Withdraws every row of one imported file (e.g. the publisher retracted it).
+
+    Nothing is deleted: each evidence row gets a RETRACTED status, so labels
+    resting on it stop counting from `at` on, and a backtest before `at` still
+    sees what was known then. Idempotent: already retracted rows are skipped."""
+    if not source_key.startswith("ext:"):
+        raise ExternalRefused("Only an external dataset import can be retracted here")
+    async with sessions() as session, session.begin():
+        known = (
+            await session.execute(
+                select(sources.c.source_key).where(sources.c.source_key == source_key)
+            )
+        ).scalar_one_or_none()
+        if known is None:
+            raise ExternalRefused("Unknown source")
+        ids = list(
+            (
+                await session.execute(
+                    select(evidence.c.id)
+                    .where(evidence.c.source_key == source_key)
+                    .order_by(evidence.c.id)
+                    .limit(MAX_ROWS)
+                )
+            ).scalars()
+        )
+        gone = await withdrawn_evidence(session, ids)
+        count = 0
+        for evidence_id in ids:
+            if evidence_id in gone:
+                continue
+            await set_evidence_status(
+                session, evidence_id, Verification.RETRACTED, reason=reason, actor=actor, at=at
+            )
+            count += 1
+    return count
+
+
+async def external_summary(session: AsyncSession) -> dict[str, Any]:
+    """Per imported file: rows, labels, retractions, duplicates across files and
+    how many labelled mints are launches of this memory. Bounded aggregates."""
+    label_rows = (
+        await session.execute(
+            select(
+                external_labels.c.source_key,
+                external_labels.c.row_key,
+                external_labels.c.subject,
+                external_labels.c.label,
+                external_labels.c.evidence_id,
+            )
+            .order_by(external_labels.c.source_key, external_labels.c.row_key)
+            .limit(MAX_ROWS)
+        )
+    ).all()
+    withdrawn = await withdrawn_evidence(session, [row.evidence_id for row in label_rows])
+    mints = sorted({row.subject for row in label_rows})
+    matched: set[str] = set()
+    for start in range(0, len(mints), 500):
+        matched.update(
+            (
+                await session.execute(
+                    select(launches.c.mint).where(launches.c.mint.in_(mints[start : start + 500]))
+                )
+            ).scalars()
+        )
+    seen: dict[str, int] = {}
+    for row in label_rows:
+        seen[row.row_key] = seen.get(row.row_key, 0) + 1
+    by_source: dict[str, dict[str, Any]] = {}
+    for row in label_rows:
+        entry = by_source.setdefault(
+            row.source_key, {"labels": 0, "retracted": 0, "duplicates_elsewhere": 0, "by_label": {}}
+        )
+        entry["labels"] += 1
+        entry["by_label"][row.label] = entry["by_label"].get(row.label, 0) + 1
+        if row.evidence_id in withdrawn:
+            entry["retracted"] += 1
+        if seen[row.row_key] > 1:
+            entry["duplicates_elsewhere"] += 1
+    return {
+        "sources": by_source,
+        "distinct_rows": len(seen),
+        "rows_in_several_files": sum(1 for count in seen.values() if count > 1),
+        "labelled_mints": len(mints),
+        "labelled_mints_in_memory": len(matched),
+        "incidents_from_external_data": 0,
+        "truncated": len(label_rows) >= MAX_ROWS,
+        "note": "An external label is a claim (EXTERNAL_UNVERIFIED): it never becomes an "
+        "incident, a reputation level or a wallet by itself.",
+    }
+
+
+__all__ = [
+    "MAX_FILE_BYTES",
+    "MAX_ROWS",
+    "SOLRPDS_COLUMNS",
+    "ExternalRefused",
+    "external_summary",
+    "import_external",
+    "retract_import",
+]

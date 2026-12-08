@@ -28,7 +28,7 @@ from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.schema import CreateSchema
 
-from src.solana.wallets.sql import SCHEMA, V1_TABLES, metadata, schema_versions
+from src.solana.wallets.sql import SCHEMA, V1_TABLES, V2_TABLES, metadata, schema_versions
 
 WALLET_URL_ENV: Final = "SOLANA_WALLET_DATABASE_URL"
 SOURCE_URL_ENV: Final = "SOLANA_WALLET_SOURCE_DATABASE_URL"
@@ -54,6 +54,10 @@ def _v1(sync: Connection) -> None:
     metadata.create_all(sync, tables=list(V1_TABLES))
 
 
+def _v2(sync: Connection) -> None:
+    metadata.create_all(sync, tables=list(V2_TABLES))
+
+
 MIGRATIONS: Final = (
     WalletMigration(
         1,
@@ -61,6 +65,12 @@ MIGRATIONS: Final = (
         "history, launch outcomes, incidents (+history), reputation, service and external "
         "labels, funding edges",
         _v1,
+    ),
+    WalletMigration(
+        2,
+        "Incremental wallet analysis: transaction cache, wallet signatures, analysis "
+        "checkpoints, prioritised queue, analysis runs, provider call log",
+        _v2,
     ),
 )
 
@@ -105,8 +115,17 @@ def source_url(environ: Mapping[str, str] | None = None) -> str:
     return value
 
 
-def create_engine(url: str) -> AsyncEngine:
-    return create_async_engine(url, pool_pre_ping=True, pool_size=4, max_overflow=2)
+def create_engine(
+    url: str, *, pool_timeout: float = 30.0, connect_timeout: float | None = None
+) -> AsyncEngine:
+    """`pool_timeout` bounds the wait for a pooled connection, `connect_timeout`
+    a new connection's setup (asyncpg); the cockpit API sets both low."""
+    extra: dict[str, Any] = {}
+    if connect_timeout is not None and make_url(url).drivername == "postgresql+asyncpg":
+        extra["connect_args"] = {"timeout": connect_timeout}
+    return create_async_engine(
+        url, pool_pre_ping=True, pool_size=4, max_overflow=2, pool_timeout=pool_timeout, **extra
+    )
 
 
 def read_only(engine: AsyncEngine) -> None:

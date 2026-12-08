@@ -17,6 +17,8 @@ from typing import Any, Final
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from src.solana.wallets.address import AddressKind, canonical
+from src.solana.wallets.history import Coverage
 from src.solana.wallets.rules import (
     CHAIN,
     FUNDING_RELATIONS,
@@ -26,7 +28,11 @@ from src.solana.wallets.rules import (
     RiskLevel,
     WalletRole,
 )
+from src.solana.wallets.services import service_roles_of
 from src.solana.wallets.sql import (
+    analysis_checkpoints,
+    analysis_queue,
+    analysis_runs,
     edges,
     evidence,
     evidence_status,
@@ -37,16 +43,20 @@ from src.solana.wallets.sql import (
     incidents,
     launch_outcomes,
     launches,
+    provider_calls,
     reputation,
     service_labels,
     sources,
+    tx_cache,
     wallet_roles,
+    wallet_signatures,
     wallets,
 )
 from src.solana.wallets.store import (
     creators_at,
     current_reputation,
     incident_status_at,
+    service_addresses,
     summarise_roles,
     withdrawn_evidence,
 )
@@ -537,6 +547,7 @@ class WalletViews:
             if as_of is not None:
                 service_query = service_query.where(service_labels.c.known_at <= as_of)
                 label_query = label_query.where(external_labels.c.known_at <= as_of)
+            service_role_rows = await service_roles_of(session, address, as_of=as_of)
             service_rows = (await session.execute(service_query.limit(DETAIL_CAP))).all()
             label_rows = (await session.execute(label_query.limit(DETAIL_CAP))).all()
             edge_query = select(edges).where(
@@ -718,6 +729,7 @@ class WalletViews:
                 for item in incident_rows[:DETAIL_CAP]
             ],
             "incidents_truncated": len(incident_rows) > DETAIL_CAP,
+            "service_roles": service_role_rows,
             "service_labels": [
                 {
                     "service_kind": item.service_kind,
@@ -761,6 +773,479 @@ class WalletViews:
                 else "No funding evidence in the memory: transfers were never read. "
                 "This is missing evidence, not evidence of no funding.",
             },
+        }
+
+    # -- wallet analysis (RH_SOLANA_WALLET_GRAPH_01) -------------------------------
+
+    async def analysis_summary(self) -> dict[str, Any]:
+        """Analysis progress, coverage, queue, cache and provider spend. Bounded aggregates."""
+        async with self.sessions() as session:
+            eligible = wallets.c.address_kind == AddressKind.SIGNING_KEY.value
+            eligible_count = await self._scalar(
+                session,
+                select(func.count())
+                .select_from(wallets)
+                .where(eligible, wallets.c.creator_launches > 0),
+            )
+            coverage: dict[str, int] = {}
+            fixture_coverage: dict[str, int] = {}
+            for key, is_fixture, value in (
+                await session.execute(
+                    select(
+                        analysis_checkpoints.c.coverage,
+                        analysis_checkpoints.c.is_fixture,
+                        func.count(),
+                    ).group_by(analysis_checkpoints.c.coverage, analysis_checkpoints.c.is_fixture)
+                )
+            ).all():
+                (fixture_coverage if is_fixture else coverage)[str(key)] = int(value)
+            analysed_eligible = await self._scalar(
+                session,
+                select(func.count())
+                .select_from(analysis_checkpoints)
+                .join(wallets, wallets.c.address == analysis_checkpoints.c.address)
+                .where(
+                    eligible,
+                    wallets.c.creator_launches > 0,
+                    analysis_checkpoints.c.is_fixture.is_(False),
+                ),
+            )
+            queue = {
+                str(key): int(value)
+                for key, value in (
+                    await session.execute(
+                        select(analysis_queue.c.state, func.count()).group_by(
+                            analysis_queue.c.state
+                        )
+                    )
+                ).all()
+            }
+            work = {
+                ("fixture" if row.is_fixture else "real"): {
+                    "transactions_fetched": int(row.fetched or 0),
+                    "cache_hits": int(row.hits or 0),
+                }
+                for row in (
+                    await session.execute(
+                        select(
+                            analysis_checkpoints.c.is_fixture,
+                            func.sum(analysis_checkpoints.c.transactions_fetched).label("fetched"),
+                            func.sum(analysis_checkpoints.c.cache_hits).label("hits"),
+                        ).group_by(analysis_checkpoints.c.is_fixture)
+                    )
+                ).all()
+            }
+            spend = {
+                ("fixture" if row.is_fixture else "real"): {
+                    "requests": int(row.requests),
+                    "expected_credits": int(row.expected or 0),
+                    "reserved_credits": int(row.reserved or 0),
+                }
+                for row in (
+                    await session.execute(
+                        select(
+                            provider_calls.c.is_fixture,
+                            func.count().label("requests"),
+                            func.sum(provider_calls.c.expected).label("expected"),
+                            func.sum(provider_calls.c.reserved).label("reserved"),
+                        ).group_by(provider_calls.c.is_fixture)
+                    )
+                ).all()
+            }
+            funding = (
+                select(func.count())
+                .select_from(edges)
+                .where(edges.c.relation.in_(sorted(FUNDING_RELATION_NAMES)))
+            )
+            real_edges = await self._scalar(session, funding.where(edges.c.is_fixture.is_(False)))
+            fixture_edges = await self._scalar(session, funding.where(edges.c.is_fixture.is_(True)))
+            funders = await self._scalar(
+                session,
+                select(func.count(func.distinct(edges.c.source_address))).where(
+                    edges.c.relation.in_(sorted(FUNDING_RELATION_NAMES)),
+                    edges.c.is_fixture.is_(False),
+                ),
+            )
+            shared_rows = (
+                await session.execute(
+                    select(edges.c.source_address)
+                    .where(
+                        edges.c.relation.in_(sorted(FUNDING_RELATION_NAMES)),
+                        edges.c.is_fixture.is_(False),
+                    )
+                    .group_by(edges.c.source_address)
+                    .having(func.count(func.distinct(edges.c.target_address)) >= 2)
+                    .order_by(edges.c.source_address)
+                    .limit(MAX_LIMIT + 1)
+                )
+            ).scalars()
+            shared_candidates = list(shared_rows)
+            shared_services = await service_addresses(session, shared_candidates)
+            pending_transactions = await self._scalar(
+                session,
+                select(
+                    func.coalesce(func.sum(analysis_checkpoints.c.pending_transactions), 0)
+                ).where(analysis_checkpoints.c.is_fixture.is_(False)),
+            )
+            known_gaps = await self._scalar(
+                session,
+                select(func.count())
+                .select_from(analysis_checkpoints)
+                .where(
+                    analysis_checkpoints.c.coverage == Coverage.HISTORY_PARTIAL.value,
+                    analysis_checkpoints.c.is_fixture.is_(False),
+                ),
+            )
+            repeat_creators = await self._scalar(
+                session,
+                select(func.count())
+                .select_from(wallets)
+                .where(eligible, wallets.c.creator_launches >= 2),
+            )
+            service_count = await self._scalar(
+                session, select(func.count(func.distinct(service_labels.c.address)))
+            )
+            runs = (
+                await session.execute(
+                    select(analysis_runs).order_by(analysis_runs.c.started_at.desc()).limit(5)
+                )
+            ).all()
+            cached = await self._scalar(
+                session,
+                select(func.count()).select_from(tx_cache).where(tx_cache.c.is_fixture.is_(False)),
+            )
+            cached_fixture = await self._scalar(
+                session,
+                select(func.count()).select_from(tx_cache).where(tx_cache.c.is_fixture.is_(True)),
+            )
+        analysed_total = sum(coverage.values())
+        return {
+            "eligible_creators": eligible_count,
+            "analysed": analysed_total,
+            "analysed_eligible": analysed_eligible,
+            "not_analysed": max(0, eligible_count - analysed_eligible),
+            "partially_analysed": coverage.get(Coverage.HISTORY_PARTIAL.value, 0)
+            + coverage.get(Coverage.HISTORY_TRUNCATED.value, 0),
+            "coverage": dict(sorted(coverage.items())),
+            "queue": dict(sorted(queue.items())),
+            "transactions_cached": cached,
+            "transactions_fetched": work.get("real", {}).get("transactions_fetched", 0),
+            "cache_hits": work.get("real", {}).get("cache_hits", 0),
+            "fixture": {
+                "analysed": sum(fixture_coverage.values()),
+                "coverage": dict(sorted(fixture_coverage.items())),
+                "transactions_cached": cached_fixture,
+                **work.get("fixture", {"transactions_fetched": 0, "cache_hits": 0}),
+                "note": "SYNTHETIC fixture analyses; never counted as real coverage.",
+            },
+            "provider_spend": spend,
+            "billed_credits": "UNKNOWN",
+            "billed_note": "Only a provider billing record confirms billed credits; none is "
+            "held by the wallet memory. Reserved credits are a cap, not a bill.",
+            "funding_edges": {"real": real_edges, "fixture": fixture_edges},
+            "known_funders": funders,
+            "outgoing_transfers": real_edges,  # every real value edge is someone's outgoing one
+            "shared_funding_sources": {
+                "count": len([item for item in shared_candidates if item not in shared_services]),
+                "services_excluded": len(shared_services),
+                "truncated": len(shared_candidates) > MAX_LIMIT,
+                "note": "A shared funder is a relation, not proof of common control.",
+            },
+            "open_work": {
+                "queued": queue.get("QUEUED", 0),
+                "pending_transactions": int(pending_transactions),
+                "partial_histories": known_gaps,
+            },
+            "repeat_creators": repeat_creators,
+            "service_wallets": service_count,
+            "runs": [
+                {
+                    "run_id": str(row.run_id),
+                    "profile": row.profile,
+                    "status": row.status,
+                    "stop_reason": row.stop_reason,
+                    "started_at": _iso(row.started_at),
+                    "finished_at": _iso(row.finished_at),
+                    "summary": row.summary,
+                    "is_fixture": row.is_fixture,
+                }
+                for row in runs
+            ],
+            "note": "A wallet not analysed has no funding evidence in the memory: that is "
+            "missing evidence, not evidence of no funding.",
+        }
+
+    async def analysis_queue(self, *, limit: int, offset: int) -> dict[str, Any]:
+        limit, offset = _page(limit, offset)
+        async with self.sessions() as session:
+            total = await self._scalar(session, select(func.count()).select_from(analysis_queue))
+            rows = (
+                await session.execute(
+                    select(analysis_queue)
+                    .order_by(
+                        analysis_queue.c.enqueued_at.desc(),
+                        analysis_queue.c.priority.desc(),
+                        analysis_queue.c.address,
+                    )
+                    .limit(limit)
+                    .offset(offset)
+                )
+            ).all()
+        return {
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "items": [
+                {
+                    "batch_id": str(row.batch_id),
+                    "address": row.address,
+                    "priority": row.priority,
+                    "reasons": row.reasons,
+                    "comparison_sample": row.comparison_sample,
+                    "state": row.state,
+                    "note": row.note,
+                    "enqueued_at": _iso(row.enqueued_at),
+                }
+                for row in rows
+            ],
+        }
+
+    async def funding(self, address: str, *, as_of: datetime | None = None) -> dict[str, Any]:
+        """A wallet's evidenced funding: incoming and outgoing edges in time order,
+        coverage, transaction proofs and why anything is unknown. Bounded."""
+        canonical(address)
+        relations = sorted(FUNDING_RELATION_NAMES)
+        async with self.sessions() as session:
+            checkpoint = (
+                await session.execute(
+                    select(analysis_checkpoints).where(
+                        analysis_checkpoints.c.chain == CHAIN,
+                        analysis_checkpoints.c.address == address,
+                    )
+                )
+            ).one_or_none()
+            analysed_then = None if checkpoint is None else _utc(checkpoint.analysed_at)
+            checkpoint_later = (
+                as_of is not None and analysed_then is not None and analysed_then > as_of
+            )
+            if checkpoint_later:
+                checkpoint = None  # the latest checkpoint was not known then
+            sides: dict[str, list[Any]] = {}
+            for name, column in (
+                ("incoming", edges.c.target_address),
+                ("outgoing", edges.c.source_address),
+            ):
+                side_query = select(edges).where(
+                    edges.c.chain == CHAIN, column == address, edges.c.relation.in_(relations)
+                )
+                if as_of is not None:  # what was known then
+                    side_query = side_query.where(edges.c.known_at <= as_of)
+                sides[name] = list(
+                    (
+                        await session.execute(
+                            side_query.order_by(
+                                edges.c.occurred_at, edges.c.slot, edges.c.id
+                            ).limit(DETAIL_CAP + 1)
+                        )
+                    ).all()
+                )
+            evidence_ids = {row.evidence_id for rows in sides.values() for row in rows}
+            withdrawn = await withdrawn_evidence(session, evidence_ids, as_of=as_of)
+            counterparties = sorted(
+                {
+                    row.source_address if name == "incoming" else row.target_address
+                    for name, rows in sides.items()
+                    for row in rows
+                }
+            )[:MAX_LIMIT]
+            services = await service_addresses(session, counterparties, as_of=as_of)
+            risky: dict[str, str] = {}
+            for other in counterparties[:50]:
+                level = await current_reputation(session, other, as_of=as_of)
+                if level is not None and level.level != RiskLevel.UNKNOWN:
+                    risky[other] = str(level.level)
+            proofs = (
+                await session.execute(
+                    select(evidence)
+                    .where(evidence.c.id.in_(sorted(evidence_ids, key=str)[:DETAIL_CAP] or [None]))
+                    .order_by(evidence.c.slot)
+                )
+            ).all()
+            first = None
+            order_unknown = False
+            if checkpoint is not None and checkpoint.coverage == Coverage.HISTORY_COMPLETE.value:
+                # The earliest slot's successful transactions. Within one slot
+                # only the node's listing order tells which came first: the
+                # oldest listed signature decides; otherwise it stays unknown.
+                earliest = (
+                    await session.execute(
+                        select(wallet_signatures.c.signature, wallet_signatures.c.slot)
+                        .where(
+                            wallet_signatures.c.chain == CHAIN,
+                            wallet_signatures.c.address == address,
+                            wallet_signatures.c.failed.is_(False),
+                        )
+                        .order_by(wallet_signatures.c.slot, wallet_signatures.c.signature)
+                        .limit(DETAIL_CAP)
+                    )
+                ).all()
+                same_slot = [row.signature for row in earliest if row.slot == earliest[0].slot]
+                if len(same_slot) == 1:
+                    first = same_slot[0]
+                elif checkpoint.oldest_signature in same_slot:
+                    first = checkpoint.oldest_signature
+                elif same_slot:
+                    order_unknown = True
+
+        def edge(row: Any, side: str) -> dict[str, Any]:
+            other = row.source_address if side == "incoming" else row.target_address
+            return {
+                "direction": side,
+                "source": row.source_address,
+                "target": row.target_address,
+                "counterparty": other,
+                "relation": row.relation,
+                "asset": row.asset,
+                "amount_raw": None if row.amount_raw is None else str(int(row.amount_raw)),
+                "signature": row.signature,
+                "instruction": [row.instruction_index, row.inner_instruction_index],
+                "slot": row.slot,
+                "occurred_at": _iso(row.occurred_at),
+                "known_at": _iso(row.known_at),
+                "finality": row.finality,
+                "evidence_quality": row.evidence_quality,
+                "counterparty_service": other in services,
+                "counterparty_risk": risky.get(other),
+                "is_fixture": row.is_fixture,
+            }
+
+        kept = {
+            name: [row for row in rows[:DETAIL_CAP] if row.evidence_id not in withdrawn]
+            for name, rows in sides.items()
+        }
+        withdrawn_count = sum(
+            1
+            for rows in sides.values()
+            for row in rows[:DETAIL_CAP]
+            if row.evidence_id in withdrawn
+        )
+        incoming = [edge(row, "incoming") for row in kept["incoming"]]
+        outgoing = [edge(row, "outgoing") for row in kept["outgoing"]]
+        timeline = sorted(
+            incoming + outgoing,
+            key=lambda item: (
+                item["occurred_at"] or "",
+                item["slot"] or 0,
+                item["signature"] or "",
+            ),
+        )
+        original: dict[str, Any] = {"status": "UNKNOWN", "funder": None, "signature": None}
+        if first is not None:
+            proven = [
+                item
+                for item in incoming
+                if item["signature"] == first and item["relation"] == "FUNDING_PROVEN"
+            ]
+            pulled = any(
+                row.signature == first
+                for rows in sides.values()
+                for row in rows[:DETAIL_CAP]
+                if row.evidence_id in withdrawn
+            )
+            original = (
+                {"status": "PROVEN", "funder": proven[0]["source"], "signature": first}
+                if proven
+                else {
+                    "status": "FIRST_TRANSACTION_EVIDENCE_WITHDRAWN",
+                    "funder": None,
+                    "signature": first,
+                }
+                if pulled
+                else {"status": "NOT_IN_FIRST_TRANSACTION", "funder": None, "signature": first}
+            )
+        reasons: list[str] = []
+        if checkpoint_later:
+            reasons.append(
+                "CHECKPOINT_AFTER_AS_OF: the stored analysis state is from "
+                f"{_iso(analysed_then)}, after as_of; the coverage at as_of was not kept"
+            )
+        elif checkpoint is None:
+            reasons.append("NOT_ANALYSED: no history of this wallet was read")
+        else:
+            state = checkpoint.coverage
+            if state == Coverage.HISTORY_TRUNCATED.value:
+                reasons.append("HISTORY_TRUNCATED: older history exists that was not read")
+            elif state == Coverage.HISTORY_PARTIAL.value:
+                reasons.append(
+                    f"HISTORY_PARTIAL: {len(checkpoint.gaps or [])} known gap(s), "
+                    f"{checkpoint.pending_transactions} transaction(s) not decoded "
+                    "(pending or undecodable)"
+                )
+            elif state == Coverage.HISTORY_UNAVAILABLE.value:
+                reasons.append(f"HISTORY_UNAVAILABLE: {checkpoint.error or 'not readable'}")
+            elif state == Coverage.ANALYSIS_BUDGET_EXHAUSTED.value:
+                reasons.append(f"ANALYSIS_BUDGET_EXHAUSTED: {checkpoint.stop_reason}")
+            if checkpoint.error and state != Coverage.HISTORY_UNAVAILABLE.value:
+                reasons.append(
+                    f"LAST_READ_FAILED: {checkpoint.error}; coverage as read at "
+                    f"{_iso(checkpoint.analysed_at)}"
+                )
+        if order_unknown:
+            reasons.append(
+                "FIRST_TRANSACTION_ORDER_UNKNOWN: several successful transactions share the "
+                "earliest slot and the listing does not say which came first"
+            )
+        elif original["status"] == "UNKNOWN":
+            reasons.append("ORIGINAL_FUNDING_UNKNOWN: only a complete history can name it")
+        elif original["status"] == "FIRST_TRANSACTION_EVIDENCE_WITHDRAWN":
+            reasons.append(
+                "FIRST_TRANSACTION_EVIDENCE_WITHDRAWN: its evidence was contradicted or retracted"
+            )
+        if not incoming and not outgoing:
+            reasons.append(
+                "NO_FUNDING_EDGE_IN_MEMORY: missing evidence, not evidence of no funding"
+            )
+        return {
+            "address": address,
+            "as_of": _iso(as_of),
+            "checkpoint": None
+            if checkpoint is None
+            else {
+                "profile": checkpoint.profile,
+                "hop": checkpoint.hop,
+                "analysed_at": _iso(checkpoint.analysed_at),
+                "coverage": checkpoint.coverage,
+                "reached_start": checkpoint.reached_start,
+                "signatures_seen": checkpoint.signatures_seen,
+                "pending_transactions": checkpoint.pending_transactions,
+                "transactions_fetched": checkpoint.transactions_fetched,
+                "cache_hits": checkpoint.cache_hits,
+                "gaps": len(checkpoint.gaps or []),
+                "requests": checkpoint.requests,
+                "credits_reserved": int(checkpoint.credits_reserved),
+                "credits_expected": int(checkpoint.credits_expected),
+                "is_fixture": checkpoint.is_fixture,
+            },
+            "original_funding": original,
+            "incoming": incoming,
+            "outgoing": outgoing,
+            "timeline": timeline,
+            "truncated": any(len(rows) > DETAIL_CAP for rows in sides.values()),
+            "withdrawn_edges": withdrawn_count,
+            "proofs": [
+                {
+                    "signature": row.signature,
+                    "slot": row.slot,
+                    "finality": row.finality,
+                    "quality": row.quality,
+                    "verification": row.verification,
+                    "is_fixture": row.is_fixture,
+                }
+                for row in proofs
+            ],
+            "unknown_reasons": reasons,
+            "note": "A connection to a flagged wallet is a relation, not proof of fraud. "
+            "A shared funder is not proof of common control.",
         }
 
     async def incident_list(
