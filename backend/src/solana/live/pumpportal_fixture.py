@@ -318,7 +318,9 @@ def mint_account(launch: Launch) -> dict[str, Any]:
     return _account(base, owner)
 
 
-def curve_account(launch: Launch, *, complete: bool) -> dict[str, Any]:
+def curve_account(
+    launch: Launch, *, complete: bool, overrides: dict[str, Any] | None = None
+) -> dict[str, Any]:
     values: dict[str, Any] = {
         "virtual_token_reserves": 1_038_000_000_000_000,
         "virtual_quote_reserves": 31 * SOL,
@@ -329,6 +331,7 @@ def curve_account(launch: Launch, *, complete: bool) -> dict[str, Any]:
         "creator": launch.creator,
         "quote_mint": CUSTOM_QUOTE if launch.custom_quote else "1" * 32,
         "created_at_slot": launch.slot,
+        **(overrides or {}),
     }
     data = bytearray(BONDING_CURVE_DISCRIMINATOR)
     for name, kind in BONDING_CURVE_FIELDS:

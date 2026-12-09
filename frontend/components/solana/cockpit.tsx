@@ -6,6 +6,8 @@ import { PanelHeading } from "@/components/console/ui";
 import {
   launchesPath,
   type LaunchDetail,
+  type LaunchMode,
+  type PriceQuality,
   type LaunchPage,
   type Phase,
   type Quality,
@@ -13,6 +15,7 @@ import {
   type SortKey,
 } from "@/lib/solana";
 import { Empty, Failed, Loading } from "@/components/scout/states";
+import { DataQualityPanel } from "./data-quality";
 import { LaunchDetailView } from "./launch-detail";
 import { LaunchFilters, LaunchTable } from "./launch-table";
 import { ProvidersPanel } from "./providers";
@@ -30,11 +33,13 @@ export function SolanaCockpit() {
   const [sort, setSort] = useState<SortKey>("age");
   const [phase, setPhase] = useState<Phase | null>(null);
   const [quality, setQuality] = useState<Quality | null>(null);
+  const [launchMode, setLaunchMode] = useState<LaunchMode | null>(null);
+  const [priceQuality, setPriceQuality] = useState<PriceQuality | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const interval = auto ? REFRESH_MS : null;
   const path = useMemo(
-    () => launchesPath(sort, phase, quality),
-    [sort, phase, quality],
+    () => launchesPath(sort, phase, quality, launchMode, priceQuality),
+    [sort, phase, quality, launchMode, priceQuality],
   );
   const status = usePoll<SolanaStatus>("status", interval, version);
   const launches = usePoll<LaunchPage>(path, interval, version);
@@ -99,6 +104,13 @@ export function SolanaCockpit() {
           {status.state === "ready" ? (
             <ProvidersPanel status={status.data} />
           ) : null}
+          {status.state === "ready" ? (
+            <DataQualityPanel
+              status={status.data}
+              interval={interval}
+              version={version}
+            />
+          ) : null}
           <div className="scout-grid">
             <section className="panel" aria-label="Discovered tokens">
               <PanelHeading title="Discovered tokens">
@@ -106,9 +118,13 @@ export function SolanaCockpit() {
                   sort={sort}
                   phase={phase}
                   quality={quality}
+                  launchMode={launchMode}
+                  priceQuality={priceQuality}
                   onSort={setSort}
                   onPhase={setPhase}
                   onQuality={setQuality}
+                  onLaunchMode={setLaunchMode}
+                  onPriceQuality={setPriceQuality}
                 />
               </PanelHeading>
               {launches.state === "loading" ? (

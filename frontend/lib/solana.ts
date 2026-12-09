@@ -16,6 +16,159 @@ export const DIMENSIONS = [
 export type Dimension = (typeof DIMENSIONS)[number];
 export const PHASES: Phase[] = ["BONDING_CURVE", "CURVE_COMPLETE", "MIGRATED"];
 export const QUALITIES: Quality[] = ["HIGH", "MEDIUM", "LOW", "UNSCORED"];
+export type LaunchMode = "STANDARD" | "MAYHEM" | "UNKNOWN";
+export const LAUNCH_MODES: LaunchMode[] = ["STANDARD", "MAYHEM", "UNKNOWN"];
+export type PriceQuality =
+  "VERIFIED" | "VIRTUAL_ADJUSTED" | "UNVERIFIED" | "UNKNOWN";
+export const PRICE_QUALITIES: PriceQuality[] = [
+  "VERIFIED",
+  "VIRTUAL_ADJUSTED",
+  "UNVERIFIED",
+  "UNKNOWN",
+];
+export type LiquidityQuality = "REAL_RESERVES" | "CURVE_CLOSED" | "UNKNOWN";
+export const OUTCOME_WINDOWS = [300, 900, 1800] as const;
+
+// Data quality of one launch (rules dq-v1). Mode comes from the bonding-curve
+// account; only real reserves are liquidity; the executable price is never
+// assessed here.
+export interface LaunchDataQuality {
+  rules_version: string;
+  launch_mode: LaunchMode;
+  mode_basis: string;
+  mode_evidence_at?: string | null;
+  mode_evidence_slot?: number | null;
+  mode_reads?: number;
+  reserves: {
+    real_quote_raw: string | null;
+    real_token_raw: string | null;
+    virtual_quote_raw: string | null;
+    virtual_token_raw: string | null;
+    quote_mint: string | null;
+    quote_basis: string | null;
+    evidence_at: string;
+    evidence_slot: number | null;
+    note: string;
+  } | null;
+  price_quality: PriceQuality;
+  price_reasons: string[];
+  liquidity_quality: LiquidityQuality;
+  liquidity_reasons: string[];
+  evidence_stale?: boolean;
+  executable_price: { status: string; reason?: string };
+  curve_reads?: number;
+}
+
+export interface OutcomeQuality {
+  rules_version: string;
+  window_seconds: number;
+  status: string;
+  launch_mode: LaunchMode;
+  price_evidence: "SUFFICIENT" | "INSUFFICIENT" | "NOT_APPLICABLE";
+  comparable: boolean;
+  exclusion_reasons: string[];
+  reference_price_quality: PriceQuality | null;
+  end_price_quality: PriceQuality | null;
+  reference_real_quote_raw: string | null;
+  end_real_quote_raw: string | null;
+  price_change: string | null;
+  note: string;
+}
+
+export interface Distribution {
+  count: number;
+  min: string | null;
+  p10: string | null;
+  p25: string | null;
+  median: string | null;
+  p75: string | null;
+  p90: string | null;
+  max: string | null;
+}
+
+export interface OutcomeWindowStats {
+  windows: number;
+  by_status: Record<string, number>;
+  measured: number;
+  comparable: number;
+  excluded: number;
+  by_mode: Record<
+    LaunchMode,
+    {
+      measured: number;
+      sufficient_price_evidence: Distribution;
+      insufficient_price_evidence: Distribution;
+    }
+  >;
+  exclusion_reasons: Record<string, number>;
+}
+
+export interface DataQualityStatus {
+  rules_version: string;
+  available: boolean;
+  launches: {
+    by_mode?: Record<LaunchMode, number>;
+    price_quality?: Record<PriceQuality, number>;
+    liquidity_quality?: Record<LiquidityQuality, number>;
+    rules_version?: string;
+  };
+  outcomes: Record<string, OutcomeWindowStats>;
+  note: string;
+}
+
+export interface RejectedEvents {
+  by_class: Record<string, number>;
+  total: number;
+  pda_check: string;
+  samples:
+    | { available: false; reason: string }
+    | {
+        available: true;
+        by_class: Record<string, number>;
+        latest: {
+          event_class: string;
+          received_at: string | null;
+          payload_sha256: string;
+          frame_bytes: number;
+          sample: Record<string, unknown>;
+          diagnosis: Record<string, unknown>;
+        }[];
+        bounds: Record<string, number> | null;
+      };
+  provider_schema_findings?: Record<string, Record<string, number>>;
+  causes?: string;
+}
+
+export interface OutcomeRanking {
+  now: string;
+  window_seconds: number;
+  ranking: (OutcomeQuality & {
+    launch_id: string;
+    mint: string | null;
+    symbol: string | null;
+  })[];
+  ranking_basis: string;
+  raw_observations: (OutcomeQuality & {
+    launch_id: string;
+    mint: string | null;
+    symbol: string | null;
+  })[];
+  raw_total: number;
+  statistics: OutcomeWindowStats | null;
+  note: string;
+}
+
+export interface CreditReport {
+  expected: number | null;
+  expected_basis: string;
+  reserved: number;
+  reserved_basis: string;
+  billed: number | null;
+  billed_basis: string;
+  billed_source?: string;
+  dashboard_before?: number;
+  dashboard_after?: number;
+}
 
 export interface DimensionScore {
   dimension: Dimension;
@@ -73,8 +226,16 @@ export interface Launch {
     quote_mint: string;
     quote_per_base_unit: string;
     sol_per_token: string | null;
+    basis?: string;
+    quality?: PriceQuality;
+    executable?: string;
   } | null;
-  liquidity: { quote_raw: string; sol: string | null } | null;
+  liquidity: {
+    quote_raw: string;
+    sol: string | null;
+    basis?: string;
+    quality?: LiquidityQuality;
+  } | null;
   fdv: { quote_raw: string; sol: string | null; basis: string } | null;
   score: LaunchScore | null;
   evidence_quality: Quality;
@@ -87,6 +248,11 @@ export interface Launch {
   missing_at_detection: string[];
   unknown_fields: string[];
   safety: Safety;
+  // Added by the data-quality API (dq-v1); absent on an older API.
+  launch_mode?: LaunchMode;
+  price_quality?: PriceQuality;
+  liquidity_quality?: LiquidityQuality;
+  data_quality?: LaunchDataQuality;
 }
 
 export interface OutcomeMeasurement {
@@ -124,6 +290,7 @@ export interface LaunchDetail extends Launch {
     derived_reasons?: string[];
     measured_at: string | null;
     measurement: OutcomeMeasurement | null;
+    quality?: OutcomeQuality | null;
   }[];
   outcome_note: string;
   enrichment?: Enrichment;
@@ -183,6 +350,7 @@ export interface BudgetRow {
   by_method: Record<string, number>;
   exhausted: string | null;
   updated_at: string | null;
+  credits?: CreditReport;
 }
 
 export type Providers =
@@ -293,16 +461,33 @@ export interface SolanaStatus {
   };
   providers?: Providers;
   discovery_run?: DiscoveryRun;
+  data_quality?: DataQualityStatus;
+  rejected_events?: RejectedEvents;
+  provider_schema?: {
+    findings: Record<string, Record<string, number>>;
+    deviations: number;
+    field_sets: number;
+    schema_deviation_observed: boolean;
+  } | null;
+  window?: Record<string, string | number | null> | null;
 }
 
 // --- the proxy boundary ------------------------------------------------------
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-const ALLOWED = [/^status$/, /^launches$/, new RegExp(`^launches/${UUID}$`)];
+const ALLOWED = [
+  /^status$/,
+  /^launches$/,
+  new RegExp(`^launches/${UUID}$`),
+  /^outcomes$/,
+];
 const QUERY: Record<string, RegExp> = {
   sort: /^(age|score)$/,
   phase: /^(BONDING_CURVE|CURVE_COMPLETE|MIGRATED)$/,
   quality: /^(HIGH|MEDIUM|LOW|UNSCORED)$/,
+  mode: /^(STANDARD|MAYHEM|UNKNOWN)$/,
+  price_quality: /^(VERIFIED|VIRTUAL_ADJUSTED|UNVERIFIED|UNKNOWN)$/,
+  window_seconds: /^(300|900|1800|3600|21600|86400|259200)$/,
   limit: /^\d{1,3}$/,
   offset: /^\d{1,6}$/,
 };
@@ -341,11 +526,19 @@ export function launchesPath(
   sort: SortKey,
   phase: Phase | null,
   quality: Quality | null,
+  mode: LaunchMode | null = null,
+  priceQuality: PriceQuality | null = null,
 ): string {
   const query = new URLSearchParams({ sort, limit: "200" });
   if (phase) query.set("phase", phase);
   if (quality) query.set("quality", quality);
+  if (mode) query.set("mode", mode);
+  if (priceQuality) query.set("price_quality", priceQuality);
   return `launches?${query}`;
+}
+
+export function outcomesPath(windowSeconds: number): string {
+  return `outcomes?${new URLSearchParams({ window_seconds: String(windowSeconds), limit: "50" })}`;
 }
 
 // --- presentation helpers -------------------------------------------------------
@@ -408,6 +601,41 @@ export function qualityTone(quality: Quality | null): Tone {
   if (quality === "MEDIUM") return "orange";
   if (quality === "LOW") return "red";
   return "slate";
+}
+
+export function launchModeTone(mode: LaunchMode | undefined): Tone {
+  if (mode === "STANDARD") return "cyan";
+  if (mode === "MAYHEM") return "pink";
+  return "slate";
+}
+
+export function priceQualityTone(quality: PriceQuality | undefined): Tone {
+  if (quality === "VERIFIED") return "green";
+  if (quality === "VIRTUAL_ADJUSTED") return "orange";
+  if (quality === "UNVERIFIED") return "slate";
+  return "slate";
+}
+
+// EXPECTED (cost model), RESERVED (budget ledger) and BILLED (provider record
+// only): BILLED is never filled in from a model.
+export function creditLabel(credits: CreditReport | undefined): string {
+  if (!credits) return "credits: reserved only (older API)";
+  const expected = credits.expected ?? "UNKNOWN";
+  const billed =
+    credits.billed === null ? "not confirmed by provider" : credits.billed;
+  return `expected ${expected} · reserved ${credits.reserved} · billed ${billed}`;
+}
+
+// Provider text (names, symbols, URIs, sample values) is untrusted: shown as
+// plain text only, control characters replaced, length bounded. React escapes
+// it; it is never markup and never a followed link.
+export function untrustedText(value: unknown, max = 64): string {
+  if (value === null || value === undefined) return "UNKNOWN";
+  const text = String(value).replace(
+    /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2028\u2029\u2060-\u2064\u2066-\u2069\ufeff\u061c\u180e]/g,
+    "?",
+  );
+  return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
 export function bandTone(band: Band | null): Tone {

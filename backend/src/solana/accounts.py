@@ -150,6 +150,12 @@ class CurveFacts:
     is_mayhem_mode: bool
     created_at_slot: int | None
     fields_present: int
+    # None: the account is older than the field (it was not written, so its
+    # zero default is not evidence of anything).
+    initial_virtual_quote_reserves: int | None = None
+    # Whether the account carries `is_mayhem_mode` at all; a shorter, older
+    # account reads `False` by the documented default, which proves nothing.
+    mayhem_field_present: bool = True
 
 
 @dataclass(frozen=True)
@@ -255,7 +261,9 @@ def decode_bonding_curve(data: bytes) -> CurveFacts:
         values[name] = _DEFAULT[kind]
     creator = str(values["creator"])
     quote = str(values["quote_mint"])
-    has_slot = present >= [n for n, _ in BONDING_CURVE_FIELDS].index("created_at_slot") + 1
+    names = [n for n, _ in BONDING_CURVE_FIELDS]
+    has_slot = present >= names.index("created_at_slot") + 1
+    has_initial = present >= names.index("initial_virtual_quote_reserves") + 1
     return CurveFacts(
         virtual_token_reserves=int(values["virtual_token_reserves"]),  # type: ignore[call-overload]
         virtual_quote_reserves=int(values["virtual_quote_reserves"]),  # type: ignore[call-overload]
@@ -268,6 +276,10 @@ def decode_bonding_curve(data: bytes) -> CurveFacts:
         is_mayhem_mode=bool(values["is_mayhem_mode"]),
         created_at_slot=int(values["created_at_slot"]) if has_slot else None,  # type: ignore[call-overload]
         fields_present=present,
+        initial_virtual_quote_reserves=int(values["initial_virtual_quote_reserves"])  # type: ignore[call-overload]
+        if has_initial
+        else None,
+        mayhem_field_present=present >= names.index("is_mayhem_mode") + 1,
     )
 
 

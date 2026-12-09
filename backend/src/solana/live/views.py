@@ -17,6 +17,15 @@ Outcome windows still PENDING well after their due time, with no observer
 running, are shown as INCOMPLETE_OBSERVATION marked `derived` (see
 `outcomes.displayed_status`); nothing is written.
 
+Data quality (`src.solana.quality`) is derived here from the stored curve
+reads at read time, so a schema-v2 recording (LIVE02) shows launch mode,
+real and virtual reserves, price and liquidity quality and outcome
+comparability without being migrated. The price is the curve's computed
+price; only real reserves are shown as liquidity; rankings list comparable
+windows only and raw observations stay separately visible with their
+exclusion reasons. Token names, symbols and URIs are untrusted provider text:
+returned as plain strings, never as markup or a followed link.
+
 Every response names its data origin: FIXTURE (recorded fixtures), LIVE
 (a live observer wrote it), OFFLINE_REPLAY (recorded live data replayed
 offline), or MIXED/NONE.
@@ -42,14 +51,46 @@ from src.solana.discovery.sql import (
 )
 from src.solana.discovery.store import LaunchRecord
 from src.solana.live.ledger import ledger_rows
+from src.solana.live.quality_store import curve_samples, window_from_row
 from src.solana.live.state import ObserverState, RunRecord
 from src.solana.metrics import nearest_rank
-from src.solana.outcomes import NOT_REALISABLE, displayed_status
+from src.solana.outcomes import NOT_REALISABLE, CurveSample, displayed_status
 from src.solana.programs import WRAPPED_SOL_MINT
+from src.solana.quality import (
+    EXECUTABLE_PRICE,
+    RULES_VERSION,
+    LaunchMode,
+    LaunchQuality,
+    LiquidityQuality,
+    OutcomeQuality,
+    PriceQuality,
+    assess_launch,
+    assess_outcome,
+    outcome_statistics,
+    ranking,
+    summarise_launches,
+)
 from src.solana.scoring import Dimension
 
 HEARTBEAT_STALE_SECONDS: Final = 20
 CLAIMS_SCHEMA: Final = 2
+DIAGNOSTICS_SCHEMA: Final = 3
+MODES: Final = frozenset(mode.value for mode in LaunchMode)
+PRICE_QUALITIES: Final = frozenset(quality.value for quality in PriceQuality)
+# PumpPortal refusal classes (fixed keys of `pumpportal.parse_message`).
+REJECTION_CLASSES: Final = (
+    "curve_not_derived_from_mint",
+    "new_token_without_bonding_curve",
+    "foreign_pool",
+    "pool_invalid",
+    "claim_without_signature_or_mint",
+    "unexpected_tx_type",
+    "unknown_message",
+    "provider_error_message",
+    "frame_not_json",
+    "frame_not_object",
+    "frame_too_large",
+)
 SOL_DECIMALS: Final = 9
 SAFETY: Final = {
     "status": "NOT_ASSESSED",
@@ -90,6 +131,21 @@ def _sol(raw: int | None, quote_mint: str | None) -> str | None:
     if raw is None or quote_mint != WRAPPED_SOL_MINT:
         return None
     return _decimal(Fraction(raw, 10**SOL_DECIMALS), SOL_DECIMALS)
+
+
+def _no_quality(schema_version: int) -> dict[str, Any]:
+    reason = "SCHEMA_V1_NO_ACCOUNT_READS" if schema_version < CLAIMS_SCHEMA else "NOT_ASSESSED"
+    return {
+        "rules_version": RULES_VERSION,
+        "launch_mode": LaunchMode.UNKNOWN.value,
+        "mode_basis": reason,
+        "price_quality": PriceQuality.UNKNOWN.value,
+        "liquidity_quality": LiquidityQuality.UNKNOWN.value,
+        "price_reasons": [reason],
+        "liquidity_reasons": [reason],
+        "reserves": None,
+        "executable_price": EXECUTABLE_PRICE,
+    }
 
 
 def connection(run: RunRecord | None, now: datetime) -> dict[str, Any]:
@@ -153,7 +209,10 @@ def dimension_completeness(score: Any) -> dict[str, Any]:
 
 class Views:
     def __init__(
-        self, sessions: async_sessionmaker[AsyncSession], *, schema_version: int = CLAIMS_SCHEMA
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        *,
+        schema_version: int = DIAGNOSTICS_SCHEMA,
     ) -> None:
         self.sessions = sessions
         self.schema_version = schema_version
@@ -163,6 +222,61 @@ class Views:
     @property
     def has_v2(self) -> bool:
         return self.schema_version >= CLAIMS_SCHEMA
+
+    @property
+    def has_v3(self) -> bool:
+        return self.schema_version >= DIAGNOSTICS_SCHEMA
+
+    async def _samples(self, launch_ids: Sequence[UUID] | None) -> dict[UUID, list[CurveSample]]:
+        if not self.has_v2:
+            return {}
+        grouped, _ = await curve_samples(self.sessions, launch_ids)
+        return grouped
+
+    async def _qualities(
+        self, records: Sequence[LaunchRecord], now: datetime, *, single: bool = False
+    ) -> tuple[dict[UUID, LaunchQuality], dict[UUID, list[CurveSample]]]:
+        if not self.has_v2:  # no account reads were recorded: nothing to assess
+            return {}, {}
+        # One launch (the detail view) reads only its own snapshots; a listing
+        # reads the decoded curve reads once per request.
+        grouped = await self._samples([record.id for record in records] if single else None)
+        return (
+            {
+                record.id: assess_launch(record.id, grouped.get(record.id, []), now=now)
+                for record in records
+            },
+            grouped,
+        )
+
+    async def _outcome_qualities(
+        self,
+        records: dict[UUID, LaunchRecord],
+        qualities: dict[UUID, LaunchQuality],
+        grouped: dict[UUID, list[CurveSample]],
+        launch_id: UUID | None = None,
+    ) -> list[OutcomeQuality]:
+        if not qualities:
+            return []
+        query = select(outcome_windows)
+        if launch_id is not None:
+            query = query.where(outcome_windows.c.launch_id == launch_id)
+        async with self.sessions() as session:
+            rows = (await session.execute(query)).all()
+        found: list[OutcomeQuality] = []
+        for row in rows:
+            record = records.get(row.launch_id)
+            if record is None or record.id not in qualities:  # pragma: no cover - FK
+                continue
+            found.append(
+                assess_outcome(
+                    window_from_row(row),
+                    record,
+                    grouped.get(record.id, []),
+                    qualities[record.id],
+                )
+            )
+        return found
 
     async def _observer_running(self, now: datetime) -> bool:
         runs = await self.state.runs(limit=1)
@@ -192,6 +306,7 @@ class Views:
         score: Any,
         finality: str | None,
         now: datetime,
+        quality: LaunchQuality | None = None,
     ) -> dict[str, Any]:
         born = record.created_at or record.first_detected_at
         price = record.price
@@ -216,6 +331,7 @@ class Views:
         }
         unknown = sorted(name for name, value in values.items() if value is None)
         dimensions = list(score.dimensions) if score is not None else []
+        assessed = quality.as_json() if quality is not None else _no_quality(self.schema_version)
         return {
             "id": str(record.id),
             "is_fixture": record.is_fixture,
@@ -239,13 +355,22 @@ class Views:
                 "quote_mint": price.quote_mint,
                 "quote_per_base_unit": _decimal(ratio, 18),
                 "sol_per_token": _decimal(per_token, 12) if per_token is not None else None,
+                "basis": "CURVE_COMPUTED (virtual quote / virtual token reserves)",
+                "quality": assessed["price_quality"],
+                "executable": EXECUTABLE_PRICE["status"],
             },
             "liquidity": None
             if record.liquidity_quote_raw is None
             else {
                 "quote_raw": str(record.liquidity_quote_raw),
                 "sol": _sol(record.liquidity_quote_raw, quote),
+                "basis": "REAL_QUOTE_RESERVES (never virtual reserves)",
+                "quality": assessed["liquidity_quality"],
             },
+            "launch_mode": assessed["launch_mode"],
+            "price_quality": assessed["price_quality"],
+            "liquidity_quality": assessed["liquidity_quality"],
+            "data_quality": assessed,
             "fdv": None
             if fdv_raw is None
             else {
@@ -291,21 +416,39 @@ class Views:
         sort: str = "age",
         phase: str | None = None,
         quality: str | None = None,
+        mode: str | None = None,
+        price_quality: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> dict[str, Any]:
         if sort not in SORTS:
             raise ValueError("sort must be age or score")
+        if mode is not None and mode not in MODES:
+            raise ValueError("mode must be STANDARD, MAYHEM or UNKNOWN")
+        if price_quality is not None and price_quality not in PRICE_QUALITIES:
+            raise ValueError("unknown price quality")
         latest = await self._latest_scores()
         finality = await self.state.finality_by_launch()
+        records = await self.store.launches()
+        qualities, _ = await self._qualities(records, now)
         rows = [
-            self._row(record, latest.get(record.id), finality.get(record.id), now)
-            for record in await self.store.launches()
+            self._row(
+                record,
+                latest.get(record.id),
+                finality.get(record.id),
+                now,
+                qualities.get(record.id),
+            )
+            for record in records
         ]
         if phase is not None:
             rows = [row for row in rows if row["phase"] == phase]
         if quality is not None:
             rows = [row for row in rows if row["evidence_quality"] == quality]
+        if mode is not None:
+            rows = [row for row in rows if row["launch_mode"] == mode]
+        if price_quality is not None:
+            rows = [row for row in rows if row["price_quality"] == price_quality]
         if sort == "age":
             rows.sort(key=lambda row: (row["age_seconds"], row["id"]))
         else:
@@ -344,7 +487,20 @@ class Views:
                     .order_by(outcome_windows.c.window_seconds)
                 )
             ).all()
-        row = self._row(record, history[-1] if history else None, finality.get(launch_id), now)
+        qualities, grouped = await self._qualities([record], now, single=True)
+        row = self._row(
+            record,
+            history[-1] if history else None,
+            finality.get(launch_id),
+            now,
+            qualities.get(launch_id),
+        )
+        window_quality = {
+            item.window_seconds: item.as_json()
+            for item in await self._outcome_qualities(
+                {launch_id: record}, qualities, grouped, launch_id
+            )
+        }
         trades = await self.store.trades(launch_id)
         row["timeline"] = [
             {
@@ -368,6 +524,7 @@ class Views:
                 ),
                 "measured_at": _iso(item.measured_at),
                 "measurement": item.measurement,
+                "quality": window_quality.get(item.window_seconds),
             }
             for item in windows
         ]
@@ -466,10 +623,89 @@ class Views:
             "budgets": rows,
         }
 
+    async def _assess_all(
+        self, now: datetime
+    ) -> tuple[Sequence[LaunchRecord], dict[UUID, LaunchQuality], list[OutcomeQuality]]:
+        records = await self.store.launches()
+        qualities, grouped = await self._qualities(records, now)
+        items = await self._outcome_qualities(
+            {record.id: record for record in records}, qualities, grouped
+        )
+        return records, qualities, items
+
+    async def outcomes(
+        self, *, now: datetime, window_seconds: int, limit: int = 50
+    ) -> dict[str, Any]:
+        """Comparable windows ranked apart from every raw measured observation."""
+        records, _, items = await self._assess_all(now)
+        by_id = {record.id: record for record in records}
+
+        def label(item: OutcomeQuality) -> dict[str, Any]:
+            record = by_id[item.launch_id]
+            return {
+                "launch_id": str(item.launch_id),
+                "mint": record.mint,
+                "symbol": record.symbol,
+                **item.as_json(),
+            }
+
+        ranked = ranking(items, window_seconds, limit=limit)
+        raw = [
+            label(item)
+            for item in sorted(items, key=lambda item: str(item.launch_id))
+            if item.window_seconds == window_seconds and item.status == "MEASURED"
+        ]
+        stats = outcome_statistics(item for item in items if item.window_seconds == window_seconds)
+        return {
+            "now": now.isoformat(),
+            "window_seconds": window_seconds,
+            "ranking": [
+                {
+                    **entry,
+                    "mint": by_id[UUID(entry["launch_id"])].mint,
+                    "symbol": by_id[UUID(entry["launch_id"])].symbol,
+                }
+                for entry in ranked
+            ],
+            "ranking_basis": "STANDARD launches with sufficient price evidence only",
+            "raw_observations": raw[:limit],
+            "raw_total": len(raw),
+            "statistics": stats.get(str(window_seconds)),
+            "note": NOT_REALISABLE,
+        }
+
+    async def _rejections(self, stats: dict[str, Any]) -> dict[str, Any]:
+        events = stats.get("ws_events", {}) or {}
+        counts = {name: int(events.get(name, 0)) for name in REJECTION_CLASSES}
+        result: dict[str, Any] = {
+            "by_class": counts,
+            "total": sum(counts.values()),
+            "pda_check": "UNCHANGED: a curve not derived from its mint is refused",
+        }
+        if self.has_v3:
+            from src.solana.live.diagnostics_store import stored
+
+            found = await stored(self.sessions)
+            result["samples"] = {
+                "available": True,
+                "by_class": found["samples_by_class"],
+                "latest": found["samples"][-10:],
+                "bounds": (stats.get("diagnostic_samples") or {}).get("bounds"),
+            }
+            result["provider_schema_findings"] = found["findings"]
+        else:
+            result["samples"] = {
+                "available": False,
+                "reason": f"SCHEMA_V{self.schema_version}: no frames were sampled",
+            }
+        if result["total"] and not (result["samples"].get("by_class") or {}):
+            result["causes"] = "UNKNOWN: no sample of the refused frames was recorded"
+        return result
+
     async def status(self, *, now: datetime) -> dict[str, Any]:
         runs = await self.state.runs(limit=20)
         run = runs[0] if runs else None
-        records: Sequence[LaunchRecord] = await self.store.launches()
+        records, qualities, outcome_items = await self._assess_all(now)
         minute = [r for r in records if (now - r.first_detected_at).total_seconds() <= 60]
         hour = [r for r in records if (now - r.first_detected_at).total_seconds() <= 3600]
         latencies = sorted(
@@ -622,6 +858,17 @@ class Views:
                 }
                 for item in runs
             ],
+            "data_quality": {
+                "rules_version": RULES_VERSION,
+                "available": self.has_v2,
+                "launches": summarise_launches(qualities.values()),
+                "outcomes": outcome_statistics(outcome_items),
+                "note": "Mode from the bonding-curve account; price quality from the reserve "
+                "identities; only real reserves are liquidity. " + NOT_REALISABLE,
+            },
+            "rejected_events": await self._rejections(stats),
+            "provider_schema": stats.get("provider_schema"),
+            "window": stats.get("window"),
             "safety": SAFETY,
         }
 

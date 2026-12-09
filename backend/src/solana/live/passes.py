@@ -139,6 +139,7 @@ class Passes:
         self.store, self.state = store, state
         self.config = config or ScoreConfig()
         self._last: dict[UUID, tuple[tuple[object, ...], int]] = {}
+        self._quality_since: datetime | None = None
 
     async def score(self, now: datetime) -> PassReport:
         report = PassReport()
@@ -217,6 +218,19 @@ class Passes:
                 )
             )
             return [sample_from_snapshot(_aware(r.read_at), r.slot, r.facts) for r in rows]
+
+    async def quality(self, now: datetime) -> int:
+        """Re-assess the data quality of launches whose evidence changed since the
+        last pass (schema v3); the evidence rows themselves are never touched."""
+        from src.solana.live.quality_store import assess, changed_launches, persist
+
+        ids = await changed_launches(self.store.sessions, self._quality_since)
+        if ids:
+            assessment = await assess(self.store.sessions, now=now, launch_ids=ids)
+            await persist(self.store.sessions, assessment, now=now)
+        # Advanced only once stored: a failed pass is assessed again next time.
+        self._quality_since = now
+        return len(ids)
 
     async def outcomes(self, now: datetime) -> PassReport:
         report = PassReport()

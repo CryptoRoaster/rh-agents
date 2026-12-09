@@ -215,13 +215,54 @@ SNAPSHOT_EARLY: Final = timedelta(seconds=15)
 
 @dataclass(frozen=True)
 class CurveSample:
-    """One curve account read: the price and reserves the chain held at `slot`."""
+    """One curve account read: the price and reserves the chain held at `slot`.
+
+    `price` is the curve's computed price (virtual quote / virtual token
+    reserves); `liquidity_quote_raw` is the **real** quote reserve. The other
+    reserve fields, where a read stored them, let `src.solana.quality` decide
+    whether the computed price is explained by real reserves at all.
+    """
 
     read_at: datetime
     slot: int | None
     price: Fraction | None
     liquidity_quote_raw: int | None
     complete: bool
+    virtual_quote_raw: int | None = None
+    virtual_token_raw: int | None = None
+    real_token_raw: int | None = None
+    initial_virtual_quote_raw: int | None = None
+    is_mayhem_mode: bool | None = None
+    quote_mint: str | None = None
+    quote_basis: str | None = None
+    fields_present: int | None = None
+
+
+def select_samples(
+    window: OutcomeWindow, record: LaunchRecord, samples: Sequence[CurveSample]
+) -> tuple[CurveSample | None, CurveSample | None]:
+    """(reference, end) as `measure_from_samples` chooses them; None where absent.
+
+    The end is the read nearest the due time (from `SNAPSHOT_EARLY` before to
+    `SNAPSHOT_TOLERANCE` after); the reference the first priced read after
+    detection, and only if it is not later than the end.
+    """
+    ordered = sorted(samples, key=lambda sample: sample.read_at)
+    ends = [
+        sample
+        for sample in ordered
+        if window.due_at - SNAPSHOT_EARLY <= sample.read_at <= window.due_at + SNAPSHOT_TOLERANCE
+    ]
+    if not ends:
+        return None, None
+    end = min(ends, key=lambda sample: abs((sample.read_at - window.due_at).total_seconds()))
+    priced = [
+        sample
+        for sample in ordered
+        if sample.price is not None and sample.read_at >= record.first_detected_at
+    ]
+    reference = priced[0] if priced and priced[0].read_at <= end.read_at else None
+    return reference, end
 
 
 def measure_from_samples(
@@ -257,24 +298,13 @@ def measure_from_samples(
         "score_end": score_end,
         "last_trade_at": None,
     }
-    priced = [
-        sample
-        for sample in ordered
-        if sample.price is not None and sample.read_at >= record.first_detected_at
-    ]
-    ends = [
-        sample
-        for sample in ordered
-        if window.due_at - SNAPSHOT_EARLY <= sample.read_at <= window.due_at + SNAPSHOT_TOLERANCE
-    ]
-    if not ends:
+    reference, end = select_samples(window, record, samples)
+    if end is None:
         reasons.append("NO_CURVE_READ_AT_DUE_TIME")
         return _done(window, OutcomeStatus.INCOMPLETE_OBSERVATION, now, facts, reasons)
-    end = min(ends, key=lambda sample: abs((sample.read_at - window.due_at).total_seconds()))
-    if not priced or priced[0].read_at > end.read_at:
+    if reference is None:
         reasons.append("NO_PRICED_CURVE_READ_BEFORE_END")
         return _done(window, OutcomeStatus.NO_REFERENCE, now, facts, reasons)
-    reference = priced[0]
     assert reference.price is not None
     facts["reference_price"] = _decimal(reference.price)
     facts["liquidity_start_quote_raw"] = reference.liquidity_quote_raw
@@ -344,6 +374,7 @@ __all__ = [
     "SNAPSHOT_TOLERANCE",
     "CurveSample",
     "measure_from_samples",
+    "select_samples",
     "SETTLE_GRACE",
     "displayed_status",
     "DEFAULT_WINDOWS_SECONDS",
