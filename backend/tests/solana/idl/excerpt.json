@@ -1,0 +1,1209 @@
+{
+ "_note": "Verbatim excerpt of official IDLs (events decoded by src.solana.layouts, their types, and creation instructions' account order). Source files pinned by commit and sha256.",
+ "programs": {
+  "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P": {
+   "commit": "e244b35ba70864c029411e81ed1bbd4dee4d2926",
+   "events": {
+    "CompleteEvent": [
+     95,
+     114,
+     97,
+     156,
+     212,
+     46,
+     152,
+     8
+    ],
+    "CompletePumpAmmMigrationEvent": [
+     189,
+     233,
+     93,
+     185,
+     92,
+     148,
+     234,
+     148
+    ],
+    "CreateEvent": [
+     27,
+     114,
+     169,
+     77,
+     222,
+     235,
+     99,
+     118
+    ],
+    "TradeEvent": [
+     189,
+     219,
+     127,
+     211,
+     78,
+     230,
+     97,
+     238
+    ]
+   },
+   "file": "pump.json",
+   "instructions": {
+    "create": {
+     "accounts": [
+      "mint",
+      "mint_authority",
+      "bonding_curve",
+      "associated_bonding_curve",
+      "global",
+      "mpl_token_metadata",
+      "metadata",
+      "user",
+      "system_program",
+      "token_program",
+      "associated_token_program",
+      "rent",
+      "event_authority",
+      "program"
+     ],
+     "discriminator": [
+      24,
+      30,
+      200,
+      40,
+      5,
+      28,
+      7,
+      119
+     ],
+     "fixed_addresses": {
+      "associated_token_program": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+      "mpl_token_metadata": "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s",
+      "rent": "SysvarRent111111111111111111111111111111111",
+      "system_program": "11111111111111111111111111111111",
+      "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+     }
+    },
+    "create_v2": {
+     "accounts": [
+      "mint",
+      "mint_authority",
+      "bonding_curve",
+      "associated_bonding_curve",
+      "global",
+      "user",
+      "system_program",
+      "token_program",
+      "associated_token_program",
+      "mayhem_program_id",
+      "global_params",
+      "sol_vault",
+      "mayhem_state",
+      "mayhem_token_vault",
+      "event_authority",
+      "program"
+     ],
+     "discriminator": [
+      214,
+      144,
+      76,
+      236,
+      95,
+      139,
+      49,
+      180
+     ],
+     "fixed_addresses": {
+      "associated_token_program": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+      "mayhem_program_id": "MAyhSmzXzV1pTf7LsNkrNwkWKTo4ougAJ1PPg47MD4e",
+      "system_program": "11111111111111111111111111111111",
+      "token_program": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+     }
+    }
+   },
+   "sha256": "a6c28543705f154d55215f6b12ecebdd1208bde6b68ea3b0dd30021b522a09c7",
+   "types": {
+    "CompleteEvent": {
+     "name": "CompleteEvent",
+     "type": {
+      "fields": [
+       {
+        "name": "user",
+        "type": "pubkey"
+       },
+       {
+        "name": "mint",
+        "type": "pubkey"
+       },
+       {
+        "name": "bonding_curve",
+        "type": "pubkey"
+       },
+       {
+        "name": "timestamp",
+        "type": "i64"
+       },
+       {
+        "name": "quote_mint",
+        "type": "pubkey"
+       }
+      ],
+      "kind": "struct"
+     }
+    },
+    "CompletePumpAmmMigrationEvent": {
+     "name": "CompletePumpAmmMigrationEvent",
+     "type": {
+      "fields": [
+       {
+        "name": "user",
+        "type": "pubkey"
+       },
+       {
+        "name": "mint",
+        "type": "pubkey"
+       },
+       {
+        "name": "mint_amount",
+        "type": "u64"
+       },
+       {
+        "docs": [
+         "The variable is interpreted as `amount` in the offchain services",
+         "It is amount in terms of quoteMint for the bondingCurve",
+         "The rename is not done yet to avoid breaking changes in offchain services."
+        ],
+        "name": "sol_amount",
+        "type": "u64"
+       },
+       {
+        "name": "pool_migration_fee",
+        "type": "u64"
+       },
+       {
+        "name": "bonding_curve",
+        "type": "pubkey"
+       },
+       {
+        "name": "timestamp",
+        "type": "i64"
+       },
+       {
+        "name": "pool",
+        "type": "pubkey"
+       },
+       {
+        "name": "quote_mint",
+        "type": "pubkey"
+       }
+      ],
+      "kind": "struct"
+     }
+    },
+    "CreateEvent": {
+     "name": "CreateEvent",
+     "type": {
+      "fields": [
+       {
+        "name": "name",
+        "type": "string"
+       },
+       {
+        "name": "symbol",
+        "type": "string"
+       },
+       {
+        "name": "uri",
+        "type": "string"
+       },
+       {
+        "name": "mint",
+        "type": "pubkey"
+       },
+       {
+        "name": "bonding_curve",
+        "type": "pubkey"
+       },
+       {
+        "name": "user",
+        "type": "pubkey"
+       },
+       {
+        "name": "creator",
+        "type": "pubkey"
+       },
+       {
+        "name": "timestamp",
+        "type": "i64"
+       },
+       {
+        "name": "virtual_token_reserves",
+        "type": "u64"
+       },
+       {
+        "name": "virtual_sol_reserves",
+        "type": "u64"
+       },
+       {
+        "name": "real_token_reserves",
+        "type": "u64"
+       },
+       {
+        "name": "token_total_supply",
+        "type": "u64"
+       },
+       {
+        "name": "token_program",
+        "type": "pubkey"
+       },
+       {
+        "name": "is_mayhem_mode",
+        "type": "bool"
+       },
+       {
+        "name": "is_cashback_enabled",
+        "type": "bool"
+       },
+       {
+        "name": "quote_mint",
+        "type": "pubkey"
+       },
+       {
+        "name": "virtual_quote_reserves",
+        "type": "u64"
+       },
+       {
+        "name": "creator_fee_bps",
+        "type": "u64"
+       },
+       {
+        "name": "is_holder_reward",
+        "type": "bool"
+       },
+       {
+        "name": "depth",
+        "type": "u8"
+       }
+      ],
+      "kind": "struct"
+     }
+    },
+    "Shareholder": {
+     "name": "Shareholder",
+     "type": {
+      "fields": [
+       {
+        "name": "address",
+        "type": "pubkey"
+       },
+       {
+        "name": "share_bps",
+        "type": "u16"
+       }
+      ],
+      "kind": "struct"
+     }
+    },
+    "TradeEvent": {
+     "docs": [
+      "ix_name: \"buy\" | \"sell\" | \"buy_exact_sol_in\""
+     ],
+     "name": "TradeEvent",
+     "type": {
+      "fields": [
+       {
+        "name": "mint",
+        "type": "pubkey"
+       },
+       {
+        "name": "sol_amount",
+        "type": "u64"
+       },
+       {
+        "name": "token_amount",
+        "type": "u64"
+       },
+       {
+        "name": "is_buy",
+        "type": "bool"
+       },
+       {
+        "name": "user",
+        "type": "pubkey"
+       },
+       {
+        "name": "timestamp",
+        "type": "i64"
+       },
+       {
+        "name": "virtual_sol_reserves",
+        "type": "u64"
+       },
+       {
+        "name": "virtual_token_reserves",
+        "type": "u64"
+       },
+       {
+        "name": "real_sol_reserves",
+        "type": "u64"
+       },
+       {
+        "name": "real_token_reserves",
+        "type": "u64"
+       },
+       {
+        "name": "fee_recipient",
+        "type": "pubkey"
+       },
+       {
+        "name": "fee_basis_points",
+        "type": "u64"
+       },
+       {
+        "name": "fee",
+        "type": "u64"
+       },
+       {
+        "name": "creator",
+        "type": "pubkey"
+       },
+       {
+        "name": "creator_fee_basis_points",
+        "type": "u64"
+       },
+       {
+        "name": "creator_fee",
+        "type": "u64"
+       },
+       {
+        "name": "track_volume",
+        "type": "bool"
+       },
+       {
+        "name": "total_unclaimed_tokens",
+        "type": "u64"
+       },
+       {
+        "name": "total_claimed_tokens",
+        "type": "u64"
+       },
+       {
+        "name": "current_sol_volume",
+        "type": "u64"
+       },
+       {
+        "name": "last_update_timestamp",
+        "type": "i64"
+       },
+       {
+        "name": "ix_name",
+        "type": "string"
+       },
+       {
+        "name": "mayhem_mode",
+        "type": "bool"
+       },
+       {
+        "name": "cashback_fee_basis_points",
+        "type": "u64"
+       },
+       {
+        "name": "cashback",
+        "type": "u64"
+       },
+       {
+        "name": "buyback_fee_basis_points",
+        "type": "u64"
+       },
+       {
+        "name": "buyback_fee",
+        "type": "u64"
+       },
+       {
+        "name": "shareholders",
+        "type": {
+         "vec": {
+          "defined": {
+           "name": "Shareholder"
+          }
+         }
+        }
+       },
+       {
+        "name": "quote_mint",
+        "type": "pubkey"
+       },
+       {
+        "name": "quote_amount",
+        "type": "u64"
+       },
+       {
+        "name": "virtual_quote_reserves",
+        "type": "u64"
+       },
+       {
+        "name": "real_quote_reserves",
+        "type": "u64"
+       },
+       {
+        "name": "holder_rewards_bps",
+        "type": "u64"
+       },
+       {
+        "name": "holder_rewards",
+        "type": "u64"
+       },
+       {
+        "name": "creator_fee_unclaimed",
+        "type": "u64"
+       },
+       {
+        "name": "quote_transfer_fee",
+        "type": "u64"
+       },
+       {
+        "name": "block0_fee",
+        "type": "u64"
+       }
+      ],
+      "kind": "struct"
+     }
+    }
+   },
+   "version": "0.1.0"
+  },
+  "LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj": {
+   "commit": "e7e0c96fe77bcf6a020b84a44c47a722aac8e359",
+   "events": {
+    "PoolCreateEvent": [
+     151,
+     215,
+     226,
+     9,
+     118,
+     161,
+     115,
+     174
+    ],
+    "TradeEvent": [
+     189,
+     219,
+     127,
+     211,
+     78,
+     230,
+     97,
+     238
+    ]
+   },
+   "file": "launchlab.json",
+   "instructions": {
+    "initialize_v2": {
+     "accounts": [
+      "payer",
+      "creator",
+      "global_config",
+      "platform_config",
+      "authority",
+      "pool_state",
+      "base_mint",
+      "quote_mint",
+      "base_vault",
+      "quote_vault",
+      "metadata_account",
+      "base_token_program",
+      "quote_token_program",
+      "metadata_program",
+      "system_program",
+      "rent_program",
+      "event_authority",
+      "program"
+     ],
+     "discriminator": [
+      67,
+      153,
+      175,
+      39,
+      218,
+      16,
+      38,
+      32
+     ],
+     "fixed_addresses": {
+      "base_token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+      "metadata_program": "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s",
+      "quote_token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+      "rent_program": "SysvarRent111111111111111111111111111111111",
+      "system_program": "11111111111111111111111111111111"
+     }
+    },
+    "initialize_with_token_2022": {
+     "accounts": [
+      "payer",
+      "creator",
+      "global_config",
+      "platform_config",
+      "authority",
+      "pool_state",
+      "base_mint",
+      "quote_mint",
+      "base_vault",
+      "quote_vault",
+      "base_token_program",
+      "quote_token_program",
+      "system_program",
+      "event_authority",
+      "program"
+     ],
+     "discriminator": [
+      37,
+      190,
+      126,
+      222,
+      44,
+      154,
+      171,
+      17
+     ],
+     "fixed_addresses": {
+      "base_token_program": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "quote_token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+      "system_program": "11111111111111111111111111111111"
+     }
+    }
+   },
+   "sha256": "963189409945069409f32e345d4adf2892e0b3ca1be504372577fe34a23c6cdb",
+   "types": {
+    "AmmCreatorFeeOn": {
+     "docs": [
+      "migrate to cpmm, creator fee on quote token or both token"
+     ],
+     "name": "AmmCreatorFeeOn",
+     "type": {
+      "kind": "enum",
+      "variants": [
+       {
+        "name": "QuoteToken"
+       },
+       {
+        "name": "BothToken"
+       }
+      ]
+     }
+    },
+    "ConstantCurve": {
+     "name": "ConstantCurve",
+     "type": {
+      "fields": [
+       {
+        "name": "supply",
+        "type": "u64"
+       },
+       {
+        "name": "total_base_sell",
+        "type": "u64"
+       },
+       {
+        "name": "total_quote_fund_raising",
+        "type": "u64"
+       },
+       {
+        "name": "migrate_type",
+        "type": "u8"
+       }
+      ],
+      "kind": "struct"
+     }
+    },
+    "CurveParams": {
+     "name": "CurveParams",
+     "type": {
+      "kind": "enum",
+      "variants": [
+       {
+        "fields": [
+         {
+          "name": "data",
+          "type": {
+           "defined": {
+            "name": "ConstantCurve"
+           }
+          }
+         }
+        ],
+        "name": "Constant"
+       },
+       {
+        "fields": [
+         {
+          "name": "data",
+          "type": {
+           "defined": {
+            "name": "FixedCurve"
+           }
+          }
+         }
+        ],
+        "name": "Fixed"
+       },
+       {
+        "fields": [
+         {
+          "name": "data",
+          "type": {
+           "defined": {
+            "name": "LinearCurve"
+           }
+          }
+         }
+        ],
+        "name": "Linear"
+       }
+      ]
+     }
+    },
+    "FixedCurve": {
+     "name": "FixedCurve",
+     "type": {
+      "fields": [
+       {
+        "name": "supply",
+        "type": "u64"
+       },
+       {
+        "name": "total_quote_fund_raising",
+        "type": "u64"
+       },
+       {
+        "name": "migrate_type",
+        "type": "u8"
+       }
+      ],
+      "kind": "struct"
+     }
+    },
+    "LinearCurve": {
+     "name": "LinearCurve",
+     "type": {
+      "fields": [
+       {
+        "name": "supply",
+        "type": "u64"
+       },
+       {
+        "name": "total_quote_fund_raising",
+        "type": "u64"
+       },
+       {
+        "name": "migrate_type",
+        "type": "u8"
+       }
+      ],
+      "kind": "struct"
+     }
+    },
+    "MintParams": {
+     "docs": [
+      "Represents the parameters for initializing a new token mint",
+      "# Fields",
+      "* `decimals` - Number of decimal places for the token",
+      "* `name` - Name of the token",
+      "* `symbol` - Symbol/ticker of the token",
+      "* `uri` - URI pointing to token metadata"
+     ],
+     "name": "MintParams",
+     "type": {
+      "fields": [
+       {
+        "name": "decimals",
+        "type": "u8"
+       },
+       {
+        "name": "name",
+        "type": "string"
+       },
+       {
+        "name": "symbol",
+        "type": "string"
+       },
+       {
+        "name": "uri",
+        "type": "string"
+       }
+      ],
+      "kind": "struct"
+     }
+    },
+    "PoolCreateEvent": {
+     "docs": [
+      "Emitted when pool created"
+     ],
+     "name": "PoolCreateEvent",
+     "type": {
+      "fields": [
+       {
+        "name": "pool_state",
+        "type": "pubkey"
+       },
+       {
+        "name": "creator",
+        "type": "pubkey"
+       },
+       {
+        "name": "config",
+        "type": "pubkey"
+       },
+       {
+        "name": "base_mint_param",
+        "type": {
+         "defined": {
+          "name": "MintParams"
+         }
+        }
+       },
+       {
+        "name": "curve_param",
+        "type": {
+         "defined": {
+          "name": "CurveParams"
+         }
+        }
+       },
+       {
+        "name": "vesting_param",
+        "type": {
+         "defined": {
+          "name": "VestingParams"
+         }
+        }
+       },
+       {
+        "name": "amm_fee_on",
+        "type": {
+         "defined": {
+          "name": "AmmCreatorFeeOn"
+         }
+        }
+       }
+      ],
+      "kind": "struct"
+     }
+    },
+    "PoolStatus": {
+     "docs": [
+      "Represents the different states a pool can be in",
+      "* Fund - Initial state where pool is accepting funds",
+      "* Migrate - Pool funding has ended and waiting for migration",
+      "* Trade - Pool migration is complete and amm trading is enabled"
+     ],
+     "name": "PoolStatus",
+     "type": {
+      "kind": "enum",
+      "variants": [
+       {
+        "name": "Fund"
+       },
+       {
+        "name": "Migrate"
+       },
+       {
+        "name": "Trade"
+       }
+      ]
+     }
+    },
+    "TradeDirection": {
+     "docs": [
+      "Specifies the direction of a trade in the bonding curve",
+      "This is important because curves can treat tokens differently through weights or offsets"
+     ],
+     "name": "TradeDirection",
+     "type": {
+      "kind": "enum",
+      "variants": [
+       {
+        "name": "Buy"
+       },
+       {
+        "name": "Sell"
+       }
+      ]
+     }
+    },
+    "TradeEvent": {
+     "docs": [
+      "Emitted when trade process"
+     ],
+     "name": "TradeEvent",
+     "type": {
+      "fields": [
+       {
+        "name": "pool_state",
+        "type": "pubkey"
+       },
+       {
+        "name": "total_base_sell",
+        "type": "u64"
+       },
+       {
+        "name": "virtual_base",
+        "type": "u64"
+       },
+       {
+        "name": "virtual_quote",
+        "type": "u64"
+       },
+       {
+        "name": "real_base_before",
+        "type": "u64"
+       },
+       {
+        "name": "real_quote_before",
+        "type": "u64"
+       },
+       {
+        "name": "real_base_after",
+        "type": "u64"
+       },
+       {
+        "name": "real_quote_after",
+        "type": "u64"
+       },
+       {
+        "name": "amount_in",
+        "type": "u64"
+       },
+       {
+        "name": "amount_out",
+        "type": "u64"
+       },
+       {
+        "name": "protocol_fee",
+        "type": "u64"
+       },
+       {
+        "name": "platform_fee",
+        "type": "u64"
+       },
+       {
+        "name": "creator_fee",
+        "type": "u64"
+       },
+       {
+        "name": "share_fee",
+        "type": "u64"
+       },
+       {
+        "name": "trade_direction",
+        "type": {
+         "defined": {
+          "name": "TradeDirection"
+         }
+        }
+       },
+       {
+        "name": "pool_status",
+        "type": {
+         "defined": {
+          "name": "PoolStatus"
+         }
+        }
+       },
+       {
+        "name": "exact_in",
+        "type": "bool"
+       }
+      ],
+      "kind": "struct"
+     }
+    },
+    "VestingParams": {
+     "name": "VestingParams",
+     "type": {
+      "fields": [
+       {
+        "name": "total_locked_amount",
+        "type": "u64"
+       },
+       {
+        "name": "cliff_period",
+        "type": "u64"
+       },
+       {
+        "name": "unlock_period",
+        "type": "u64"
+       }
+      ],
+      "kind": "struct"
+     }
+    }
+   },
+   "version": "0.2.0"
+  },
+  "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN": {
+   "commit": "a13081cb03131fc12a36eb6c4ebd04235ca5824b",
+   "events": {
+    "EvtCurveComplete": [
+     229,
+     231,
+     86,
+     84,
+     156,
+     134,
+     75,
+     24
+    ],
+    "EvtCurveCompleteWithTransferHook": [
+     59,
+     47,
+     109,
+     205,
+     13,
+     31,
+     44,
+     159
+    ],
+    "EvtInitializePool": [
+     228,
+     50,
+     246,
+     85,
+     203,
+     66,
+     134,
+     37
+    ],
+    "EvtInitializePoolWithTransferHook": [
+     213,
+     137,
+     164,
+     53,
+     193,
+     74,
+     15,
+     110
+    ]
+   },
+   "file": "dbc.json",
+   "instructions": {
+    "initialize_virtual_pool_with_spl_token": {
+     "accounts": [
+      "config",
+      "pool_authority",
+      "creator",
+      "base_mint",
+      "quote_mint",
+      "pool",
+      "base_vault",
+      "quote_vault",
+      "mint_metadata",
+      "metadata_program",
+      "payer",
+      "token_quote_program",
+      "token_program",
+      "system_program",
+      "event_authority",
+      "program"
+     ],
+     "discriminator": [
+      140,
+      85,
+      215,
+      176,
+      102,
+      54,
+      104,
+      79
+     ],
+     "fixed_addresses": {
+      "metadata_program": "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s",
+      "pool_authority": "FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM",
+      "system_program": "11111111111111111111111111111111",
+      "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+     }
+    },
+    "initialize_virtual_pool_with_token2022": {
+     "accounts": [
+      "config",
+      "pool_authority",
+      "creator",
+      "base_mint",
+      "quote_mint",
+      "pool",
+      "base_vault",
+      "quote_vault",
+      "payer",
+      "token_quote_program",
+      "token_program",
+      "system_program",
+      "event_authority",
+      "program"
+     ],
+     "discriminator": [
+      169,
+      118,
+      51,
+      78,
+      145,
+      110,
+      220,
+      155
+     ],
+     "fixed_addresses": {
+      "pool_authority": "FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM",
+      "system_program": "11111111111111111111111111111111",
+      "token_program": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+     }
+    },
+    "initialize_virtual_pool_with_token2022_transfer_hook": {
+     "accounts": [
+      "config",
+      "pool_authority",
+      "creator",
+      "base_mint",
+      "quote_mint",
+      "pool",
+      "base_vault",
+      "quote_vault",
+      "transfer_hook_program",
+      "payer",
+      "token_quote_program",
+      "token_program",
+      "system_program",
+      "event_authority",
+      "program"
+     ],
+     "discriminator": [
+      182,
+      13,
+      233,
+      177,
+      42,
+      145,
+      135,
+      2
+     ],
+     "fixed_addresses": {
+      "pool_authority": "FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM",
+      "system_program": "11111111111111111111111111111111",
+      "token_program": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+     }
+    }
+   },
+   "sha256": "63035b9a4a04b6a7f8fb9f81778275049c129a70d6f8bf6e08866516cf3da4cc",
+   "types": {
+    "EvtCurveComplete": {
+     "name": "EvtCurveComplete",
+     "type": {
+      "fields": [
+       {
+        "name": "pool",
+        "type": "pubkey"
+       },
+       {
+        "name": "config",
+        "type": "pubkey"
+       },
+       {
+        "name": "base_reserve",
+        "type": "u64"
+       },
+       {
+        "name": "quote_reserve",
+        "type": "u64"
+       }
+      ],
+      "kind": "struct"
+     }
+    },
+    "EvtCurveCompleteWithTransferHook": {
+     "name": "EvtCurveCompleteWithTransferHook",
+     "type": {
+      "fields": [
+       {
+        "name": "pool",
+        "type": "pubkey"
+       },
+       {
+        "name": "config",
+        "type": "pubkey"
+       },
+       {
+        "name": "base_reserve",
+        "type": "u64"
+       },
+       {
+        "name": "quote_reserve",
+        "type": "u64"
+       }
+      ],
+      "kind": "struct"
+     }
+    },
+    "EvtInitializePool": {
+     "name": "EvtInitializePool",
+     "type": {
+      "fields": [
+       {
+        "name": "pool",
+        "type": "pubkey"
+       },
+       {
+        "name": "config",
+        "type": "pubkey"
+       },
+       {
+        "name": "creator",
+        "type": "pubkey"
+       },
+       {
+        "name": "base_mint",
+        "type": "pubkey"
+       },
+       {
+        "name": "pool_type",
+        "type": "u8"
+       },
+       {
+        "name": "activation_point",
+        "type": "u64"
+       }
+      ],
+      "kind": "struct"
+     }
+    },
+    "EvtInitializePoolWithTransferHook": {
+     "name": "EvtInitializePoolWithTransferHook",
+     "type": {
+      "fields": [
+       {
+        "name": "pool",
+        "type": "pubkey"
+       },
+       {
+        "name": "config",
+        "type": "pubkey"
+       },
+       {
+        "name": "creator",
+        "type": "pubkey"
+       },
+       {
+        "name": "base_mint",
+        "type": "pubkey"
+       },
+       {
+        "name": "pool_type",
+        "type": "u8"
+       },
+       {
+        "name": "activation_point",
+        "type": "u64"
+       }
+      ],
+      "kind": "struct"
+     }
+    }
+   },
+   "version": "0.2.2"
+  }
+ }
+}
