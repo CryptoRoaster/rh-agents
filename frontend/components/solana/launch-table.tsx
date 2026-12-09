@@ -7,6 +7,7 @@ import {
   dimensionMap,
   formatAge,
   formatSol,
+  completenessLabel,
   qualityTone,
   shortKey,
   type Launch,
@@ -120,6 +121,8 @@ export function LaunchTable({
             <th>FDV</th>
             <th>Score</th>
             <th>G L S W P</th>
+            <th>5D known</th>
+            <th>Basis</th>
             <th>Quality</th>
             <th>Unknown</th>
           </tr>
@@ -165,6 +168,28 @@ export function LaunchTable({
               </td>
               <td>
                 <Bands launch={launch} />
+              </td>
+              <td
+                title={
+                  launch.dimension_completeness
+                    ? `unknown: ${launch.dimension_completeness.unknown.join(", ") || "none"}`
+                    : "UNKNOWN"
+                }
+              >
+                {completenessLabel(launch.dimension_completeness)}
+              </td>
+              <td>
+                {launch.discovery_basis === "PROVIDER_CLAIM" ? (
+                  <StatusBadge
+                    tone={launch.verified_on_chain ? "cyan" : "orange"}
+                  >
+                    {launch.verified_on_chain
+                      ? "CLAIM · READ"
+                      : "CLAIM · UNVERIFIED"}
+                  </StatusBadge>
+                ) : (
+                  <span className="scout-muted">on-chain</span>
+                )}
               </td>
               <td>
                 <StatusBadge tone={qualityTone(launch.evidence_quality)}>

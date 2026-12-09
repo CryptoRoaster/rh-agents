@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  budgetsByProvider,
+  completenessLabel,
+  originLabel,
+  originTone,
+  type Period,
   formatAge,
   formatRatio,
   formatSol,
@@ -109,5 +114,59 @@ describe("presentation helpers never invent values", () => {
     expect(points.map((p) => p.dimension)).toEqual(["GAP", "SPEED"]);
     expect(points[0].y).toBeCloseTo(-50);
     expect(points[1].x).toBeCloseTo(0);
+  });
+});
+
+describe("cost-optimised discovery helpers", () => {
+  it("names every data origin and never shows fixtures as live", () => {
+    expect(originLabel("FIXTURE")).toBe("FIXTURE DATA");
+    expect(originLabel("LIVE")).toBe("LIVE DATA");
+    expect(originLabel("OFFLINE_REPLAY")).toBe("OFFLINE REPLAY");
+    expect(originLabel("MIXED")).toBe("MIXED ORIGINS");
+    expect(originLabel(undefined)).toBe("NO DATA");
+    expect(originTone("FIXTURE")).not.toBe(originTone("LIVE"));
+  });
+
+  it("keeps the newest row per provider and period", () => {
+    const row = (provider: string, period: Period, start: string) => ({
+      provider,
+      period,
+      period_start: start,
+      credits_used: 1,
+      credits_limit: 10,
+      requests: 0,
+      requests_limit: null,
+      http_attempts: 0,
+      ws_messages: 0,
+      ws_messages_limit: null,
+      ws_bytes: 0,
+      ws_bytes_limit: null,
+      reconnects: 0,
+      reconnects_limit: null,
+      by_method: {},
+      exhausted: null,
+      updated_at: null,
+    });
+    const grouped = budgetsByProvider([
+      row("HELIUS_FREE", "DAY", "2026-12-05"),
+      row("HELIUS_FREE", "DAY", "2026-12-06"),
+      row("PUMPPORTAL_FREE", "MONTH", "2026-12"),
+    ]);
+    expect(grouped.HELIUS_FREE.DAY?.period_start).toBe("2026-12-06");
+    expect(grouped.PUMPPORTAL_FREE.MONTH?.period_start).toBe("2026-12");
+    expect(grouped.HELIUS_FREE.MONTH).toBeUndefined();
+  });
+
+  it("shows 5D completeness as known/of, UNKNOWN when absent", () => {
+    expect(completenessLabel(undefined)).toBe("UNKNOWN");
+    expect(
+      completenessLabel({
+        known: ["GAP"],
+        unknown: ["LIQUIDITY", "SPEED", "WHALES", "PULSE"],
+        known_count: 1,
+        of: 5,
+        complete: false,
+      }),
+    ).toBe("1/5");
   });
 });

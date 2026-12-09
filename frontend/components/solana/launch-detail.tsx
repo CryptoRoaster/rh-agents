@@ -1,6 +1,7 @@
 import { StatusBadge } from "@/components/console/ui";
 import {
   bandTone,
+  completenessLabel,
   formatAge,
   formatMs,
   formatRatio,
@@ -95,6 +96,19 @@ export function LaunchDetailView({ launch }: { launch: LaunchDetail }) {
           {formatSol(launch.fdv?.sol)}{" "}
           {launch.fdv ? `(${launch.fdv.basis})` : ""}
         </dd>
+        <dt>Discovery basis</dt>
+        <dd>
+          {launch.discovery_basis === "PROVIDER_CLAIM"
+            ? `Provider claim (PumpPortal, processed) · ${launch.verified_on_chain ? "accounts read on chain" : "NOT verified on chain"}`
+            : (launch.discovery_basis ?? "UNKNOWN")}
+        </dd>
+        <dt>5D completeness</dt>
+        <dd>
+          {completenessLabel(launch.dimension_completeness)}
+          {launch.dimension_completeness?.unknown.length
+            ? ` · unknown: ${launch.dimension_completeness.unknown.join(", ")}`
+            : ""}
+        </dd>
         <dt>Finality</dt>
         <dd>{launch.finality}</dd>
         <dt>Unknown fields</dt>
@@ -130,27 +144,85 @@ export function LaunchDetailView({ launch }: { launch: LaunchDetail }) {
               <th>Max drawdown</th>
               <th>Trades</th>
               <th>Score</th>
+              <th>Basis</th>
             </tr>
           </thead>
           <tbody>
             {launch.outcomes.map((item) => (
               <tr key={item.window_seconds}>
                 <td>{formatWindow(item.window_seconds)}</td>
-                <td>{item.status}</td>
+                <td>
+                  {item.status}
+                  {item.derived ? (
+                    <>
+                      {" "}
+                      <StatusBadge tone="orange">derived</StatusBadge>
+                    </>
+                  ) : null}
+                  {item.overdue && !item.derived ? (
+                    <>
+                      {" "}
+                      <StatusBadge tone="slate">overdue</StatusBadge>
+                    </>
+                  ) : null}
+                </td>
                 <td>{formatRatio(item.measurement?.price_change)}</td>
                 <td>{formatRatio(item.measurement?.max_rise)}</td>
                 <td>{formatRatio(item.measurement?.max_drawdown)}</td>
-                <td>{item.measurement ? item.measurement.trades : "—"}</td>
+                <td>
+                  {item.measurement
+                    ? (item.measurement.trades ?? "not observed")
+                    : "—"}
+                </td>
                 <td>
                   {item.measurement
                     ? `${item.measurement.score_start ?? "?"} → ${item.measurement.score_end ?? "?"}`
                     : "—"}
+                </td>
+                <td className="scout-muted">
+                  {item.derived
+                    ? (item.derived_reasons ?? []).join(", ")
+                    : (item.measurement?.reasons ?? []).join(", ")}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      <h4>On-chain enrichment</h4>
+      {!launch.enrichment ? (
+        <p className="scout-muted">Not reported by this API.</p>
+      ) : !launch.enrichment.available ? (
+        <p className="scout-muted">
+          Not available for this database ({launch.enrichment.reason}).
+        </p>
+      ) : Object.keys(launch.enrichment.latest).length === 0 ? (
+        <p className="scout-muted">
+          No account read yet (selective: not every launch is read).
+        </p>
+      ) : (
+        <dl className="scout-facts">
+          {Object.entries(launch.enrichment.latest).map(([kind, read]) => (
+            <div key={kind} className="solana-enrichment">
+              <dt>
+                {kind} · {read.status}
+                {read.sampled ? " · sampled" : ""}
+              </dt>
+              <dd className="scout-mono">
+                slot {read.slot ?? "UNKNOWN"} ·{" "}
+                {read.read_at?.slice(11, 19) ?? "?"} ·{" "}
+                {Object.entries(read.facts)
+                  .filter(([, value]) => value !== null && value !== "")
+                  .map(
+                    ([name, value]) =>
+                      `${name}=${Array.isArray(value) ? value.join("|") || "none" : String(value)}`,
+                  )
+                  .join(" · ")}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
       <h4>Recent trades ({launch.trades.count})</h4>
       <ul className="solana-trades">
         {launch.trades.recent.slice(0, 10).map((trade) => (

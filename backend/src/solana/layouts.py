@@ -333,16 +333,68 @@ def layout_for(program_id: str, discriminator: bytes) -> EventLayout | None:
     return BY_PROGRAM.get((program_id, discriminator))
 
 
+# Every event the pinned pump.fun IDL declares (32), by name. Only the four
+# above are decoded; the rest (fee, volume-accumulator, admin and quote-control
+# events) carry nothing discovery uses. Naming them separates "a known event
+# this stage ignores" from "an event no pinned IDL knows" (LIVE01: 141 pump.fun
+# events were counted as undecoded without a name).
+PUMP_FUN_EVENT_NAMES: Final = (
+    "AddQuoteControlMintEvent",
+    "AdminCtoEvent",
+    "AdminSetIdlAuthorityEvent",
+    "AdminUpdateTokenIncentivesEvent",
+    "ClaimCashbackEvent",
+    "ClaimTokenIncentivesEvent",
+    "CloseUserVolumeAccumulatorEvent",
+    "CollectCreatorFeeEvent",
+    "CompleteEvent",
+    "CompletePumpAmmMigrationEvent",
+    "CreateEvent",
+    "DistributeCreatorFeesEvent",
+    "DistributeFeeToHoldersEvent",
+    "ExtendAccountEvent",
+    "InitUserVolumeAccumulatorEvent",
+    "MigrateBondingCurveCreatorEvent",
+    "MinimumDistributableFeeEvent",
+    "PostCompleteBuyEvent",
+    "RemoveQuoteControlMintEvent",
+    "ReservedFeeRecipientsEvent",
+    "SetCreatorEvent",
+    "SetMetaplexCreatorEvent",
+    "SetParamsEvent",
+    "SetQuoteControlAdminEvent",
+    "SetQuoteControlMintReservesEvent",
+    "SetQuoteControlReservesAdminEvent",
+    "SweepBondingCurveFeeEvent",
+    "SyncUserVolumeAccumulatorEvent",
+    "TradeEvent",
+    "UpdateCreatorFeeConfigEvent",
+    "UpdateGlobalAuthorityEvent",
+    "UpdateMayhemVirtualParamsEvent",
+)
+KNOWN_EVENT_NAMES: Final = {
+    (PUMP_FUN_PROGRAM, anchor_event_discriminator(name)): name for name in PUMP_FUN_EVENT_NAMES
+}
+
+
+def known_event_name(program_id: str, discriminator: bytes) -> str | None:
+    """The IDL name of an event this stage does not decode, where the IDL has one."""
+    return KNOWN_EVENT_NAMES.get((program_id, discriminator))
+
+
 __all__ = [
     "BY_PROGRAM",
     "EVENTS",
     "Enum",
     "EventLayout",
+    "KNOWN_EVENT_NAMES",
     "LayoutError",
+    "PUMP_FUN_EVENT_NAMES",
     "Prim",
     "Struct",
     "Vec",
     "anchor_event_discriminator",
     "decode_struct",
+    "known_event_name",
     "layout_for",
 ]

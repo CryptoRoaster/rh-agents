@@ -5,8 +5,21 @@ Pure reads. Every number is either evidenced or `null` with the field named in
 units per token base unit). SOL amounts are shown only where the quote mint is
 wrapped SOL (9 decimals, a property of that mint). FDV is price × total supply
 in the quote asset; there is no USD conversion. The safety status is always
-NOT_ASSESSED: no authority, holder or LP-control read exists for Solana, and
-no trade path exists at all.
+NOT_ASSESSED: mint/freeze authorities and Token-2022 extensions, where an
+enrichment read them, are shown as facts, never as a safety verdict, and no
+trade path exists at all.
+
+Schema v1 databases (the LIVE01 observation) are read as they are: the
+sections that need schema-v2 tables (provider claims, provider budgets,
+account snapshots) say `available: false` instead of failing or migrating.
+
+Outcome windows still PENDING well after their due time, with no observer
+running, are shown as INCOMPLETE_OBSERVATION marked `derived` (see
+`outcomes.displayed_status`); nothing is written.
+
+Every response names its data origin: FIXTURE (recorded fixtures), LIVE
+(a live observer wrote it), OFFLINE_REPLAY (recorded live data replayed
+offline), or MIXED/NONE.
 """
 
 from collections import Counter
@@ -20,21 +33,31 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from src.solana.discovery.sql import SqlLaunchStore, outcome_windows, scores
+from src.solana.discovery.sql import (
+    SqlLaunchStore,
+    account_snapshots,
+    outcome_windows,
+    provider_claims,
+    scores,
+)
 from src.solana.discovery.store import LaunchRecord
+from src.solana.live.ledger import ledger_rows
 from src.solana.live.state import ObserverState, RunRecord
 from src.solana.metrics import nearest_rank
-from src.solana.outcomes import NOT_REALISABLE
+from src.solana.outcomes import NOT_REALISABLE, displayed_status
 from src.solana.programs import WRAPPED_SOL_MINT
+from src.solana.scoring import Dimension
 
 HEARTBEAT_STALE_SECONDS: Final = 20
+CLAIMS_SCHEMA: Final = 2
 SOL_DECIMALS: Final = 9
 SAFETY: Final = {
     "status": "NOT_ASSESSED",
     "trade_path": "NONE",
     "notes": [
         "Observation only: no BUY, SELL, approval or signing path exists for Solana.",
-        "Mint/freeze authority, holder and LP-control facts are not read: UNKNOWN.",
+        "Mint/freeze authority and Token-2022 extensions are facts where read, not a verdict.",
+        "Holder and LP-control safety is not assessed: UNKNOWN.",
         "A high score is not a BUY approval; UNKNOWN is not a safety PASS.",
     ],
 }
@@ -100,11 +123,63 @@ def connection(run: RunRecord | None, now: datetime) -> dict[str, Any]:
     }
 
 
+def data_origin(modes: Sequence[str], fixture_flags: Sequence[bool]) -> str:
+    """FIXTURE, LIVE, OFFLINE_REPLAY, MIXED or NONE, from the runs that wrote data."""
+    origins = set()
+    for mode, is_fixture in zip(modes, fixture_flags, strict=True):
+        if mode == "OFFLINE_REPLAY":
+            origins.add("OFFLINE_REPLAY")
+        elif is_fixture:
+            origins.add("FIXTURE")
+        else:
+            origins.add("LIVE")
+    if not origins:
+        return "NONE"
+    return origins.pop() if len(origins) == 1 else "MIXED"
+
+
+def dimension_completeness(score: Any) -> dict[str, Any]:
+    """Which of the five dimensions are known, never a filled-in total."""
+    parts = {part["dimension"]: part for part in (score.dimensions if score is not None else [])}
+    known = [name for name in Dimension if parts.get(name.value, {}).get("band") is not None]
+    return {
+        "known": [name.value for name in known],
+        "unknown": [name.value for name in Dimension if name not in known],
+        "known_count": len(known),
+        "of": len(Dimension),
+        "complete": len(known) == len(Dimension),
+    }
+
+
 class Views:
-    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self, sessions: async_sessionmaker[AsyncSession], *, schema_version: int = CLAIMS_SCHEMA
+    ) -> None:
         self.sessions = sessions
+        self.schema_version = schema_version
         self.store = SqlLaunchStore(sessions)
         self.state = ObserverState(sessions)
+
+    @property
+    def has_v2(self) -> bool:
+        return self.schema_version >= CLAIMS_SCHEMA
+
+    async def _observer_running(self, now: datetime) -> bool:
+        runs = await self.state.runs(limit=1)
+        if not runs:
+            return False
+        run = runs[0]
+        age = (now - run.heartbeat_at).total_seconds()
+        return run.stopped_at is None and age <= HEARTBEAT_STALE_SECONDS
+
+    async def _snapshots(self, launch_id: UUID | None = None) -> list[Any]:
+        if not self.has_v2:
+            return []
+        query = select(account_snapshots).order_by(account_snapshots.c.read_at)
+        if launch_id is not None:
+            query = query.where(account_snapshots.c.launch_id == launch_id)
+        async with self.sessions() as session:
+            return list((await session.execute(query)).all())
 
     async def _latest_scores(self) -> dict[UUID, Any]:
         async with self.sessions() as session:
@@ -194,7 +269,15 @@ class Views:
                 "unknown_reasons": dict(score.unknown_reasons or {}),
             },
             "evidence_quality": score.evidence_quality if score is not None else "UNSCORED",
+            "dimension_completeness": dimension_completeness(score),
             "finality": finality or "UNCHECKED",
+            "discovery_basis": "PROVIDER_CLAIM"
+            if "PROVIDER_CLAIM_PUMPPORTAL" in record.flags
+            else "ON_CHAIN_EVENT",
+            # Accounts read is not enough when the claimed signature itself
+            # was dropped or failed on chain.
+            "verified_on_chain": "UNVERIFIED_ON_CHAIN" not in record.flags
+            and finality not in {"DROPPED", "FAILED"},
             "flags": list(record.flags),
             "missing_at_detection": list(record.missing_at_detection),
             "unknown_fields": unknown,
@@ -274,16 +357,21 @@ class Views:
             }
             for item in history
         ]
+        running = await self._observer_running(now)
         row["outcomes"] = [
             {
                 "window_seconds": item.window_seconds,
                 "due_at": _iso(item.due_at),
-                "status": item.status,
+                "stored_status": item.status,
+                **displayed_status(
+                    item.status, _aware(item.due_at) or now, now=now, observer_running=running
+                ),
                 "measured_at": _iso(item.measured_at),
                 "measurement": item.measurement,
             }
             for item in windows
         ]
+        row["enrichment"] = self._enrichment(await self._snapshots(launch_id))
         row["outcome_note"] = NOT_REALISABLE
         row["trades"] = {
             "count": len(trades),
@@ -302,7 +390,7 @@ class Views:
         }
         row["evidence"] = {
             "first_signature": record.first_signature,
-            "latest_slot": record.latest_slot,
+            "latest_slot": None if "SLOT_UNKNOWN" in record.flags else record.latest_slot,
             "latest_evidence_at": record.latest_evidence_at.isoformat(),
             "latest_evidence_basis": record.latest_evidence_basis.value,
             "creator": record.creator,
@@ -311,6 +399,72 @@ class Views:
             "uri": record.uri,
         }
         return row
+
+    def _enrichment(self, snapshots: Sequence[Any]) -> dict[str, Any]:
+        """The latest account read per kind, as stored facts (or why there are none)."""
+        if not self.has_v2:
+            return {"available": False, "reason": f"SCHEMA_V{self.schema_version}"}
+        latest: dict[str, Any] = {}
+        for item in snapshots:
+            latest[item.kind] = item
+        return {
+            "available": True,
+            "reads": len(snapshots),
+            "latest": {
+                kind: {
+                    "status": item.status,
+                    "purpose": item.purpose,
+                    "slot": item.slot,
+                    "read_at": _iso(item.read_at),
+                    "provider": item.provider,
+                    "sampled": item.sampled,
+                    "facts": item.facts,
+                }
+                for kind, item in sorted(latest.items())
+            },
+        }
+
+    async def _providers(self, now: datetime, discovery: str | None) -> dict[str, Any]:
+        if not self.has_v2:
+            return {"available": False, "reason": f"SCHEMA_V{self.schema_version}"}
+        rows = await ledger_rows(self.sessions)
+        async with self.sessions() as session:
+            claims = (
+                await session.execute(select(provider_claims.c.kind, provider_claims.c.received_at))
+            ).all()
+            snapshots = (
+                await session.execute(select(account_snapshots.c.kind, account_snapshots.c.status))
+            ).all()
+        recent = [
+            c for c in claims if (now - (_aware(c.received_at) or now)).total_seconds() <= 3600
+        ]
+        return {
+            "available": True,
+            "discovery": {
+                # The provider the latest run discovered with; a Stage 02 run
+                # (LIVE01) discovered through Helius logsSubscribe, not PumpPortal.
+                "provider": discovery,
+                "methods": ["subscribeNewToken", "subscribeMigration"]
+                if discovery == "PUMPPORTAL_FREE"
+                else [],
+                "stated_commitment": "processed" if discovery == "PUMPPORTAL_FREE" else None,
+                "claims_total": len(claims),
+                "claims_last_hour": len(recent),
+                "by_kind": dict(Counter(c.kind for c in claims)),
+                "note": "Provider claims; verified on chain only where enrichment read them.",
+            },
+            "enrichment": {
+                "provider": "HELIUS_FREE",
+                "reads_total": len(snapshots),
+                "by_kind_status": {
+                    f"{kind}:{status}": count
+                    for (kind, status), count in sorted(
+                        Counter((s.kind, s.status) for s in snapshots).items()
+                    )
+                },
+            },
+            "budgets": rows,
+        }
 
     async def status(self, *, now: datetime) -> dict[str, Any]:
         runs = await self.state.runs(limit=20)
@@ -324,15 +478,44 @@ class Views:
         async with self.sessions() as session:
             windows = (
                 await session.execute(
-                    select(outcome_windows.c.window_seconds, outcome_windows.c.status)
+                    select(
+                        outcome_windows.c.window_seconds,
+                        outcome_windows.c.status,
+                        outcome_windows.c.due_at,
+                    )
                 )
             ).all()
+        running = await self._observer_running(now)
         outcome_counts: dict[str, Counter[str]] = {}
-        for window_seconds, status in windows:
-            outcome_counts.setdefault(str(window_seconds), Counter())[status] += 1
+        derived = 0
+        for window_seconds, stored, due_at in windows:
+            shown = displayed_status(
+                stored, _aware(due_at) or now, now=now, observer_running=running
+            )
+            derived += bool(shown["derived"])
+            outcome_counts.setdefault(str(window_seconds), Counter())[str(shown["status"])] += 1
+        latest_scores = await self._latest_scores()
+        completeness = Counter(
+            dimension_completeness(latest_scores.get(r.id))["known_count"] for r in records
+        )
         stats = run.stats if run is not None else {}
         budget = stats.get("budget", {})
         limits = stats.get("limits", {})
+        if not budget and "helius_guard" in stats:
+            # A cost-optimised run: RPC counters are Helius', WS counters PumpPortal's.
+            from src.solana.live.combined import HELIUS_RUN_GUARD, PUMPPORTAL_RUN_GUARD
+
+            discovery = stats.get("discovery_guard", {})
+            budget = {
+                **stats["helius_guard"],
+                **{name: discovery.get(name) for name in ("ws_messages", "ws_bytes", "reconnects")},
+            }
+            limits = {
+                **HELIUS_RUN_GUARD.model_dump(mode="json"),
+                "max_ws_messages": PUMPPORTAL_RUN_GUARD.max_ws_messages,
+                "max_ws_bytes": PUMPPORTAL_RUN_GUARD.max_ws_bytes,
+                "max_reconnects": PUMPPORTAL_RUN_GUARD.max_reconnects,
+            }
         return {
             "now": now.isoformat(),
             "connection": connection(run, now),
@@ -401,7 +584,34 @@ class Views:
                 key: dict(value)
                 for key, value in sorted(outcome_counts.items(), key=lambda i: int(i[0]))
             },
+            "outcomes_derived": derived,
             "outcome_note": NOT_REALISABLE,
+            "schema_version": self.schema_version,
+            "data_origin": data_origin(
+                [item.mode for item in runs], [item.is_fixture for item in runs]
+            ),
+            "finality_counts": await self.state.finality_counts(),
+            "score_completeness": {
+                "launches_by_known_dimensions": {
+                    str(key): completeness.get(key, 0) for key in range(len(Dimension) + 1)
+                },
+                "unscored": sum(1 for r in records if r.id not in latest_scores),
+                "note": "Unknown dimensions stay unknown; no total is filled in.",
+            },
+            "providers": await self._providers(
+                now,
+                stats.get("discovery_provider")
+                or (f"LOGS_SUBSCRIBE {run.provider_host}" if run is not None else None),
+            ),
+            "discovery_run": {
+                "discovery_provider": stats.get("discovery_provider"),
+                "enrichment_provider": stats.get("enrichment_provider"),
+                "claims": stats.get("claims"),
+                "gaps": stats.get("gaps", []),
+                "helius_paused": stats.get("helius_paused"),
+                "enrichment": stats.get("enrichment", [])[-1:],
+                "coverage_note": stats.get("coverage_note"),
+            },
             "runs": [
                 {
                     "run_id": str(item.run_id),
@@ -416,4 +626,12 @@ class Views:
         }
 
 
-__all__ = ["QUALITIES", "SAFETY", "SORTS", "Views", "connection"]
+__all__ = [
+    "QUALITIES",
+    "SAFETY",
+    "SORTS",
+    "Views",
+    "connection",
+    "data_origin",
+    "dimension_completeness",
+]

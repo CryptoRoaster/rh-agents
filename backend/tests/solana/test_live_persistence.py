@@ -58,17 +58,17 @@ def test_a_solana_named_asyncpg_url_is_accepted():
 async def test_migrate_is_versioned_idempotent_and_refuses_newer(live_sessions):
     engine = live_sessions.kw["bind"]
     async with engine.begin() as connection:
-        assert await schema_version(connection) == len(MIGRATIONS) == 1
-        assert await migrate(connection, before=_no_isolation_check) == 1  # no-op
+        assert await schema_version(connection) == len(MIGRATIONS) == 2
+        assert await migrate(connection, before=_no_isolation_check) == 2  # no-op
     applied: list[int] = []
-    extra = (*MIGRATIONS, Migration(2, "test step", lambda sync: applied.append(2)))
+    extra = (*MIGRATIONS, Migration(3, "test step", lambda sync: applied.append(3)))
     async with engine.begin() as connection:
-        assert await migrate(connection, extra, before=_no_isolation_check) == 2
-        assert await schema_version(connection) == 2
-    assert applied == [2]
+        assert await migrate(connection, extra, before=_no_isolation_check) == 3
+        assert await schema_version(connection) == 3
+    assert applied == [3]
     async with engine.begin() as connection:
         with pytest.raises(SchemaTooNew):
-            await migrate(connection, before=_no_isolation_check)  # code knows only v1
+            await migrate(connection, before=_no_isolation_check)  # code knows only v2
 
 
 async def test_migrations_must_be_numbered_without_gaps(live_sessions):
@@ -121,7 +121,7 @@ async def test_the_isolation_guard_on_dedicated_postgresql_databases():
         try:
             async with engines["solana"].begin() as connection:
                 await assert_isolated(connection)  # Solana-named, no Robinhood state: accepted
-                assert await migrate(connection) == 1
+                assert await migrate(connection) == len(MIGRATIONS)
             async with engines["runtime"].connect() as connection:
                 with pytest.raises(IsolationError, match="not a Solana"):
                     await assert_isolated(connection)

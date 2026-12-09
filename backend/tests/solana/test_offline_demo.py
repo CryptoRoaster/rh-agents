@@ -52,7 +52,9 @@ async def test_the_stream_end_to_end_on_the_sql_store(stream, sql_store):
     assert ingest.stats.failed_transactions_skipped == 1
     assert ingest.stats.payload_errors == 1
     assert ingest.stats.decode_errors == {"PUMP_FUN": 1}
-    assert ingest.stats.undecoded_events == {"PUMP_FUN": 1}
+    # The fixture's extra event is one the pinned IDL names but discovery ignores.
+    assert ingest.stats.undecoded_events == {}
+    assert ingest.stats.ignored_events == {"PUMP_FUN:SetParamsEvent": 1}
     assert ingest.stats.refusals == {"DBC_MINT_INSTRUCTION_MISMATCH": 1}
     assert ingest.stats.orphan_trades == 1
     assert key("mint-H") not in by_mint and key("mint-J") not in by_mint

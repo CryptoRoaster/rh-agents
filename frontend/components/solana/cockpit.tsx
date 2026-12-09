@@ -15,6 +15,7 @@ import {
 import { Empty, Failed, Loading } from "@/components/scout/states";
 import { LaunchDetailView } from "./launch-detail";
 import { LaunchFilters, LaunchTable } from "./launch-table";
+import { ProvidersPanel } from "./providers";
 import { ModeBanner, StatusStrip } from "./status";
 import { usePoll } from "./use-poll";
 
@@ -62,8 +63,8 @@ export function SolanaCockpit() {
               <h1>Solana Discovery</h1>
               <p>
                 <ShieldCheck size={13} /> Read-only observation cockpit ·
-                pump.fun first · a high score is not a BUY approval · UNKNOWN is
-                not a safety PASS
+                pump.fun first · free discovery, selective enrichment · a high
+                score is not a BUY approval · UNKNOWN is not a safety PASS
               </p>
             </div>
             <div className="solana-actions">
@@ -94,6 +95,9 @@ export function SolanaCockpit() {
           ) : null}
           {status.state === "ready" ? (
             <StatusStrip status={status.data} />
+          ) : null}
+          {status.state === "ready" ? (
+            <ProvidersPanel status={status.data} />
           ) : null}
           <div className="scout-grid">
             <section className="panel" aria-label="Discovered tokens">

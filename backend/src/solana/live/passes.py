@@ -13,21 +13,30 @@ never a safety PASS: nothing here is read by any risk, approval or execution
 path.
 
 **Outcome windows** are planned for every launch and measured once due, from
-the launch's own observed trades and the observer's run coverage.
+the launch's own observed trades and the observer's run coverage — or, for a
+launch discovered from a provider claim (no trade stream), from the curve
+account reads taken at its due times (`outcomes.measure_from_samples`).
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Final
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
 
-from src.solana.discovery.sql import SqlLaunchStore, outcome_windows, scores
+from src.solana.discovery.sql import SqlLaunchStore, account_snapshots, outcome_windows, scores
 from src.solana.discovery.store import LaunchRecord
 from src.solana.live.state import FinalityStatus, ObserverState
-from src.solana.outcomes import OutcomeStatus, OutcomeWindow, measure_window, plan_outcome_windows
+from src.solana.outcomes import (
+    CurveSample,
+    OutcomeStatus,
+    OutcomeWindow,
+    measure_from_samples,
+    measure_window,
+    plan_outcome_windows,
+)
 from src.solana.scoring import LaunchScore, ScoreConfig, score_launch
 
 # Substrings of Stage 01 flags that mean two facts contradicted each other or a
@@ -42,6 +51,14 @@ INTEGRITY_MARKERS: Final = (
     "REORG",
 )
 RESCORE_WHILE_YOUNGER_THAN_SECONDS: Final = 900
+# A launch whose evidence changed this recently is rescored even when old.
+EVIDENCE_LOOKBACK_SECONDS: Final = 300
+# Windows are planned for launches detected within this horizon (a stopped
+# observer that restarts later plans the missed ones it can still see).
+PLAN_LOOKBACK_SECONDS: Final = 4 * 86_400
+# Launches discovered from a provider claim carry no trade stream.
+POINT_SAMPLE_FLAG: Final = "PROVIDER_CLAIM_PUMPPORTAL"
+UNVERIFIED_CLAIM: Final = "UNVERIFIED_ON_CHAIN"
 MAX_SCORED_PER_PASS: Final = 2_000
 
 
@@ -61,6 +78,9 @@ def evidence_quality(
     ]
     if finality in (FinalityStatus.DROPPED, FinalityStatus.FAILED):
         reasons.insert(0, f"FIRST_SIGNATURE_{finality}")
+    if UNVERIFIED_CLAIM in record.flags:
+        # A provider's statement that no chain read has confirmed yet.
+        reasons.insert(0, "PROVIDER_CLAIM_NOT_VERIFIED_ON_CHAIN")
     if reasons:
         return EvidenceQuality.LOW, tuple(reasons)
     if finality != FinalityStatus.FINALIZED:
@@ -124,7 +144,11 @@ class Passes:
         report = PassReport()
         finality = await self.state.finality_by_launch()
         due: list[LaunchRecord] = []
-        for record in await self.store.launches():
+        active = await self.store.active_launches(
+            detected_after=now - timedelta(seconds=RESCORE_WHILE_YOUNGER_THAN_SECONDS),
+            evidence_after=now - timedelta(seconds=EVIDENCE_LOOKBACK_SECONDS),
+        )
+        for record in active:
             last = self._last.get(record.id)
             young = (now - record.first_detected_at).total_seconds() < (
                 RESCORE_WHILE_YOUNGER_THAN_SECONDS
@@ -177,10 +201,30 @@ class Passes:
             )
             return [(_aware(row.scored_at), row.total) for row in rows]
 
+    async def _curve_samples(self, launch_id: UUID) -> list[CurveSample]:
+        from src.solana.live.enrichment import sample_from_snapshot
+
+        async with self.store.sessions() as session:
+            rows = await session.execute(
+                select(
+                    account_snapshots.c.read_at,
+                    account_snapshots.c.slot,
+                    account_snapshots.c.facts,
+                ).where(
+                    account_snapshots.c.launch_id == launch_id,
+                    account_snapshots.c.kind == "CURVE",
+                    account_snapshots.c.status == "DECODED",
+                )
+            )
+            return [sample_from_snapshot(_aware(r.read_at), r.slot, r.facts) for r in rows]
+
     async def outcomes(self, now: datetime) -> PassReport:
         report = PassReport()
-        records = {record.id: record for record in await self.store.launches()}
-        planned = [window for record in records.values() for window in plan_outcome_windows(record)]
+        # Windows are planned once, for launches new since the planning horizon.
+        fresh = await self.store.active_launches(
+            detected_after=now - timedelta(seconds=PLAN_LOOKBACK_SECONDS)
+        )
+        planned = [window for record in fresh for window in plan_outcome_windows(record)]
         report.windows_planned = await self.store.save_outcome_windows(planned)
         async with self.store.sessions() as session:
             rows = await session.execute(
@@ -200,6 +244,12 @@ class Passes:
             ]
         if not due:
             return report
+        records = {
+            record.id: record
+            for record in await self.store.active_launches(
+                ids=sorted({window.launch_id for window in due}, key=str)
+            )
+        }
         runs = await self.state.coverage()
         measured: list[OutcomeWindow] = []
         for window in due:
@@ -209,15 +259,27 @@ class Passes:
             history = await self._score_history(record.id)
             start = history[0][1] if history else None
             ends = [total for at, total in history if at <= window.due_at]
-            result = measure_window(
-                window,
-                record,
-                await self.store.trades(record.id),
-                now=now,
-                runs=runs,
-                score_start=start,
-                score_end=ends[-1] if ends else None,
-            )
+            if POINT_SAMPLE_FLAG in record.flags:
+                result = measure_from_samples(
+                    window,
+                    record,
+                    await self._curve_samples(record.id),
+                    now=now,
+                    score_start=start,
+                    score_end=ends[-1] if ends else None,
+                )
+                if result.status == OutcomeStatus.PENDING:
+                    continue  # its read may still come within the tolerance
+            else:
+                result = measure_window(
+                    window,
+                    record,
+                    await self.store.trades(record.id),
+                    now=now,
+                    runs=runs,
+                    score_start=start,
+                    score_end=ends[-1] if ends else None,
+                )
             measured.append(result)
             report.windows_measured[result.status.value] = (
                 report.windows_measured.get(result.status.value, 0) + 1

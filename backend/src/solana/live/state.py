@@ -40,10 +40,17 @@ class LedgerRefused(RuntimeError):
 
 
 class FinalityStatus(StrEnum):
-    CONFIRMED = "CONFIRMED"  # seen at `confirmed`; not yet checked
+    PROCESSED = "PROCESSED"  # a provider reported it at `processed`; not yet checked
+    CONFIRMED = "CONFIRMED"  # seen (or checked) at `confirmed`; not yet finalized
     FINALIZED = "FINALIZED"
     FAILED = "FAILED"  # finalized with an error
     DROPPED = "DROPPED"  # unknown to the cluster after the grace period: reorg suspect
+    # First checked only after the cluster's recent-status cache had passed it:
+    # without a (more expensive) history search its finality stays UNKNOWN.
+    UNVERIFIED = "UNVERIFIED"
+
+
+OPEN_FINALITY: Final = (FinalityStatus.PROCESSED.value, FinalityStatus.CONFIRMED.value)
 
 
 @dataclass(frozen=True)
@@ -301,11 +308,24 @@ class ObserverState:
     # -- finality ----------------------------------------------------------------
 
     async def track_new_launches(self, *, commitment: str, now: datetime) -> int:
-        """Start tracking the first signature of every launch not tracked yet."""
+        """Start tracking the first signature of every launch not tracked yet.
+
+        `first_seen_at` is when the launch was first detected, not when this
+        pass ran (LIVE01: tracking at pass time made the first check wait a
+        second pass, and a 60 s run made no finality request at all).
+        """
+        observed = (
+            FinalityStatus.PROCESSED if commitment == "processed" else FinalityStatus.CONFIRMED
+        )
         async with self.sessions.begin() as session:
             rows = (
                 await session.execute(
-                    select(launches.c.id, launches.c.network, launches.c.first_signature)
+                    select(
+                        launches.c.id,
+                        launches.c.network,
+                        launches.c.first_signature,
+                        launches.c.first_detected_at,
+                    )
                     .outerjoin(
                         signature_finality,
                         and_(
@@ -324,8 +344,8 @@ class ObserverState:
                         signature=row.first_signature,
                         launch_id=row.id,
                         observed_commitment=commitment,
-                        status=FinalityStatus.CONFIRMED.value,
-                        first_seen_at=now,
+                        status=observed.value,
+                        first_seen_at=_utc(row.first_detected_at) or now,
                         checked_at=None,
                         checks=0,
                     )
@@ -335,22 +355,36 @@ class ObserverState:
 
     async def unfinalized(
         self, *, older_than: datetime, limit: int
-    ) -> list[tuple[str, str, datetime]]:
+    ) -> list[tuple[str, str, datetime, int]]:
+        """Open signatures (network, signature, first seen, checks so far), oldest first."""
         async with self.sessions() as session:
             rows = await session.execute(
                 select(
                     signature_finality.c.network,
                     signature_finality.c.signature,
                     signature_finality.c.first_seen_at,
+                    signature_finality.c.checks,
                 )
                 .where(
-                    signature_finality.c.status == FinalityStatus.CONFIRMED.value,
+                    signature_finality.c.status.in_(OPEN_FINALITY),
                     signature_finality.c.first_seen_at <= older_than,
                 )
                 .order_by(signature_finality.c.first_seen_at)
                 .limit(limit)
             )
-            return [(row.network, row.signature, _utc(row.first_seen_at)) for row in rows]  # type: ignore[misc]
+            return [
+                (row.network, row.signature, _utc(row.first_seen_at), int(row.checks))  # type: ignore[misc]
+                for row in rows
+            ]
+
+    async def finality_counts(self) -> dict[str, int]:
+        async with self.sessions() as session:
+            rows = await session.execute(
+                select(signature_finality.c.status, func.count()).group_by(
+                    signature_finality.c.status
+                )
+            )
+            return {str(row[0]): int(row[1]) for row in rows}
 
     async def set_finality(
         self, network: str, signature: str, status: FinalityStatus, *, now: datetime
@@ -367,6 +401,18 @@ class ObserverState:
                     checked_at=now,
                     checks=signature_finality.c.checks + 1,
                 )
+            )
+
+    async def mark_checked(self, network: str, signature: str, *, now: datetime) -> None:
+        """A check that left the status open (still unknown or not yet final)."""
+        async with self.sessions.begin() as session:
+            await session.execute(
+                update(signature_finality)
+                .where(
+                    signature_finality.c.network == network,
+                    signature_finality.c.signature == signature,
+                )
+                .values(checked_at=now, checks=signature_finality.c.checks + 1)
             )
 
     async def finality_by_launch(self) -> dict[UUID, str]:

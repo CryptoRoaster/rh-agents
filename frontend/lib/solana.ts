@@ -44,6 +44,14 @@ export interface LaunchScore {
   unknown_reasons: Record<string, string>;
 }
 
+export interface DimensionCompleteness {
+  known: Dimension[];
+  unknown: Dimension[];
+  known_count: number;
+  of: number;
+  complete: boolean;
+}
+
 export interface Launch {
   id: string;
   is_fixture: boolean;
@@ -70,6 +78,10 @@ export interface Launch {
   fdv: { quote_raw: string; sol: string | null; basis: string } | null;
   score: LaunchScore | null;
   evidence_quality: Quality;
+  // Absent on an older API: read defensively.
+  dimension_completeness?: DimensionCompleteness;
+  discovery_basis?: "PROVIDER_CLAIM" | "ON_CHAIN_EVENT";
+  verified_on_chain?: boolean;
   finality: string;
   flags: string[];
   missing_at_detection: string[];
@@ -83,9 +95,10 @@ export interface OutcomeMeasurement {
   price_change: string | null;
   max_rise: string | null;
   max_drawdown: string | null;
-  trades: number;
-  buys: number;
-  sells: number;
+  // null: trades were not observed at all (point-sample outcomes).
+  trades: number | null;
+  buys: number | null;
+  sells: number | null;
   distinct_traders: number | null;
   score_start: number | null;
   score_end: number | null;
@@ -105,10 +118,15 @@ export interface LaunchDetail extends Launch {
     window_seconds: number;
     due_at: string | null;
     status: string;
+    stored_status?: string;
+    derived?: boolean;
+    overdue?: boolean;
+    derived_reasons?: string[];
     measured_at: string | null;
     measurement: OutcomeMeasurement | null;
   }[];
   outcome_note: string;
+  enrichment?: Enrichment;
   trades: {
     count: number;
     recent: {
@@ -122,6 +140,80 @@ export interface LaunchDetail extends Launch {
     }[];
   };
   evidence: Record<string, string | number | null>;
+}
+
+export type Enrichment =
+  | { available: false; reason: string }
+  | {
+      available: true;
+      reads: number;
+      latest: Record<
+        string,
+        {
+          status: string;
+          purpose: string;
+          slot: number | null;
+          read_at: string | null;
+          provider: string;
+          sampled: boolean;
+          facts: Record<string, unknown>;
+        }
+      >;
+    };
+
+export type DataOrigin =
+  "FIXTURE" | "LIVE" | "OFFLINE_REPLAY" | "MIXED" | "NONE";
+export type Period = "DAY" | "MONTH" | "RUN";
+
+export interface BudgetRow {
+  provider: string;
+  period: Period;
+  period_start: string;
+  credits_used: number;
+  credits_limit: number | null;
+  requests: number;
+  requests_limit: number | null;
+  http_attempts: number;
+  ws_messages: number;
+  ws_messages_limit: number | null;
+  ws_bytes: number;
+  ws_bytes_limit: number | null;
+  reconnects: number;
+  reconnects_limit: number | null;
+  by_method: Record<string, number>;
+  exhausted: string | null;
+  updated_at: string | null;
+}
+
+export type Providers =
+  | { available: false; reason: string }
+  | {
+      available: true;
+      discovery: {
+        provider: string | null;
+        methods: string[];
+        stated_commitment: string | null;
+        claims_total: number;
+        claims_last_hour: number;
+        by_kind: Record<string, number>;
+        note: string;
+      };
+      enrichment: {
+        provider: string;
+        reads_total: number;
+        by_kind_status: Record<string, number>;
+      };
+      budgets: BudgetRow[];
+    };
+
+export interface DiscoveryRun {
+  discovery_provider: string | null;
+  enrichment_provider: string | null;
+  claims: Record<string, unknown> | null;
+  gaps: { started_at: string; ended_at: string; reason: string }[];
+  helius_paused: string | null;
+  enrichment: Record<string, unknown>[];
+  coverage_note: string | null;
 }
 
 export interface LaunchPage {
@@ -189,6 +281,18 @@ export interface SolanaStatus {
   outcomes: Record<string, Record<string, number>>;
   outcome_note: string;
   safety: Safety;
+  // Added by the cost-optimised discovery API; absent on an older API.
+  outcomes_derived?: number;
+  schema_version?: number;
+  data_origin?: DataOrigin;
+  finality_counts?: Record<string, number>;
+  score_completeness?: {
+    launches_by_known_dimensions: Record<string, number>;
+    unscored: number;
+    note: string;
+  };
+  providers?: Providers;
+  discovery_run?: DiscoveryRun;
 }
 
 // --- the proxy boundary ------------------------------------------------------
@@ -258,6 +362,45 @@ export function modeTone(mode: DisplayMode): Tone {
 export function modeLabel(mode: DisplayMode): string {
   if (mode === "LIVE_OBSERVE") return "LIVE OBSERVE";
   return mode;
+}
+
+export function originLabel(origin: DataOrigin | undefined): string {
+  if (origin === "OFFLINE_REPLAY") return "OFFLINE REPLAY";
+  if (origin === "LIVE") return "LIVE DATA";
+  if (origin === "FIXTURE") return "FIXTURE DATA";
+  if (origin === "MIXED") return "MIXED ORIGINS";
+  return "NO DATA";
+}
+
+export function originTone(origin: DataOrigin | undefined): Tone {
+  if (origin === "LIVE") return "green";
+  if (origin === "FIXTURE") return "purple";
+  if (origin === "OFFLINE_REPLAY") return "cyan";
+  if (origin === "MIXED") return "red";
+  return "slate";
+}
+
+// The current day, month and run rows of each provider (newest first per period).
+export function budgetsByProvider(
+  rows: BudgetRow[],
+): Record<string, Partial<Record<Period, BudgetRow>>> {
+  const result: Record<string, Partial<Record<Period, BudgetRow>>> = {};
+  const sorted = [...rows].sort((a, b) =>
+    b.period_start.localeCompare(a.period_start),
+  );
+  for (const row of sorted) {
+    const periods = (result[row.provider] ??= {});
+    if (!periods[row.period]) periods[row.period] = row;
+  }
+  return result;
+}
+
+// "3 / 5" known dimensions, or UNKNOWN when the API does not say.
+export function completenessLabel(
+  value: DimensionCompleteness | undefined,
+): string {
+  if (!value) return "UNKNOWN";
+  return `${value.known_count}/${value.of}`;
 }
 
 export function qualityTone(quality: Quality | null): Tone {

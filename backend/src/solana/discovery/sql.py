@@ -38,6 +38,7 @@ from sqlalchemy import (
     Table,
     UniqueConstraint,
     Uuid,
+    or_,
     select,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -228,6 +229,87 @@ signature_finality = Table(
     Column("checks", Integer, nullable=False),
     Index("ix_solana_finality_status", "status", "first_seen_at"),
 )
+
+# --- schema v2: provider claims, provider budgets, account enrichment ---------
+
+# Version 1 created exactly these tables; later versions only add tables.
+V1_TABLES: Final = (
+    launches,
+    events,
+    trades,
+    scores,
+    outcome_windows,
+    checkpoints,
+    budget_ledger,
+    observer_runs,
+    signature_finality,
+)
+
+# What a provider *said* (PumpPortal): kept apart from on-chain evidence and
+# never shown as verified. One row per (provider, kind, signature).
+provider_claims = Table(
+    "solana_provider_claims",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("provider", String(40), nullable=False),
+    Column("kind", String(20), nullable=False),
+    Column("signature", String(88), nullable=False),
+    Column("mint", String(44)),
+    Column("curve_account", String(44)),
+    Column("pool", String(40)),
+    Column("launch_id", Uuid, ForeignKey(f"{SCHEMA}.solana_launches.id")),
+    Column("stated_commitment", String(20), nullable=False),
+    Column("received_at", DateTime(timezone=True), nullable=False),
+    Column("payload_sha256", String(64), nullable=False),
+    Column("facts", Json, nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    UniqueConstraint("provider", "kind", "signature", name="uq_solana_provider_claim"),
+    Index("ix_solana_claims_received", "received_at"),
+)
+
+# Day and month budgets per provider. Limits are columns so that one
+# conditional UPDATE can check and spend atomically; NULL means "no limit".
+provider_budgets = Table(
+    "solana_provider_budgets",
+    metadata,
+    Column("provider", String(40), primary_key=True),
+    Column("period", String(10), primary_key=True),
+    Column("period_start", String(60), primary_key=True),
+    Column("credits_used", BigInteger, nullable=False),
+    Column("requests", BigInteger, nullable=False),
+    Column("http_attempts", BigInteger, nullable=False),
+    Column("ws_messages", BigInteger, nullable=False),
+    Column("ws_bytes", BigInteger, nullable=False),
+    Column("reconnects", BigInteger, nullable=False),
+    Column("credits_limit", BigInteger),
+    Column("requests_limit", BigInteger),
+    Column("ws_messages_limit", BigInteger),
+    Column("ws_bytes_limit", BigInteger),
+    Column("reconnects_limit", BigInteger),
+    Column("by_method", Json, nullable=False),
+    Column("exhausted", String(80)),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+# Every account read and its decoded facts (or why there are none).
+account_snapshots = Table(
+    "solana_account_snapshots",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("launch_id", Uuid, ForeignKey(f"{SCHEMA}.solana_launches.id"), nullable=False),
+    Column("kind", String(20), nullable=False),
+    Column("purpose", String(40), nullable=False),
+    Column("status", String(30), nullable=False),
+    Column("slot", BigInteger),
+    Column("read_at", DateTime(timezone=True), nullable=False),
+    Column("provider", String(40), nullable=False),
+    Column("sampled", Boolean, nullable=False),
+    Column("facts", Json, nullable=False),
+    Index("ix_solana_snapshots_launch", "launch_id", "kind", "read_at"),
+    Index("ix_solana_snapshots_purpose", "purpose", "read_at"),
+)
+
+V2_TABLES: Final = (provider_claims, provider_budgets, account_snapshots)
 
 
 def _utc(value: datetime) -> datetime:
@@ -440,6 +522,35 @@ class SqlLaunchStore:
             )
             return [_record(row) for row in rows]
 
+    async def active_launches(
+        self,
+        *,
+        detected_after: datetime | None = None,
+        evidence_after: datetime | None = None,
+        ids: Sequence[UUID] = (),
+    ) -> Sequence[LaunchRecord]:
+        """Only the launches a pass needs: young, recently evidenced, or named.
+
+        Bounded per pass, whatever the table's size (a 24/7 run adds ~36,000
+        launches a day at the LIVE01 rate); the full table is never loaded.
+        """
+        conditions: list[Any] = []
+        if detected_after is not None:
+            conditions.append(launches.c.first_detected_at >= detected_after)
+        if evidence_after is not None:
+            conditions.append(launches.c.latest_evidence_at >= evidence_after)
+        if ids:
+            conditions.append(launches.c.id.in_(list(ids)))
+        if not conditions:
+            return []
+        async with self.sessions() as session:
+            rows = await session.execute(
+                select(launches)
+                .where(or_(*conditions))
+                .order_by(launches.c.first_detected_at, launches.c.id)
+            )
+            return [_record(row) for row in rows]
+
     async def trades(self, launch_id: UUID) -> Sequence[TradeObserved]:
         async with self.sessions() as session:
             rows = await session.execute(
@@ -554,7 +665,10 @@ async def create_schema(connection: AsyncConnection) -> None:
 
 __all__ = [
     "SCHEMA",
+    "V1_TABLES",
+    "V2_TABLES",
     "SqlLaunchStore",
+    "account_snapshots",
     "budget_ledger",
     "checkpoints",
     "create_schema",
@@ -563,6 +677,8 @@ __all__ = [
     "metadata",
     "observer_runs",
     "outcome_windows",
+    "provider_budgets",
+    "provider_claims",
     "schema_versions",
     "scores",
     "signature_finality",

@@ -35,7 +35,7 @@ from decimal import ROUND_HALF_EVEN, Decimal
 from enum import StrEnum
 from fractions import Fraction
 from hashlib import sha256
-from typing import Annotated, Self
+from typing import Annotated, Final, Self
 from uuid import UUID
 
 from pydantic import AwareDatetime, Field, computed_field, model_validator
@@ -232,11 +232,21 @@ def _observed_seconds(record: LaunchRecord, now: datetime) -> int:
     return int((now - record.first_detected_at) // timedelta(seconds=1))
 
 
+# A launch discovered from a PumpPortal claim has no trade stream unless one
+# was attached to it (a later stage); its activity dimensions stay UNKNOWN.
+CLAIM_FLAG: Final = "PROVIDER_CLAIM_PUMPPORTAL"
+TRADE_STREAM_FLAG: Final = "TRADE_STREAM_OBSERVED"
+
+
 def _activity_gate(
     dimension: Dimension, record: LaunchRecord, now: datetime, config: ScoreConfig
 ) -> DimensionScore | None:
     if record.source not in config.activity_sources:
         return _unknown(dimension, "ACTIVITY_NOT_DECODED_FOR_SOURCE", source=record.source)
+    if CLAIM_FLAG in record.flags and TRADE_STREAM_FLAG not in record.flags:
+        # Discovered from a provider claim with no trade stream: no observed
+        # trade is "not observed", never "no activity" (that would be a LOW band).
+        return _unknown(dimension, "TRADES_NOT_OBSERVED_FOR_CLAIM_DISCOVERY")
     observed = _observed_seconds(record, now)
     if observed < config.min_observed_seconds:
         return _unknown(dimension, "OBSERVATION_TOO_SHORT", observed_seconds=observed)
