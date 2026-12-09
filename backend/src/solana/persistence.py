@@ -1,0 +1,166 @@
+"""The Solana observation database: its own URL, its own versioned schema.
+
+Solana observations never share a database with the Robinhood trading
+runtime. The URL comes from `SOLANA_DISCOVERY_DATABASE_URL` only — never from
+`DATABASE_URL` — and is refused unless
+
+- it is `postgresql+asyncpg://` with a database name containing `solana`, and
+- the database carries no Robinhood migration state (`public.alembic_version`).
+
+Both checks fail closed: a URL that could point at a runtime or observe
+database is not used, whatever else it says.
+
+Schema versions are applied in order by `migrate` and recorded in
+`solana_schema_version`. Version 1 is the first schema ever deployed (Stage 01
+created its tables only in throwaway test schemas). A database whose version
+is newer than this code knows is refused, never downgraded.
+"""
+
+import os
+import re
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Final
+
+from sqlalchemy import func, inspect, select, text
+from sqlalchemy.engine import Connection, make_url
+from sqlalchemy.exc import ArgumentError
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
+from sqlalchemy.schema import CreateSchema
+
+from src.solana.discovery.sql import SCHEMA, metadata, schema_versions
+
+DATABASE_URL_ENV: Final = "SOLANA_DISCOVERY_DATABASE_URL"
+_IDENTIFIER: Final = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+
+
+class IsolationError(RuntimeError):
+    """The database could be shared with the trading runtime: refused."""
+
+
+class SchemaTooNew(RuntimeError):
+    """The database was migrated by newer code: refused, never downgraded."""
+
+
+@dataclass(frozen=True)
+class Migration:
+    version: int
+    description: str
+    apply: Callable[[Connection], None]
+
+
+def _v1(sync: Connection) -> None:
+    metadata.create_all(
+        sync, tables=[table for table in metadata.sorted_tables if table is not schema_versions]
+    )
+
+
+MIGRATIONS: Final = (
+    Migration(
+        1,
+        "Solana discovery schema: launches, events, trades, scores, outcomes, "
+        "checkpoints, budget ledger, observer runs, signature finality",
+        _v1,
+    ),
+)
+
+
+def database_url(environ: Mapping[str, str] | None = None) -> str:
+    """The observation database URL, validated; raises IsolationError otherwise."""
+    value = (environ if environ is not None else os.environ).get(DATABASE_URL_ENV, "").strip()
+    if not value:
+        raise IsolationError(f"{DATABASE_URL_ENV} is not set; DATABASE_URL is never used")
+    try:
+        url = make_url(value)
+    except ArgumentError as error:
+        raise IsolationError(f"{DATABASE_URL_ENV} is not a database URL") from error
+    if url.drivername != "postgresql+asyncpg":
+        raise IsolationError(f"{DATABASE_URL_ENV} must use postgresql+asyncpg")
+    if not url.database or "solana" not in url.database:
+        raise IsolationError("The observation database name must contain 'solana'")
+    return value
+
+
+def create_engine(url: str) -> AsyncEngine:
+    return create_async_engine(url, pool_pre_ping=True, pool_size=4, max_overflow=2)
+
+
+async def assert_isolated(connection: AsyncConnection) -> None:
+    """Refuse a PostgreSQL database that is, or looks like, a Robinhood database."""
+    if connection.dialect.name != "postgresql":
+        return  # the light test suite's in-memory SQLite is private by construction
+    name = (await connection.execute(text("SELECT current_database()"))).scalar_one()
+    if "solana" not in name:
+        raise IsolationError(f"Database {name!r} is not a Solana observation database")
+    robinhood = (
+        await connection.execute(text("SELECT to_regclass('public.alembic_version')"))
+    ).scalar_one()
+    if robinhood is not None:
+        raise IsolationError(f"Database {name!r} carries Robinhood migration state")
+
+
+def _target(sync: Connection) -> str | None:
+    translate = sync.get_execution_options().get("schema_translate_map") or {}
+    target = translate.get(SCHEMA, SCHEMA)
+    if target is not None and (not isinstance(target, str) or not _IDENTIFIER.fullmatch(target)):
+        raise ValueError("Schema name must be a plain lowercase identifier")
+    return target
+
+
+async def schema_version(connection: AsyncConnection) -> int | None:
+    """The applied schema version, or None for a database never migrated."""
+
+    def read(sync: Connection) -> int | None:
+        if not inspect(sync).has_table(schema_versions.name, schema=_target(sync)):
+            return None
+        value = sync.execute(select(func.max(schema_versions.c.version))).scalar()
+        return int(value) if value is not None else None
+
+    return await connection.run_sync(read)
+
+
+async def migrate(
+    connection: AsyncConnection,
+    migrations: tuple[Migration, ...] = MIGRATIONS,
+    *,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    before: Callable[[AsyncConnection], Awaitable[None]] = assert_isolated,
+) -> int:
+    """Apply every pending version in order; return the version reached."""
+    if [item.version for item in migrations] != list(range(1, len(migrations) + 1)):
+        raise ValueError("Migrations must be numbered 1..n without gaps")
+    await before(connection)
+
+    def prepare(sync: Connection) -> None:
+        target = _target(sync)
+        if sync.dialect.name == "postgresql" and target is not None:
+            sync.execute(CreateSchema(target, if_not_exists=True))
+        schema_versions.create(sync, checkfirst=True)
+
+    await connection.run_sync(prepare)
+    current = await schema_version(connection) or 0
+    if current > len(migrations):
+        raise SchemaTooNew(f"Database schema version {current} > known {len(migrations)}")
+    for item in migrations[current:]:
+        await connection.run_sync(item.apply)
+        await connection.execute(
+            schema_versions.insert().values(
+                version=item.version, description=item.description, applied_at=now()
+            )
+        )
+    return len(migrations)
+
+
+__all__ = [
+    "DATABASE_URL_ENV",
+    "MIGRATIONS",
+    "IsolationError",
+    "Migration",
+    "SchemaTooNew",
+    "assert_isolated",
+    "create_engine",
+    "database_url",
+    "migrate",
+    "schema_version",
+]

@@ -70,10 +70,10 @@ async def test_the_stream_end_to_end_on_the_sql_store(stream, sql_store):
     # Observations stored: scores and outcome windows persist; windows stay PENDING.
     await sql_store.save_scores(scores)
     windows = [window for record in launches for window in plan_outcome_windows(record)]
-    assert await sql_store.save_outcome_windows(windows) == 28
+    assert await sql_store.save_outcome_windows(windows) == 49  # 7 launches x 7 windows
     assert await sql_store.save_outcome_windows(windows) == 0  # planned once
     stored = await sql_store.outcome_windows()
-    assert len(stored) == 28 and {window.status for window in stored} == {OutcomeStatus.PENDING}
+    assert len(stored) == 49 and {window.status for window in stored} == {OutcomeStatus.PENDING}
     assert await sql_store.score_count() == 7
 
     # Measured, from the records.
@@ -103,7 +103,7 @@ async def test_the_demo_command_prints_a_labelled_report(capsys):
     report = json.loads(capsys.readouterr().out)
     assert "SYNTHETIC" in report["label"] and len(report["launches"]) == 7
     assert report["metrics"]["requests"] == {"rpc_requests": 0, "http_requests": 0}
-    assert report["outcome_windows_planned"] == 28
+    assert report["outcome_windows_planned"] == 49
 
 
 HOSTILE = 'x"; DROP SCHEMA public; --'

@@ -36,12 +36,23 @@ FORBIDDEN = (
     "requests",
     "aiohttp",
     "socket",
+    "urllib.request",
+    "http.client",
+    "ssl",
+    "subprocess",
     "solana",
     "solders",
     "nacl",
     "cryptography",
     "anthropic",
 )
+NETWORK = frozenset(
+    {"httpx", "websockets", "requests", "aiohttp", "socket", "urllib.request", "http.client", "ssl"}
+)
+# Stage 02: the one module allowed to open connections. Everything else in the
+# package stays network-free; this module itself stays free of trading,
+# signing and model access.
+NETWORK_MODULE = SOLANA / "live" / "net.py"
 
 
 def _imports(path: Path) -> set[str]:
@@ -58,8 +69,32 @@ def _imports(path: Path) -> set[str]:
     "path", sorted(SOLANA.rglob("*.py")), ids=lambda p: str(p.relative_to(SRC))
 )
 def test_discovery_reaches_no_trading_signing_or_network_module(path):
+    allowed = NETWORK if path == NETWORK_MODULE else frozenset()
     for name in _imports(path):
-        assert not any(name == item or name.startswith(f"{item}.") for item in FORBIDDEN), name
+        assert not any(
+            (name == item or name.startswith(f"{item}.")) and item not in allowed
+            for item in FORBIDDEN
+        ), name
+
+
+def test_only_the_approved_live_command_imports_the_network_module():
+    """`live.net` is imported nowhere at module level, and only by `run` lazily."""
+    importers = []
+    for path in SOLANA.rglob("*.py"):
+        tree = ast.parse(path.read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "src.solana.live":
+                if any(alias.name == "net" for alias in node.names):
+                    importers.append((path, node))
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = [node.module] if isinstance(node, ast.ImportFrom) else []
+                names += [alias.name for alias in node.names]
+                assert "src.solana.live.net" not in names, path
+    assert [path for path, _ in importers] == [SOLANA / "live" / "run.py"]
+    _, node = importers[0]
+    module = ast.parse((SOLANA / "live" / "run.py").read_text())
+    top_level = {id(item) for item in module.body}
+    assert id(node) not in top_level  # inside the live branch, after approve_live
 
 
 def test_nothing_outside_the_solana_package_imports_it():

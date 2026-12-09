@@ -144,6 +144,11 @@ scores = Table(
     Column("coverage", Numeric(6, 4), nullable=False),
     Column("priority", String(20), nullable=False),
     Column("dimensions", Json, nullable=False),
+    # Stage 02: how current and how trustworthy the scored evidence was.
+    Column("freshness_seconds", BigInteger),
+    Column("evidence_quality", String(10)),
+    Column("quality_reasons", Json),
+    Column("unknown_reasons", Json),
     Index("ix_solana_scores_launch", "launch_id", "scored_at"),
 )
 
@@ -153,7 +158,75 @@ outcome_windows = Table(
     Column("launch_id", Uuid, ForeignKey(f"{SCHEMA}.solana_launches.id"), primary_key=True),
     Column("window_seconds", Integer, primary_key=True),
     Column("due_at", DateTime(timezone=True), nullable=False),
+    Column("status", String(30), nullable=False),
+    # Stage 02: the measurement, where evidence exists. NULL is UNKNOWN.
+    Column("measured_at", DateTime(timezone=True)),
+    Column("measurement", Json),
+)
+
+# --- Stage 02: live observation state ----------------------------------------
+
+schema_versions = Table(
+    "solana_schema_version",
+    metadata,
+    Column("version", Integer, primary_key=True, autoincrement=False),
+    Column("description", String(300), nullable=False),
+    Column("applied_at", DateTime(timezone=True), nullable=False),
+)
+
+checkpoints = Table(
+    "solana_checkpoints",
+    metadata,
+    Column("stream_key", String(120), primary_key=True),
+    Column("network", String(20), nullable=False),
+    Column("program_id", String(44), nullable=False),
+    Column("commitment", String(20), nullable=False),
+    Column("last_slot", BigInteger, nullable=False),
+    Column("last_signature", String(88), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+budget_ledger = Table(
+    "solana_budget_ledger",
+    metadata,
+    Column("budget_key", String(120), primary_key=True),
+    Column("limits", Json, nullable=False),
+    Column("counters", Json, nullable=False),
+    Column("exhausted", String(60)),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+observer_runs = Table(
+    "solana_observer_runs",
+    metadata,
+    Column("run_id", Uuid, primary_key=True),
+    Column("mode", String(20), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Column("budget_key", String(120), nullable=False),
+    Column("provider_host", String(255), nullable=False),
+    Column("program_id", String(44), nullable=False),
+    Column("commitment", String(20), nullable=False),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("heartbeat_at", DateTime(timezone=True), nullable=False),
+    Column("stopped_at", DateTime(timezone=True)),
+    Column("stop_reason", String(80)),
+    Column("ws_state", String(20), nullable=False),
+    Column("stats", Json, nullable=False),
+    Index("ix_solana_runs_started", "started_at"),
+)
+
+signature_finality = Table(
+    "solana_signature_finality",
+    metadata,
+    Column("network", String(20), primary_key=True),
+    Column("signature", String(88), primary_key=True),
+    Column("launch_id", Uuid, ForeignKey(f"{SCHEMA}.solana_launches.id"), nullable=False),
+    Column("observed_commitment", String(20), nullable=False),
     Column("status", String(20), nullable=False),
+    Column("first_seen_at", DateTime(timezone=True), nullable=False),
+    Column("checked_at", DateTime(timezone=True)),
+    Column("checks", Integer, nullable=False),
+    Index("ix_solana_finality_status", "status", "first_seen_at"),
 )
 
 
@@ -426,9 +499,32 @@ class SqlLaunchStore:
                     window_seconds=row.window_seconds,
                     due_at=_utc(row.due_at),
                     status=row.status,
+                    measured_at=_aware(row.measured_at),
+                    measurement=row.measurement,
                 )
                 for row in rows
             ]
+
+    async def save_outcome_measurements(self, items: Sequence[OutcomeWindow]) -> None:
+        """Store each window's current reading (status, time and facts)."""
+        async with self.sessions.begin() as session:
+            for window in items:
+                await session.execute(
+                    outcome_windows.update()
+                    .where(
+                        outcome_windows.c.launch_id == window.launch_id,
+                        outcome_windows.c.window_seconds == window.window_seconds,
+                    )
+                    .values(
+                        status=window.status.value,
+                        measured_at=window.measured_at,
+                        measurement=(
+                            window.measurement.model_dump(mode="json")
+                            if window.measurement is not None
+                            else None
+                        ),
+                    )
+                )
 
     async def score_count(self) -> int:
         async with self.sessions() as session:
@@ -456,4 +552,19 @@ async def create_schema(connection: AsyncConnection) -> None:
     await connection.run_sync(create)
 
 
-__all__ = ["SCHEMA", "SqlLaunchStore", "create_schema", "metadata"]
+__all__ = [
+    "SCHEMA",
+    "SqlLaunchStore",
+    "budget_ledger",
+    "checkpoints",
+    "create_schema",
+    "events",
+    "launches",
+    "metadata",
+    "observer_runs",
+    "outcome_windows",
+    "schema_versions",
+    "scores",
+    "signature_finality",
+    "trades",
+]
