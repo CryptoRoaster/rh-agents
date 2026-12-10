@@ -7,41 +7,55 @@ on:
 permissions:
   contents: read
 
+# The backend runs as three independent jobs next to the frontend: the
+# PostgreSQL suite, the SQLite suite and the static checks. Until December 2026
+# one backend job ran both suites one after the other; it took 1221-1971s and
+# came within 429s of its 40-minute bound on identical code, because the hosted
+# runners differ: the same work took 838-938s for the PostgreSQL suite on AWS
+# runners (us-east-1) and 932-1354s on Azure runners. Every check that ran
+# before still runs, on the same commands; only the order became parallel.
+#
+# Actions are pinned to full commit SHAs (the tag is in the comment) and run on
+# Node 24.
 jobs:
-  backend:
+  backend-postgres:
+    name: backend (PostgreSQL)
     runs-on: ubuntu-24.04
-    # Sized from observed runs, not from a guess. Across the twenty most recent
-    # backend jobs the whole job took 437s at its fastest and 864s at its
-    # slowest — 14m24s, thirty-six seconds under a fifteen-minute budget — and
-    # two jobs were cut off by that budget having reached 100% of the
-    # PostgreSQL suite, with no test failure and no stall. The variance sits in
-    # the suites themselves: the PostgreSQL step has been measured between 260s
-    # and 788s on identical work, a factor of three that is the hosted runner's
-    # and not this repository's.
-    #
-    # 40 minutes: complete jobs now take 16-25 minutes (October 2026) and two
-    # pull-request runs were cut off at the former 25-minute bound inside the
-    # SQLite step, after PostgreSQL had passed. 40 is 1.6x the slowest complete
-    # job observed. It is deliberately not larger: this bound still exists to
-    # end a genuine deadlock, and nothing here weakens a check or skips a step.
+    # 40 minutes, as for the former combined job: the slowest PostgreSQL step
+    # observed was 1354s, so this bound only ends a genuine deadlock.
     timeout-minutes: 40
     defaults:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.11.19"
           python-version: "3.12"
+      - name: Runner
+        run: |
+          echo "cpus: $(nproc)"
+          lscpu | grep -E '^Model name' || true
+          free -m | head -2
       - run: uv sync --locked
       - name: Start native PostgreSQL
+        # The database is created for this job and dropped with the runner.
+        # Durability settings are off because nothing here survives the job;
+        # locking, isolation and constraints — what the concurrency tests
+        # prove — do not depend on them. It removes the disk flushes that made
+        # the suite's time follow the runner's storage.
         run: |
           sudo apt-get update
           sudo apt-get install --yes postgresql
           sudo systemctl start postgresql
+          sudo -u postgres psql --quiet --command "ALTER SYSTEM SET fsync = off" \
+            --command "ALTER SYSTEM SET synchronous_commit = off" \
+            --command "ALTER SYSTEM SET full_page_writes = off"
+          sudo systemctl restart postgresql
+          sudo -u postgres psql --tuples-only --command "SHOW fsync" --command "SHOW synchronous_commit"
           sudo -u postgres createuser --login "$USER"
           sudo -u postgres createdb --owner="$USER" rh_agents_test
           database_url="postgresql+asyncpg://$USER@/rh_agents_test?host=/var/run/postgresql"
@@ -53,9 +67,49 @@ jobs:
           uv run alembic check
           uv run alembic upgrade head --sql
       - name: PostgreSQL tests including concurrency
-        run: uv run pytest
+        run: uv run pytest -rs
+
+  backend-sqlite:
+    name: backend (SQLite)
+    runs-on: ubuntu-24.04
+    # The slowest SQLite step observed was 674s; 20 minutes is 1.6x the
+    # slowest complete job including setup.
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.19"
+          python-version: "3.12"
+      - name: Runner
+        run: |
+          echo "cpus: $(nproc)"
+          lscpu | grep -E '^Model name' || true
+      - run: uv sync --locked
       - name: Lightweight SQLite tests
-        run: env -u TEST_DATABASE_URL uv run pytest
+        run: env -u TEST_DATABASE_URL -u DATABASE_URL uv run pytest -rs
+
+  backend-checks:
+    name: backend (ruff, mypy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.19"
+          python-version: "3.12"
+      - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
@@ -67,10 +121,10 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
