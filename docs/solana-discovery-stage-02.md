@@ -242,7 +242,10 @@ was right: the test asserted on a race.
 The tests now use `SimulatedClock` (`tests/solana/live_support.py`):
 
 - Virtual time moves only when nothing can run. Every task must wait on the
-  clock or an event, and no database session may be open.
+  clock or an event, and no database session may be open. The subscriber's
+  0.5 s real poll is the only real timer left. It can at most swap two
+  wake-ups due at the same virtual moment. No assertion depends on that
+  order.
 - Time then jumps to the earliest sleeper and wakes that one alone.
 - A run processes the same frames before its deadline on any machine.
 - `park_at(t)` stops time at `t` with no transaction open, so a test can
@@ -258,12 +261,28 @@ Evidence:
 
 The restart test now also checks:
 
-- every budget counter of the first run is carried on, and the second run
-  adds exactly its own frames and connection attempts;
+- the first run's counters for frames, connection attempts, reconnects,
+  RPC requests and 429s are carried on, and the second run adds exactly its
+  own;
 - the stored ledger equals the in-memory one;
 - no launch, event or trade is stored twice;
 - the checkpoint never moves back to the replayed slots;
 - both runs record `DURATION_REACHED`.
+
+A loaded rerun of the new tests found two further defects. Both are fixed
+and covered by tests that fail without the fix:
+
+- **Product: an orphaned timer.** `_pause()` in `observer.py` and
+  `combined.py` cancelled its helper sleep only when it returned normally.
+  The run cancels its deadline task at the end. If the deadline was still
+  inside `_pause` at that moment, for example after a budget stop, its sleep
+  outlived the run. With `asyncio.sleep` that leaves a pending task until the
+  process exits. Both now cancel in a `finally`
+  (`test_a_cancelled_pause_leaves_no_timer_behind`).
+- **Test clock: two clocks waited for each other.** Each clock treated the
+  other clock's advance step on the ready queue as pending work, so neither
+  moved. A clock now ignores clock steps when it checks for runnable work
+  (`test_simulated_clock.py`).
 
 `tests/solana/test_observer_restart.py` covers the cost-optimised observer
 that `discovery-live` runs:

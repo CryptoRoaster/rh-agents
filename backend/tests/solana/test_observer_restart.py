@@ -33,6 +33,7 @@ from src.solana.live.pumpportal_fixture import (
 )
 from src.solana.live.state import LEASE_SECONDS, LedgerRefused
 from tests.solana.live_support import START, SimulatedClock
+from tests.solana.test_live_observer import observer
 
 KEY = "FIXTURE-RESTART"
 
@@ -136,7 +137,7 @@ async def test_a_crashed_run_keeps_its_lease_until_its_heartbeat_is_stale(live_s
     clock = SimulatedClock()
     crashed, _, http1 = combined(live_sessions, clock, duration=40)
     task = asyncio.create_task(crashed.run(asyncio.Event()))
-    await clock.park_at(12)
+    await asyncio.wait_for(clock.park_at(12), 30)
     task.cancel()  # the process dies between two steps: no stop, no final heartbeat
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -165,7 +166,7 @@ async def test_a_crashed_run_keeps_its_lease_until_its_heartbeat_is_stale(live_s
     assert helius["requests"] == (
         charged + len(http2.calls) + resumed.timeline["helius_charged_not_sent"]
     )
-    # Only what came after the crash is new; P7 falls into the fixture outage.
+    # Only what came after the crash and inside the 20 s window is new (P7 is at 21 s).
     assert crashed_symbols == {"P1", "P2", "P3", "P4"}
     assert await symbols(live_sessions) == {"P1", "P2", "P3", "P4", "P5", "P6"}
     assert result.stats["claims"]["launches_created"] == 2
@@ -175,9 +176,11 @@ async def test_a_crashed_run_keeps_its_lease_until_its_heartbeat_is_stale(live_s
 
 
 async def test_an_exhausted_run_budget_refuses_the_restart_before_sending(live_sessions):
-    first, _, _ = combined(live_sessions, SimulatedClock(), duration=40, ws_messages=3)
+    clock = SimulatedClock()
+    first, _, _ = combined(live_sessions, clock, duration=40, ws_messages=3)
     result = await asyncio.wait_for(first.run(asyncio.Event()), 30)
     assert result.stop_reason == "BUDGET_EXHAUSTED:PUMPPORTAL_FREE_RUN_WS_MESSAGES_EXHAUSTED"
+    assert clock.pending == 0
     again, ws, http = combined(live_sessions, SimulatedClock(), duration=40, ws_messages=3)
     with pytest.raises(CombinedRefused, match="PumpPortal budget exhausted"):
         await again.run(asyncio.Event())
@@ -189,3 +192,22 @@ async def test_an_exhausted_run_budget_refuses_the_restart_before_sending(live_s
     assert (
         await asyncio.wait_for(other.run(asyncio.Event()), 30)
     ).stop_reason == "DURATION_REACHED"
+
+
+@pytest.mark.parametrize("kind", ["observer", "combined"])
+async def test_a_cancelled_pause_leaves_no_timer_behind(live_sessions, kind):
+    """A run cancels its deadline task while that task still waits in `_pause`
+    (when it stops for another reason first). The pause's own sleep must end
+    with it, not outlive the run as an orphaned timer."""
+    clock = SimulatedClock()
+    if kind == "observer":
+        run = observer(live_sessions, clock, duration=100)
+    else:
+        run, _, _ = combined(live_sessions, clock, duration=100)
+    pause = asyncio.create_task(run._pause(100))
+    await asyncio.wait_for(clock.park_at(10), 30)
+    assert clock.pending == 1
+    pause.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pause
+    assert clock.pending == 0

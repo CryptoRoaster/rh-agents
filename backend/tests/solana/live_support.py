@@ -46,6 +46,13 @@ class SimulatedClock:
     Wrap the session factory the code under test uses with `track()`, so that
     database work holds the clock. Reading the ready queue (`loop._ready`)
     relies on CPython's asyncio event loop, which these tests run on.
+
+    One real-time timer remains in the code under test: the subscriber polls
+    `recv` with a 0.5 s real timeout. If a step holds the clock longer than
+    that, the poll cancels and repeats the pending sleep. No frame is lost
+    (the fixtures only advance after a sleep returns), but two wake-ups due at
+    the same virtual moment may then swap order. The assertions here depend
+    on counts and stored rows, not on that order.
     """
 
     def __init__(self, start: datetime = START) -> None:
@@ -90,6 +97,11 @@ class SimulatedClock:
         self._schedule(asyncio.get_running_loop())
         await self._parked.wait()
 
+    def resume(self) -> None:
+        """Let time run on after `park_at`."""
+        self._limit = self._parked = None
+        self._schedule(asyncio.get_running_loop())
+
     def track(self, sessions: Any) -> "_TrackedSessions":
         return _TrackedSessions(self, sessions)
 
@@ -109,19 +121,41 @@ class SimulatedClock:
         self._scheduled = False
         while self._sleepers and self._sleepers[0][2].done():
             heapq.heappop(self._sleepers)  # cancelled while waiting
-        if self._busy or not self._sleepers:
-            return  # a session close or the next sleep calls again
-        if loop._ready:  # type: ignore[attr-defined]
+        if self._busy:
+            return  # the session's close calls again
+        if _runnable(loop):
             self._schedule(loop)  # let everything runnable run first
             return
-        if self._limit is not None and self._sleepers[0][0] > self._limit:
+        if self._limit is not None and (not self._sleepers or self._sleepers[0][0] > self._limit):
             assert self._parked is not None
             self._parked.set()  # stays parked: time never passes the limit
             return
+        if not self._sleepers:
+            return  # the next sleep calls again
         moment, _, wake = heapq.heappop(self._sleepers)
         self.now = max(self.now, moment)
         wake.set_result(None)
         self._schedule(loop)
+
+    @property
+    def pending(self) -> int:
+        """Sleeps still waiting on this clock (a finished run leaves none)."""
+        return sum(not wake.done() for _, _, wake in self._sleepers)
+
+
+def _runnable(loop: asyncio.AbstractEventLoop) -> bool:
+    """Is anything but a clock's own advance step ready to run?
+
+    Two clocks in one loop (a test running several observers one after the
+    other) must not see each other's advance step as work, or both would wait
+    for the other forever.
+    """
+    for handle in loop._ready:  # type: ignore[attr-defined]
+        callback = getattr(handle, "_callback", None)
+        if handle.cancelled() or getattr(callback, "__func__", None) is SimulatedClock._advance:
+            continue
+        return True
+    return False
 
 
 class _TrackedSessions:

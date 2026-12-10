@@ -31,13 +31,33 @@ from tests.solana.live_support import SimulatedClock
 STREAM = "mainnet-beta:6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P:confirmed"
 
 
+class CountingWs(FixtureWsPort):
+    """The fixture port, counting connection attempts (refused ones too) and
+    every frame it hands to the subscriber."""
+
+    attempts = frames = 0
+
+    async def connect(self, url, *, timeout_seconds):
+        self.attempts += 1
+        connection = await super().connect(url, timeout_seconds=timeout_seconds)
+        receive = connection.recv
+
+        async def counted():
+            frame = await receive()
+            self.frames += 1
+            return frame
+
+        connection.recv = counted
+        return connection
+
+
 def observer(
     sessions, clock, *, duration, key="fixture-test", limits=None, mode=ObserverMode.FIXTURE
 ):
     scenario = build_scenario(clock.start)
     sessions = clock.track(sessions)  # database work holds the simulated clock
-    ws = FixtureWsPort(scenario, monotonic=clock.monotonic, sleep=clock.sleep)
-    return Observer(
+    ws = CountingWs(scenario, monotonic=clock.monotonic, sleep=clock.sleep)
+    run = Observer(
         ObserverConfig(
             mode=mode,
             budget_key=key,
@@ -55,6 +75,8 @@ def observer(
         monotonic=clock.monotonic,
         sleep=clock.sleep,
     )
+    run.fixture_ws = ws  # what the subscriber was offered, for the assertions
+    return run
 
 
 async def test_a_fixture_run_end_to_end(live_sessions):
@@ -120,15 +142,6 @@ async def _row_counts(sessions):
         }
 
 
-def _frames(ws_events):
-    """Every frame the subscriber read is charged once to `ws_messages`."""
-    return sum(
-        count
-        for name, count in ws_events.items()
-        if not name.startswith(("disconnect", "reconnect", "close"))
-    )
-
-
 async def test_a_restart_resumes_budget_and_checkpoint_and_records_no_duplicates(live_sessions):
     state = ObserverState(live_sessions)
     first = observer(live_sessions, SimulatedClock(), duration=60)
@@ -151,9 +164,11 @@ async def test_a_restart_resumes_budget_and_checkpoint_and_records_no_duplicates
     budget = again.stats["budget"]
     # Counted on, not reset, and nothing booked twice: the second run adds
     # exactly its own frames, connections and requests to the first run's.
-    assert budget["ws_messages"] == spent["ws_messages"] + _frames(again.stats["ws_events"])
-    attempts = 1 + again.stats["ws_events"]["reconnect"]  # the first connect, then each retry
-    assert budget["ws_connections"] == spent["ws_connections"] + attempts
+    ws = second.fixture_ws
+    assert budget["ws_messages"] == spent["ws_messages"] + ws.frames
+    assert budget["ws_connections"] == spent["ws_connections"] + ws.attempts
+    assert budget["reconnects"] == spent["reconnects"] + again.stats["ws_events"]["reconnect"]
+    assert budget["rate_limited"] == spent["rate_limited"] + 1  # the fixture's one 429
     assert budget["rpc_requests"] > spent["rpc_requests"]  # the restart's own backfill
     assert sum(budget["rpc_by_method"].values()) == budget["rpc_requests"]
     assert (await state.budget_row("fixture-test"))["counters"] == budget
@@ -182,7 +197,6 @@ async def test_the_same_restart_gives_the_same_result_every_time(live_sessions):
                 result.stop_reason,
                 clock.now,
                 result.stats["ws_events"],
-                {k: v for k, v in result.stats["ingest"].items() if k != "rpc_requests"},
             )
         )
     first, second = outcomes
@@ -194,9 +208,11 @@ async def test_the_same_restart_gives_the_same_result_every_time(live_sessions):
 
 async def test_an_exhausted_budget_stops_fail_closed_and_stays_closed(live_sessions):
     limits = BudgetLimits(max_ws_messages=12)
-    run = observer(live_sessions, SimulatedClock(), duration=300, key="tight", limits=limits)
+    clock = SimulatedClock()
+    run = observer(live_sessions, clock, duration=300, key="tight", limits=limits)
     result = await asyncio.wait_for(run.run(asyncio.Event()), 30)
     assert result.stop_reason == "BUDGET_EXHAUSTED:WS_MESSAGES_EXHAUSTED"
+    assert clock.pending == 0
     assert result.stats["budget"]["ws_messages"] == 12
     row = await ObserverState(live_sessions).budget_row("tight")
     assert row is not None and row["exhausted"] == "WS_MESSAGES_EXHAUSTED"
@@ -208,12 +224,15 @@ async def test_an_exhausted_budget_stops_fail_closed_and_stays_closed(live_sessi
 
 async def test_a_stop_request_ends_the_run_cleanly(live_sessions):
     stop = asyncio.Event()
-    run = observer(live_sessions, SimulatedClock(), duration=600)
+    clock = SimulatedClock()
+    run = observer(live_sessions, clock, duration=600)
     task = asyncio.create_task(run.run(stop))
-    await asyncio.sleep(0.3)
+    await asyncio.wait_for(clock.park_at(18), 30)  # a stop request 18 s into the run
     stop.set()
+    clock.resume()
     result = await asyncio.wait_for(task, 30)
     assert result.stop_reason == "STOP_REQUESTED"
+    assert clock.pending == 0
     (stored,) = await ObserverState(live_sessions).runs()
     assert stored.stop_reason == "STOP_REQUESTED" and stored.ws_state == "STOPPED"
 
