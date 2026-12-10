@@ -13,13 +13,13 @@ from sqlalchemy import text
 from src.solana.api import create_app, read_only
 from src.solana.live.state import RunRecord
 from src.solana.live.views import connection
-from tests.solana.live_support import START, ScaledClock
-from tests.solana.test_live_observer import FACTOR, observer
+from tests.solana.live_support import START, SimulatedClock
+from tests.solana.test_live_observer import observer
 
 
 @pytest.fixture
 async def api(live_sessions):
-    clock = ScaledClock(FACTOR)
+    clock = SimulatedClock()
     await asyncio.wait_for(observer(live_sessions, clock, duration=150).run(asyncio.Event()), 30)
     app = create_app(live_sessions, clock=clock.wall)
     async with app.router.lifespan_context(app):

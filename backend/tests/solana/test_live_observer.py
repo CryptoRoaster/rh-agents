@@ -3,7 +3,9 @@
 The fixture ports serve the same live code path a provider would: the
 subscription drops once, the backfill recovers the lost frames (after a 429),
 finality checks run, scores and outcome windows are written, and the run stops
-at its duration. A sped-up clock keeps the 7-minute timeline to seconds.
+at its duration. A simulated clock runs the 7-minute timeline in virtual
+time: it only moves when every task waits, so each run processes the same
+frames before its deadline however fast the machine is.
 """
 
 import asyncio
@@ -12,20 +14,28 @@ from collections import Counter
 import pytest
 from sqlalchemy import select
 
-from src.solana.discovery.sql import SqlLaunchStore, outcome_windows, scores
+from src.solana.discovery.sql import (
+    SqlLaunchStore,
+    events,
+    launches,
+    outcome_windows,
+    scores,
+    trades,
+)
 from src.solana.live.budget import BudgetLimits
 from src.solana.live.fixture import FixtureHttpPort, FixtureWsPort, build_scenario
 from src.solana.live.observer import Observer, ObserverConfig, ObserverMode, ObserverRefused
 from src.solana.live.state import LedgerRefused, ObserverState
-from tests.solana.live_support import ScaledClock
+from tests.solana.live_support import SimulatedClock
 
-FACTOR = 60
+STREAM = "mainnet-beta:6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P:confirmed"
 
 
 def observer(
     sessions, clock, *, duration, key="fixture-test", limits=None, mode=ObserverMode.FIXTURE
 ):
     scenario = build_scenario(clock.start)
+    sessions = clock.track(sessions)  # database work holds the simulated clock
     ws = FixtureWsPort(scenario, monotonic=clock.monotonic, sleep=clock.sleep)
     return Observer(
         ObserverConfig(
@@ -48,7 +58,7 @@ def observer(
 
 
 async def test_a_fixture_run_end_to_end(live_sessions):
-    clock = ScaledClock(FACTOR)
+    clock = SimulatedClock()
     run = observer(live_sessions, clock, duration=420)
     result = await asyncio.wait_for(run.run(asyncio.Event()), 60)
     assert result.stop_reason == "DURATION_REACHED"
@@ -79,9 +89,7 @@ async def test_a_fixture_run_end_to_end(live_sessions):
     (stored_run,) = await state.runs()
     assert stored_run.stop_reason == "DURATION_REACHED" and stored_run.stopped_at is not None
     assert stored_run.is_fixture and stored_run.mode == "FIXTURE"
-    assert (
-        await state.checkpoint("mainnet-beta:6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P:confirmed")
-    ) is not None
+    assert (await state.checkpoint(STREAM)) is not None
 
     async with live_sessions() as session:
         rows = (await session.execute(select(scores.c.launch_id, scores.c.evidence_quality))).all()
@@ -104,24 +112,89 @@ async def test_a_fixture_run_end_to_end(live_sessions):
     assert len(windows) == 6 * 7  # every candidate keeps every window
 
 
-async def test_a_restart_resumes_budget_and_checkpoint_and_records_no_duplicates(live_sessions):
-    first = observer(live_sessions, ScaledClock(FACTOR), duration=60)
-    done = await asyncio.wait_for(first.run(asyncio.Event()), 30)
-    spent = done.stats["budget"]["rpc_requests"]
-    before = len(await SqlLaunchStore(live_sessions).launches())
+async def _row_counts(sessions):
+    async with sessions() as session:
+        return {
+            table.name: len((await session.execute(select(table))).all())
+            for table in (launches, events, trades)
+        }
 
-    second = observer(live_sessions, ScaledClock(FACTOR), duration=40)
+
+def _frames(ws_events):
+    """Every frame the subscriber read is charged once to `ws_messages`."""
+    return sum(
+        count
+        for name, count in ws_events.items()
+        if not name.startswith(("disconnect", "reconnect", "close"))
+    )
+
+
+async def test_a_restart_resumes_budget_and_checkpoint_and_records_no_duplicates(live_sessions):
+    state = ObserverState(live_sessions)
+    first = observer(live_sessions, SimulatedClock(), duration=60)
+    done = await asyncio.wait_for(first.run(asyncio.Event()), 30)
+    assert done.stop_reason == "DURATION_REACHED"
+    spent = done.stats["budget"]
+    # Virtual time: the first minute is always processed in full. E's creation
+    # fell into the outage and came back through the backfill.
+    symbols = {r.symbol for r in await SqlLaunchStore(live_sessions).launches()}
+    assert symbols == {"FXA", "FXB", "FXC", "FXD", "FXE", "FXF"}
+    stored = await state.budget_row("fixture-test")
+    assert stored is not None and stored["counters"] == spent  # saved exactly as spent
+    checkpoint = await state.checkpoint(STREAM)
+    assert checkpoint is not None
+    before = await _row_counts(live_sessions)
+
+    second = observer(live_sessions, SimulatedClock(), duration=40)
     again = await asyncio.wait_for(second.run(asyncio.Event()), 30)
-    assert again.stats["budget"]["rpc_requests"] >= spent  # counted on, not reset
+    assert again.stop_reason == "DURATION_REACHED"
+    budget = again.stats["budget"]
+    # Counted on, not reset, and nothing booked twice: the second run adds
+    # exactly its own frames, connections and requests to the first run's.
+    assert budget["ws_messages"] == spent["ws_messages"] + _frames(again.stats["ws_events"])
+    attempts = 1 + again.stats["ws_events"]["reconnect"]  # the first connect, then each retry
+    assert budget["ws_connections"] == spent["ws_connections"] + attempts
+    assert budget["rpc_requests"] > spent["rpc_requests"]  # the restart's own backfill
+    assert sum(budget["rpc_by_method"].values()) == budget["rpc_requests"]
+    assert (await state.budget_row("fixture-test"))["counters"] == budget
+    # The restart backfilled from the stored checkpoint before anything else.
     assert again.stats["backfill"], "a restart with a checkpoint backfills first"
     assert again.stats["ingest"]["launches_new"] == 0  # the replayed creations are duplicates
-    assert len(await SqlLaunchStore(live_sessions).launches()) == before
-    assert len(await ObserverState(live_sessions).runs()) == 2
+    assert again.stats["ingest"]["duplicate_events"] > 0
+    assert await _row_counts(live_sessions) == before  # no launch, event or trade twice
+    # The checkpoint never moves back to the replayed, older slots.
+    resumed = await state.checkpoint(STREAM)
+    assert resumed is not None and resumed.last_slot == checkpoint.last_slot
+    runs = await state.runs()
+    assert len(runs) == 2 and all(run.stop_reason == "DURATION_REACHED" for run in runs)
+
+
+async def test_the_same_restart_gives_the_same_result_every_time(live_sessions):
+    """Determinism: the outcome of a run depends on virtual time only."""
+    outcomes = []
+    for key in ("first", "second"):
+        clock = SimulatedClock()
+        result = await asyncio.wait_for(
+            observer(live_sessions, clock, duration=60, key=key).run(asyncio.Event()), 30
+        )
+        outcomes.append(
+            (
+                result.stop_reason,
+                clock.now,
+                result.stats["ws_events"],
+                {k: v for k, v in result.stats["ingest"].items() if k != "rpc_requests"},
+            )
+        )
+    first, second = outcomes
+    # The second run replays into the same database: everything is a duplicate,
+    # but the frames it read and the moment it stopped are identical.
+    assert first[0] == second[0] == "DURATION_REACHED"
+    assert first[1] == second[1] and first[2] == second[2]
 
 
 async def test_an_exhausted_budget_stops_fail_closed_and_stays_closed(live_sessions):
     limits = BudgetLimits(max_ws_messages=12)
-    run = observer(live_sessions, ScaledClock(FACTOR), duration=300, key="tight", limits=limits)
+    run = observer(live_sessions, SimulatedClock(), duration=300, key="tight", limits=limits)
     result = await asyncio.wait_for(run.run(asyncio.Event()), 30)
     assert result.stop_reason == "BUDGET_EXHAUSTED:WS_MESSAGES_EXHAUSTED"
     assert result.stats["budget"]["ws_messages"] == 12
@@ -129,13 +202,13 @@ async def test_an_exhausted_budget_stops_fail_closed_and_stays_closed(live_sessi
     assert row is not None and row["exhausted"] == "WS_MESSAGES_EXHAUSTED"
     with pytest.raises(LedgerRefused):
         await observer(
-            live_sessions, ScaledClock(FACTOR), duration=10, key="tight", limits=limits
+            live_sessions, SimulatedClock(), duration=10, key="tight", limits=limits
         ).run(asyncio.Event())
 
 
 async def test_a_stop_request_ends_the_run_cleanly(live_sessions):
     stop = asyncio.Event()
-    run = observer(live_sessions, ScaledClock(FACTOR), duration=600)
+    run = observer(live_sessions, SimulatedClock(), duration=600)
     task = asyncio.create_task(run.run(stop))
     await asyncio.sleep(0.3)
     stop.set()
@@ -147,10 +220,10 @@ async def test_a_stop_request_ends_the_run_cleanly(live_sessions):
 
 async def test_fixture_and_live_data_never_share_a_database(live_sessions):
     await asyncio.wait_for(
-        observer(live_sessions, ScaledClock(FACTOR), duration=20).run(asyncio.Event()), 30
+        observer(live_sessions, SimulatedClock(), duration=20).run(asyncio.Event()), 30
     )
     live = observer(
-        live_sessions, ScaledClock(FACTOR), duration=20, key="live", mode=ObserverMode.LIVE_OBSERVE
+        live_sessions, SimulatedClock(), duration=20, key="live", mode=ObserverMode.LIVE_OBSERVE
     )
     with pytest.raises(ObserverRefused, match="fixture"):
         await live.run(asyncio.Event())

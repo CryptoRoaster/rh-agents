@@ -228,6 +228,54 @@ drop and refused reconnects, a 429 with `Retry-After`, a duplicate frame, a
 malformed frame, two failed transactions, a migrated curve, an untraded launch
 and a signature that never finalizes.
 
+## Observer tests run in simulated time
+
+The observer tests used to run on a `ScaledClock`: real time sped up 60×, so
+a 60-s run lasted one real second. How much of the synthetic stream a run
+processed before its deadline therefore depended on the machine.
+`test_a_restart_resumes_budget_and_checkpoint_and_records_no_duplicates`
+failed once in CI (SQLite job, run 48537404617, `assert 4 == 0` on
+`launches_new`). A stall during the first run had cut it short, and the
+faster second run then ingested four creations as new. The production code
+was right: the test asserted on a race.
+
+The tests now use `SimulatedClock` (`tests/solana/live_support.py`):
+
+- Virtual time moves only when nothing can run. Every task must wait on the
+  clock or an event, and no database session may be open.
+- Time then jumps to the earliest sleeper and wakes that one alone.
+- A run processes the same frames before its deadline on any machine.
+- `park_at(t)` stops time at `t` with no transaction open, so a test can
+  "kill" a run between two steps.
+
+Evidence:
+
+- Holding the database 30 ms per statement during the first run only fails
+  the old test on both backends: `3 == 0` on SQLite, `2 == 0` on PostgreSQL.
+  The new test passes under the same disturbance.
+- Twenty loaded repetitions (16 busy CPU processes, background priority,
+  PostgreSQL and SQLite) passed with no failure.
+
+The restart test now also checks:
+
+- every budget counter of the first run is carried on, and the second run
+  adds exactly its own frames and connection attempts;
+- the stored ledger equals the in-memory one;
+- no launch, event or trade is stored twice;
+- the checkpoint never moves back to the replayed slots;
+- both runs record `DURATION_REACHED`.
+
+`tests/solana/test_observer_restart.py` covers the cost-optimised observer
+that `discovery-live` runs:
+
+- **Clean restart.** A restart under the same approval key counts on: every
+  Helius request is in the run ledger exactly once, sent or charged-not-sent.
+- **Crash.** A run killed mid-way keeps its lease, so a second process is
+  refused before it connects or sends. Once the heartbeat is stale, the next
+  run resumes the same budget, and only launches after the crash are new.
+- **Exhausted budget.** An exhausted run budget refuses the restart before
+  anything is sent.
+
 ## Known test flake (Stage 01, not masked)
 
 `backend/tests/runner/test_exit_phase.py::test_a_run_that_runs_out_of_time_keeps_what_it_already_counted`

@@ -187,7 +187,33 @@ dumps, digests and logs were kept.
 
 ## 8. Readiness
 
-Phase A is ready to run once the operator approves it. Phase B is ready, but it
+Phase A ran on 2026-12-10 (RH-SOLANA-LOCAL-COMMISSIONING-A). Phase B is ready, but it
 is not needed until an observer runs on `main`. Before any future observer or
 pilot run, the provider-budget and approval procedures of
 `solana-wallet-graph-live-ready.md` still apply unchanged.
+
+## 9. Observer stop, restart and crash recovery
+
+These rules apply to any approved `discovery-live` run. Each is covered by a
+test (`tests/solana/test_observer_restart.py`).
+
+- **Stop.** `python -m src.solana.live.run stop` or SIGTERM. The run drains
+  within `DRAIN_SECONDS`, writes its final heartbeat, budget and stop reason,
+  and sends nothing after its window.
+- **Restart under the same approval.** Use the same database. The run budget
+  is counted on, not reset, and every Helius request appears once in the
+  ledger. Replayed PumpPortal messages are duplicates. Launches during the
+  downtime are not recovered: PumpPortal has no replay, and the gap is
+  recorded.
+- **After a crash.** The dead run keeps the approval's lease until its
+  heartbeat is older than `LEASE_SECONDS` (30 s). A restart before then is
+  refused before it connects. Wait, then start again. The run row of the
+  crashed process stays without `stopped_at`. That is evidence and is never
+  edited.
+- **Never a fresh database for the same approval.** The day and month
+  budgets live per database. A fresh one would open fresh periods.
+- **Exhausted budget.** An exhausted PumpPortal run budget refuses the
+  restart. An exhausted Helius budget only pauses enrichment.
+- **Sleep.** On macOS the run window is measured on the monotonic clock,
+  which stops while the machine sleeps. Keep the machine awake for the whole
+  run, for example by starting the observer under `caffeinate -i`.
