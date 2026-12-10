@@ -315,8 +315,11 @@ def test_the_cli_offers_exactly_one_action_per_call(monkeypatch):
     assert stopped.value.code == 2
 
 
-def test_no_web_route_writes_a_halt():
+def test_no_web_route_writes_a_halt(monkeypatch):
     """The API stays read-only: no route of any method but GET exists."""
+    # Importing the module builds its app from the environment, as uvicorn
+    # does; the suite must not depend on a DATABASE_URL left by its runner.
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://test_user@localhost/test_database")
     from src.api.main import app
 
     methods = {

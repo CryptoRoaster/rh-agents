@@ -1,0 +1,193 @@
+# Solana cockpits on main: local commissioning runbook
+
+The Solana chain (#126–#134) is integrated in `main`. The two local, read-only
+cockpits still run from the feature worktrees they were piloted on. This
+runbook moves them to one runtime checkout of `main`. Every step was rehearsed
+on 2026-12-10 against restored copies of the operational databases in an
+isolated PostgreSQL cluster. That rehearsal is described in §7.
+
+Nothing here starts an observer, a wallet pilot or any provider request. The
+cockpits only read: every PostgreSQL transaction they open is `READ ONLY`
+(`src/solana/api.py`). The switch itself needs the operator's approval.
+
+## 1. Current state and target
+
+| Cockpit | API | Web | Runs from today | Reads |
+| --- | --- | --- | --- | --- |
+| Discovery | `127.0.0.1:8100` | `127.0.0.1:3000` | `feat/solana-discovery-cost-optimization` (#128) | discovery DB |
+| Wallet | `127.0.0.1:8103` | `127.0.0.1:3003` | `fix/solana-wallet-graph-provider-date` (#133) | discovery DB, wallet DB |
+
+Each API is `uvicorn src.solana.api:app --host 127.0.0.1 --port <api>`.
+`SOLANA_DISCOVERY_DATABASE_URL` is always set, and `SOLANA_WALLET_DATABASE_URL`
+is set for the wallet cockpit. Each web process is
+`next start --hostname 127.0.0.1 -p <web>`, with `SOLANA_API_BASE_URL` pointing
+at its API (the default is `:8100`).
+
+**Target.** Both cockpits run from one runtime worktree on the `main` commit
+that is approved for commissioning, with the same ports, URLs and databases.
+
+## 2. Schema matrix
+
+| Database | Operational version | `main` knows | Readable by `main` | Migration needed |
+| --- | --- | --- | --- | --- |
+| discovery (`solana_schema_version`) | 2 | 3 | yes (1..3) | optional, additive |
+| wallet (`wi_schema_version`) | 3 | 3 | yes | none |
+| provider budget (`pb_schema_version`) | 1 | 1 | — (cockpits don't read it) | none |
+
+Discovery version 3 only adds four empty tables:
+
+- `solana_launch_quality`
+- `solana_outcome_quality`
+- `solana_diagnostic_samples`
+- `solana_provider_schema_findings`
+
+No earlier table, column or row changes.
+
+Code compatibility, as measured in the rehearsal:
+
+| Code | Discovery v2 | Discovery v3 |
+| --- | --- | --- |
+| `main` | reads (`schema_version: 2`) | reads |
+| #133 wallet cockpit (`e7485a4`) | reads | reads |
+| #128 discovery cockpit (`b47a6d0`) | reads | **refuses to start**: `Schema version 3 is not readable (1..2)` |
+
+That last row decides the order. Switch the code first (phase A); it can be
+undone by a restart. Migrate the discovery database only afterwards, and only
+when something needs version 3 (phase B). The cockpits do not. The observer
+does: `live.run` writes only to a database at the newest version.
+
+## 3. Prerequisites
+
+1. The approved `main` commit has completed `main` CI (`completed` / `success`).
+2. No observer, wallet pilot or other writer runs against these databases
+   (`ps`, and `lsof` on the PostgreSQL sockets).
+3. Both PostgreSQL servers are up. You have the owner role of each database,
+   which phase B needs.
+4. The commands below set `STATE` to the local state root. They read the
+   database URLs from the running processes' environments and never print a
+   key.
+
+## 4. Backup (before either phase)
+
+```zsh
+B=$(brew --prefix postgresql@17)/bin
+DUMP=$STATE/backups/pre-commissioning-$(date -u +%Y%m%dT%H%M%SZ)
+umask 077; mkdir -p $DUMP
+export PGOPTIONS='-c default_transaction_read_only=on'   # a dump only reads
+$B/pg_dump -h <discovery-socket> -p <port> -U <role> -d <discovery-db> -Fc -f $DUMP/discovery.dump
+$B/pg_dump -h <wallet-socket>    -p <port> -U <role> -d <wallet-db>    -Fc -f $DUMP/wallet.dump
+$B/pg_dump -h <wallet-socket>    -p <port> -U <role> -d <budget-db>    -Fc -f $DUMP/budget.dump
+(cd $DUMP && shasum -a 256 *.dump > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+for f in $DUMP/*.dump; do $B/pg_restore --list $f > /dev/null || echo "UNREADABLE $f"; done
+```
+
+Also record a per-table digest of every Solana schema, as row count plus md5
+of the ordered rows. Use the same query as `digest.sh` in §7, so a later
+restore can be proven identical.
+
+## 5. Phase A — switch the code (no database change)
+
+1. **Runtime worktree.** Create a detached checkout of the approved commit and
+   build it there. Do not use a feature worktree.
+
+   ```zsh
+   git worktree add --detach <runtime-path> <approved-main-sha>
+   (cd <runtime-path>/backend && uv sync --locked)
+   (cd <runtime-path>/frontend && npm ci && npm run build)
+   ```
+
+2. **Wallet cockpit first**, because it already reads all the same versions.
+   1. Stop the web process on 3003, then the API on 8103.
+   2. Start the API from `<runtime-path>/backend` with the same two URLs.
+   3. Start the web process from `<runtime-path>/frontend` with
+      `SOLANA_API_BASE_URL=http://127.0.0.1:8103`.
+3. **Discovery cockpit.** Repeat for 3000/8100 with the discovery URL only.
+4. **Smoke checks.** All of these must return HTTP 200:
+   - `GET :8103/api/solana/status`
+   - `GET :8103/api/solana/wallets/summary`
+   - `GET :8100/api/solana/status`
+   - `GET :3003/solana`
+   - `GET :3000/solana`
+
+   In addition:
+   - `status.schema_version` stays 2, since no migration has happened yet.
+   - The wallet summary matches the one taken before the switch.
+   - The database digests are unchanged.
+
+**Rollback A.** Stop the new processes. Start the old ones again from their
+unchanged feature worktrees, with the same command lines. No database was
+touched, so nothing else is needed.
+
+## 6. Phase B — discovery schema v3 (only when needed)
+
+1. Take a fresh backup as in §4 and check its digests.
+2. Stop the discovery writers, if any. The cockpits may keep running: `main`
+   reads both 2 and 3.
+3. From `<runtime-path>/backend`, with only the discovery URL in the
+   environment:
+
+   ```zsh
+   env -i PATH=/usr/bin:/bin HOME=$HOME SOLANA_DISCOVERY_DATABASE_URL=<owner URL> \
+     .venv/bin/python -m src.solana.live.run migrate     # → {"schema_version": 3}
+   ```
+
+   Running it again is a no-op that prints the same result.
+4. **Verify.**
+   - Version rows are 1, 2 and 3.
+   - The four new tables exist and are empty.
+   - Every earlier table's digest is unchanged.
+   - The smoke checks from §5 pass.
+   - `status.schema_version` is 3.
+
+**Rollback B.** Only needed if the #128 code must run again, because it
+refuses version 3. Nothing is ever downgraded or dropped in place:
+
+1. Restore the backup from step 1 into a new database whose name contains
+   `solana`: `createdb` followed by `pg_restore --no-owner --exit-on-error`.
+2. Check that its digests equal those recorded before the migration.
+3. Point every `SOLANA_DISCOVERY_DATABASE_URL` that the old code uses at that
+   database, and restart.
+
+Data written after the migration exists only in the migrated database, which
+stays as it is.
+
+## 7. Rehearsal (2026-12-10)
+
+**Isolation**
+
+- A separate PostgreSQL 17.11 cluster on port 55460, listening on a Unix
+  socket in a `0700` directory only, with no TCP listener.
+- Separate data, dump and log paths.
+- Every process ran under `env -i` with only `PATH`, `HOME` and the
+  rehearsal URLs. No provider variable, key or RPC URL was present, and no
+  outgoing connection existed beyond `127.0.0.1`.
+- The test ports were 18100/18101/18103/18110/18111/18113 for APIs and
+  13000/13003 for web.
+- The operational databases were only read: `pg_dump` with
+  `default_transaction_read_only=on`.
+
+**Results**
+
+| Step | Result |
+| --- | --- |
+| Fresh read-only dumps (discovery, wallet, budget) | SHA-256 recorded; `pg_restore --list` readable |
+| Restore into the rehearsal cluster | 50 of 50 tables digest-identical to the operational databases |
+| Discovery migrate 2 → 3 with `main` (twice) | `{"schema_version": 3}` both times; 12 earlier tables unchanged; 4 new tables empty |
+| Wallet and budget migrate with `main` | already 3 / 1; no table changed |
+| Existing backup `pre-live02` (wallet v2), checksums OK → migrate | 2 → 3; only `wi_transport_diagnostics` (empty) and the version row added |
+| Budget and approvals after migration | 4 approvals `CONSUMED`; 38 reservations `SETTLED`, 362 credits |
+| `main` API on v3, on v2, and with the wallet DB | `status` 200 (`schema_version` 3 / 2); `wallets/summary` 200, field-identical to the operational cockpit |
+| `main` web (`next build` + `start`) on 13000/13003 | `/solana` 200; the proxied wallet summary is byte-identical to its API |
+| #128 code on migrated v3 | refuses to start (fail closed), as the matrix predicts |
+| Rollback B: restore the pre-migration dump, then #128 code | digests equal the operational ones; `status` 200, `schema_version` 2 |
+| #133 code on migrated v3 | `status` and `wallets/summary` 200, identical to the operational cockpit |
+
+All rehearsal processes were stopped in order afterwards. The cluster's data,
+dumps, digests and logs were kept.
+
+## 8. Readiness
+
+Phase A is ready to run once the operator approves it. Phase B is ready, but it
+is not needed until an observer runs on `main`. Before any future observer or
+pilot run, the provider-budget and approval procedures of
+`solana-wallet-graph-live-ready.md` still apply unchanged.
