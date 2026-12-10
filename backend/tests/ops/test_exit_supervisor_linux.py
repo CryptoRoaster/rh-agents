@@ -8,6 +8,7 @@ state and credentials all live under the test's own temporary directory.
 
 import configparser
 import re
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -295,18 +296,42 @@ def test_install_refuses_when_systemd_cannot_answer(tmp_path):
     assert changes(tmp_path) == []
 
 
-def test_install_refuses_a_branch_other_than_main(tmp_path):
-    env = stand_ins(tmp_path)
+def on_branch(env, tmp_path: Path, branch: str | None):
+    """The checkout as the branch rule sees it: on `branch`, or detached for None.
+
+    A stand-in `git` answers `symbolic-ref` and hands every other call to the
+    real git, so the rule is tested on the branch chosen here and not on
+    whichever branch this suite happens to run on (CI runs it on main too).
+    """
+    real = shutil.which("git")
+    assert real, "git is needed to run the scripts"
+    answer = f"echo {branch}; exit 0" if branch else "exit 1"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    executable(
+        bin_dir / "git",
+        f'for arg in "$@"; do [[ "$arg" == symbolic-ref ]] && {{ {answer}; }}; done\n'
+        f'exec "{real}" "$@"\n',
+    )
+    return {**env, "PATH": f"{bin_dir}:{env['PATH']}"}
+
+
+@pytest.mark.parametrize("branch", ["feat/some-work", None], ids=["branch", "detached"])
+def test_install_refuses_a_branch_other_than_main(tmp_path, branch):
+    env = on_branch(stand_ins(tmp_path), tmp_path, branch)
     del env["RH_AGENTS_ALLOW_NON_MAIN"]
-    branch = subprocess.run(
-        ["git", "-C", str(REPO), "symbolic-ref", "--quiet", "--short", "HEAD"],
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    if branch == "main":
-        pytest.skip("checked out on main")
-    assert run("install.sh", env).returncode == 1
+    result = run("install.sh", env)
+    assert result.returncode == 1
+    assert f"refusing: branch {branch or 'DETACHED'}" in result.stderr
     assert changes(tmp_path) == []
+
+
+def test_install_on_main_needs_no_override(tmp_path):
+    env = on_branch(stand_ins(tmp_path), tmp_path, "main")
+    del env["RH_AGENTS_ALLOW_NON_MAIN"]
+    result = run("install.sh", env)
+    assert result.returncode == 0, result.stderr
+    assert "refusing" not in result.stderr
 
 
 # Install order and failures ---------------------------------------------------
