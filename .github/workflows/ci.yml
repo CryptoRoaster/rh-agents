@@ -12,8 +12,12 @@ permissions:
 # one backend job ran both suites one after the other; it took 1221-1971s and
 # came within 429s of its 40-minute bound on identical code, because the hosted
 # runners differ: the same work took 838-938s for the PostgreSQL suite on AWS
-# runners (us-east-1) and 932-1354s on Azure runners. Every check that ran
-# before still runs, on the same commands; only the order became parallel.
+# runners and 932-1354s on Azure runners. Both offer 4 cores, but of different
+# CPUs (Intel Xeon 6975P seen on AWS, AMD EPYC 7763 on Azure); turning off
+# PostgreSQL's disk flushes did not shorten the suite (1157s on an EPYC
+# runner), so they were left at their defaults. The "Runner" step records the
+# CPU of every job. Every check that ran before still runs, on
+# the same commands; only the order became parallel.
 #
 # Actions are pinned to full commit SHAs (the tag is in the comment) and run on
 # Node 24.
@@ -42,20 +46,10 @@ jobs:
           free -m | head -2
       - run: uv sync --locked
       - name: Start native PostgreSQL
-        # The database is created for this job and dropped with the runner.
-        # Durability settings are off because nothing here survives the job;
-        # locking, isolation and constraints — what the concurrency tests
-        # prove — do not depend on them. It removes the disk flushes that made
-        # the suite's time follow the runner's storage.
         run: |
           sudo apt-get update
           sudo apt-get install --yes postgresql
           sudo systemctl start postgresql
-          sudo -u postgres psql --quiet --command "ALTER SYSTEM SET fsync = off" \
-            --command "ALTER SYSTEM SET synchronous_commit = off" \
-            --command "ALTER SYSTEM SET full_page_writes = off"
-          sudo systemctl restart postgresql
-          sudo -u postgres psql --tuples-only --command "SHOW fsync" --command "SHOW synchronous_commit"
           sudo -u postgres createuser --login "$USER"
           sudo -u postgres createdb --owner="$USER" rh_agents_test
           database_url="postgresql+asyncpg://$USER@/rh_agents_test?host=/var/run/postgresql"
