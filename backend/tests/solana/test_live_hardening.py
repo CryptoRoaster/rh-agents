@@ -16,15 +16,15 @@ from src.solana.live.run import Refused, main, stop_file
 from src.solana.live.state import LedgerRefused, ObserverState, RunRecord
 from src.solana.live.views import _decimal
 from src.solana.outcomes import _decimal as outcome_decimal
-from tests.solana.live_support import START, ManualClock, ScaledClock, ScriptedHttp
-from tests.solana.test_live_observer import FACTOR, observer
+from tests.solana.live_support import START, ManualClock, ScriptedHttp, SimulatedClock
+from tests.solana.test_live_observer import observer
 
 URL = "https://rpc.example.invalid/?api-key=secret"
 
 
 async def test_the_run_duration_is_hard_even_when_a_pass_hangs(live_sessions, monkeypatch):
     monkeypatch.setattr(observer_module, "DRAIN_SECONDS", 0.5)
-    run = observer(live_sessions, ScaledClock(FACTOR), duration=120)
+    run = observer(live_sessions, SimulatedClock(), duration=120)
 
     async def hang(*, with_rpc: bool) -> None:
         await asyncio.Event().wait()

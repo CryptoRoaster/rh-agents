@@ -256,10 +256,14 @@ class Observer:
         """Sleep, but wake at once on a halt: stopping never waits for a timer."""
         sleeper: asyncio.Future[Any] = asyncio.ensure_future(self._sleep(seconds))
         halted: asyncio.Future[Any] = asyncio.create_task(self._halt.wait())
-        await asyncio.wait({sleeper, halted}, return_when=asyncio.FIRST_COMPLETED)
-        for task in (sleeper, halted):
-            task.cancel()
-        await asyncio.gather(sleeper, halted, return_exceptions=True)
+        try:
+            await asyncio.wait({sleeper, halted}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            # Also when this pause is itself cancelled (the deadline task at the
+            # end of a run that stopped for another reason): no timer outlives it.
+            for task in (sleeper, halted):
+                task.cancel()
+            await asyncio.gather(sleeper, halted, return_exceptions=True)
 
     async def _deadline(self) -> None:
         """The hard duration: independent of any pass or request in flight."""
