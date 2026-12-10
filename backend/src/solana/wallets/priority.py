@@ -5,7 +5,9 @@ provider claim is never investigated as a wallet). Each candidate's priority
 is the sum of named, verifiable reasons — every reason is stored with the
 queue entry, so a reader can check why a wallet was chosen:
 
-- NOT_ANALYSED: no checkpoint yet.
+- NOT_ANALYSED: no checkpoint yet, or only an ANALYSIS_PENDING one (a pass
+  stopped before its first page). A history found unavailable, or a pass
+  whose budget ran out, is LOW_COVERAGE instead.
 - VERIFIED_CREATOR: an on-chain creator (always, for an eligible wallet).
 - REPEAT_CREATOR: on-chain creator of at least two launches.
 - NEW_CREATOR: first seen within the last day.
@@ -160,7 +162,11 @@ async def candidates(session: AsyncSession, now: datetime) -> list[QueueEntry]:
     for row in rows:
         reasons = ["VERIFIED_CREATOR"]
         checkpoint = checkpoints.get(row.address)
-        if checkpoint is None:
+        if checkpoint is None or checkpoint.coverage == Coverage.ANALYSIS_PENDING.value:
+            # A pass stopped before its first page (the run halted, e.g. on a
+            # refused answer) leaves an ANALYSIS_PENDING checkpoint: an attempt,
+            # not an analysis. The wallet stays NOT_ANALYSED. (Unavailable or
+            # budget-exhausted histories count as LOW_COVERAGE.)
             reasons.append("NOT_ANALYSED")
         else:
             analysed = _aware(checkpoint.analysed_at)

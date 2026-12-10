@@ -47,6 +47,10 @@ class HttpReply:
     status: int
     body: bytes
     headers: Mapping[str, str] = field(default_factory=dict)
+    # Every header line as received (name, value), repeated names kept apart.
+    # `headers` joins repeated names into one value; a port that can tell them
+    # apart fills this too, so a doubled header is not mistaken for one value.
+    header_items: tuple[tuple[str, str], ...] = ()
 
 
 class HttpPort(Protocol):

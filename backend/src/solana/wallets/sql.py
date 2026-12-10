@@ -473,7 +473,7 @@ analysis_queue = Table(
     Column("priority", Integer, nullable=False),
     Column("reasons", Json, nullable=False),
     Column("comparison_sample", Boolean, nullable=False),
-    Column("state", String(20), nullable=False),  # QUEUED, DONE, STOPPED, SKIPPED
+    Column("state", String(20), nullable=False),  # QUEUED, DONE, STOPPED, SKIPPED, SUPERSEDED
     Column("note", String(200)),
     Column("enqueued_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
@@ -515,6 +515,33 @@ provider_calls = Table(
     Index("ix_wi_provider_calls_run", "run_id", "at"),
 )
 
+# What the HTTP attempt of a provider request looked like (schema v3): bounded,
+# safe facts only — status, size, duration, how the `Date` headers read, the
+# provider clock, a category and validated header names. Never a header value,
+# URL, body, cookie or secret. Kept also when the answer was refused.
+transport_diagnostics = Table(
+    "wi_transport_diagnostics",
+    metadata,
+    Column("call_id", Uuid, ForeignKey(f"{SCHEMA}.wi_provider_calls.id"), primary_key=True),
+    Column("run_id", Uuid, ForeignKey(f"{SCHEMA}.wi_analysis_runs.run_id"), nullable=False),
+    Column("method", String(40), nullable=False),
+    Column("request_id", BigInteger),
+    Column("http_status", Integer),
+    Column("response_bytes", BigInteger),
+    Column("elapsed_ms", Integer),
+    Column("date_headers", Integer, nullable=False),
+    Column("date_status", String(20), nullable=False),
+    Column("provider_clock", String(20), nullable=False),
+    Column("clock_skew_ms", Integer),
+    Column("category", String(40), nullable=False),
+    Column("header_names", Json, nullable=False),
+    Column("header_names_dropped", Integer, nullable=False),
+    Column("host_clock_attested", Boolean, nullable=False),
+    Column("at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_transport_diagnostics_run", "run_id", "at"),
+)
+
 # Service roles with provenance, validity and correction. A row is never edited
 # except to end it (`ended_at`, `end_reason`); a correction is a new row that
 # supersedes the old one. A service role is an attribute, never a risk level.
@@ -553,6 +580,8 @@ V2_TABLES: Final = (
     service_roles,
 )
 
+V3_TABLES: Final = (transport_diagnostics,)
+
 V1_TABLES: Final = (
     sources,
     import_runs,
@@ -577,11 +606,13 @@ __all__ = [
     "SCHEMA",
     "V1_TABLES",
     "V2_TABLES",
+    "V3_TABLES",
     "analysis_checkpoints",
     "analysis_queue",
     "analysis_runs",
     "provider_calls",
     "service_roles",
+    "transport_diagnostics",
     "tx_cache",
     "wallet_signatures",
     "edges",

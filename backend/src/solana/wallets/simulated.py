@@ -64,8 +64,26 @@ FAULTS: Final = frozenset(
         "clock_skew",
         "no_date",
         "slot_contradiction",
+        # SYNTHETIC header constellations (no recording of a real provider answer):
+        "auth_no_date",
+        "forbidden_no_date",
+        "rate_limit_no_date",
+        "server_error_no_date",
+        "redirect_no_date",
+        "malformed_date",
+        "zoneless_date",
+        "conflicting_date",
+        "duplicate_date",
     }
 )
+# Non-200 answers without any `Date`, by fault: (status, extra header lines).
+_STATUS_WITHOUT_DATE: Final = {
+    "auth_no_date": (401, ()),
+    "forbidden_no_date": (403, ()),
+    "rate_limit_no_date": (429, (("retry-after", "1"),)),
+    "server_error_no_date": (503, ()),
+    "redirect_no_date": (302, (("location", "https://example.invalid/"),)),
+}
 
 
 def synthetic_key(label: str) -> str:
@@ -321,10 +339,23 @@ class SimulatedHelius:
             return HttpReply(
                 302, b"", {"location": "https://example.invalid/", "date": self._date()}
             )
+        if fault in _STATUS_WITHOUT_DATE:
+            status, lines = _STATUS_WITHOUT_DATE[fault]
+            return HttpReply(status, b"", dict(lines), header_items=tuple(lines))
+        items: tuple[tuple[str, str], ...] = ()
         if fault == "no_date":
             headers: dict[str, str] = {}
         elif fault == "clock_skew":
             headers = {"date": self._date(timedelta(minutes=10))}
+        elif fault == "malformed_date":
+            headers = {"date": "yesterday, around noon"}
+        elif fault == "zoneless_date":
+            headers = {"date": self._date().replace("GMT", "-0000")}
+        elif fault in ("conflicting_date", "duplicate_date"):
+            first = self._date()
+            second = self._date(timedelta(seconds=30)) if fault == "conflicting_date" else first
+            items = (("date", first), ("date", second))
+            headers = {"date": ", ".join(value for _, value in items)}  # joined, as httpx does
         else:
             headers = {"date": self._date()}
         result = self._answer(method, params, fault)
@@ -333,7 +364,9 @@ class SimulatedHelius:
         if fault == "oversized":
             payload["padding"] = "x" * (3 * 1024 * 1024)
         await asyncio.sleep(0)
-        return HttpReply(200, json.dumps(payload).encode(), headers)
+        if not items:
+            items = tuple(headers.items())
+        return HttpReply(200, json.dumps(payload).encode(), headers, header_items=items)
 
     def _answer(self, method: str, params: list[Any], fault: str | None) -> Any:
         if method == "getSignaturesForAddress":

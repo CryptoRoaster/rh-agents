@@ -28,7 +28,14 @@ from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.schema import CreateSchema
 
-from src.solana.wallets.sql import SCHEMA, V1_TABLES, V2_TABLES, metadata, schema_versions
+from src.solana.wallets.sql import (
+    SCHEMA,
+    V1_TABLES,
+    V2_TABLES,
+    V3_TABLES,
+    metadata,
+    schema_versions,
+)
 
 WALLET_URL_ENV: Final = "SOLANA_WALLET_DATABASE_URL"
 SOURCE_URL_ENV: Final = "SOLANA_WALLET_SOURCE_DATABASE_URL"
@@ -58,6 +65,10 @@ def _v2(sync: Connection) -> None:
     metadata.create_all(sync, tables=list(V2_TABLES))
 
 
+def _v3(sync: Connection) -> None:
+    metadata.create_all(sync, tables=list(V3_TABLES))
+
+
 MIGRATIONS: Final = (
     WalletMigration(
         1,
@@ -71,6 +82,12 @@ MIGRATIONS: Final = (
         "Incremental wallet analysis: transaction cache, wallet signatures, analysis "
         "checkpoints, prioritised queue, analysis runs, provider call log",
         _v2,
+    ),
+    WalletMigration(
+        3,
+        "Transport diagnostics per provider request (status, size, duration, Date "
+        "headers, provider clock, header names; no values): additive",
+        _v3,
     ),
 )
 

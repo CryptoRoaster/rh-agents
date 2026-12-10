@@ -10,6 +10,8 @@
     uv run python -m src.solana.providerbudget.cli activate --approval-id ID \
         --confirm-approval-id ID --operator NAME
     uv run python -m src.solana.providerbudget.cli confirm-clock --stated-utc ISO --operator NAME
+    uv run python -m src.solana.providerbudget.cli attest-clock --stated-utc ISO \
+        --source TEXT --operator NAME
     uv run python -m src.solana.providerbudget.cli record-statement --credits-used N \
         --basis PROVIDER_DASHBOARD --as-of-utc ISO --operator NAME
 
@@ -32,6 +34,12 @@ approvals LIVE01 and LIVE02 used stay consumed. `init` creates the ledger
 once; a second `init` on the same database is refused (a ledger is never
 re-created or reset). `confirm-clock` records an operator's statement of the
 current time after a long gap the ledger cannot vouch for (see `ledger.py`).
+`attest-clock` records an operator's attestation of the host clock: the UTC
+time read from an independent source (named in `--source`; never this host's
+own clock) must match the host clock within 60 s. A check the operator may
+make before a run; a real wallet pilot attests by itself
+(`wallets.live run --stated-utc --clock-source --operator`), bound to its own
+monotonic clock, and only then accepts answers without a provider `Date`.
 `record-statement` records a usage figure for the running billing period as
 read on the provider dashboard (or stated by the operator): an added record
 with its time and provenance, never a counter and never a replacement of an
@@ -52,8 +60,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from src.solana.providerbudget.ledger import (
-    CONSUMED_APPROVALS,
     HELIUS_FREE,
+    RETIRED_APPROVALS,
     ApprovalSpec,
     BillingStatement,
     BudgetRefused,
@@ -89,7 +97,7 @@ NAME: Final = re.compile(r"[A-Za-z0-9_.@ -]{1,60}")
 def _checked_id(value: str, confirm: str, environ: Mapping[str, str]) -> str:
     if value != confirm:
         raise BudgetRefused("APPROVAL_ID_NOT_CONFIRMED")
-    if value in CONSUMED_APPROVALS:
+    if value in RETIRED_APPROVALS:
         raise BudgetRefused("APPROVAL_CONSUMED")
     if LIVE_ID.fullmatch(value):
         if environ.get(OPERATOR_APPROVAL_ENV, "") != value:
@@ -140,6 +148,10 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     confirm = commands.add_parser("confirm-clock")
     confirm.add_argument("--stated-utc", required=True)
     confirm.add_argument("--operator", required=True)
+    attest = commands.add_parser("attest-clock")
+    attest.add_argument("--stated-utc", required=True)
+    attest.add_argument("--source", required=True)
+    attest.add_argument("--operator", required=True)
     args = parser.parse_args(argv)
     engine = None
     try:
@@ -214,6 +226,15 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             stated = datetime.fromisoformat(args.stated_utc)
             done = await budget.confirm_clock(actor=_name(args.operator), stated=stated)
             _print({"watermark": done})
+            return 0
+        if args.command == "attest-clock":
+            stated = datetime.fromisoformat(args.stated_utc)
+            if stated.tzinfo is None:
+                raise BudgetRefused("STATED_TIME_NEEDS_A_TIME_ZONE")
+            attested = await budget.attest_clock(
+                actor=_name(args.operator), stated=stated, source=args.source
+            )
+            _print(attested)
             return 0
         _print(await budget.status())
         return 0

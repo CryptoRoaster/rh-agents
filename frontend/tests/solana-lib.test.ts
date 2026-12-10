@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  analysisRunCounts,
   budgetsByProvider,
   completenessLabel,
   originLabel,
@@ -168,5 +169,29 @@ describe("cost-optimised discovery helpers", () => {
         complete: false,
       }),
     ).toBe("1/5");
+  });
+});
+
+describe("analysis run counts", () => {
+  it("separates attempts from analyses and marks legacy summaries", () => {
+    expect(
+      analysisRunCounts({
+        summary_version: 2,
+        planned: 25,
+        attempted: 1,
+        analysed: 0,
+      }),
+    ).toBe("planned 25 · attempted 1 · analysed 0");
+    expect(analysisRunCounts({ planned: 25, attempted: 1, analysed: 0 })).toBe(
+      "planned 25 · attempted 1 · analysed 0 (legacy summary)",
+    );
+    expect(
+      analysisRunCounts({
+        summary_version: 2,
+        planned: Number.NaN,
+        attempted: undefined,
+        analysed: 2.7,
+      }),
+    ).toBe("planned ? · attempted ? · analysed 2");
   });
 });

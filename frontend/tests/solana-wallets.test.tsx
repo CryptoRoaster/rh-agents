@@ -555,6 +555,98 @@ describe("wallet intelligence panel", () => {
       expect(init?.method ?? "GET").toBe("GET");
   });
 
+  it("counts a stopped request as an attempt, never as an analysis", async () => {
+    const stopped = {
+      ...ANALYSIS,
+      analysed: 0,
+      analysed_eligible: 0,
+      not_analysed: 3,
+      coverage: { ANALYSIS_PENDING: 1 },
+      progress: {
+        selected: 25,
+        attempted: 1,
+        analysed: 0,
+        analysed_complete: 0,
+        analysed_empty_history: 0,
+        partially_analysed: 0,
+        stopped: 1,
+        pending: 3,
+        unavailable: 0,
+        budget_exhausted: 0,
+        note: "Attempted: a request was sent for the wallet.",
+      },
+      runs: [
+        {
+          run_id: "r-legacy",
+          profile: "LEAN_PILOT",
+          status: "STOPPED",
+          stop_reason: "PROVIDER_DATE_MISSING",
+          started_at: "2026-12-08T12:11:11+00:00",
+          finished_at: null,
+          is_fixture: false,
+          // A version 1 summary as the API shows it (attempted re-labelled).
+          summary: {
+            planned: 25,
+            attempted: 1,
+            analysed: 0,
+            summary_version: 1,
+          },
+        },
+        {
+          run_id: "r-running",
+          profile: "LEAN_PILOT",
+          status: "RUNNING",
+          stop_reason: null,
+          started_at: "2026-12-09T13:00:00+00:00",
+          finished_at: null,
+          is_fixture: false,
+          summary: {},
+        },
+        {
+          run_id: "r-current",
+          profile: "LEAN_PILOT",
+          status: "FINISHED",
+          stop_reason: null,
+          started_at: "2026-12-09T12:00:00+00:00",
+          finished_at: null,
+          is_fixture: true,
+          summary: {
+            planned: 25,
+            attempted: 25,
+            analysed: 24,
+            summary_version: 2,
+          },
+        },
+      ],
+    };
+    const fetch = respond(
+      routes().map(([path, body]) =>
+        path === "solana/wallets/analysis" ? [path, stopped] : [path, body],
+      ),
+    );
+    vi.stubGlobal("fetch", fetch);
+    render(<WalletIntelligencePanel interval={5000} version={0} />);
+    const view = await screen.findByLabelText("Wallet analysis");
+    const text = view.textContent ?? "";
+    expect(text).toMatch(/attempted 1/);
+    expect(text).toMatch(/analysed 0/);
+    expect(text).toMatch(/of which complete 0/);
+    expect(text).toMatch(/stopped 1/);
+    expect(text).toMatch(/pending 3/);
+    expect(text).not.toMatch(/analysed 1/);
+    const runs = within(view).getByRole("list", { name: "Analysis runs" });
+    expect(runs.textContent).toMatch(
+      /PROVIDER_DATE_MISSING · planned 25 · attempted 1 · analysed 0 \(legacy summary\)/,
+    );
+    expect(runs.textContent).toMatch(
+      /planned 25 · attempted 25 · analysed 24 · FIXTURE/,
+    );
+    const running = within(runs)
+      .getAllByRole("listitem")
+      .find((item) => item.textContent?.includes("RUNNING"));
+    expect(running?.textContent).not.toMatch(/planned|legacy/);
+  });
+
   it("shows funding coverage, UNKNOWN reasons and flags without calling it fraud", async () => {
     const flagged: [string, unknown][] = routes().map(([prefix, body]) =>
       prefix.endsWith("/funding")

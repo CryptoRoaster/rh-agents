@@ -91,6 +91,7 @@ from src.solana.wallets.sql import (
     analysis_runs,
     edges,
     provider_calls,
+    transport_diagnostics,
     tx_cache,
     wallet_signatures,
     wallets,
@@ -117,6 +118,10 @@ EVIDENCE_BYTES: Final = 3_500  # below the store's 4096-byte content bound, with
 MAX_GAPS: Final = 20  # known gaps kept per checkpoint; beyond, the two newest merge
 MAX_EVIDENCE_PARTS: Final = 32  # evidence rows per transaction; transfers beyond make no edge
 LOCAL_FINISH_LIMIT_SECONDS: Final = 60.0  # local closing work, apart from the provider window
+# Coverages of a history that was read in part: analysed, but not completely.
+PARTIAL_COVERAGE: Final = frozenset(
+    {Coverage.HISTORY_PARTIAL.value, Coverage.HISTORY_TRUNCATED.value}
+)
 VALUE_RELATIONS: Final = (
     Relation.FUNDING_PROVEN.value,
     Relation.SOL_TRANSFER.value,
@@ -170,6 +175,8 @@ class CallRecord:
     outcome: str
     at: datetime
     counted: bool = False  # already added into its wallet's checkpoint
+    # The bounded diagnostic of its HTTP attempt (helius.Exchange), if one was made.
+    transport: dict[str, Any] | None = None
     persisted: bool = False  # already in the run's audit table
     audit_id: UUID = field(default_factory=uuid4)  # its row, written IN_FLIGHT first
 
@@ -192,6 +199,22 @@ class BudgetedPort:
         self.claim: str | None = None
         self.sink: Callable[[CallRecord], Awaitable[None]] | None = None
         self.closed: Callable[[], str | None] = lambda: None
+        # Provider clock states over the answered attempts (VERIFIED, UNKNOWN, ...).
+        self.provider_clock: dict[str, int] = {}
+
+    def _exchange(self, record: CallRecord, *, refused: str | None = None) -> None:
+        """Keep the transport's diagnostic of this attempt on its record (if any).
+
+        An answer the transport let through but the client then refused (a
+        wrong id, not JSON, a bad shape) is categorised by that refusal."""
+        value = getattr(self.port, "last_exchange", None)
+        if isinstance(value, Mapping):
+            record.transport = dict(value)
+            if refused is not None and record.transport.get("category") == "ANSWERED":
+                record.transport["category"] = refused
+            state = record.transport.get("provider_clock")
+            if isinstance(state, str) and state != "NOT_CHECKED":
+                self.provider_clock[state] = self.provider_clock.get(state, 0) + 1
 
     def _attempts(self) -> int | None:
         """HTTP attempts the port handed to its transport, if it counts them."""
@@ -243,6 +266,7 @@ class BudgetedPort:
                 outcome = f"NOT_SENT:{getattr(error, 'reason', None) or type(error).__name__}"
             else:
                 outcome = str(getattr(error, "outcome", "PROVIDER_ERROR"))
+                self._exchange(record, refused=outcome)  # kept also for a refused answer
             try:
                 # Sent, or not provably unsent: its credits stay counted.
                 await self.budget.settle(reservation.id, sent=sent, outcome=outcome)
@@ -264,6 +288,7 @@ class BudgetedPort:
             disarm = getattr(self.port, "disarm", None)
             if callable(disarm):
                 disarm()
+        self._exchange(record)
         try:
             await self.budget.settle(reservation.id, sent=True, outcome="OK")
         finally:
@@ -321,10 +346,13 @@ class WalletResult:
     pending: int = 0
     skipped_reason: str | None = None
     error: str | None = None
+    signatures_seen: int = 0  # in its checkpoint after this pass
     budget_stopped: str | None = None
     interrupted: str | None = None  # the run stopped while this wallet was open
     undecodable: int = 0
     pages_read: int = 0
+    requests: int = 0  # provider requests made for this wallet in this run
+    read_now: bool = False  # this run read its history (or passed it cleanly)
 
 
 @dataclass
@@ -339,14 +367,36 @@ class RunReport:
     cache_collisions: int = 0
     addresses_limit_hit: int = 0
     local_finish_seconds: float | None = None
+    provider_clock: dict[str, int] = field(default_factory=dict)
 
     def summary(self) -> dict[str, Any]:
+        """Version 2: a wallet with a request made is ATTEMPTED (primaries and
+        followed funders, so it can exceed `planned`); only a history this run
+        read counts as analysed (complete, or partially); a wallet whose pass
+        stopped before reading anything is no analysis. (Version 1, before
+        this field, counted every reached wallet as "analysed".)"""
         coverage: dict[str, int] = {}
         for item in self.results:
             coverage[item.coverage] = coverage.get(item.coverage, 0) + 1
+        reached = [item for item in self.results if not item.skipped_reason]
+        # Analysed by this run: coverage from an earlier run does not count
+        # for a wallet this run did not read.
+        read = [item for item in reached if item.read_now]
+        complete = [item for item in read if item.coverage == Coverage.HISTORY_COMPLETE.value]
+        partial = [item for item in read if item.coverage in PARTIAL_COVERAGE]
         return {
+            "summary_version": 2,
             "planned": len(self.planned),
-            "analysed": len(self.results),
+            # Wallets (primaries and followed funders) with a request made.
+            "attempted": sum(1 for item in reached if item.requests > 0),
+            "reached": len(reached),
+            "skipped": len(self.results) - len(reached),
+            "analysed": len(complete) + len(partial),
+            "analysed_complete": len(complete),
+            "analysed_empty_history": sum(1 for item in complete if item.signatures_seen == 0),
+            "partially_analysed": len(partial),
+            "stopped": sum(1 for item in reached if item.interrupted or item.budget_stopped),
+            "failed": sum(1 for item in reached if item.error),
             "not_reached": len(self.not_reached),
             "coverage": dict(sorted(coverage.items())),
             "transactions_fetched": sum(item.transactions_fetched for item in self.results),
@@ -356,6 +406,7 @@ class RunReport:
             "addresses_limit_hit": self.addresses_limit_hit,
             "cache_collisions": self.cache_collisions,
             "stop_reason": self.stop_reason,
+            "provider_clock": dict(sorted(self.provider_clock.items())),
         }
 
 
@@ -436,6 +487,19 @@ class WalletAnalyzer:
             )
             .on_conflict_do_update(index_elements=["id"], set_={"outcome": outcome})
         )
+        if call.transport is not None:
+            values = _diagnostic_row(call.transport)
+            await session.execute(
+                _insert(session, transport_diagnostics)
+                .values(
+                    call_id=call.audit_id,
+                    run_id=run_id,
+                    at=call.at,
+                    is_fixture=self.source.is_fixture,
+                    **values,
+                )
+                .on_conflict_do_update(index_elements=["call_id"], set_=values)
+            )
 
     async def _assert_real_memory(self) -> None:
         """A real run needs a memory without any synthetic analysis data."""
@@ -591,6 +655,7 @@ class WalletAnalyzer:
         self, report: RunReport, queue_batch: UUID | None, *, failed: bool = False
     ) -> None:
         now = self._now()
+        report.provider_clock = dict(self.port.provider_clock)
         async with self.sessions.begin() as session:
             for call in self.port.calls:
                 # Every request once, with its last outcome (written or not before).
@@ -1012,7 +1077,14 @@ class WalletAnalyzer:
                 call for call in self.port.calls if call.address == address and not call.counted
             ]
             read = result.pages_read or result.transactions_fetched or result.cache_hits
-            if not state["error"] or read:  # a pass that read nothing keeps the read time
+            stopped = result.interrupted is not None or result.budget_stopped is not None
+            result.requests = len(spent)
+            result.read_now = bool(read or (not state["error"] and not stopped))
+            if result.read_now:
+                # A pass that read nothing keeps the read time: a request that
+                # was stopped or refused is an attempt, not an analysis. (A first
+                # checkpoint carries its creation time, the column being NOT
+                # NULL: its coverage, not this time, says whether it was read.)
                 state["analysed_at"] = now
             state.update(
                 updated_at=now,
@@ -1020,7 +1092,7 @@ class WalletAnalyzer:
                 requests=state["requests"] + len(spent),
                 credits_reserved=state["credits_reserved"] + sum(call.reserved for call in spent),
                 credits_expected=state["credits_expected"] + sum(call.expected for call in spent),
-                stop_reason=result.budget_stopped,
+                stop_reason=_stop_note(result),
             )
             state["coverage"] = coverage_of(
                 pages_read=len(state["windows"]),
@@ -1047,6 +1119,7 @@ class WalletAnalyzer:
             )
             await session.execute(analysis_checkpoints.insert().values(**state))
         result.coverage, result.pending = state["coverage"], int(pending)
+        result.signatures_seen = int(state["signatures_seen"])
 
     # -- one hop ---------------------------------------------------------------
 
@@ -1315,6 +1388,55 @@ def _content(
     }
 
 
+def _stop_note(result: WalletResult) -> str | None:
+    """Why this wallet's pass stopped (budget or run stop), for its checkpoint."""
+    reason = result.budget_stopped or result.interrupted
+    return None if not reason else reason[:STOP_REASON_CHARS]
+
+
+_INT32: Final = 2**31 - 1
+
+
+def _bounded(value: Any, *, limit: int = _INT32) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return int(max(-limit, min(limit, value)))
+
+
+def _text(value: Any, size: int, default: str) -> str:
+    return value[:size] if isinstance(value, str) and value.isprintable() and value else default
+
+
+def _diagnostic_row(exchange: Mapping[str, Any]) -> dict[str, Any]:
+    """A transport diagnostic as stored: every field bounded, nothing but safe facts."""
+    names = exchange.get("header_names")
+    kept = [
+        item
+        for item in (names if isinstance(names, list) else [])[:32]
+        if isinstance(item, str) and 0 < len(item) <= 40
+    ]
+    skew = exchange.get("clock_skew_seconds")
+    return {
+        "method": _text(exchange.get("method"), 40, "UNKNOWN"),
+        "request_id": _bounded(exchange.get("request_id"), limit=2**62),
+        "http_status": _bounded(exchange.get("http_status"), limit=999),
+        "response_bytes": _bounded(exchange.get("response_bytes"), limit=2**62),
+        "elapsed_ms": _bounded(exchange.get("elapsed_ms")),
+        "date_headers": _bounded(exchange.get("date_headers"), limit=10_000) or 0,
+        "date_status": _text(exchange.get("date_status"), 20, "NOT_CHECKED"),
+        "provider_clock": _text(exchange.get("provider_clock"), 20, "NOT_CHECKED"),
+        "clock_skew_ms": (
+            _bounded(skew * 1000)
+            if isinstance(skew, int | float) and not isinstance(skew, bool)
+            else None
+        ),
+        "category": _text(exchange.get("category"), 40, "UNKNOWN"),
+        "header_names": kept,
+        "header_names_dropped": _bounded(exchange.get("header_names_dropped"), limit=10_000) or 0,
+        "host_clock_attested": exchange.get("host_clock_attested") is True,
+    }
+
+
 def _queue_outcome(item: WalletResult) -> tuple[str, str | None]:
     """DONE only for a wallet whose pass ended cleanly; anything else says why."""
     if item.skipped_reason:
@@ -1333,7 +1455,12 @@ async def _queue_state(
 ) -> None:
     await session.execute(
         update(analysis_queue)
-        .where(analysis_queue.c.batch_id == batch, analysis_queue.c.address == address)
+        .where(
+            analysis_queue.c.batch_id == batch,
+            analysis_queue.c.address == address,
+            # A row a later manifest superseded stays superseded.
+            analysis_queue.c.state != "SUPERSEDED",
+        )
         .values(state=state, note=note, updated_at=now)
     )
 

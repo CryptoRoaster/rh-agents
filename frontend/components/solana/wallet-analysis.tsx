@@ -2,6 +2,7 @@ import { useState } from "react";
 import { StatusBadge } from "@/components/console/ui";
 import {
   analysisQueuePath,
+  analysisRunCounts,
   coverageTone,
   riskTone,
   shortKey,
@@ -70,12 +71,29 @@ export function WalletAnalysisOverview({
       <div className="solana-count-grid">
         <Figures
           title="Progress"
-          rows={[
-            ["eligible creators", data.eligible_creators],
-            ["analysed", data.analysed_eligible],
-            ["not analysed", data.not_analysed],
-            ["partially analysed", data.partially_analysed],
-          ]}
+          rows={
+            data.progress
+              ? [
+                  ["eligible creators", data.eligible_creators],
+                  ["selected", data.progress.selected],
+                  ["attempted", data.progress.attempted],
+                  ["analysed", data.progress.analysed],
+                  ["of which complete", data.progress.analysed_complete],
+                  [
+                    "of which empty history",
+                    data.progress.analysed_empty_history,
+                  ],
+                  ["partially analysed", data.progress.partially_analysed],
+                  ["stopped", data.progress.stopped],
+                  ["pending", data.progress.pending],
+                ]
+              : [
+                  ["eligible creators", data.eligible_creators],
+                  ["analysed", data.analysed_eligible],
+                  ["not analysed", data.not_analysed],
+                  ["partially analysed", data.partially_analysed],
+                ]
+          }
         />
         <Figures
           title="History coverage"
@@ -127,6 +145,9 @@ export function WalletAnalysisOverview({
           as coverage.
         </p>
       ) : null}
+      {data.progress ? (
+        <p className="scout-note">{untrustedText(data.progress.note, 240)}</p>
+      ) : null}
       <p className="scout-note">{untrustedText(data.billed_note, 200)}</p>
       <p className="scout-note">
         {untrustedText(data.shared_funding_sources.note, 160)}
@@ -146,6 +167,9 @@ export function WalletAnalysisOverview({
               {run.started_at ?? "?"} · {run.profile} · {run.status}
               {run.stop_reason
                 ? ` · ${untrustedText(run.stop_reason, 60)}`
+                : ""}
+              {run.summary && Object.keys(run.summary).length > 0
+                ? ` · ${analysisRunCounts(run.summary)}`
                 : ""}
               {run.is_fixture ? " · FIXTURE" : ""}
             </li>

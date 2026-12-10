@@ -45,12 +45,17 @@ argument lists (also pinned).
   caps (listing 2 MiB, transaction 1 MiB, accounts 256 KiB), shape checks per
   method (a transaction for another signature, a listing weaker than
   `finalized`, an account read from a context older than one already seen are
-  refused as evidence), and the provider's `Date` header within 120 s of the
-  host clock (else the run halts).
+  refused as evidence). The HTTP status is judged first (§11): only a 200
+  answer has its size, JSON and `Date` read; the `Date` is a plausibility
+  check against the host clock (120 s), not a time source.
 * **Timeouts**: 10 s per read, 20 s for the whole exchange, the run window
   (§5) and the client's own caps (450 requests, 120 per minute, one at a time).
-* **Halts** (the run stops, nothing retried): 401/403, 429, a redirect, a wrong
-  response id, a missing or skewed `Date`, a client cap. Transport failures and
+* **Halts** (the run stops, nothing retried): 401/403
+  (`PROVIDER_AUTH_REFUSED`), 429 (`PROVIDER_RATE_LIMITED`), a redirect
+  (`PROVIDER_REDIRECT_REFUSED`), a wrong response id, a malformed, ambiguous
+  or skewed `Date` (`PROVIDER_DATE_MALFORMED`, `PROVIDER_DATE_AMBIGUOUS`,
+  `PROVIDER_CLOCK_SKEW`), a missing `Date` without a fresh host clock
+  attestation (`PROVIDER_DATE_MISSING`), a client cap. Transport failures and
   5xx are the wallet's failed attempt; their send status is unknown, so their
   credits stay settled as spent (`SEND_STATUS_UNKNOWN`).
 
@@ -117,7 +122,12 @@ argument lists (also pinned).
   * wall clock against monotonic clock drifting over 30 s inside a process
     (`CLOCK_DRIFT`) refuses that process for good;
   * UTC day, month and billing-period changes follow the watermark; a restart
-    resumes from it.
+    resumes from it;
+  * a real run **attests the host clock itself** (§11): the operator passes
+    the UTC time read from an independent source; the run process checks it
+    against the host clock (60 s), records it in the pinned ledger and binds
+    it to its own monotonic clock; without it the run is refused
+    (`HOST_CLOCK_NOT_ATTESTED`).
 
 ## 5. Pilot selection and limits (`pilot.py`)
 
@@ -348,3 +358,184 @@ first `git rev-parse HEAD` must equal the reviewed PR head.
   accept that risk explicitly.
 * The key travels in the URL query (Helius's scheme): nothing here logs it,
   but a proxy, a crash dump or the process memory could.
+* The host clock attestation (§11) is an operator's reading of an
+  independent source, checked to 60 s: an operator who copies the host's own
+  clock (e.g. `$(date -u …)`), or misreads the source, attests nothing (the
+  record names the source; it is evidence, not proof, and no second person
+  confirms it). After the attestation the run process holds the host clock
+  with its own monotonic clock (drift over 30 s refuses, deadline monotonic)
+  for at most 35 min; a clock moved by less than the drift threshold inside
+  that window is not seen. Without a provider `Date` the provider's clock is UNKNOWN for that
+  answer, and the cockpit and the run report say so.
+
+## 11. After LIVE01: status first, provider clock, diagnostics (RH_SOLANA_WALLET_GRAPH_PROVIDER_DATE_FIX_01)
+
+**What LIVE01 showed.** Run `28489b9c…` stopped after its first request
+(`getSignaturesForAddress`) with `PROVIDER_DATE_MISSING`; 1 request, 10
+credits reserved, settled as sent. The transport then read the `Date` header
+before the HTTP status, and folded a missing, an unparseable and a zoneless
+`Date` into that one code; httpx also joins repeated headers into one value,
+so two `Date` lines would have read as one unparseable value. Nothing of the
+answer was kept, so its **HTTP status is UNKNOWN**: whether Helius answered
+200 without a `Date`, or refused (401/403/429/5xx/3xx) without one, cannot
+be told afterwards. No claim is made that Helius sends no `Date`.
+
+**Billing (one sample, operator Kai).** Dashboard before 1,026, after 1,027
+(exclusive use): one `getSignaturesForAddress` billed **1** credit, expected
+1, reserved 10. The reservation table (getTransaction 10,
+getSignaturesForAddress 10, getMultipleAccounts 1) stays as it is: one
+sample does not settle a billing rule, and the cap is a bound, not a bill.
+
+**Status first.** `GuardedTransport.post` reads the status before anything
+else. Not 200: no `Date`, size or JSON check; `RpcClient` (retries off)
+classifies it — 401/403 → `PROVIDER_AUTH_REFUSED`, 429 →
+`PROVIDER_RATE_LIMITED`, 3xx → `PROVIDER_REDIRECT_REFUSED` (never followed),
+5xx and other statuses → the wallet's failed attempt. A missing `Date`
+never hides an HTTP error.
+
+**The provider's `Date`** (200 only), read from every header line apart
+(`HttpReply.header_items`):
+
+| Reading | Status | Without attestation | With a fresh attestation |
+|---|---|---|---|
+| one value, RFC 5322 with zone | `VALID` | checked ±120 s (`PROVIDER_CLOCK_SKEW`) | the same |
+| identical repeated values | `VALID` | as above | as above |
+| none | `MISSING` | halt `PROVIDER_DATE_MISSING` | accepted, provider clock `UNKNOWN` |
+| unparseable, zoneless, over 64 characters, control characters | `MALFORMED` | halt `PROVIDER_DATE_MALFORMED` | the same |
+| different or partly unreadable repeated values; one value holding two dates | `AMBIGUOUS` | halt `PROVIDER_DATE_AMBIGUOUS` | the same |
+
+`UNKNOWN` is not "confirmed": each 200 answer's provider clock (`VERIFIED`,
+`UNKNOWN`, `SKEWED`, `UNTRUSTED`) is counted in the run report
+(`provider_clock`); every request's diagnostic keeps it, `NOT_CHECKED` for
+an answer that was not 200.
+
+**Independent time evidence.** The HTTP `Date` is not a trustworthy time
+source; the run's time rules rest on the host clock, guarded by the ledger
+(§4). What the fix adds is an independent check of that host clock before a
+real run: `providerbudget.cli attest-clock --stated-utc <time read> --source
+<what it was read from> --operator <OP>` records one (a check the
+operator may make first), but a real run **attests by itself**:
+`wallets.live run … --stated-utc <time read> --clock-source <source>
+--operator <OP>`. The operator reads UTC from a source outside this host (a
+phone's carrier time, a radio clock, `sntp` run by the operator elsewhere —
+no query is made by this code, nothing sets the clock); the run process
+compares it with the host clock (60 s), runs the ledger's clock checks
+(watermark, forward jump, drift), records it as a clock event
+(`CLOCK_ATTESTED`; a mismatch as `CLOCK_ATTESTATION_REFUSED`) and notes its
+own monotonic time. An attestation by another process is not enough: it
+cannot be bound to the run's monotonic clock (a host that slept or stood
+still in between would go unseen). Until 35 min after the attestation
+(monotonic: the run's 30 min and 5 for its start) answers without `Date`
+are accepted; after that they halt the run again. The run's queue rows are
+checked again under its locks, so a manifest made after the preflight
+cannot be run superseded. A simulated run needs no statement (it then halts on a missing
+`Date`, as before).
+
+**Diagnostics (schema 3, additive).** Every request that reached the
+transport leaves a row in `wi_transport_diagnostics` (keyed by the audit's
+call id), also when the answer was refused: method, request id, HTTP status,
+response size, elapsed ms, number of `Date` lines, their reading, the
+provider clock and skew (only when verified), a category (the status, the
+clock halt, or the client's refusal of an answer the transport let through,
+e.g. `RESPONSE_ID_MISMATCH`), the header names
+(lower-case tokens of at most 40 characters, at most 32; any other name, or
+one containing the key, is dropped and counted) and whether the host clock
+was attested. Never kept: header values, the URL, the body, cookies,
+authorization values, the key.
+
+**Counting (cockpit and run summary v2).** Selected (distinct addresses in
+queue rows not superseded, all batches) · attempted (a request was made) ·
+analysed (history read, completely or in part; of which complete; an empty
+history read completely is a result and shown apart) · partially analysed ·
+stopped (distinct addresses) · pending. In a run summary, attempted counts
+primaries and followed funders with a request in that run (it can exceed
+`planned`), and analysed only histories that run read. A pass stopped
+before its first page (`ANALYSIS_PENDING`) is an attempt, not an analysis,
+and keeps the wallet's `NOT_ANALYSED` priority; an unavailable history or a
+budget stop counts as `LOW_COVERAGE`, as before.
+Stored version 1 summaries (LIVE01) are not rewritten: the view shows their
+old "analysed" as attempted and recounts analysed from coverage (LIVE01:
+planned 25 · attempted 1 · analysed 0, marked legacy).
+
+**Resuming after a stop.** A new manifest on the same memory (built under
+the memory lock, so never while a pilot runs) supersedes the open `QUEUED`
+rows of earlier batches (`SUPERSEDED`, with the new digest); `STOPPED` rows
+and every run, audit row and checkpoint stay as they were. A superseded
+manifest is refused (`MANIFEST_SUPERSEDED`), and a run's closing never
+turns a superseded row back.
+On an offline copy of `solana_wallet_intel_wglive01` the new code selects
+the same 25 wallets (digest `d7212f27…0e09`, entries identical to LIVE01's
+manifest); the old code would have dropped the stopped wallet.
+
+**Offline proof.** `tests/solana/test_wallet_transport.py`: the real
+`HttpxPort` over `httpx.MockTransport` through the guard, the RPC client,
+the provider port, the budgeted port, the ledger, the analysis and the
+view; all header constellations synthetic. On fresh `pg_dump` copies of the
+operational wallet memory and ledger: migration to schema 3, LIVE01 refused
+(`APPROVAL_CONSUMED`), the manifest above, an attestation refused at +5 min
+and accepted at 0 s, the cockpit counts attempted 1 · analysed 0. The old
+cockpit code reads a schema 3 memory unchanged; the old launcher refuses it
+(`WALLET_SCHEMA_NOT_CURRENT`).
+
+## 12. Runbook RH_SOLANA_WALLET_GRAPH_LIVE_02 (operator; NOT EXECUTED)
+
+Same limits as LIVE01: 25 primaries (20 + 5), ≤ 50 addresses, 1 hop,
+≤ 30 min, ≤ 450 requests, ≤ 5,000 reserved credits, 0 EUR. The cluster and
+ledger of LIVE01 are reused (no new ledger, no new contingent; LIVE01's 10
+reserved credits stay counted). Placeholders: `<SOCK>` = the LIVE01
+cluster's socket directory (port 55438), `<STATE>` = the LIVE01 state
+directory, `<OP>` = the operator. Run from the reviewed `backend/` checkout
+of this change (`git rev-parse HEAD` = the reviewed head).
+
+Requires separate approval before it is done: the schema migration of the
+operational wallet memory (step 4), a restart of the cockpit API on the new
+code (step 13), and LIVE02 itself (steps 7–10).
+
+1. **Exclusivity** as in §9 step 1.
+2. **Integrity before**: digests of `solana_wallet_intel_wglive01`,
+   `solana_budget_wglive01`, wi04, the observation LIVE01/LIVE02 databases.
+3. **Environment** (this shell only): `SOLANA_WALLET_DATABASE_URL`,
+   `SOLANA_BUDGET_DATABASE_URL` (role `solana_budget_pilot`),
+   `SOLANA_BUDGET_LEDGER_ID=2837aec1-1274-49c4-8b1d-fd64c177e893`,
+   `SOLANA_WALLET_PILOT_STATE_DIR=<STATE>` — as for LIVE01, port 55438.
+4. **Wallet schema 2 → 3** (additive: one new table; nothing rewritten):
+   `uv run --locked python -m src.solana.wallets.cli migrate` →
+   `wallet_schema_version: 3`. The budget schema is unchanged.
+5. **Ledger check**: `providerbudget.cli status` — ledger id as above, plan
+   `995e2cfd…f1c8`, `RH_SOLANA_WALLET_GRAPH_LIVE_01` CONSUMED, no open
+   reservation, WALLET_INTEL reserved 10.
+6. **Dashboard before**: `record-statement --basis PROVIDER_DASHBOARD` with
+   the figure read (a record; it adds to nothing).
+7. **Manifest**: `wallets.live manifest --out <STATE>/manifest-wglive02.json`.
+   Expect 124 eligible, 20 + 5, digest `d7212f27…0e09`; the 24 open rows of
+   LIVE01's batch become `SUPERSEDED`, its `STOPPED` row stays.
+8. **Approval** (only with the operator's written approval of LIVE_02):
+   `SOLANA_WALLET_GRAPH_OPERATOR_APPROVAL=RH_SOLANA_WALLET_GRAPH_LIVE_02`,
+   then `issue-wallet-pilot-approval` and `activate` with
+   `RH_SOLANA_WALLET_GRAPH_LIVE_02` (caps fixed). `RH_SOLANA_WALLET_GRAPH_LIVE_01`
+   is refused by code in every ledger.
+9. **Preflight** as in §9 step 9 with `RH_SOLANA_WALLET_GRAPH_LIVE_02` and
+   `manifest-wglive02.json` (it reports that the run will attest the clock).
+   Optionally check the host clock first:
+   `providerbudget.cli attest-clock --stated-utc … --source … --operator <OP>`.
+10. **Start**, reading UTC from the independent source right before:
+    ```
+    SOLANA_WALLET_GRAPH_LIVE_APPROVAL=RH_SOLANA_WALLET_GRAPH_LIVE_02 \
+    uv run --locked python -m src.solana.wallets.live run \
+      --manifest <STATE>/manifest-wglive02.json --approval-id RH_SOLANA_WALLET_GRAPH_LIVE_02 \
+      --transport helius --confirm-live-provider-calls RH_SOLANA_WALLET_GRAPH_LIVE_02 \
+      --stated-utc <UTC time read, e.g. 2026-12-09T10:15:30Z> \
+      --clock-source "<independent source, e.g. phone (carrier time)>" --operator <OP> \
+      | tee <STATE>/run-wglive02.json
+    ```
+    Refused beyond 60 s (`CLOCK_ATTESTATION_MISMATCH`): find out why; do not
+    retry until it passes. The report shows `provider_clock` and
+    `host_clock_attested`.
+11. **Stop / crash**: as in §9 steps 11–12.
+12. **Close and reconcile**: approval CONSUMED, `status`, dashboard after;
+    per-request diagnostics in `wi_transport_diagnostics`.
+13. **Cockpit**: the running API reads schema 3 with the old counting
+    ("analysed" = attempted). For the corrected counts restart it on this
+    code (with approval); nothing else changes.
+14. **Integrity after**: everything of step 2 except the two pilot databases
+    unchanged.
