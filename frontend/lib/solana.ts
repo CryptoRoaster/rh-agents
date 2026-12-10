@@ -472,6 +472,247 @@ export interface SolanaStatus {
   window?: Record<string, string | number | null> | null;
 }
 
+// --- wallet intelligence (offline wallet memory, read-only) ----------------------
+
+export type RiskLevel =
+  | "UNKNOWN"
+  | "CLEAN_HISTORY"
+  | "WATCHLIST"
+  | "SUSPICIOUS"
+  | "LINKED_RISK"
+  | "CONFIRMED_RUG";
+export type AddressKind =
+  "PROGRAM" | "TOKEN_MINT" | "CURVE_ACCOUNT" | "PDA" | "SIGNING_KEY";
+
+export interface WalletSummary {
+  available: boolean;
+  reason?: string;
+  rules_version?: string;
+  wallets?: { total: number; by_kind: Record<string, number> };
+  roles?: Record<string, number>;
+  creators?: {
+    verified_onchain: number;
+    creator_field_is_pda: number;
+    claimed_by_provider: number;
+    provider_claim_only: number;
+    repeat_verified: number;
+    repeat_claimed: number;
+    launches_claim_differs_from_onchain: number;
+    claim_differs_by_creator_status?: Record<string, number>;
+    note?: string;
+  };
+  launches?: {
+    total: number;
+    by_mode: Record<string, number>;
+    by_creator_status: Record<string, number>;
+    authority_read: number;
+    holder_aggregates: number;
+  };
+  outcomes?: { windows: number; comparable: number };
+  evidence?: {
+    by_type: Record<string, number>;
+    by_quality: Record<string, number>;
+  };
+  incidents?: {
+    by_status: Record<string, number>;
+    by_type: Record<string, number>;
+  };
+  external_labels?: {
+    by_label: Record<string, number>;
+    verification: string;
+    note: string;
+  };
+  risk_levels?: Record<string, number>;
+  risk_note?: string;
+  service_wallets?: number;
+  funding_edges?: { real: number; fixture: number };
+  missing_evidence?: string[];
+  sources?: {
+    source_key: string;
+    kind: string;
+    label: string;
+    license: string | null;
+    is_fixture: boolean;
+  }[];
+}
+
+export interface WalletRow {
+  address: string;
+  address_kind: AddressKind;
+  roles: string[];
+  creator_launches: number;
+  claimed_launches: number;
+  verification: string;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  last_verified_slot: number | null;
+  last_analyzed_at: string | null;
+  risk_level: RiskLevel;
+  is_fixture: boolean;
+}
+
+export interface WalletPage {
+  items: WalletRow[];
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+export interface WalletEdge {
+  id: string;
+  source: string;
+  target: string;
+  relation: string;
+  asset: string | null;
+  amount_raw: string | null;
+  signature: string | null;
+  slot: number | null;
+  occurred_at: string | null;
+  finality: string;
+  evidence_quality: string;
+  is_fixture: boolean;
+}
+
+export interface WalletLaunch {
+  mint: string;
+  curve_account: string | null;
+  launch_signature: string | null;
+  launched_at: string | null;
+  launch_mode: LaunchMode;
+  price_quality: string;
+  liquidity_quality: string;
+  creator_status: string;
+  relation:
+    | "ONCHAIN_CREATOR"
+    | "ONCHAIN_CREATOR_FIELD_DISPUTED"
+    | "PROVIDER_CLAIMED_SIGNER";
+  creator_claimed: string | null;
+  creator_onchain: string | null;
+  authority_status: string;
+  mint_authority: string | null;
+  freeze_authority: string | null;
+  outcomes: {
+    window_seconds: number;
+    stored_status: string;
+    comparable: boolean;
+    price_change: string | null;
+  }[];
+  is_fixture: boolean;
+}
+
+export interface WalletDetail {
+  address: string;
+  as_of: string | null;
+  address_kind: AddressKind;
+  verification: string;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  last_verified_slot: number | null;
+  last_analyzed_at: string | null;
+  analysis_note: string | null;
+  roles: {
+    role: string;
+    launch_mint: string | null;
+    verification: string;
+    known_at: string | null;
+  }[];
+  roles_truncated: boolean;
+  launches: WalletLaunch[];
+  launches_truncated: boolean;
+  launch_modes: Record<string, number>;
+  evidence: {
+    id: string;
+    type: string;
+    provider: string | null;
+    launch_mint: string | null;
+    known_at: string | null;
+    slot: number | null;
+    signature: string | null;
+    finality: string;
+    verification: string;
+    quality: string;
+    status_history: { status: string; reason: string }[];
+    is_fixture: boolean;
+  }[];
+  evidence_truncated: boolean;
+  reputation: {
+    current: RiskLevel;
+    note: string;
+    history: {
+      id: string;
+      kind: string;
+      level: RiskLevel;
+      rationale: string;
+      confidence: string;
+      assessed_at: string | null;
+      rules_version: string;
+      supersedes_id: string | null;
+    }[];
+  };
+  incidents: {
+    id: string;
+    incident_type: string;
+    status: string;
+    role: string;
+    summary: string;
+    is_fixture: boolean;
+  }[];
+  service_labels: {
+    service_kind: string;
+    label: string;
+    verification: string;
+  }[];
+  external_labels: {
+    label: string;
+    source_key: string;
+    verification: string;
+  }[];
+  connections: {
+    edges: WalletEdge[];
+    truncated: boolean;
+    funding_evidence: "PRESENT" | "NONE";
+    note: string | null;
+  };
+}
+
+export interface WalletGraph {
+  root: string;
+  depth: number;
+  nodes: {
+    address: string;
+    depth: number;
+    service: boolean;
+    expanded: boolean;
+  }[];
+  edges: WalletEdge[];
+  truncated: boolean;
+  truncation_reasons: string[];
+  note?: string;
+}
+
+const BASE58 = "[1-9A-HJ-NP-Za-km-z]{32,44}";
+
+export function isSolanaAddress(value: string): boolean {
+  return new RegExp(`^${BASE58}$`).test(value);
+}
+
+export function walletsPath(creatorsOnly: boolean, offset: number): string {
+  const query = new URLSearchParams({
+    creators_only: String(creatorsOnly),
+    limit: "25",
+    offset: String(offset),
+  });
+  return `wallets?${query}`;
+}
+
+export function riskTone(level: RiskLevel | undefined): Tone {
+  if (level === "CONFIRMED_RUG") return "red";
+  if (level === "SUSPICIOUS" || level === "LINKED_RISK") return "orange";
+  if (level === "WATCHLIST") return "purple";
+  if (level === "CLEAN_HISTORY") return "blue";
+  return "slate";
+}
+
 // --- the proxy boundary ------------------------------------------------------
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
@@ -480,6 +721,11 @@ const ALLOWED = [
   /^launches$/,
   new RegExp(`^launches/${UUID}$`),
   /^outcomes$/,
+  /^wallets$/,
+  /^wallets\/summary$/,
+  new RegExp(`^wallets/${BASE58}$`),
+  new RegExp(`^wallets/${BASE58}/graph$`),
+  /^wallet-incidents$/,
 ];
 const QUERY: Record<string, RegExp> = {
   sort: /^(age|score)$/,
@@ -488,6 +734,15 @@ const QUERY: Record<string, RegExp> = {
   mode: /^(STANDARD|MAYHEM|UNKNOWN)$/,
   price_quality: /^(VERIFIED|VIRTUAL_ADJUSTED|UNVERIFIED|UNKNOWN)$/,
   window_seconds: /^(300|900|1800|3600|21600|86400|259200)$/,
+  creators_only: /^(true|false)$/,
+  role: /^(CURVE_CREATOR|EVENT_CREATOR|CREATE_SIGNER_CLAIMED|TRADER|MINT_AUTHORITY|FREEZE_AUTHORITY|FUNDER|FUNDED|INCIDENT_PARTICIPANT)$/,
+  kind: /^(PROGRAM|TOKEN_MINT|CURVE_ACCOUNT|PDA|SIGNING_KEY)$/,
+  status:
+    /^(REPORTED_EXTERNAL|UNDER_REVIEW|SUSPECTED|CONFIRMED_RUG|REJECTED|UNKNOWN)$/,
+  depth: /^[12]$/,
+  direction: /^(in|out|both)$/,
+  as_of:
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/,
   limit: /^\d{1,3}$/,
   offset: /^\d{1,6}$/,
 };

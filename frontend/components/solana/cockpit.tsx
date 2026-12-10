@@ -16,6 +16,7 @@ import {
 } from "@/lib/solana";
 import { Empty, Failed, Loading } from "@/components/scout/states";
 import { DataQualityPanel } from "./data-quality";
+import { WalletIntelligencePanel } from "./wallet-intelligence";
 import { LaunchDetailView } from "./launch-detail";
 import { LaunchFilters, LaunchTable } from "./launch-table";
 import { ProvidersPanel } from "./providers";
@@ -110,6 +111,9 @@ export function SolanaCockpit() {
               interval={interval}
               version={version}
             />
+          ) : null}
+          {status.state === "ready" ? (
+            <WalletIntelligencePanel interval={interval} version={version} />
           ) : null}
           <div className="scout-grid">
             <section className="panel" aria-label="Discovered tokens">
