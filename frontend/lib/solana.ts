@@ -729,20 +729,33 @@ export interface PilotProjection {
   discovery_room_left_today: number;
 }
 
-/** A wallet the run reached is attempted; only a history read counts as analysed. */
+/** Progress over the eligible creators (all runs, real memory). */
 export interface AnalysisProgress {
+  scope?: string;
+  eligible?: number;
   selected: number;
   attempted: number;
-  /** History read, completely or in part. */
+  /** History read completely (an empty history read completely included). */
   analysed: number;
-  analysed_complete: number;
   analysed_empty_history: number;
+  /** History read in part; disjoint from analysed. */
   partially_analysed: number;
   stopped: number;
+  /** No history read yet. */
   pending: number;
   unavailable: number;
   budget_exhausted: number;
   note: string;
+}
+
+/** Every real address with an analysis: creators and followed funders. */
+export interface AnalysisAddresses {
+  scope?: string;
+  attempted: number;
+  analysed: number;
+  analysed_empty_history: number;
+  partially_analysed: number;
+  funders_followed: number;
 }
 
 /** A run's summary as the API shows it (version 1 runs are marked legacy). */
@@ -751,7 +764,10 @@ export interface AnalysisRunSummary {
   planned?: number;
   attempted?: number;
   analysed?: number;
+  partially_analysed?: number;
   not_reached?: number;
+  /** Set when an older summary is shown recounted (1 or 2). */
+  recounted_from?: number;
   legacy_note?: string;
 }
 
@@ -761,12 +777,23 @@ function count(value: unknown): string {
     : "?";
 }
 
-/** "planned 25 · attempted 1 · analysed 0" for a run; legacy summaries say so. */
+/**
+ * "planned 25 · attempted 5 · analysed 0 · partially 5 · not reached 21" for
+ * a run. Analysed means a history read completely; older summaries are shown
+ * recounted by the API and say so.
+ */
 export function analysisRunCounts(summary: AnalysisRunSummary): string {
-  const text = `planned ${count(summary.planned)} · attempted ${count(
+  let text = `planned ${count(summary.planned)} · attempted ${count(
     summary.attempted,
   )} · analysed ${count(summary.analysed)}`;
-  return summary.summary_version === 2 ? text : `${text} (legacy summary)`;
+  if (summary.partially_analysed !== undefined)
+    text += ` · partially ${count(summary.partially_analysed)}`;
+  if (summary.not_reached !== undefined)
+    text += ` · not reached ${count(summary.not_reached)}`;
+  if (summary.summary_version === 3) return text;
+  if (summary.summary_version === 2 || summary.recounted_from === 2)
+    return `${text} (summary v2, recounted)`;
+  return `${text} (legacy summary)`;
 }
 
 export interface WalletAnalysis {
@@ -777,7 +804,9 @@ export interface WalletAnalysis {
   analysed_eligible: number;
   not_analysed: number;
   partially_analysed: number;
+  partially_analysed_eligible?: number;
   progress?: AnalysisProgress;
+  addresses?: AnalysisAddresses;
   coverage: Record<string, number>;
   queue: Record<string, number>;
   transactions_cached: number;
@@ -785,6 +814,7 @@ export interface WalletAnalysis {
   cache_hits: number;
   fixture?: {
     analysed: number;
+    partially_analysed?: number;
     coverage: Record<string, number>;
     transactions_cached: number;
     transactions_fetched: number;

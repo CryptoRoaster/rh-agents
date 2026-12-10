@@ -50,12 +50,18 @@ argument lists (also pinned).
   check against the host clock (120 s), not a time source.
 * **Timeouts**: 10 s per read, 20 s for the whole exchange, the run window
   (§5) and the client's own caps (450 requests, 120 per minute, one at a time).
+* **Pace** (§13): at most 8 HTTP attempts in any rolling second, at most 120
+  in any rolling minute, at least 125 ms between two starts, on one monotonic
+  clock over the attempts actually sent. The caller waits before it reserves;
+  the transport records each start and refuses one the pace does not admit
+  (`TRANSPORT_GUARD:PaceViolation`, not sent).
 * **Halts** (the run stops, nothing retried): 401/403
   (`PROVIDER_AUTH_REFUSED`), 429 (`PROVIDER_RATE_LIMITED`), a redirect
   (`PROVIDER_REDIRECT_REFUSED`), a wrong response id, a malformed, ambiguous
   or skewed `Date` (`PROVIDER_DATE_MALFORMED`, `PROVIDER_DATE_AMBIGUOUS`,
   `PROVIDER_CLOCK_SKEW`), a missing `Date` without a fresh host clock
-  attestation (`PROVIDER_DATE_MISSING`), a client cap. Transport failures and
+  attestation (`PROVIDER_DATE_MISSING`), a client cap, an unpaced attempt.
+  `Retry-After` never schedules anything. Transport failures and
   5xx are the wallet's failed attempt; their send status is unknown, so their
   credits stay settled as spent (`SEND_STATUS_UNKNOWN`).
 
@@ -443,19 +449,33 @@ one containing the key, is dropped and counted) and whether the host clock
 was attested. Never kept: header values, the URL, the body, cookies,
 authorization values, the key.
 
-**Counting (cockpit and run summary v2).** Selected (distinct addresses in
-queue rows not superseded, all batches) · attempted (a request was made) ·
-analysed (history read, completely or in part; of which complete; an empty
-history read completely is a result and shown apart) · partially analysed ·
-stopped (distinct addresses) · pending. In a run summary, attempted counts
-primaries and followed funders with a request in that run (it can exceed
-`planned`), and analysed only histories that run read. A pass stopped
+**Counting (cockpit and run summary; corrected in §13, F3).** Selected
+(distinct addresses in queue rows not superseded, all batches) · attempted (a
+request was made) · analysed (history read completely; an empty history read
+completely is a result and shown apart) · partially analysed (read in part:
+`HISTORY_PARTIAL`, `HISTORY_TRUNCATED`; never inside analysed) · stopped
+(distinct addresses) · pending (no history read yet). Summary version 2 and
+this section as first written counted partial histories inside analysed;
+version 3 does not (§13). In a run summary, attempted counts primaries and
+followed funders with a request in that run (it can exceed `planned`; version
+3 also gives both apart), and analysed only histories that run read. A pass stopped
 before its first page (`ANALYSIS_PENDING`) is an attempt, not an analysis,
 and keeps the wallet's `NOT_ANALYSED` priority; an unavailable history or a
 budget stop counts as `LOW_COVERAGE`, as before.
 Stored version 1 summaries (LIVE01) are not rewritten: the view shows their
 old "analysed" as attempted and recounts analysed from coverage (LIVE01:
 planned 25 · attempted 1 · analysed 0, marked legacy).
+
+**Run summary stopped/failed vs. cockpit stopped.** They count different
+things and need not add up. A run summary counts the wallets that run
+reached (primaries and followed funders): `stopped` = its pass was
+interrupted by the run's stop or a budget stop; `failed` = its pass ended
+with an error (e.g. the provider unavailable for it). The cockpit's
+`progress.stopped` counts eligible creators whose latest queue row (not
+superseded) is `STOPPED`, over all runs; a queue row becomes `STOPPED` for
+an interruption, a budget stop **and** an error (`ERROR:…`), so a run's
+failed wallets show there as stopped. LIVE02 (as counted by the RL01 final
+review): run summary stopped 1 and failed 2; cockpit stopped 2.
 
 **Resuming after a stop.** A new manifest on the same memory (built under
 the memory lock, so never while a pilot runs) supersedes the open `QUEUED`
@@ -536,6 +556,215 @@ code (step 13), and LIVE02 itself (steps 7–10).
     per-request diagnostics in `wi_transport_diagnostics`.
 13. **Cockpit**: the running API reads schema 3 with the old counting
     ("analysed" = attempted). For the corrected counts restart it on this
-    code (with approval); nothing else changes.
+    code (with approval); nothing else changes. (Done after LIVE02; the
+    counting was corrected once more in §13, F3.)
 14. **Integrity after**: everything of step 2 except the two pilot databases
     unchanged.
+
+## 13. After LIVE02: send pace, transaction versions, counting (RH-SOLANA-WALLET-GRAPH-RATE-LIMIT-FIX-01)
+
+**LIVE02 (2026-12-08, run `17a51cb5-056c-497d-9a8d-800c0af3d28c`).** 37
+HTTP requests: 34 answered, 2 answered HTTP 200 with JSON-RPC error -32015,
+1 answered HTTP 429; the run stopped `PROVIDER_RATE_LIMITED`. 17 requests
+started in the first second, 20 in the second. No answer carried a `Date`
+header (37 of 37); the host clock had been attested (offset −6.2 s), so the
+date fix of §11 held live: the run went on under the attested host clock
+instead of stopping `PROVIDER_DATE_MISSING` as LIVE01 did. Provider dashboard
+1027 → 1063: +36 dashboard credits for 37 requests; whether the HTTP 429 was
+billed is NOT_VERIFIED (one sample, the dashboard read about 4 min after the
+run). Ledger: 37 requests, 352 credits reserved at the conservative tariffs
+(LIVE01 and LIVE02 together 362; all 38 reservations SETTLED, none open).
+Approval `RH_SOLANA_WALLET_GRAPH_LIVE_02` is CONSUMED. Of 25 primaries 4 were
+attempted (all read in part, none completely), 1 funder was followed, 21 were
+not reached.
+
+### F1: the burst (cause and fix)
+
+*Cause.* The client's only pace was `BudgetLimits.max_rpc_per_minute=120`, a
+rolling-minute window: it admits a whole minute's requests at once. One
+request at a time (`max_concurrency=1`) orders them, it does not space them;
+back to back the pilot reached 17 and 20 per second against Helius Free's
+documented 10. The comment beside the cap ("Helius Free allows 10/s;
+the pilot stays far below") was wrong: a minute's cap says nothing about a
+second. It now reads "a minute's cap only; the per-second pace is the
+SendPacer".
+
+*Fix* (`wallets/pacing.py`). A `SendPacer` holds three rules at once on one
+monotonic clock, over the instants HTTP attempts actually start: ≤ 8 in any
+rolling second (below the provider's 10), ≤ 120 in any rolling minute (as
+before), ≥ 125 ms between two starts. Nothing accumulates while idle, so there
+is no burst at the start, after a pause, at a second or minute boundary, or
+after a late scheduler (the next start is measured from starts that happened,
+never from a schedule). The three methods share one pacer; a failed attempt
+counts (recorded before it is sent).
+
+* *Wait.* `BudgetedPort` waits before it reserves (`HeliusProviderPort.pace`),
+  and `HeliusProviderPort._rpc` waits again for callers without a ledger. The
+  wait sleeps in chunks of at most 1 s and asks the run's gate (stop request,
+  lost exclusivity, run window, approval end) before each chunk and once more
+  when the pace admits the send. The reservation that follows checks the
+  approval, its window and the request and credit limits again. A gate that
+  closes during the wait ends the run (`RunStop`): nothing reserved, nothing
+  sent. A clock that does not move ends the wait after 200 rounds
+  (`SEND_PACE_STALLED`), never a busy loop. Cancelling during the wait leaves
+  no reservation; cancelling once the reservation is made (e.g. during the
+  audit write) can leave it `RESERVED`: counted, not released (conservative,
+  unchanged).
+* *Stop reason.* The gate's own reason (`STOP_REQUESTED`, `EXCLUSIVITY_LOST`,
+  `TIME_LIMIT`, ...) is kept at every check up to the transport, in the
+  provider port and its RPC client too: a request refused there is audited
+  `NOT_SENT:<reason>` and the run stops with that reason, never relabelled
+  `TIME_LIMIT`. Only a plain upper-case code travels; free text from a gate
+  becomes `STOP_REQUESTED` (RL01-FINAL-REVIEW P2-02).
+* *Enforce.* `GuardedTransport.post` records each start immediately before
+  the attempt goes to the network and refuses one the pace does not admit
+  (`PaceViolation` → `ProviderHalt TRANSPORT_GUARD:PaceViolation`, released
+  as `NOT_SENT`). A path that skips the wait is refused, never sent. The RPC
+  client's 20 s exchange timeout wraps the transport only, so the wait is never
+  inside it.
+* *429* stays a hard stop: no retry, `Retry-After` is not read for
+  scheduling, the request's credits stay settled.
+* *Report.* The run report gains `send_pace` (limits, starts, the highest
+  count seen in a rolling second and minute, the smallest gap, seconds waited,
+  refused attempts); the preflight's `effective_limits` gains the pace.
+* *Scope.* One pacer per transport, in one process. It is **not** a
+  cross-process limit. The pilot's aggregate rate rests on it together with
+  the pilot's exclusivity (the launcher refuses to start while another process
+  holds the key and re-scans while running) and the ledger and memory locks
+  held for the whole run. A second process on the same key (another tool, an
+  operator's manual call) is outside this pace; that stays a runbook rule
+  (§9 step 1), not code.
+* Unchanged: `Budget`/`BudgetLimits` and every observation client;
+  `pilot_client_limits` (450 requests, 120 per minute, no retries, one at a
+  time); the pilot caps; the ledger; the tariffs.
+
+*Why the earlier tests missed it.* The simulated provider had no rate limit,
+and no test measured when attempts started: virtual-time tests asserted
+request counts and the minute cap, never spacing. `max_concurrency=1` was
+read as a pace. The new simulated provider can answer 429 above a per-second
+limit on a test clock, and the tests measure the starts.
+
+### F2: JSON-RPC -32015 (transaction version)
+
+*Facts.* The reader sends `maxSupportedTransactionVersion: 0`; the decoder
+reads `"legacy"` and `0` only. -32015 is the error a node gives for a
+transaction newer than the version the request declares. That version 1
+transactions (SIMD-0385) are active on mainnet since 2026-09-15 (Agave 4.2.2)
+is **NOT_VERIFIED**: one secondary source only (the solana-dev-skill notes
+`transactions-v1.md`); solana.com's `getTransaction` and versions pages
+answered 429 twice, and the independent review did not confirm it either.
+LIVE02 did not keep the error text of the two answers, so **which version
+those two transactions were is not known**; version 1 is a hypothesis only.
+Before this fix the error became a generic `ProviderUnavailable` and stopped
+the wallet's pass as if the provider were down.
+
+*Decision.* Version 1 is **not** supported. Its answer's structure (account
+keys, loaded addresses, the new `transactionConfig`, the `version` value) is
+not proven by a source read here, and no real answer may be fetched; reading
+it on a guess could invent or miss transfers. Instead:
+
+* -32015 is typed `UNSUPPORTED_TRANSACTION_VERSION`
+  (`UnsupportedTransactionVersion`, a subclass of `ProviderUnavailable`), in
+  the audit, the call outcome and the transport diagnostics; it is not shown
+  as a provider outage. The request was sent and answered: its credits stay
+  settled.
+* The transaction is set aside like an undecodable one (`processed_at`,
+  `decode_error = UNSUPPORTED_TRANSACTION_VERSION`): a coverage gap. The
+  wallet's history stays `HISTORY_PARTIAL`, never complete; no edge, no
+  funding evidence, no first funding rests on it. The rest of the wallet is
+  read within the same limits (safe: each edge rests on one decoded
+  transaction; first funding needs a complete history, which a gap prevents).
+* A transaction this code set aside is never asked again with another
+  version, neither in the run nor later; the run summary counts
+  `transactions_unsupported_version`.
+* The two LIVE02 -32015 signatures predate this code and were **not** set
+  aside by it (per the RL01 final review their `processed_at` is still
+  NULL). A future, separately authorised pilot may ask them once more
+  (conservatively 2 × 10 reserved credits). Their data is not changed here
+  and they are not asked again here.
+* The decoder refuses every version except `"legacy"` and the integer `0`
+  (also `0.0`, `"0"`, booleans, `1`, any future version).
+
+Supporting version 1 is a separate change: sources for the answer's shape,
+decoder rules for the new fields, synthetic and then reviewed real fixtures,
+and a declared `maxSupportedTransactionVersion: 1`.
+
+### F3: counting
+
+PR #133 counted partial histories inside "analysed" (LIVE02: "analysed 5",
+none complete), against the states accepted in §11 (ANALYZED and
+PARTIALLY_ANALYZED apart). The cockpit also mixed populations: attempted and
+analysed over every address (followed funders included), pending over
+eligible creators only. Now:
+
+* run summary version 3: analysed = read completely (empty histories also
+  counted apart), partially analysed apart, attempted, stopped, failed; the
+  same for `primaries` (hop 0) and `funders` (hop ≥ 1); `not_reached` is the
+  run's own;
+* cockpit `progress` (scope `ELIGIBLE_CREATORS`, over all runs): selected,
+  attempted, analysed, of which empty, partially analysed, stopped, pending
+  (no history read yet); `addresses` (scope `EVERY_ANALYSED_ADDRESS`):
+  attempted, analysed, partially analysed, followed funders;
+* stored summaries are never rewritten: version 1 (LIVE01) and version 2
+  (LIVE02) are recounted on display and marked (LIVE02: planned 25 ·
+  attempted 5 · analysed 0 · partially 5 · not reached 21, "summary v2,
+  recounted"). No migration.
+
+### F4: budget (documented, offline only; unchanged)
+
+One reservation per HTTP attempt, reserved after the pace admits it; a wait
+reserves nothing. Not sent (gate closed, unpaced, refused before sending):
+released. Sent: settled at the conservative tariff whatever the answer (OK,
+-32015, 429, 5xx, transport failure with unknown send status). LIVE02's
+dashboard (+36 dashboard credits for 37 requests) fits an unbilled 429, but
+whether the HTTP 429 was billed is NOT_VERIFIED (one sample, read about
+4 min after the run); the ledger keeps counting it (conservative). No ledger
+change, no tariff change, no new dashboard statement.
+
+### Guarantees now held (offline tests)
+
+`tests/solana/test_wallet_rate_limit.py`: the old path reproduced (the
+client's minute window admits 120 at once; the RPC client over a provider
+limited to 10/s gets 429 on the 11th attempt in one instant); the new path
+over 30, 40 and 130 attempts, every method mixed, after an hour idle, at a
+second boundary and under a scheduler 0.4 s late: ≤ 8 per rolling second,
+≤ 120 per rolling minute, ≥ 125 ms apart, no 429; an unpaced path refused and
+not sent; deadline, stop, approval end and cancellation during the wait: no
+reservation, no send; a stalled clock ends the wait; 429: one attempt, no
+wait, credits settled; reservations = sends. Readiness scenario (LIVE02 end
+to end through the real `HttpxPort`, the guard, the ledger and the analysis
+on a provider limited to 10/s): the old pace stops on 429 within its first
+second, the pilot pace runs through. The simulated pilot reports its
+`send_pace`. `tests/solana/test_wallet_tx_versions.py`: the version declared,
+the decoder's versions, -32015 typed and set aside, the wallet goes on, no
+edge from the gap, not asked again. `tests/solana/test_wallet_stop_reason.py`:
+the gate closing at each of the seven checks on one send (before the
+reservation, in the pace's wait, after it, during the audit write, in the
+RPC client's minute wait, just before the transport) with `STOP_REQUESTED`,
+`EXCLUSIVITY_LOST` or `TIME_LIMIT`: nothing sent, the reservation released
+`NOT_SENT:<reason>`, the run's report, run row and audit keep that reason;
+free text is never passed on. `tests/solana/test_wallet_counting.py`:
+LIVE01 and LIVE02 shapes, complete, empty, partial, earlier coverage, the
+cockpit's two scopes.
+
+### Remaining risks
+
+* The pace is per process (see Scope). Another client on the same key is
+  not paced by it.
+* 8 per second is below the documented 10; Helius may count differently
+  (per IP, per key, bursts) — not proven. A 429 still stops the run.
+* -32015 transactions leave gaps; wallets with version 1 activity stay
+  partial and cannot get a proven first funding until version 1 is read.
+* The two LIVE02 -32015 transactions are unidentified.
+* Run duration: ~3 min 45 s for 450 requests is a planning figure
+  (450 ÷ 120 per minute), not a hard minimum of the rolling window: the
+  pace lets up to 120 start within the first 15 s of each minute, so on a
+  virtual clock the 450th start comes at about 3 min 11 s at the earliest,
+  answer times excluded. The 30 min window is unchanged.
+
+### Possible follow-up (not authorised here)
+
+A pilot LIVE03 on this code could check the pace live. It would need its own
+written order and approval, a new approval id (LIVE01 and LIVE02 are
+consumed and refused), the runbook of §12 adapted, and the cockpit restarted
+on the merged code. Nothing of it is prepared here: no approval, no manifest.

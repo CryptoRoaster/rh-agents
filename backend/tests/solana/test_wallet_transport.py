@@ -342,7 +342,7 @@ async def test_a_refused_answer_is_audited_with_its_diagnostic_and_counts_as_an_
     )
     summary = report.summary()
     assert summary["stop_reason"] == "PROVIDER_DATE_MISSING"
-    assert summary["summary_version"] == 2
+    assert summary["summary_version"] == 3
     assert (summary["planned"], summary["attempted"], summary["analysed"]) == (1, 1, 0)
     assert summary["stopped"] == 1 and summary["provider_clock"] == {"UNTRUSTED": 1}
     async with wallet_sessions() as session:
@@ -453,8 +453,40 @@ def test_the_live01_summary_is_shown_as_an_attempt_without_rewriting_it():
     assert (shown["planned"], shown["attempted"], shown["analysed"]) == (25, 1, 0)
     assert shown["summary_version"] == 1
     assert "before summary version 2" in shown["legacy_note"]
-    current = {"summary_version": 2, "planned": 25, "attempted": 1, "analysed": 0}
+    assert (shown["partially_analysed"], shown["recounted_from"]) == (0, 1)
+    current = {"summary_version": 3, "planned": 25, "attempted": 1, "analysed": 0}
     assert run_summary(current) is current
+    # The summary RH_SOLANA_WALLET_GRAPH_LIVE_02 stored (version 2, verbatim): its
+    # "analysed" 5 were partial histories, none complete.
+    live02 = {
+        "addresses_limit_hit": 0,
+        "analysed": 5,
+        "analysed_complete": 0,
+        "analysed_empty_history": 0,
+        "attempted": 5,
+        "cache_collisions": 0,
+        "cache_hits": 0,
+        "coverage": {"HISTORY_PARTIAL": 5},
+        "distinct_addresses": 5,
+        "edges_added": 21,
+        "failed": 2,
+        "not_reached": 21,
+        "partially_analysed": 5,
+        "planned": 25,
+        "provider_clock": {"UNKNOWN": 36},
+        "reached": 5,
+        "skipped": 0,
+        "stop_reason": "PROVIDER_RATE_LIMITED",
+        "stopped": 1,
+        "summary_version": 2,
+        "transactions_fetched": 27,
+    }
+    before = json.dumps(live02, sort_keys=True)
+    shown = run_summary(live02)
+    assert json.dumps(live02, sort_keys=True) == before
+    assert (shown["attempted"], shown["analysed"], shown["partially_analysed"]) == (5, 0, 5)
+    assert (shown["summary_version"], shown["recounted_from"]) == (2, 2)
+    assert shown["not_reached"] == 21 and "partial histories" in shown["legacy_note"]
     running: dict[str, Any] = {}  # a running run, or one closed by close-run
     assert run_summary(running) == {} and "legacy_note" not in run_summary(running)
 

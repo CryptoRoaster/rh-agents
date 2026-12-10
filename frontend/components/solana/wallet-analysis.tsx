@@ -77,15 +77,14 @@ export function WalletAnalysisOverview({
                   ["eligible creators", data.eligible_creators],
                   ["selected", data.progress.selected],
                   ["attempted", data.progress.attempted],
-                  ["analysed", data.progress.analysed],
-                  ["of which complete", data.progress.analysed_complete],
+                  ["analysed (complete history)", data.progress.analysed],
                   [
                     "of which empty history",
                     data.progress.analysed_empty_history,
                   ],
                   ["partially analysed", data.progress.partially_analysed],
                   ["stopped", data.progress.stopped],
-                  ["pending", data.progress.pending],
+                  ["pending (no history read)", data.progress.pending],
                 ]
               : [
                   ["eligible creators", data.eligible_creators],
@@ -95,6 +94,17 @@ export function WalletAnalysisOverview({
                 ]
           }
         />
+        {data.addresses ? (
+          <Figures
+            title="All analysed addresses"
+            rows={[
+              ["attempted", data.addresses.attempted],
+              ["analysed (complete history)", data.addresses.analysed],
+              ["partially analysed", data.addresses.partially_analysed],
+              ["followed funders", data.addresses.funders_followed],
+            ]}
+          />
+        ) : null}
         <Figures
           title="History coverage"
           rows={Object.entries(data.coverage)}
@@ -146,7 +156,7 @@ export function WalletAnalysisOverview({
         </p>
       ) : null}
       {data.progress ? (
-        <p className="scout-note">{untrustedText(data.progress.note, 240)}</p>
+        <p className="scout-note">{untrustedText(data.progress.note, 480)}</p>
       ) : null}
       <p className="scout-note">{untrustedText(data.billed_note, 200)}</p>
       <p className="scout-note">

@@ -32,7 +32,14 @@ class HttpTransportError(Exception):
 
 class ProviderWindowClosed(Exception):
     """The approved observation window is over (or the run is stopping): no new
-    provider request is sent. Not a provider error; nothing was charged."""
+    provider request is sent. Not a provider error; nothing was charged.
+
+    `reason` is the code the `closed` check named (e.g. STOP_REQUESTED), or
+    None when it only said "closed"."""
+
+    def __init__(self, *args: object, reason: str | None = None) -> None:
+        super().__init__(*args)
+        self.reason = reason
 
 
 class RpcError(Exception):
@@ -68,7 +75,7 @@ class RpcClient:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         timeout: float = 15.0,
         charge: Callable[[str], Awaitable[None]] | None = None,
-        closed: Callable[[], bool] | None = None,
+        closed: Callable[[], bool | str | None] | None = None,
         retry: bool = True,
         max_response_bytes: int = MAX_RESPONSE_BYTES,
     ) -> None:
@@ -79,6 +86,8 @@ class RpcClient:
         self._charge = charge
         # `closed()` is true once the approved window ended or the run stops:
         # checked before admission and before every attempt (retries included).
+        # A caller may return its reason code instead of True; it is kept on
+        # the `ProviderWindowClosed` it raises.
         self._closed = closed or (lambda: False)
         # `retry=False`: one HTTP attempt per request. A failure that would be
         # retried is raised as `RpcError` instead (the caller decides; nothing
@@ -135,9 +144,10 @@ class RpcClient:
                 attempt += 1
 
     def _refuse_if_closed(self) -> None:
-        if self._closed():
+        if closed := self._closed():
             self.refused_after_close += 1
-            raise ProviderWindowClosed("provider window closed")
+            reason = closed if isinstance(closed, str) else None
+            raise ProviderWindowClosed("provider window closed", reason=reason)
 
     async def _attempt(self, body: bytes, request_id: int, attempt: int) -> tuple[Any, str | None]:
         """(result, None) on success, (delay, reason) for a retry; raises otherwise."""

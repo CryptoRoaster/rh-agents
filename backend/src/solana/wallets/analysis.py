@@ -51,6 +51,7 @@ Hardening for live use (RH_SOLANA_WALLET_GRAPH_LIVE_READY_01):
 """
 
 import asyncio
+import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -114,6 +115,10 @@ HUB_FAN_OUT: Final = 100  # a funder with more outgoing value edges is a potenti
 EVIDENCE_TRANSFERS: Final = 20  # transfers kept in one evidence row's content (at most)
 AUDIT_OUTCOME_CHARS: Final = 40  # = provider_calls.outcome (a test holds them equal)
 STOP_REASON_CHARS: Final = 60  # = analysis_runs.stop_reason
+# A gate's reason travels as a plain upper-case code (STOP_REQUESTED,
+# EXCLUSIVITY_LOST, TIME_LIMIT, ...): never free text, which could carry a
+# path, a URL or a key into the audit and the run's stop reason.
+_STOP_CODE: Final = re.compile(r"[A-Z][A-Z0-9_]{0,39}")
 EVIDENCE_BYTES: Final = 3_500  # below the store's 4096-byte content bound, with room
 MAX_GAPS: Final = 20  # known gaps kept per checkpoint; beyond, the two newest merge
 MAX_EVIDENCE_PARTS: Final = 32  # evidence rows per transaction; transfers beyond make no edge
@@ -133,12 +138,27 @@ class ProviderUnavailable(RuntimeError):
     """The provider did not answer usably; the wallet counts an attempt."""
 
 
+UNSUPPORTED_TRANSACTION_VERSION: Final = "UNSUPPORTED_TRANSACTION_VERSION"
+
+
+class UnsupportedTransactionVersion(ProviderUnavailable):
+    """The provider holds the transaction, in a version newer than the reader
+    declares (JSON-RPC -32015 to `getTransaction`). Not a provider outage: that
+    one transaction is set aside as a coverage gap (`decode_error`), the
+    wallet's history stays partial, and nothing is asked again."""
+
+
 class RunStop(Exception):
     """The run stops here, cleanly: time, a stop request or a provider halt."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+def stop_code(value: object, default: str) -> str:
+    """`value` if it is a plain stop code (at most 40 characters), else `default`."""
+    return value if isinstance(value, str) and _STOP_CODE.fullmatch(value) else default
 
 
 class ProviderHalt(RunStop):
@@ -226,6 +246,12 @@ class BudgetedPort:
     ) -> Any:
         if (reason := self.closed()) is not None:
             raise RunStop(reason)  # nothing reserved, nothing sent
+        pace = getattr(self.port, "pace", None)
+        if callable(pace) and (reason := await pace(self.closed)) is not None:
+            # The window closed (or a stop came) while waiting for the pace.
+            raise RunStop(reason)  # nothing reserved, nothing sent
+        # After the wait: the ledger checks the approval, the request and the
+        # credit limits again as it reserves.
         reservation = await self.budget.reserve(
             consumer=Consumer.WALLET_INTEL,
             approval_id=self.approval_id,
@@ -283,7 +309,10 @@ class BudgetedPort:
                     raise
             if isinstance(error, RunStop):
                 raise
-            raise ProviderUnavailable(f"{method} failed: {type(error).__name__}") from None
+            if isinstance(error, UnsupportedTransactionVersion) and sent:
+                raise UnsupportedTransactionVersion(UNSUPPORTED_TRANSACTION_VERSION) from None
+            # The safe outcome code (e.g. RPC_-32602, SEND_STATUS_UNKNOWN), not only a type.
+            raise ProviderUnavailable(f"{method} failed: {outcome}") from None
         finally:
             disarm = getattr(self.port, "disarm", None)
             if callable(disarm):
@@ -353,6 +382,7 @@ class WalletResult:
     pages_read: int = 0
     requests: int = 0  # provider requests made for this wallet in this run
     read_now: bool = False  # this run read its history (or passed it cleanly)
+    unsupported_version: int = 0  # transactions set aside: newer than version 0
 
 
 @dataclass
@@ -370,36 +400,59 @@ class RunReport:
     provider_clock: dict[str, int] = field(default_factory=dict)
 
     def summary(self) -> dict[str, Any]:
-        """Version 2: a wallet with a request made is ATTEMPTED (primaries and
-        followed funders, so it can exceed `planned`); only a history this run
-        read counts as analysed (complete, or partially); a wallet whose pass
-        stopped before reading anything is no analysis. (Version 1, before
-        this field, counted every reached wallet as "analysed".)"""
+        """Version 3 (RH-SOLANA-WALLET-GRAPH-RATE-LIMIT-FIX-01), per this run:
+
+        - attempted: a request was made for the wallet (primaries and followed
+          funders, so it can exceed `planned`);
+        - analysed: its history was read **completely** by this run (an empty
+          history read completely is a result: `analysed_empty_history`, a part
+          of `analysed`);
+        - partially_analysed: read in part by this run (gap, pending or set-aside
+          transactions, or older history not reached); disjoint from analysed;
+        - stopped: its pass was interrupted by the run's stop or the budget;
+        - failed: its pass ended on a provider error;
+        - not_reached: planned primaries the run never came to.
+
+        A wallet whose pass stopped before reading anything is an attempt, not
+        an analysis. `primaries` and `funders` split the counts by hop.
+        Version 2 counted partial histories inside `analysed` (with
+        `analysed_complete` apart); version 1 counted every reached wallet."""
         coverage: dict[str, int] = {}
         for item in self.results:
             coverage[item.coverage] = coverage.get(item.coverage, 0) + 1
         reached = [item for item in self.results if not item.skipped_reason]
-        # Analysed by this run: coverage from an earlier run does not count
-        # for a wallet this run did not read.
-        read = [item for item in reached if item.read_now]
-        complete = [item for item in read if item.coverage == Coverage.HISTORY_COMPLETE.value]
-        partial = [item for item in read if item.coverage in PARTIAL_COVERAGE]
+
+        def counts(items: list[WalletResult]) -> dict[str, int]:
+            # Analysed by this run: coverage from an earlier run does not count
+            # for a wallet this run did not read.
+            read = [item for item in items if item.read_now]
+            complete = [item for item in read if item.coverage == Coverage.HISTORY_COMPLETE.value]
+            return {
+                "attempted": sum(1 for item in items if item.requests > 0),
+                "analysed": len(complete),
+                "analysed_empty_history": sum(1 for item in complete if item.signatures_seen == 0),
+                "partially_analysed": sum(1 for item in read if item.coverage in PARTIAL_COVERAGE),
+                "stopped": sum(1 for item in items if item.interrupted or item.budget_stopped),
+                "failed": sum(1 for item in items if item.error),
+            }
+
+        totals = counts(reached)
+        primaries = counts([item for item in reached if item.hop == 0])
+        funders = counts([item for item in reached if item.hop > 0])
         return {
-            "summary_version": 2,
+            "summary_version": 3,
             "planned": len(self.planned),
-            # Wallets (primaries and followed funders) with a request made.
-            "attempted": sum(1 for item in reached if item.requests > 0),
+            **totals,
             "reached": len(reached),
             "skipped": len(self.results) - len(reached),
-            "analysed": len(complete) + len(partial),
-            "analysed_complete": len(complete),
-            "analysed_empty_history": sum(1 for item in complete if item.signatures_seen == 0),
-            "partially_analysed": len(partial),
-            "stopped": sum(1 for item in reached if item.interrupted or item.budget_stopped),
-            "failed": sum(1 for item in reached if item.error),
             "not_reached": len(self.not_reached),
+            "primaries": {"planned": len(self.planned), **primaries},
+            "funders": funders,
             "coverage": dict(sorted(coverage.items())),
             "transactions_fetched": sum(item.transactions_fetched for item in self.results),
+            "transactions_unsupported_version": sum(
+                item.unsupported_version for item in self.results
+            ),
             "cache_hits": sum(item.cache_hits for item in self.results),
             "edges_added": sum(item.edges_added for item in self.results),
             "distinct_addresses": len({item.address for item in self.results}),
@@ -450,7 +503,7 @@ class WalletAnalyzer:
         stop = self._stop_requested()
         if stop:
             # A reason the caller names (e.g. EXCLUSIVITY_LOST), or a plain stop.
-            return stop[:40] if isinstance(stop, str) else "STOP_REQUESTED"
+            return stop_code(stop, "STOP_REQUESTED")
         if self._monotonic() >= self._deadline:
             return "TIME_LIMIT"
         return None
@@ -880,9 +933,18 @@ class WalletAnalyzer:
                 state["cache_hits"] += 1
             else:
                 self._check_time()
-                raw = await self.port.transaction(
-                    signature, address, commitment=self.finality.value.lower()
-                )
+                try:
+                    raw = await self.port.transaction(
+                        signature, address, commitment=self.finality.value.lower()
+                    )
+                except UnsupportedTransactionVersion:
+                    # One transaction the reader cannot read: set aside (never
+                    # asked again), counted as a gap; the wallet goes on, its
+                    # history stays partial and no edge rests on it.
+                    await self._undecodable(address, signature, UNSUPPORTED_TRANSACTION_VERSION)
+                    result.undecodable += 1
+                    result.unsupported_version += 1
+                    continue
                 result.transactions_fetched += 1
                 state["transactions_fetched"] += 1
                 if raw is None:
@@ -1472,8 +1534,11 @@ __all__ = [
     "ProviderHalt",
     "ProviderPort",
     "ProviderUnavailable",
+    "UNSUPPORTED_TRANSACTION_VERSION",
+    "UnsupportedTransactionVersion",
     "RunReport",
     "RunStop",
     "WalletAnalyzer",
     "WalletResult",
+    "stop_code",
 ]

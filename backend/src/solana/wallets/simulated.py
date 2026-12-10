@@ -74,8 +74,16 @@ FAULTS: Final = frozenset(
         "zoneless_date",
         "conflicting_date",
         "duplicate_date",
+        # A JSON-RPC error -32015 on HTTP 200, as Solana nodes answer getTransaction
+        # for a transaction newer than `maxSupportedTransactionVersion` (SYNTHETIC
+        # message text: no recording of a real provider answer).
+        "unsupported_version",
     }
 )
+# SYNTHETIC model of a provider's documented per-second request limit (Helius
+# Free: 10 requests per second): a request beyond it in any rolling second is
+# answered 429, as LIVE02 saw it. Not a recording of a real provider answer.
+ROLLING_SECOND: Final = 1.0
 # Non-200 answers without any `Date`, by fault: (status, extra header lines).
 _STATUS_WITHOUT_DATE: Final = {
     "auth_no_date": (401, ()),
@@ -295,8 +303,17 @@ class SimulatedHelius:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         faults: Mapping[str, Sequence[str]] | None = None,
         on_send: Callable[[str], None] | None = None,
+        monotonic: Callable[[], float] | None = None,
+        rate_limit_per_second: int | None = None,
     ) -> None:
         self.scenario, self._clock = scenario, clock
+        if rate_limit_per_second is not None and (rate_limit_per_second < 1 or monotonic is None):
+            raise ValueError("A simulated rate limit needs a positive limit and a clock")
+        self._monotonic = monotonic
+        self._rate_limit = rate_limit_per_second
+        # Send instants on `monotonic` (when given): what a provider would count.
+        self.sent_at: list[float] = []
+        self.rate_limited = 0
         self._faults: dict[str, deque[str]] = {
             method: deque(items) for method, items in (faults or {}).items()
         }
@@ -323,6 +340,14 @@ class SimulatedHelius:
         self.requests.append((method, params))
         if self._on_send is not None:
             self._on_send(method)
+        if self._monotonic is not None:
+            now = self._monotonic()
+            self.sent_at.append(now)
+            if self._rate_limit is not None:
+                recent = [at for at in self.sent_at if now - at < ROLLING_SECOND]
+                if len(recent) > self._rate_limit:
+                    self.rate_limited += 1
+                    return HttpReply(429, b'{"error":"rate limited"}', {"retry-after": "1"})
         queue = self._faults.get(method)
         fault = queue.popleft() if queue else None
         if fault == "timeout":
@@ -358,9 +383,15 @@ class SimulatedHelius:
             headers = {"date": ", ".join(value for _, value in items)}  # joined, as httpx does
         else:
             headers = {"date": self._date()}
-        result = self._answer(method, params, fault)
         reply_id = request_id + 1 if fault == "wrong_id" else request_id
-        payload: dict[str, Any] = {"jsonrpc": "2.0", "id": reply_id, "result": result}
+        payload: dict[str, Any] = {"jsonrpc": "2.0", "id": reply_id}
+        if fault == "unsupported_version":
+            payload["error"] = {
+                "code": -32015,
+                "message": "SYNTHETIC: transaction version not supported by this request",
+            }
+        else:
+            payload["result"] = self._answer(method, params, fault)
         if fault == "oversized":
             payload["padding"] = "x" * (3 * 1024 * 1024)
         await asyncio.sleep(0)
