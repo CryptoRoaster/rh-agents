@@ -28,9 +28,29 @@ per run: no fallback to another provider.
 
 Real and fixture data never steer each other: a run only touches wallets,
 checkpoints, listed signatures and cached transactions of its own kind, and
-a real run ignores synthetic service labels.
+a real run ignores synthetic service labels. A real run refuses a memory that
+holds any synthetic analysis data at all (`FIXTURE_DATA_IN_REAL_MEMORY`).
+
+Hardening for live use (RH_SOLANA_WALLET_GRAPH_LIVE_READY_01):
+
+- the run **claims** its ledger approval (one run token; no other process can
+  spend it) and consumes it at the end;
+- the deadline is the earlier of the profile's duration and the approval's
+  absolute end, measured on the monotonic clock from the run's start; no
+  request is reserved or sent after it (checked again after the ledger
+  answered: a request reserved but not sent is released);
+- every request is written to the run's audit **as it happens** (before it is
+  settled), so a crash leaves every sent request recorded;
+- a port that counts its HTTP attempts tells sent from not sent: only a
+  request that provably never reached the transport gives its credits back;
+- a run analyses at most `max_total_addresses` distinct addresses, funders
+  included;
+- a transaction whose slot contradicts the signature listing is a provider
+  fault, never evidence; a transaction cache collision between real and
+  synthetic data is counted, never silent.
 """
 
+import asyncio
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -79,6 +99,7 @@ from src.solana.wallets.store import (
     EdgeSpec,
     EvidenceSpec,
     SourceSpec,
+    _insert,
     account_kind,
     add_edge,
     add_evidence,
@@ -90,8 +111,12 @@ from src.solana.wallets.store import (
 MAX_WINDOWS: Final = 50  # page reads kept per checkpoint (most recent)
 HUB_FAN_OUT: Final = 100  # a funder with more outgoing value edges is a potential hub
 EVIDENCE_TRANSFERS: Final = 20  # transfers kept in one evidence row's content (at most)
+AUDIT_OUTCOME_CHARS: Final = 40  # = provider_calls.outcome (a test holds them equal)
+STOP_REASON_CHARS: Final = 60  # = analysis_runs.stop_reason
 EVIDENCE_BYTES: Final = 3_500  # below the store's 4096-byte content bound, with room
 MAX_GAPS: Final = 20  # known gaps kept per checkpoint; beyond, the two newest merge
+MAX_EVIDENCE_PARTS: Final = 32  # evidence rows per transaction; transfers beyond make no edge
+LOCAL_FINISH_LIMIT_SECONDS: Final = 60.0  # local closing work, apart from the provider window
 VALUE_RELATIONS: Final = (
     Relation.FUNDING_PROVEN.value,
     Relation.SOL_TRANSFER.value,
@@ -101,6 +126,28 @@ VALUE_RELATIONS: Final = (
 
 class ProviderUnavailable(RuntimeError):
     """The provider did not answer usably; the wallet counts an attempt."""
+
+
+class RunStop(Exception):
+    """The run stops here, cleanly: time, a stop request or a provider halt."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class ProviderHalt(RunStop):
+    """The provider (or the transport guard) says stop: rate limited, refused
+    credentials, a clock or answer that cannot be trusted. No wallet is asked
+    again in this run, and nothing is retried automatically."""
+
+
+class AnalysisRefused(RuntimeError):
+    """The run does not start: the memory or its inputs are not fit for it."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 class ProviderPort(Protocol):
@@ -123,6 +170,8 @@ class CallRecord:
     outcome: str
     at: datetime
     counted: bool = False  # already added into its wallet's checkpoint
+    persisted: bool = False  # already in the run's audit table
+    audit_id: UUID = field(default_factory=uuid4)  # its row, written IN_FLIGHT first
 
 
 class BudgetedPort:
@@ -138,10 +187,22 @@ class BudgetedPort:
     ) -> None:
         self.port, self.budget, self.approval_id, self._clock = port, budget, approval_id, clock
         self.calls: list[CallRecord] = []
+        # Set by the analyzer for its run: the approval claim token, the audit
+        # writer, and the check that says the run's window is closed.
+        self.claim: str | None = None
+        self.sink: Callable[[CallRecord], Awaitable[None]] | None = None
+        self.closed: Callable[[], str | None] = lambda: None
+
+    def _attempts(self) -> int | None:
+        """HTTP attempts the port handed to its transport, if it counts them."""
+        value = getattr(self.port, "attempts", None)
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
 
     async def _call(
         self, method: str, address: str | None, send: Callable[[], Awaitable[Any]]
     ) -> Any:
+        if (reason := self.closed()) is not None:
+            raise RunStop(reason)  # nothing reserved, nothing sent
         reservation = await self.budget.reserve(
             consumer=Consumer.WALLET_INTEL,
             approval_id=self.approval_id,
@@ -149,30 +210,78 @@ class BudgetedPort:
             reserved=RESERVED[method],
             expected=EXPECTED[method],
             wallet=address,
+            claim=self.claim,
         )
+        # From here on the reservation is always settled (sent or provably not),
+        # except when the process itself dies: then it stays RESERVED, counted.
+        before = self._attempts()
+        # One record per reservation, kept in memory before anything can fail.
+        record = CallRecord(
+            address=address,
+            method=method,
+            reservation_id=reservation.id,
+            reserved=RESERVED[method],
+            expected=EXPECTED[method],
+            outcome="IN_FLIGHT",
+            at=self._clock(),
+        )
+        self.calls.append(record)
         try:
+            if (reason := self.closed()) is not None:
+                # The window closed while the ledger answered: never sent.
+                raise RunStop(reason)
+            # Audited before the attempt: a crash leaves the request IN_FLIGHT.
+            await self._write(record)
+            arm = getattr(self.port, "arm", None)
+            if callable(arm):
+                arm(method)  # exactly one HTTP attempt for this reservation
             answer = await send()
-        except Exception as error:  # sent (or maybe sent): its credits stay counted
-            # Recorded first: the run's audit holds the request even if settling fails.
-            self._record(address, method, reservation.id, "PROVIDER_ERROR")
-            await self.budget.settle(reservation.id, sent=True, outcome="PROVIDER_ERROR")
+        except Exception as error:
+            after = self._attempts()
+            sent = before is None or after is None or after != before
+            if not sent:
+                outcome = f"NOT_SENT:{getattr(error, 'reason', None) or type(error).__name__}"
+            else:
+                outcome = str(getattr(error, "outcome", "PROVIDER_ERROR"))
+            try:
+                # Sent, or not provably unsent: its credits stay counted.
+                await self.budget.settle(reservation.id, sent=sent, outcome=outcome)
+            finally:
+                record.outcome = outcome[:AUDIT_OUTCOME_CHARS]
+                try:
+                    await self._write(record)
+                except RunStop as audit:
+                    if isinstance(error, RunStop) and error.reason != audit.reason:
+                        # Keep why the run stopped.
+                        raise RunStop(
+                            f"{audit.reason} after {error.reason}"[:STOP_REASON_CHARS]
+                        ) from None
+                    raise
+            if isinstance(error, RunStop):
+                raise
             raise ProviderUnavailable(f"{method} failed: {type(error).__name__}") from None
-        self._record(address, method, reservation.id, "OK")
-        await self.budget.settle(reservation.id, sent=True, outcome="OK")
+        finally:
+            disarm = getattr(self.port, "disarm", None)
+            if callable(disarm):
+                disarm()
+        try:
+            await self.budget.settle(reservation.id, sent=True, outcome="OK")
+        finally:
+            record.outcome = "OK"
+            await self._write(record)
         return answer
 
-    def _record(self, address: str | None, method: str, reservation: UUID, outcome: str) -> None:
-        self.calls.append(
-            CallRecord(
-                address=address,
-                method=method,
-                reservation_id=reservation,
-                reserved=RESERVED[method],
-                expected=EXPECTED[method],
-                outcome=outcome,
-                at=self._clock(),
-            )
-        )
+    async def _write(self, record: CallRecord) -> None:
+        """Audit a request: written as it starts, its outcome written over it.
+        An audit that cannot be written stops the run (it is not a provider
+        error); the record stays in memory and the run's close writes it."""
+        if self.sink is None:
+            return
+        try:
+            await self.sink(record)
+        except Exception:
+            raise RunStop("AUDIT_UNAVAILABLE") from None
+        record.persisted = True
 
     async def signatures(
         self, address: str, *, before: str | None, until: str | None, limit: int
@@ -227,6 +336,9 @@ class RunReport:
     results: list[WalletResult] = field(default_factory=list)
     not_reached: list[str] = field(default_factory=list)
     stop_reason: str | None = None
+    cache_collisions: int = 0
+    addresses_limit_hit: int = 0
+    local_finish_seconds: float | None = None
 
     def summary(self) -> dict[str, Any]:
         coverage: dict[str, int] = {}
@@ -240,14 +352,14 @@ class RunReport:
             "transactions_fetched": sum(item.transactions_fetched for item in self.results),
             "cache_hits": sum(item.cache_hits for item in self.results),
             "edges_added": sum(item.edges_added for item in self.results),
+            "distinct_addresses": len({item.address for item in self.results}),
+            "addresses_limit_hit": self.addresses_limit_hit,
+            "cache_collisions": self.cache_collisions,
             "stop_reason": self.stop_reason,
         }
 
 
-class _Stop(Exception):
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason
+_Stop = RunStop
 
 
 class WalletAnalyzer:
@@ -263,6 +375,7 @@ class WalletAnalyzer:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         monotonic: Callable[[], float] = time.monotonic,
         duration_seconds: int | None = None,
+        stop_requested: Callable[[], bool | str | None] | None = None,
     ) -> None:
         if not profile.enabled:
             raise ValueError(f"Profile {profile.name} is not enabled")
@@ -274,13 +387,86 @@ class WalletAnalyzer:
         limit = min(profile.max_duration_seconds, duration_seconds or profile.max_duration_seconds)
         self._duration = limit
         self._deadline = 0.0
+        self._stop_requested = stop_requested or (lambda: False)
+        self._claimed = False
+        self._report: RunReport | None = None
 
     def _now(self) -> datetime:
         return self._clock()
 
-    def _check_time(self) -> None:
+    def _closed(self) -> str | None:
+        """Why no further request may be sent, if so (checked by the port too)."""
+        stop = self._stop_requested()
+        if stop:
+            # A reason the caller names (e.g. EXCLUSIVITY_LOST), or a plain stop.
+            return stop[:40] if isinstance(stop, str) else "STOP_REQUESTED"
         if self._monotonic() >= self._deadline:
-            raise _Stop("TIME_LIMIT")
+            return "TIME_LIMIT"
+        return None
+
+    def _check_time(self) -> None:
+        if (reason := self._closed()) is not None:
+            raise _Stop(reason)
+
+    async def _audit(self, call: CallRecord) -> None:
+        """Each request into the run's audit as it happens (crash-safe)."""
+        report = self._report
+        if report is None:
+            return
+        async with self.sessions.begin() as session:
+            await self._upsert_call(session, report.run_id, call)
+
+    async def _upsert_call(self, session: AsyncSession, run_id: UUID, call: CallRecord) -> None:
+        """One audit row per request (its id): inserted once, its outcome written
+        over it, whether or not an earlier write was acknowledged."""
+        outcome = call.outcome[:AUDIT_OUTCOME_CHARS]
+        await session.execute(
+            _insert(session, provider_calls)
+            .values(
+                id=call.audit_id,
+                run_id=run_id,
+                address=call.address,
+                method=call.method,
+                reservation_id=call.reservation_id,
+                reserved=call.reserved,
+                expected=call.expected,
+                outcome=outcome,
+                at=call.at,
+                is_fixture=self.source.is_fixture,
+            )
+            .on_conflict_do_update(index_elements=["id"], set_={"outcome": outcome})
+        )
+
+    async def _assert_real_memory(self) -> None:
+        """A real run needs a memory without any synthetic analysis data."""
+        tables = (analysis_checkpoints, edges, tx_cache, wallet_signatures, analysis_runs)
+        async with self.sessions() as session:
+            for table in tables:
+                found = (
+                    await session.execute(
+                        select(func.count()).select_from(table).where(table.c.is_fixture.is_(True))
+                    )
+                ).scalar_one()
+                if found:
+                    raise AnalysisRefused("FIXTURE_DATA_IN_REAL_MEMORY")
+
+    async def _start_window(self) -> None:
+        """Claim the approval and fix the deadline (monotonic, never past its end)."""
+        budget, approval_id = self.port.budget, self.port.approval_id
+        report = self._report
+        assert report is not None
+        token = f"wallet-analysis:{report.run_id}"
+        await budget.claim(approval_id, run_token=token, actor=token)
+        self._claimed = True
+        self.port.claim = token
+        info = await budget.approval(approval_id)
+        end = None if info is None else info.get("effective_end")
+        if info is None or info["state"] != "ACTIVE" or end is None:
+            raise BudgetRefused("APPROVAL_NOT_ACTIVE")
+        left = (end - self._now()).total_seconds()
+        if left <= 0:
+            raise BudgetRefused("APPROVAL_EXPIRED")
+        self._deadline = self._monotonic() + min(float(self._duration), left)
 
     # -- run -----------------------------------------------------------------
 
@@ -294,16 +480,34 @@ class WalletAnalyzer:
             planned=planned,
             not_reached=wanted[self.profile.max_primary_wallets :],
         )
+        if not self.source.is_fixture:
+            await self._assert_real_memory()
         now = self._now()
         try:
             await self._open_run(report, now)
         except IntegrityError:  # a concurrent run took the approval first
             raise BudgetRefused("APPROVAL_ALREADY_USED_IN_THIS_MEMORY") from None
-        self._deadline = self._monotonic() + self._duration
+        self._report = report
+        self.port.sink = self._audit
+        self.port.closed = self._closed
+        # Nothing is sent before the window is set: until then it is closed.
+        self._deadline = float("-inf")
+        cap = self.profile.max_total_addresses
         try:
+            try:
+                await self._start_window()
+            except BudgetRefused as refused:
+                report.stop_reason = f"BUDGET:{refused.code}"
+                report.not_reached.extend(planned)
+                planned = []
             for index, address in enumerate(planned):
                 if report.stop_reason is not None:
                     report.not_reached.extend(planned[index:])
+                    break
+                if cap is not None and len({item.address for item in report.results}) >= cap:
+                    report.addresses_limit_hit += 1
+                    report.not_reached.extend(planned[index:])
+                    report.stop_reason = "ADDRESS_LIMIT"
                     break
                 result = await self._wallet(address, hop=0, report=report)
                 report.results.append(result)
@@ -315,6 +519,10 @@ class WalletAnalyzer:
                     for funder in await self._funders(address, report):
                         if report.stop_reason is not None:
                             break
+                        seen = {item.address for item in report.results}
+                        if cap is not None and funder not in seen and len(seen) >= cap:
+                            report.addresses_limit_hit += 1  # the funder is left for later
+                            continue
                         report.results.append(await self._wallet(funder, hop=1, report=report))
         except Exception as error:
             # Unexpected: the run is recorded as FAILED with every call it made,
@@ -322,10 +530,37 @@ class WalletAnalyzer:
             done = {item.address for item in report.results}
             report.not_reached.extend(item for item in planned if item not in done)
             report.stop_reason = f"ERROR:{type(error).__name__}"
-            await self._finish(report, queue_batch, failed=True)
+            await self._finish_bounded(report, queue_batch, failed=True)
             raise
-        await self._finish(report, queue_batch)
+        await self._finish_bounded(report, queue_batch)
         return report
+
+    async def _finish_bounded(
+        self, report: RunReport, queue_batch: UUID | None, *, failed: bool = False
+    ) -> None:
+        """The local closing work, bounded apart from the provider window and measured."""
+        started = self._monotonic()
+        try:
+            async with asyncio.timeout(LOCAL_FINISH_LIMIT_SECONDS):
+                await self._finish(report, queue_batch, failed=failed)
+        finally:
+            report.local_finish_seconds = round(self._monotonic() - started, 3)
+            # One approval, one run: consumed here, outside the local time bound
+            # and whatever the closing work did, so no run or memory can spend
+            # its remainder. An approval the ledger already ended stays as it
+            # is; one this run never claimed is not this run's to consume.
+            if self._claimed:
+                try:
+                    await self.port.budget.finish(
+                        self.port.approval_id, actor=f"wallet-analysis:{report.run_id}"
+                    )
+                except BudgetRefused:
+                    pass
+                except Exception:
+                    if not failed:
+                        raise
+                    # A failed run raises its own error; `close-run` consumes
+                    # the approval later (it stays claimed, so unusable).
 
     async def _open_run(self, report: RunReport, now: datetime) -> None:
         async with self.sessions.begin() as session:
@@ -358,28 +593,19 @@ class WalletAnalyzer:
         now = self._now()
         async with self.sessions.begin() as session:
             for call in self.port.calls:
-                await session.execute(
-                    provider_calls.insert().values(
-                        id=uuid4(),
-                        run_id=report.run_id,
-                        address=call.address,
-                        method=call.method,
-                        reservation_id=call.reservation_id,
-                        reserved=call.reserved,
-                        expected=call.expected,
-                        outcome=call.outcome,
-                        at=call.at,
-                        is_fixture=self.source.is_fixture,
-                    )
-                )
+                # Every request once, with its last outcome (written or not before).
+                await self._upsert_call(session, report.run_id, call)
             self.port.calls.clear()
             await session.execute(
                 update(analysis_runs)
-                .where(analysis_runs.c.run_id == report.run_id)
+                .where(
+                    analysis_runs.c.run_id == report.run_id,
+                    analysis_runs.c.status == "RUNNING",  # never over a close-run
+                )
                 .values(
                     finished_at=now,
                     status="FAILED" if failed else "STOPPED" if report.stop_reason else "FINISHED",
-                    stop_reason=report.stop_reason,
+                    stop_reason=report.stop_reason and report.stop_reason[:STOP_REASON_CHARS],
                     summary=report.summary(),
                 )
             )
@@ -392,20 +618,6 @@ class WalletAnalyzer:
                 for address in report.not_reached:
                     note = f"NOT_REACHED: {report.stop_reason or 'PROFILE_LIMIT'}"
                     await _queue_state(session, queue_batch, address, "QUEUED", note, now)
-        # One approval, one run: the ledger's approval is consumed here, so no
-        # other memory can spend its remainder. An approval the ledger already
-        # ended (expired, revoked) stays as it is.
-        try:
-            await self.port.budget.finish(
-                self.port.approval_id, actor=f"wallet-analysis:{report.run_id}"
-            )
-        except BudgetRefused:
-            pass
-        except Exception:
-            if not failed:
-                raise
-            # A failed run raises its own error; the ledger then keeps the
-            # approval until it expires (its caps still bind).
 
     # -- one wallet ----------------------------------------------------------
 
@@ -594,9 +806,11 @@ class WalletAnalyzer:
             )
             for row in open_rows
         ]
+        slots = {item.signature: item.slot for item in listed}
         for signature in choose_transactions(listed, limit):
-            decoded = await self._cached(signature)
-            if decoded is not None:
+            cached = await self._cached(signature)
+            if cached is not None:
+                decoded, raw_sha = cached
                 result.cache_hits += 1
                 state["cache_hits"] += 1
             else:
@@ -609,20 +823,20 @@ class WalletAnalyzer:
                 if raw is None:
                     continue  # not found at this commitment: stays pending
                 try:
-                    decoded = await self._remember(raw, signature)
+                    decoded, raw_sha = await self._remember(raw, signature, slots[signature])
                 except DecodeError as error:
                     # This one transaction is set aside (never fetched again);
                     # the wallet's analysis goes on and its history stays PARTIAL.
                     await self._undecodable(address, signature, str(error))
                     result.undecodable += 1
                     continue
-            result.edges_added += await self._apply(address, decoded)
+            result.edges_added += await self._apply(address, decoded, raw_sha)
 
-    async def _cached(self, signature: str) -> DecodedTransaction | None:
+    async def _cached(self, signature: str) -> tuple[DecodedTransaction, str] | None:
         async with self.sessions() as session:
             rows = (
                 await session.execute(
-                    select(tx_cache.c.finality, tx_cache.c.decoded).where(
+                    select(tx_cache.c.finality, tx_cache.c.decoded, tx_cache.c.raw_sha256).where(
                         tx_cache.c.chain == CHAIN,
                         tx_cache.c.signature == signature,
                         tx_cache.c.decoder_version == DECODER_VERSION,
@@ -634,9 +848,11 @@ class WalletAnalyzer:
         if not rows:
             return None
         best = max(rows, key=lambda row: row.finality == "FINALIZED")
-        return DecodedTransaction.from_document(best.decoded)
+        return DecodedTransaction.from_document(best.decoded), str(best.raw_sha256)
 
-    async def _remember(self, raw: Mapping[str, Any], asked: str) -> DecodedTransaction:
+    async def _remember(
+        self, raw: Mapping[str, Any], asked: str, listed_slot: int | None = None
+    ) -> tuple[DecodedTransaction, str]:
         now = self._now()
         decoded = decode(
             raw, finality=self.finality.value, received_at=now, is_fixture=self.source.is_fixture
@@ -645,8 +861,12 @@ class WalletAnalyzer:
             # A provider fault, not this transaction's: it stays open and the
             # wallet counts an attempt (no answer for another signature is kept).
             raise ProviderUnavailable("getTransaction answered for another signature")
+        if listed_slot is not None and decoded.slot != listed_slot:
+            # The provider contradicts its own listing: neither answer is evidence.
+            raise ProviderUnavailable("getTransaction slot contradicts the signature listing")
+        raw_sha = digest(canonical_json(raw))
         async with self.sessions.begin() as session:
-            await insert_ignore(
+            stored = await insert_ignore(
                 session,
                 tx_cache,
                 {
@@ -657,7 +877,7 @@ class WalletAnalyzer:
                     "slot": decoded.slot,
                     "block_time": decoded.block_time,
                     "success": decoded.success,
-                    "raw_sha256": digest(canonical_json(raw)),
+                    "raw_sha256": raw_sha,
                     "decoded": decoded.document(),
                     "fetched_at": now,
                     "source_key": self.source.source_key,
@@ -665,7 +885,23 @@ class WalletAnalyzer:
                 },
                 ["chain", "signature", "finality", "decoder_version"],
             )
-        return decoded
+            if not stored:
+                other = (
+                    await session.execute(
+                        select(tx_cache.c.is_fixture).where(
+                            tx_cache.c.chain == CHAIN,
+                            tx_cache.c.signature == decoded.signature,
+                            tx_cache.c.finality == decoded.finality,
+                            tx_cache.c.decoder_version == DECODER_VERSION,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if other is not None and bool(other) != self.source.is_fixture:
+                    # The other kind holds this key: this answer is used as
+                    # fetched (never the other's), but not cached — and counted.
+                    if self._report is not None:
+                        self._report.cache_collisions += 1
+        return decoded, raw_sha
 
     async def _undecodable(self, address: str, signature: str, reason: str) -> None:
         now = self._now()
@@ -680,39 +916,57 @@ class WalletAnalyzer:
                 .values(processed_at=now, decode_error=reason[:120])
             )
 
-    async def _apply(self, address: str, decoded: DecodedTransaction) -> int:
-        """Evidence and edges for one decoded transaction; marks it processed for `address`."""
+    async def _apply(self, address: str, decoded: DecodedTransaction, raw_sha: str) -> int:
+        """Evidence and edges for one decoded transaction; marks it processed for `address`.
+
+        The transaction is stored as one or more bounded evidence parts; every
+        edge rests on the part that holds its own movement (signature,
+        instruction position, accounts, amount), with the provider answer's
+        digest as a reproducible reference. A movement beyond the part limit
+        makes no edge."""
         now = self._now()
         found, skipped = wallet_edges(decoded)
+        parts = _evidence_parts(decoded, skipped, raw_sha)
         added = 0
         async with self.sessions.begin() as session:
-            evidence_id, _ = await add_evidence(
-                session,
-                EvidenceSpec(
-                    evidence_type=EvidenceType.ONCHAIN_TRANSACTION,
-                    source_key=self.source.source_key,
-                    subject_kind="TRANSACTION",
-                    subject=decoded.signature,
-                    known_at=now,
-                    observed_at=decoded.block_time,
-                    observed_at_basis="BLOCK_TIME",
-                    slot=decoded.slot,
-                    signature=decoded.signature,
-                    finality=Finality(decoded.finality),
-                    provider=None if self.source.is_fixture else "HELIUS_FREE",
-                    content=_evidence_content(decoded, skipped),
-                    is_fixture=self.source.is_fixture,
-                ),
-                now,
-            )
+            part_ids: list[UUID] = []
+            for content in parts:
+                evidence_id, _ = await add_evidence(
+                    session,
+                    EvidenceSpec(
+                        evidence_type=EvidenceType.ONCHAIN_TRANSACTION,
+                        source_key=self.source.source_key,
+                        subject_kind="TRANSACTION",
+                        subject=decoded.signature,
+                        known_at=now,
+                        observed_at=decoded.block_time,
+                        observed_at_basis="BLOCK_TIME",
+                        slot=decoded.slot,
+                        signature=decoded.signature,
+                        finality=Finality(decoded.finality),
+                        provider=None if self.source.is_fixture else "HELIUS_FREE",
+                        content=content,
+                        is_fixture=self.source.is_fixture,
+                    ),
+                    now,
+                )
+                part_ids.append(evidence_id)
+            located = _movement_parts(parts)
             for edge in found:
+                position = (edge.outer_index, edge.inner_index)
+                if edge.relation == Relation.FEE_PAYER.value or position == (None, None):
+                    part = 0  # the fee payer is stated by every part
+                elif position in located:
+                    part = located[position]
+                else:
+                    continue  # its movement is in no stored part: no edge without proof
                 _, created = await add_edge(
                     session,
                     EdgeSpec(
                         source_address=edge.source,
                         target_address=edge.target,
                         relation=Relation(edge.relation),
-                        evidence_id=evidence_id,
+                        evidence_id=part_ids[part],
                         source_key=self.source.source_key,
                         known_at=now,
                         asset=edge.asset,
@@ -977,18 +1231,60 @@ def _window(
 
 
 def _evidence_content(decoded: DecodedTransaction, skipped: Sequence[str]) -> dict[str, Any]:
-    """The transaction as evidence, within the evidence size bound: as many
-    transfers as fit (a batch withdrawal can hold hundreds); the count of all
-    of them is kept, and every edge still names the transaction's signature."""
-    kept = min(EVIDENCE_TRANSFERS, len(decoded.transfers))
+    """The first evidence part (kept for callers that want one row)."""
+    return _evidence_parts(decoded, skipped, "")[0]
+
+
+def _evidence_parts(
+    decoded: DecodedTransaction, skipped: Sequence[str], raw_sha: str
+) -> list[dict[str, Any]]:
+    """The transaction as bounded evidence parts: each part holds as many
+    whole movements as fit the size bound, so every movement that becomes an
+    edge is stated in full in the part the edge rests on. At most
+    `MAX_EVIDENCE_PARTS` parts; movements beyond are counted, not stored."""
+    parts: list[dict[str, Any]] = []
+    start = 0
+    total = len(decoded.transfers)
     while True:
-        content = _content(decoded, skipped, kept)
-        if len(canonical_json(content).encode()) <= EVIDENCE_BYTES or kept == 0:
-            return content
-        kept = kept // 2
+        kept = min(EVIDENCE_TRANSFERS, total - start)
+        while True:
+            content = _content(decoded, skipped, start, kept, len(parts), raw_sha)
+            # Measured with the totals filled in at their widest (set below).
+            content["parts_total"] = MAX_EVIDENCE_PARTS
+            content["transfers_stored"] = total
+            if len(canonical_json(content).encode()) <= EVIDENCE_BYTES:
+                break
+            if kept == 0:
+                break  # nothing but the fixed fields: bounded by the store's 4 KB check
+            kept = kept // 2
+        parts.append(content)
+        start += kept
+        if start >= total or kept == 0 or len(parts) >= MAX_EVIDENCE_PARTS:
+            break
+    for content in parts:
+        content["parts_total"] = len(parts)
+        content["transfers_stored"] = start
+    return parts
 
 
-def _content(decoded: DecodedTransaction, skipped: Sequence[str], kept: int) -> dict[str, Any]:
+def _movement_parts(parts: Sequence[Mapping[str, Any]]) -> dict[tuple[Any, Any], int]:
+    """Which part states the movement at each instruction position."""
+    located: dict[tuple[Any, Any], int] = {}
+    for index, content in enumerate(parts):
+        for item in content["transfers"]:
+            outer, inner = item["position"]
+            located.setdefault((outer, inner), index)
+    return located
+
+
+def _content(
+    decoded: DecodedTransaction,
+    skipped: Sequence[str],
+    start: int,
+    kept: int,
+    part: int,
+    raw_sha: str,
+) -> dict[str, Any]:
     return {
         "signature": decoded.signature,
         "success": decoded.success,
@@ -1004,12 +1300,16 @@ def _content(decoded: DecodedTransaction, skipped: Sequence[str], kept: int) -> 
                 "asset": item.asset,
                 "position": [item.outer_index, item.inner_index],
             }
-            for item in decoded.transfers[:kept]
+            for item in decoded.transfers[start : start + kept]
         ],
         "transfers_total": len(decoded.transfers),
         "transfers_kept": kept,
-        "unsupported": list(decoded.unsupported)[:10],
-        "left_out": sorted(set(skipped))[:10],
+        "part": part,
+        "first_transfer": start,
+        # A reproducible reference: the provider answer's digest and the decoder.
+        "provider_answer_sha256": raw_sha,
+        "unsupported": list(decoded.unsupported)[:10] if part == 0 else [],
+        "left_out": sorted(set(skipped))[:10] if part == 0 else [],
         "lookup_table_addresses": decoded.lookup_table_addresses,
         "decoder_version": decoded.decoder_version,
     }
@@ -1039,11 +1339,14 @@ async def _queue_state(
 
 
 __all__ = [
+    "AnalysisRefused",
     "BudgetedPort",
     "CallRecord",
+    "ProviderHalt",
     "ProviderPort",
     "ProviderUnavailable",
     "RunReport",
+    "RunStop",
     "WalletAnalyzer",
     "WalletResult",
 ]

@@ -1043,8 +1043,12 @@ class WalletViews:
                 sides[name] = list(
                     (
                         await session.execute(
+                            # The same order as the timeline below (chain order,
+                            # unknowns last), so the cap never cuts the earliest.
                             side_query.order_by(
-                                edges.c.occurred_at, edges.c.slot, edges.c.id
+                                edges.c.slot.asc().nulls_last(),
+                                edges.c.occurred_at.asc().nulls_last(),
+                                edges.c.id,
                             ).limit(DETAIL_CAP + 1)
                         )
                     ).all()
@@ -1073,6 +1077,7 @@ class WalletViews:
             ).all()
             first = None
             order_unknown = False
+            failed_before = 0
             if checkpoint is not None and checkpoint.coverage == Coverage.HISTORY_COMPLETE.value:
                 # The earliest slot's successful transactions. Within one slot
                 # only the node's listing order tells which came first: the
@@ -1096,6 +1101,22 @@ class WalletViews:
                     first = checkpoint.oldest_signature
                 elif same_slot:
                     order_unknown = True
+                if earliest:
+                    # A failed transaction listed at or before it: the wallet
+                    # (as fee payer, say) may have held SOL earlier, so this
+                    # deposit need not be its first funding.
+                    failed_before = (
+                        await session.execute(
+                            select(func.count())
+                            .select_from(wallet_signatures)
+                            .where(
+                                wallet_signatures.c.chain == CHAIN,
+                                wallet_signatures.c.address == address,
+                                wallet_signatures.c.failed.is_(True),
+                                wallet_signatures.c.slot <= earliest[0].slot,
+                            )
+                        )
+                    ).scalar_one()
 
         def edge(row: Any, side: str) -> dict[str, Any]:
             other = row.source_address if side == "incoming" else row.target_address
@@ -1133,13 +1154,19 @@ class WalletViews:
         outgoing = [edge(row, "outgoing") for row in kept["outgoing"]]
         timeline = sorted(
             incoming + outgoing,
+            # Chain order first (the slot); an unknown slot or time sorts last,
+            # never first, so nothing later passes for the earliest.
             key=lambda item: (
-                item["occurred_at"] or "",
+                item["slot"] is None,
                 item["slot"] or 0,
+                item["occurred_at"] is None,
+                item["occurred_at"] or "",
                 item["signature"] or "",
             ),
         )
         original: dict[str, Any] = {"status": "UNKNOWN", "funder": None, "signature": None}
+        if first is not None and failed_before:
+            first = None
         if first is not None:
             proven = [
                 item
@@ -1153,7 +1180,11 @@ class WalletViews:
                 if row.evidence_id in withdrawn
             )
             original = (
-                {"status": "PROVEN", "funder": proven[0]["source"], "signature": first}
+                {
+                    "status": "EARLIEST_LISTED_FUNDING",
+                    "funder": proven[0]["source"],
+                    "signature": first,
+                }
                 if proven
                 else {
                     "status": "FIRST_TRANSACTION_EVIDENCE_WITHDRAWN",
@@ -1195,8 +1226,13 @@ class WalletViews:
                 "FIRST_TRANSACTION_ORDER_UNKNOWN: several successful transactions share the "
                 "earliest slot and the listing does not say which came first"
             )
+        elif failed_before:
+            reasons.append(
+                "FAILED_TRANSACTION_BEFORE_FIRST_FUNDING: a failed transaction is listed at or "
+                "before the earliest successful one; the wallet may have held SOL earlier"
+            )
         elif original["status"] == "UNKNOWN":
-            reasons.append("ORIGINAL_FUNDING_UNKNOWN: only a complete history can name it")
+            reasons.append("FIRST_FUNDING_UNKNOWN: only a complete history can name it")
         elif original["status"] == "FIRST_TRANSACTION_EVIDENCE_WITHDRAWN":
             reasons.append(
                 "FIRST_TRANSACTION_EVIDENCE_WITHDRAWN: its evidence was contradicted or retracted"
@@ -1226,7 +1262,43 @@ class WalletViews:
                 "credits_expected": int(checkpoint.credits_expected),
                 "is_fixture": checkpoint.is_fixture,
             },
-            "original_funding": original,
+            # The earliest listed transaction's deposit into the empty wallet:
+            # the strongest statement an RPC history supports.
+            "first_listed_funding": {
+                **original,
+                "kind": "DEPOSIT_AT_ZERO_BALANCE"
+                if original["status"] == "EARLIEST_LISTED_FUNDING"
+                else None,
+            },
+            # The wallet's original funding is never claimed from RPC data: the
+            # provider's archive completeness is not verified, and an account
+            # emptied to zero shows a zero balance before its next deposit.
+            "original_funding": {
+                "status": "NOT_VERIFIED",
+                "reason": "PROVIDER_ARCHIVE_COMPLETENESS_NOT_VERIFIED: an exhausted signature "
+                "listing is not proof of a wallet's whole life; a zero balance can follow "
+                "a full withdrawal",
+            },
+            "earliest_observed_inflow": next(
+                (
+                    {
+                        "source": item["source"],
+                        "relation": item["relation"],
+                        "signature": item["signature"],
+                        "slot": item["slot"],
+                        "occurred_at": item["occurred_at"],
+                        "basis": "EARLIEST_IN_MEMORY: of the transactions read, not of the "
+                        "wallet's life",
+                    }
+                    for item in timeline
+                    if item["direction"] == "incoming"
+                    and item["relation"] in ("FUNDING_PROVEN", "SOL_TRANSFER", "TOKEN_TRANSFER")
+                ),
+                None,
+            ),
+            "zero_balance_deposits": sum(
+                1 for item in incoming if item["relation"] == "FUNDING_PROVEN"
+            ),
             "incoming": incoming,
             "outgoing": outgoing,
             "timeline": timeline,

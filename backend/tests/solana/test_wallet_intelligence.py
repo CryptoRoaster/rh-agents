@@ -1885,8 +1885,12 @@ def test_the_wallet_package_imports_no_network_or_trading_module():
         "src.orchestration",
         "src.ledger",
     )
+    # The live pilot's port and its simulated transport build on the existing
+    # JSON-RPC client (no socket in it); nothing else in the package may.
+    rpc_users = {"helius.py", "simulated.py"}
     for path in PACKAGE.glob("*.py"):
         tree = ast.parse(path.read_text())
+        allowed = ("src.solana.live.rpc",) if path.name in rpc_users else ()
         for node in ast.walk(tree):
             names = []
             if isinstance(node, ast.Import):
@@ -1894,6 +1898,8 @@ def test_the_wallet_package_imports_no_network_or_trading_module():
             elif isinstance(node, ast.ImportFrom) and node.module:
                 names = [node.module]
             for name in names:
+                if name in allowed:
+                    continue
                 assert not name.startswith(forbidden), f"{path.name} imports {name}"
     text_all = " ".join(path.read_text().lower() for path in PACKAGE.glob("*.py"))
     for word in ("sign_transaction", "sendtransaction", "keypair(", "approve_buy", "place_order"):

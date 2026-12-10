@@ -57,13 +57,28 @@ PERIOD = BillingPeriodSpec(
 
 
 class Clock:
+    """A test wall clock with its own monotonic clock.
+
+    `move` is time passing (forward: both clocks advance; backward: only the
+    wall clock, i.e. someone set it back). `jump` sets the wall clock only."""
+
     def __init__(self, now: datetime = T0) -> None:
         self.now = now
+        self.mono = 1_000.0
 
     def __call__(self) -> datetime:
         return self.now
 
+    def monotonic(self) -> float:
+        return self.mono
+
     def move(self, **delta: float) -> None:
+        step = timedelta(**delta)
+        self.now = self.now + step
+        if step > timedelta(0):
+            self.mono += step.total_seconds()
+
+    def jump(self, **delta: float) -> None:
         self.now = self.now + timedelta(**delta)
 
 
@@ -104,7 +119,9 @@ async def _ledger(create: Callable[[], Any], clock: Clock) -> tuple[Any, SharedB
     ledger_id = await init_ledger(
         sessions, label="test", now=clock(), plan=PLAN, periods=[PERIOD], statements=[]
     )
-    return sessions, SharedBudget(sessions, ledger_id=ledger_id, clock_source=clock)
+    return sessions, SharedBudget(
+        sessions, ledger_id=ledger_id, clock_source=clock, monotonic=clock.monotonic
+    )
 
 
 def _approval(approval_id: str = "TEST_APPROVAL", **changes: Any) -> ApprovalSpec:
@@ -370,31 +387,78 @@ async def test_a_clock_set_back_is_refused_and_recorded(ledger_db):
     await _active(budget, max_duration_seconds=86_400)
     clock.move(hours=1)
     await _reserve(budget, 10)
-    clock.move(hours=-2)  # behind the watermark
+    clock.jump(hours=-2)  # set back behind the watermark
     with pytest.raises(BudgetRefused, match="CLOCK_REGRESSION"):
         await _reserve(budget, 10)
-    clock.move(seconds=-3, hours=2)  # within the tolerance of the watermark again
+    clock.jump(seconds=-3, hours=2)  # set right again, within the watermark's tolerance
     await _reserve(budget, 10)
     async with sessions() as session:
         kinds = (await session.execute(select(clock_events.c.kind))).scalars().all()
     assert kinds == ["CLOCK_REGRESSION"]
 
 
-async def test_a_clock_set_forward_spends_future_days_and_never_opens_a_period(ledger_db):
+async def test_a_clock_set_forward_opens_no_new_day_without_vouched_or_confirmed_time(ledger_db):
     clock = Clock()
     sessions, budget = await _ledger(ledger_db, clock)
     await _active(budget, max_duration_seconds=86_400, ends_at=T0 + timedelta(days=60))
-    clock.move(hours=20)  # tomorrow's row is used now; it will not exist twice
     await _reserve(budget, 10)
-    tomorrow = await _counter(sessions, "DAY", "2026-12-09")
-    assert tomorrow.reserved_used == 10
+    clock.jump(hours=20)  # set forward in this process: tomorrow's row must not open
+    with pytest.raises(BudgetRefused, match="CLOCK_FORWARD_JUMP"):
+        await _reserve(budget, 10)
     async with sessions() as session:
-        assert (await session.execute(select(clock_events.c.kind))).scalars().all() == [
-            "CLOCK_FORWARD_JUMP"
-        ]
-    clock.now = datetime(2027, 1, 6, 0, 0, 1, tzinfo=UTC)  # past the registered period
-    with pytest.raises(BudgetRefused, match="BILLING_PERIOD_UNREGISTERED|APPROVAL_EXPIRED"):
-        await _reserve(budget, 1)
+        opened = (await session.execute(select(counters.c.key))).scalars().all()
+    assert "2026-12-09" not in opened
+    # A restarted process cannot tell 20 h of real time from a clock set ahead either.
+    restarted = SharedBudget(
+        sessions, ledger_id=budget.ledger_id, clock_source=clock, monotonic=clock.monotonic
+    )
+    with pytest.raises(BudgetRefused, match="CLOCK_FORWARD_JUMP"):
+        await _reserve(restarted, 10)
+    # An operator states the time from an independent source; a wrong statement is refused.
+    with pytest.raises(BudgetRefused, match="CLOCK_CONFIRMATION_MISMATCH"):
+        await restarted.confirm_clock(actor="operator", stated=clock() - timedelta(hours=20))
+    await restarted.confirm_clock(actor="operator", stated=clock() + timedelta(seconds=30))
+    await _reserve(restarted, 10)
+    assert (await _counter(sessions, "DAY", "2026-12-09")).reserved_used == 10
+    with pytest.raises(BudgetRefused, match="CLOCK_CONFIRMATION_NOT_NEEDED"):
+        await restarted.confirm_clock(actor="operator", stated=clock())
+    async with sessions() as session:
+        kinds = (await session.execute(select(clock_events.c.kind))).scalars().all()
+    assert kinds.count("CLOCK_FORWARD_JUMP") == 2 and "CLOCK_FORWARD_CONFIRMED" in kinds
+    clock.jump(days=30)  # past the registered period: never opened from the clock
+    with pytest.raises(BudgetRefused, match="CLOCK_FORWARD_JUMP"):
+        await _reserve(restarted, 1)
+
+
+async def test_time_this_process_watched_pass_crosses_days_and_months(ledger_db):
+    clock = Clock(datetime(2026, 12, 31, 18, 0, tzinfo=UTC))
+    sessions, budget = await _ledger(ledger_db, clock)
+    await _active(budget, max_duration_seconds=86_400, ends_at=clock() + timedelta(days=2))
+    await _reserve(budget, 10)
+    clock.move(hours=8)  # a quiet night: UTC day, month (2027-01) inside one period
+    await _reserve(budget, 10)
+    assert (await _counter(sessions, "DAY", "2027-01-01")).reserved_used == 10
+    assert (await _counter(sessions, "MONTH", "2027-01")).reserved_used == 10
+    assert (await _counter(sessions, "BILLING", PERIOD.period_id)).reserved_used == 20
+    async with sessions() as session:
+        kinds = (await session.execute(select(clock_events.c.kind))).scalars().all()
+    assert kinds == ["CLOCK_FORWARD_IDLE"]
+
+
+async def test_a_clock_set_within_a_running_process_is_refused_for_good(ledger_db):
+    clock = Clock()
+    sessions, budget = await _ledger(ledger_db, clock)
+    await _active(budget, max_duration_seconds=86_400)
+    await _reserve(budget, 10)
+    clock.jump(hours=2)  # below the jump threshold, but the monotonic clock disagrees
+    with pytest.raises(BudgetRefused, match="CLOCK_DRIFT"):
+        await _reserve(budget, 10)
+    clock.jump(hours=-2)  # set right again: this process stays refused
+    with pytest.raises(BudgetRefused, match="CLOCK_DRIFT"):
+        await _reserve(budget, 10)
+    async with sessions() as session:
+        kinds = (await session.execute(select(clock_events.c.kind))).scalars().all()
+    assert kinds == ["CLOCK_DRIFT"]
 
 
 async def test_a_new_billing_period_only_by_registration(ledger_db):
@@ -509,6 +573,104 @@ async def test_activation_passes_the_clock_watermark(ledger_db):
     clock.move(hours=-1)  # a clock set back cannot stretch an approval's end
     with pytest.raises(BudgetRefused, match="CLOCK_REGRESSION"):
         await budget.activate("LATE_APPROVAL", actor="test")
-    clock.move(hours=1)
+    clock.jump(hours=1)  # set right again
     end = await budget.activate("LATE_APPROVAL", actor="test")
     assert end == T0 + timedelta(seconds=1800)
+
+
+# --- approval claim ------------------------------------------------------------------
+
+
+async def test_an_approval_is_claimed_by_one_run_once_and_binds_its_reservations(ledger_db):
+    clock = Clock()
+    _, budget = await _ledger(ledger_db, clock)
+    await budget.issue(_approval())
+    with pytest.raises(BudgetRefused, match="APPROVAL_ISSUED"):
+        await budget.claim("TEST_APPROVAL", run_token="run-one-token", actor="test")
+    await budget.activate("TEST_APPROVAL", actor="test")
+    with pytest.raises(BudgetRefused, match="APPROVAL_NOT_CLAIMED"):
+        await budget.reserve(
+            consumer=Consumer.WALLET_INTEL,
+            approval_id="TEST_APPROVAL",
+            method="getTransaction",
+            reserved=10,
+            expected=1,
+            wallet=None,
+            claim="run-one-token",
+        )
+    await budget.claim("TEST_APPROVAL", run_token="run-one-token", actor="test")
+    info = await budget.approval("TEST_APPROVAL")
+    assert info is not None and info["claimed"] and info["state"] == "ACTIVE"
+    with pytest.raises(BudgetRefused, match="APPROVAL_ALREADY_CLAIMED"):
+        await budget.claim("TEST_APPROVAL", run_token="run-two-token", actor="test")
+    for claim in (None, "run-two-token"):
+        with pytest.raises(BudgetRefused, match="APPROVAL_CLAIMED_BY_ANOTHER_RUN"):
+            await budget.reserve(
+                consumer=Consumer.WALLET_INTEL,
+                approval_id="TEST_APPROVAL",
+                method="getTransaction",
+                reserved=10,
+                expected=1,
+                wallet=None,
+                claim=claim,
+            )
+    await budget.reserve(
+        consumer=Consumer.WALLET_INTEL,
+        approval_id="TEST_APPROVAL",
+        method="getTransaction",
+        reserved=10,
+        expected=1,
+        wallet=None,
+        claim="run-one-token",
+    )
+    await budget.finish("TEST_APPROVAL", actor="test")
+    with pytest.raises(BudgetRefused, match="APPROVAL_CONSUMED"):
+        await budget.claim("TEST_APPROVAL", run_token="run-three-token", actor="test")
+    for approval_id in CONSUMED_APPROVALS:
+        with pytest.raises(BudgetRefused, match="APPROVAL_CONSUMED"):
+            await budget.claim(approval_id, run_token="run-four-token", actor="test")
+    assert await budget.approval("UNKNOWN_APPROVAL") is None
+
+
+async def test_status_shows_the_plan_digest_and_every_statement_with_its_time(ledger_db):
+    from src.solana.providerbudget.ledger import BillingStatement, record_billing_statement
+
+    clock = Clock()
+    sessions, budget = await _ledger(ledger_db, clock)
+    stated = T0 - timedelta(hours=1)
+    for credits in (1_026, 1_100):  # two readings are two records, never a sum
+        await record_billing_statement(
+            sessions,
+            BillingStatement(
+                provider="HELIUS_FREE",
+                period_id=PERIOD.period_id,
+                credits_used=credits,
+                basis="PROVIDER_DASHBOARD",
+                provenance={"test": True},
+                as_of=stated,
+            ),
+            now=clock(),
+        )
+    status = await budget.status()
+    assert len(status["plan_sha256"]) == 64
+    assert [item["credits_used"] for item in status["billing_statements"]] == [1_026, 1_100]
+    assert {item["as_of"] for item in status["billing_statements"]} == {stated.isoformat()}
+    assert all(item["reserved_used"] == 0 for item in status["counters"])
+
+
+async def test_a_reservation_and_its_clock_events_commit_together(ledger_db, monkeypatch):
+    """Found in review: events written in a second transaction after the reservation."""
+    clock = Clock(datetime(2026, 12, 31, 18, 0, tzinfo=UTC))
+    sessions, budget = await _ledger(ledger_db, clock)
+    await _active(budget, max_duration_seconds=86_400, ends_at=clock() + timedelta(days=2))
+    await _reserve(budget, 10)
+    clock.move(hours=8)
+
+    async def no_second_transaction(events: Any) -> None:
+        raise AssertionError("a reservation writes its events in its own transaction")
+
+    monkeypatch.setattr(budget, "_events", no_second_transaction)
+    await _reserve(budget, 10)
+    async with sessions() as session:
+        kinds = (await session.execute(select(clock_events.c.kind))).scalars().all()
+    assert kinds == ["CLOCK_FORWARD_IDLE"]
