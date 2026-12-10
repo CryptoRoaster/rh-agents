@@ -169,9 +169,144 @@ function respond(routes: [string, unknown][]) {
   });
 }
 
+const ANALYSIS = {
+  eligible_creators: 3,
+  analysed: 1,
+  analysed_eligible: 1,
+  not_analysed: 2,
+  partially_analysed: 0,
+  coverage: { HISTORY_TRUNCATED: 1 },
+  queue: { QUEUED: 2 },
+  transactions_cached: 1,
+  transactions_fetched: 1,
+  cache_hits: 0,
+  provider_spend: {
+    fixture: { requests: 4, expected_credits: 4, reserved_credits: 31 },
+  },
+  billed_credits: "UNKNOWN",
+  billed_note: "Reserved credits are a cap, not a bill.",
+  funding_edges: { real: 0, fixture: 1 },
+  known_funders: 0,
+  outgoing_transfers: 0,
+  shared_funding_sources: {
+    count: 0,
+    services_excluded: 0,
+    truncated: false,
+    note: "A shared funder is a relation, not proof of common control.",
+  },
+  open_work: { queued: 2, pending_transactions: 0, partial_histories: 0 },
+  repeat_creators: 0,
+  service_wallets: 0,
+  runs: [
+    {
+      run_id: "r1",
+      profile: "TEST",
+      status: "FINISHED",
+      stop_reason: null,
+      started_at: "2026-12-08T10:00:00+00:00",
+      finished_at: null,
+      is_fixture: true,
+    },
+  ],
+  cost_model: [
+    {
+      wallets_requested: 25,
+      profile: "LEAN_PILOT",
+      primaries: 25,
+      funders_expected: 7.5,
+      requests_expected: 335,
+      expected_credits: {
+        if_signatures_bill_1: 335,
+        if_signatures_bill_10: 628,
+        basis: "conflict",
+      },
+      reserved_credits_expected: 3215,
+      hard_maximum: { reserved_credits: 4275, requests: 450, wallets: 50 },
+      fits_wallet_intel_day_share: true,
+      discovery_room_left_today: 13000,
+    },
+  ],
+  budget_ledger: { connected: false, reason: "no budget credentials" },
+  note: "missing evidence",
+};
+
+const QUEUE = {
+  total: 2,
+  limit: 25,
+  offset: 0,
+  items: [
+    {
+      batch_id: "b1",
+      address: WALLET,
+      priority: 25,
+      reasons: ["NOT_ANALYSED", "VERIFIED_CREATOR"],
+      comparison_sample: false,
+      state: "QUEUED",
+      note: null,
+      enqueued_at: null,
+    },
+  ],
+};
+
+function funding(edges: unknown[] = []) {
+  return {
+    address: WALLET,
+    as_of: null,
+    checkpoint: {
+      profile: "LEAN_PILOT",
+      hop: 0,
+      analysed_at: "2026-12-08T10:00:00+00:00",
+      coverage: "HISTORY_TRUNCATED",
+      reached_start: false,
+      signatures_seen: 1000,
+      pending_transactions: 0,
+      transactions_fetched: 10,
+      cache_hits: 0,
+      gaps: 0,
+      requests: 11,
+      credits_reserved: 110,
+      credits_expected: 11,
+      is_fixture: true,
+    },
+    original_funding: { status: "UNKNOWN", funder: null, signature: null },
+    incoming: edges,
+    outgoing: [],
+    timeline: edges,
+    truncated: false,
+    withdrawn_edges: 0,
+    proofs: [],
+    unknown_reasons: [
+      "HISTORY_TRUNCATED: older history exists that was not read",
+      "ORIGINAL_FUNDING_UNKNOWN: only a complete history can name it",
+    ],
+    note: "A connection to a flagged wallet is a relation, not proof of fraud.",
+  };
+}
+
+const FLAGGED_EDGE = {
+  direction: "incoming",
+  source: FUNDER,
+  target: WALLET,
+  counterparty: FUNDER,
+  relation: "FUNDING_PROVEN",
+  asset: "SOL",
+  amount_raw: "1000",
+  signature: null,
+  slot: 3,
+  occurred_at: null,
+  finality: "FINALIZED",
+  evidence_quality: "HIGH",
+  counterparty_service: false,
+  counterparty_risk: "LINKED_RISK",
+  is_fixture: true,
+};
+
 function routes(edges: unknown[] = []): [string, unknown][] {
   return [
     ["solana/wallets/summary", summary()],
+    ["solana/wallets/analysis/queue", QUEUE],
+    ["solana/wallets/analysis", ANALYSIS],
+    [`solana/wallets/${WALLET}/funding`, funding()],
     [
       `solana/wallets/${WALLET}/graph`,
       {
@@ -210,6 +345,9 @@ describe("wallet intelligence proxy boundary", () => {
       ["wallets", "summary"],
       ["wallets", WALLET],
       ["wallets", WALLET, "graph"],
+      ["wallets", WALLET, "funding"],
+      ["wallets", "analysis"],
+      ["wallets", "analysis", "queue"],
       ["wallet-incidents"],
     ])
       expect(solanaTarget(path, empty, BASE)).not.toBeNull();
@@ -218,6 +356,9 @@ describe("wallet intelligence proxy boundary", () => {
       ["wallets", "0OIl" + WALLET.slice(4)],
       ["wallets", WALLET, "assess"],
       ["wallets", WALLET, "graph", "x"],
+      ["wallets", WALLET, "funding", "run"],
+      ["wallets", "analysis", "start"],
+      ["wallets", "analysis", "queue", "1"],
       ["wallet-incidents", "1"],
       ["wallets", "..", "status"],
     ])
@@ -377,5 +518,72 @@ describe("wallet intelligence panel", () => {
       /buy|sell|trade|approve|sign|assess|label|confirm|order/i,
     );
     expect(container.querySelector("form")).toBeNull();
+  });
+
+  it("shows analysis progress, coverage, cost and the queue without starting anything", async () => {
+    const fetch = respond(routes());
+    vi.stubGlobal("fetch", fetch);
+    render(<WalletIntelligencePanel interval={5000} version={0} />);
+    const view = await screen.findByLabelText("Wallet analysis");
+    expect(view.textContent).toMatch(/not analysed 2/);
+    expect(view.textContent).toMatch(/HISTORY_TRUNCATED 1/);
+    expect(view.textContent).toMatch(/confirmed billing UNKNOWN/);
+    expect(view.textContent).toMatch(/simulated requests, never sent/);
+    expect(
+      within(view).getByRole("table", { name: "Analysis cost model" })
+        .textContent,
+    ).toMatch(/4275/);
+    const queue = await within(view).findByRole("table", {
+      name: "Analysis queue",
+    });
+    expect(queue.textContent).toMatch(/NOT_ANALYSED, VERIFIED_CREATOR/);
+    expect(
+      within(view).getByRole("button", { name: "Queue: next page" }),
+    ).toHaveProperty("disabled", true);
+    for (const [, init] of fetch.mock.calls)
+      expect(init?.method ?? "GET").toBe("GET");
+  });
+
+  it("shows funding coverage, UNKNOWN reasons and flags without calling it fraud", async () => {
+    const flagged: [string, unknown][] = routes().map(([prefix, body]) =>
+      prefix.endsWith("/funding")
+        ? [prefix, funding([FLAGGED_EDGE])]
+        : [prefix, body],
+    );
+    vi.stubGlobal("fetch", respond(flagged));
+    render(<WalletIntelligencePanel interval={5000} version={0} />);
+    const table = await screen.findByRole("table", { name: "Wallets" });
+    fireEvent.click(within(table).getAllByRole("button")[0]);
+    const history = await screen.findByLabelText("Funding history");
+    expect(history.textContent).toMatch(/HISTORY_TRUNCATED/);
+    expect(history.textContent).toMatch(/First funding: UNKNOWN/);
+    expect(
+      within(history).getByLabelText("Unknown reasons").textContent,
+    ).toMatch(/only a complete history can name it/);
+    expect(history.textContent).toMatch(/flagged: LINKED_RISK/);
+    expect(history.textContent).toMatch(/relation, not proof of fraud/);
+    expect(history.textContent).toMatch(/SYNTHETIC FIXTURE DATA/);
+  });
+
+  it("says so when the funding history cannot be read", async () => {
+    const ok = respond(routes());
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+        String(input).includes("/funding")
+          ? new Response("{}", { status: 503 })
+          : ok(input, init),
+      ),
+    );
+    render(<WalletIntelligencePanel interval={5000} version={0} />);
+    const table = await screen.findByRole("table", { name: "Wallets" });
+    fireEvent.click(within(table).getAllByRole("button")[0]);
+    await screen.findByLabelText("Wallet detail");
+    await vi.waitFor(() =>
+      expect(screen.getByLabelText("Wallet detail").textContent).toMatch(
+        /Funding history/,
+      ),
+    );
+    expect(screen.queryByText(/First funding/)).toBeNull();
   });
 });

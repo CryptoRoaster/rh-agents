@@ -116,11 +116,15 @@ class ServiceKind(StrEnum):
 
     EXCHANGE = "EXCHANGE"
     BRIDGE = "BRIDGE"
+    ROUTER = "ROUTER"
     PROGRAM = "PROGRAM"
+    CUSTODY = "CUSTODY"
+    PAYMENT_SERVICE = "PAYMENT_SERVICE"
     LAUNCHPAD = "LAUNCHPAD"
     MARKET_MAKER = "MARKET_MAKER"
     AGGREGATOR = "AGGREGATOR"
     OTHER_SERVICE = "OTHER_SERVICE"
+    UNKNOWN = "UNKNOWN"  # evidently a service; which kind is not known
 
 
 class IncidentType(StrEnum):

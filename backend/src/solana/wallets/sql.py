@@ -387,6 +387,172 @@ edges = Table(
     Index("ix_wi_edges_in", "chain", "target_address", "occurred_at"),
 )
 
+# --- v2: incremental wallet analysis (RH_SOLANA_WALLET_GRAPH_01) ------------------
+
+# One decoded transaction per (chain, signature, finality, decoder version),
+# shared by every wallet it touches: a transaction is fetched once, not once per
+# wallet. `decoded` is the decoder's document; `raw_sha256` pins what was decoded.
+tx_cache = Table(
+    "wi_tx_cache",
+    metadata,
+    Column("chain", String(20), primary_key=True),
+    Column("signature", Signature, primary_key=True),
+    Column("finality", String(20), primary_key=True),
+    Column("decoder_version", String(10), primary_key=True),
+    Column("slot", BigInteger, nullable=False),
+    Column("block_time", DateTime(timezone=True)),
+    Column("success", Boolean, nullable=False),
+    Column("raw_sha256", String(64), nullable=False),
+    Column("decoded", Json, nullable=False),
+    Column("fetched_at", DateTime(timezone=True), nullable=False),
+    Column("source_key", String(80), ForeignKey(f"{SCHEMA}.wi_sources.source_key"), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+)
+
+# The signatures a wallet's history listed (getSignaturesForAddress), and
+# whether this wallet's analysis has processed the transaction yet.
+wallet_signatures = Table(
+    "wi_wallet_signatures",
+    metadata,
+    Column("chain", String(20), primary_key=True),
+    Column("address", Address, primary_key=True),
+    Column("signature", Signature, primary_key=True),
+    Column("slot", BigInteger, nullable=False),
+    Column("block_time", DateTime(timezone=True)),
+    Column("failed", Boolean, nullable=False),
+    Column("confirmation", String(20)),
+    Column("seen_at", DateTime(timezone=True), nullable=False),
+    Column("processed_at", DateTime(timezone=True)),
+    # Set when the transaction could not be decoded: processed (never fetched
+    # again, no retry loop) but not evidence, so the history stays PARTIAL.
+    Column("decode_error", String(120)),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_wallet_signatures_open", "chain", "address", "processed_at", "slot"),
+)
+
+# Where a wallet's analysis stands: what history range was read, which gaps are
+# known, what is still open, what it cost. Restart-safe: every step updates it.
+analysis_checkpoints = Table(
+    "wi_analysis_checkpoints",
+    metadata,
+    Column("chain", String(20), primary_key=True),
+    Column("address", Address, primary_key=True),
+    Column("profile", String(20), nullable=False),
+    Column("hop", Integer, nullable=False),  # 0: primary; 1: a followed funder
+    Column("analysed_at", DateTime(timezone=True), nullable=False),
+    Column("newest_signature", Signature),
+    Column("newest_slot", BigInteger),
+    Column("oldest_signature", Signature),
+    Column("oldest_slot", BigInteger),
+    Column("reached_start", Boolean, nullable=False),
+    Column("gaps", Json, nullable=False),
+    Column("windows", Json, nullable=False),
+    Column("signatures_seen", Integer, nullable=False),
+    Column("pending_transactions", Integer, nullable=False),
+    Column("transactions_fetched", Integer, nullable=False),
+    Column("cache_hits", Integer, nullable=False),
+    Column("coverage", String(30), nullable=False),
+    Column("stop_reason", String(60)),
+    Column("error", String(120)),
+    Column("attempts", Integer, nullable=False),
+    Column("requests", Integer, nullable=False),
+    Column("credits_reserved", BigInteger, nullable=False),
+    Column("credits_expected", BigInteger, nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Index("ix_wi_checkpoints_coverage", "coverage"),
+)
+
+analysis_queue = Table(
+    "wi_analysis_queue",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("batch_id", Uuid, nullable=False),
+    Column("chain", String(20), nullable=False),
+    Column("address", Address, nullable=False),
+    Column("priority", Integer, nullable=False),
+    Column("reasons", Json, nullable=False),
+    Column("comparison_sample", Boolean, nullable=False),
+    Column("state", String(20), nullable=False),  # QUEUED, DONE, STOPPED, SKIPPED
+    Column("note", String(200)),
+    Column("enqueued_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    UniqueConstraint("batch_id", "address", name="uq_wi_queue_batch_address"),
+    Index("ix_wi_queue_state", "state", "priority"),
+)
+
+analysis_runs = Table(
+    "wi_analysis_runs",
+    metadata,
+    Column("run_id", Uuid, primary_key=True),
+    Column("profile", String(20), nullable=False),
+    Column("approval_id", String(80), nullable=False),
+    Column("ledger_id", Uuid),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("status", String(20), nullable=False),
+    Column("stop_reason", String(60)),
+    Column("summary", Json, nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    # One approval, one run, in this memory: enforced by the database too.
+    UniqueConstraint("approval_id", name="uq_wi_analysis_runs_approval"),
+)
+
+# Every provider request a wallet analysis made (or a cache hit it avoided one by).
+provider_calls = Table(
+    "wi_provider_calls",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("run_id", Uuid, ForeignKey(f"{SCHEMA}.wi_analysis_runs.run_id"), nullable=False),
+    Column("address", Address),
+    Column("method", String(40), nullable=False),
+    Column("reservation_id", Uuid),
+    Column("reserved", Integer, nullable=False),
+    Column("expected", Integer, nullable=False),
+    Column("outcome", String(40), nullable=False),
+    Column("at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_provider_calls_run", "run_id", "at"),
+)
+
+# Service roles with provenance, validity and correction. A row is never edited
+# except to end it (`ended_at`, `end_reason`); a correction is a new row that
+# supersedes the old one. A service role is an attribute, never a risk level.
+service_roles = Table(
+    "wi_service_roles",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("chain", String(20), nullable=False),
+    Column("address", Address, nullable=False),
+    Column("service_kind", String(20), nullable=False),
+    Column("label", String(120), nullable=False),
+    Column("source_key", String(80), ForeignKey(f"{SCHEMA}.wi_sources.source_key"), nullable=False),
+    Column("origin", String(30), nullable=False),  # MANUAL / EXTERNAL_DATASET / FIXTURE
+    Column("provenance", Json, nullable=False),
+    Column("evidence_id", Uuid, ForeignKey(f"{SCHEMA}.wi_evidence.id"), nullable=False),
+    Column("verification", String(30), nullable=False),
+    Column("valid_from", DateTime(timezone=True), nullable=False),
+    Column("valid_until", DateTime(timezone=True)),
+    Column("known_at", DateTime(timezone=True), nullable=False),
+    Column("ended_at", DateTime(timezone=True)),
+    Column("end_reason", String(20)),  # CORRECTED / RETRACTED
+    Column("supersedes_id", Uuid, ForeignKey(f"{SCHEMA}.wi_service_roles.id")),
+    Column("actor", String(80), nullable=False),
+    Column("reason", String(500), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_service_roles_address", "chain", "address", "known_at"),
+)
+
+V2_TABLES: Final = (
+    tx_cache,
+    wallet_signatures,
+    analysis_checkpoints,
+    analysis_queue,
+    analysis_runs,
+    provider_calls,
+    service_roles,
+)
+
 V1_TABLES: Final = (
     sources,
     import_runs,
@@ -410,6 +576,14 @@ V1_TABLES: Final = (
 __all__ = [
     "SCHEMA",
     "V1_TABLES",
+    "V2_TABLES",
+    "analysis_checkpoints",
+    "analysis_queue",
+    "analysis_runs",
+    "provider_calls",
+    "service_roles",
+    "tx_cache",
+    "wallet_signatures",
     "edges",
     "evidence",
     "evidence_status",

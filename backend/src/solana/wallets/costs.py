@@ -7,7 +7,10 @@ getMultipleAccounts and getAccountInfo are 1 credit each; standard
 WebSockets (accountSubscribe) are billed by bandwidth, 2 credits per 0.1 MB.
 The LIVE02 bill confirmed getTransaction at 1 credit billed, while this
 system's ledger *reserves* 10 per call by decision (`src.solana.live.costs`);
-both are shown, and budgets are enforced on the reservation.
+getSignaturesForAddress is documented as 1 (credits page) and as 10 (method
+reference) — reserved at 10, its expected cost is shown both ways. Budgets
+are enforced on the reservation. Reservations come from the one table the
+ledgers use (`HELIUS_RESERVED_CREDITS`); this module never has its own.
 
 Assumptions are explicit parameters, never facts: how many transactions a
 wallet's history needs, how often a wallet is already known, the share of
@@ -18,8 +21,18 @@ transaction cap per wallet is what bounds the cost).
 """
 
 import math
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, Final
+
+from src.solana.live.costs import HELIUS_RESERVED_CREDITS
+from src.solana.providerbudget.ledger import (
+    HELIUS_PERIOD_2026_12,
+    OPERATOR_STATEMENT_2026_12,
+    LedgerPlan,
+)
+from src.solana.wallets.history import LEAN as LEAN_PROFILE
+from src.solana.wallets.history import LEAN_PILOT, AnalysisProfile, hard_maximum
 
 BILLED_CREDITS: Final = {
     "getSignaturesForAddress": 1,
@@ -28,10 +41,13 @@ BILLED_CREDITS: Final = {
     "getAccountInfo": 1,
 }
 RESERVED_CREDITS: Final = {
-    "getSignaturesForAddress": 1,
-    "getTransaction": 10,  # reserved by decision (src.solana.live.costs), billed 1
-    "getMultipleAccounts": 1,
-    "getAccountInfo": 1,
+    method: HELIUS_RESERVED_CREDITS[method]
+    for method in (
+        "getSignaturesForAddress",
+        "getTransaction",
+        "getMultipleAccounts",
+        "getAccountInfo",
+    )
 }
 WS_CREDITS_PER_MB: Final = 20  # 2 credits per 0.1 MB, uncompressed
 SIGNATURES_PER_PAGE: Final = 1000  # getSignaturesForAddress limit maximum
@@ -156,6 +172,123 @@ def project(
     }
 
 
+# --- the wallet-graph pilot (RH_SOLANA_WALLET_GRAPH_LIVE_01) -------------------------
+
+# Daily shares of the shared provider budget (src.solana.providerbudget).
+CONSUMER_DAY_SHARES: Final = dict(LedgerPlan().consumer_day_limits)
+
+
+@dataclass(frozen=True)
+class PilotAssumptions:
+    """Assumptions for one analysis run. Each is a guess to be measured, never a fact."""
+
+    cache_hit_rate: float = 0.0  # first run: nothing cached yet
+    funder_found_rate: float = 0.6  # share of primaries whose fetched txs name a funder
+    funder_followable_rate: float = 0.5  # of those: not a service, not a hub, not analysed
+    transactions_listed: int = 10  # successful transactions listed per wallet (capped)
+    funder_transactions_listed: int = 5
+    complete_share: float = 0.3  # share whose whole history fits the caps (UNVERIFIED)
+
+    def checked(self) -> "PilotAssumptions":
+        for name in (
+            "cache_hit_rate",
+            "funder_found_rate",
+            "funder_followable_rate",
+            "complete_share",
+        ):
+            if not 0 <= getattr(self, name) <= 1:
+                raise ValueError(f"{name} is a share 0..1")
+        return self
+
+
+def _expected_credits(calls: dict[str, float], *, signatures_at: int) -> float:
+    return sum(
+        (signatures_at if method == "getSignaturesForAddress" else BILLED_CREDITS[method]) * count
+        for method, count in calls.items()
+    )
+
+
+def pilot_projection(
+    wallets: int,
+    *,
+    profile: AnalysisProfile | None = None,
+    assume: PilotAssumptions | None = None,
+    day_reserved_already: int = 0,
+) -> dict[str, Any]:
+    """Expected and reserved credits of one run over `wallets` primaries, and the
+    hard maximum (every cap used, no cache hit). The maximum is what the ledger
+    must allow; the expectation is what the bill is likely to show."""
+    assume = (assume or PilotAssumptions()).checked()
+    if wallets < 0:
+        raise ValueError("wallet counts are not negative")
+    chosen = profile or (LEAN_PILOT if wallets <= LEAN_PILOT.max_primary_wallets else LEAN_PROFILE)
+    primaries = min(wallets, chosen.max_primary_wallets)
+    tx_primary = min(chosen.max_transactions_per_wallet, assume.transactions_listed)
+    tx_funder = min(chosen.max_funder_transactions, assume.funder_transactions_listed)
+    found = primaries * assume.funder_found_rate if chosen.max_hops >= 1 else 0.0
+    followed = min(found * assume.funder_followable_rate, primaries * chosen.max_funders_followed)
+    miss = 1 - assume.cache_hit_rate
+    calls = {
+        "getSignaturesForAddress": primaries * chosen.max_signature_pages
+        + followed * chosen.max_funder_signature_pages,
+        "getTransaction": (primaries * tx_primary + followed * tx_funder) * miss,
+        "getMultipleAccounts": found,  # one account check per primary with a candidate
+    }
+    reserved = sum(RESERVED_CREDITS[method] * count for method, count in calls.items())
+    expected_low = _expected_credits(calls, signatures_at=1)
+    expected_high = _expected_credits(calls, signatures_at=10)
+    maximum = hard_maximum(chosen, primaries)
+    day_room = INTERNAL_DAY_LIMIT - day_reserved_already
+    others = CONSUMER_DAY_SHARES["ATLAS"] + CONSUMER_DAY_SHARES["MONITORING"]
+    discovery_left = max(
+        0, min(CONSUMER_DAY_SHARES["DISCOVERY"], day_room - maximum["reserved_credits"] - others)
+    )
+    return {
+        "wallets_requested": wallets,
+        "profile": chosen.name,
+        "primaries": primaries,
+        "not_in_this_run": wallets - primaries,
+        "funders_expected": round(followed, 1),
+        "requests_expected": math.ceil(sum(calls.values())),
+        "calls_expected": {method: math.ceil(count) for method, count in calls.items()},
+        "expected_credits": {
+            "if_signatures_bill_1": math.ceil(expected_low),
+            "if_signatures_bill_10": math.ceil(expected_high),
+            "basis": "getTransaction/getMultipleAccounts billed 1 (LIVE02 confirmed); "
+            "getSignaturesForAddress: documentation conflict 1 vs 10",
+        },
+        "reserved_credits_expected": math.ceil(reserved),
+        "hard_maximum": maximum,
+        "cache_hit_rate": assume.cache_hit_rate,
+        "coverage_expected": {
+            "HISTORY_COMPLETE": math.floor(primaries * assume.complete_share),
+            "basis": "ASSUMPTION (UNVERIFIED): no creator history has been read yet",
+        },
+        "fits_wallet_intel_day_share": maximum["reserved_credits"]
+        <= CONSUMER_DAY_SHARES["WALLET_INTEL"],
+        "fits_internal_day_limit": maximum["reserved_credits"] <= day_room,
+        "discovery_room_left_today": discovery_left,
+        # Reserved and billed credits are different quantities: kept apart.
+        "billing_period": {
+            "period_id": HELIUS_PERIOD_2026_12.period_id,
+            "internal_reserved_cap": HELIUS_PERIOD_2026_12.reserved_limit,
+            "this_run_hard_maximum_reserved": maximum["reserved_credits"],
+            "other_reservations": "UNKNOWN offline: read them from the ledger's BILLING counter",
+            "provider_plan_credits": HELIUS_PERIOD_2026_12.provider_plan_credits,
+            "billed_per_operator_statement": OPERATOR_STATEMENT_2026_12.credits_used,
+            "billed_left_before_run": HELIUS_PERIOD_2026_12.provider_plan_credits
+            - OPERATOR_STATEMENT_2026_12.credits_used,
+            "this_run_expected_billed_at_most": math.ceil(expected_high),
+        },
+        "assumptions": asdict(assume),
+        "note": "Hard maxima are enforced by the ledger; expectations are not promises.",
+    }
+
+
+def pilot_scenarios(counts: Sequence[int] = (10, 25, 50, 100)) -> list[dict[str, Any]]:
+    return [pilot_projection(count) for count in counts]
+
+
 def scenarios(known_wallets: int = 0) -> list[dict[str, Any]]:
     return [
         project(plan, count, known_wallets=known_wallets)
@@ -172,8 +305,12 @@ __all__ = [
     "LEAN",
     "PROVIDER_PLAN_MONTH",
     "RESERVED_CREDITS",
+    "CONSUMER_DAY_SHARES",
     "Assumptions",
+    "PilotAssumptions",
     "histories_per_new_wallet",
+    "pilot_projection",
+    "pilot_scenarios",
     "project",
     "scenarios",
 ]

@@ -18,7 +18,7 @@ from decimal import Decimal
 from typing import Any, Final
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -73,6 +73,7 @@ from src.solana.wallets.sql import (
     launches,
     reputation,
     service_labels,
+    service_roles,
     sources,
     wallet_roles,
     wallets,
@@ -1166,22 +1167,52 @@ class ReputationSpec:
     is_fixture: bool = False
 
 
-async def service_addresses(session: AsyncSession, addresses: Iterable[str]) -> set[str]:
+def service_role_in_force(moment: datetime | None) -> list[Any]:
+    """Conditions for a service role in force (and known) at `moment`; None = now."""
+    point = moment or datetime.now(UTC)
+    return [
+        service_roles.c.valid_from <= point,
+        or_(service_roles.c.valid_until.is_(None), service_roles.c.valid_until > point),
+        service_roles.c.known_at <= point,
+        or_(service_roles.c.ended_at.is_(None), service_roles.c.ended_at > point),
+    ]
+
+
+async def service_addresses(
+    session: AsyncSession,
+    addresses: Iterable[str],
+    *,
+    as_of: datetime | None = None,
+    include_fixture: bool = True,
+) -> set[str]:
+    """Addresses with a service role in force (`wi_service_roles`) or a service
+    label (`wi_service_labels`), as known at `as_of` (None = now). A real
+    analysis passes `include_fixture=False`: synthetic labels never steer it."""
     wanted = sorted(set(addresses))
-    if not wanted:
-        return set()
-    rows = (
-        (
-            await session.execute(
-                select(service_labels.c.address).where(
-                    service_labels.c.chain == CHAIN, service_labels.c.address.in_(wanted)
+    found: set[str] = set()
+    for start in range(0, len(wanted), 500):
+        chunk = wanted[start : start + 500]
+        legacy = select(service_labels.c.address).where(
+            service_labels.c.chain == CHAIN, service_labels.c.address.in_(chunk)
+        )
+        if as_of is not None:
+            legacy = legacy.where(service_labels.c.known_at <= as_of)
+        if not include_fixture:
+            legacy = legacy.where(
+                service_labels.c.source_key.in_(
+                    select(sources.c.source_key).where(sources.c.is_fixture.is_(False))
                 )
             )
+        found.update((await session.execute(legacy)).scalars())
+        roles = select(service_roles.c.address).where(
+            service_roles.c.chain == CHAIN,
+            service_roles.c.address.in_(chunk),
+            *service_role_in_force(as_of),
         )
-        .scalars()
-        .all()
-    )
-    return set(rows)
+        if not include_fixture:
+            roles = roles.where(service_roles.c.is_fixture.is_(False))
+        found.update((await session.execute(roles)).scalars())
+    return found
 
 
 MAX_REPUTATION_ROWS: Final = 1000  # assessments per wallet read back (bounded)
@@ -1587,6 +1618,7 @@ __all__ = [
     "refresh_creators",
     "refresh_wallets",
     "service_addresses",
+    "service_role_in_force",
     "set_evidence_status",
     "upsert_launch",
 ]

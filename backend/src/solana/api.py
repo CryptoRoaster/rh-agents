@@ -42,6 +42,7 @@ from src.solana.persistence import (
     schema_version,
 )
 from src.solana.wallets.address import AddressError, canonical
+from src.solana.wallets.costs import pilot_scenarios
 from src.solana.wallets.graph import GraphLimitError, neighbourhood
 from src.solana.wallets.persistence import (
     WALLET_URL_ENV,
@@ -84,11 +85,19 @@ async def open_database(url: str) -> tuple[AsyncEngine, int]:
 
 
 WALLET_STATEMENT_TIMEOUT_MS: Final = 5000
+# A cockpit read never waits long for a connection: a full pool or a slow
+# connect fails fast instead of holding the request (see wallets/graph.py).
+WALLET_POOL_TIMEOUT_SECONDS: Final = 2.0
+WALLET_CONNECT_TIMEOUT_SECONDS: Final = 3.0
 
 
 async def open_wallet_database(url: str) -> AsyncEngine:
     """The wallet memory, read-only; refused unless it is a migrated wallet database."""
-    engine = create_wallet_engine(url)
+    engine = create_wallet_engine(
+        url,
+        pool_timeout=WALLET_POOL_TIMEOUT_SECONDS,
+        connect_timeout=WALLET_CONNECT_TIMEOUT_SECONDS,
+    )
     read_only(engine)
 
     @event.listens_for(engine.sync_engine, "begin")
@@ -237,6 +246,39 @@ def create_app(
         return await wallets(request).wallet_list(
             limit=limit, offset=offset, role=role, kind=kind, creators_only=creators_only
         )
+
+    # Registered before `/wallets/{address}`: "analysis" is a path, not an address.
+    @app.get("/api/solana/wallets/analysis")
+    async def wallet_analysis(request: Request) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return {
+                "available": False,
+                "reason": f"WALLET_DATABASE_NOT_CONFIGURED ({WALLET_URL_ENV} is not set)",
+            }
+        found = await wallets(request).analysis_summary()
+        found["cost_model"] = pilot_scenarios()
+        found["budget_ledger"] = {
+            "connected": False,
+            "reason": "The read-only cockpit holds no budget database credentials; "
+            "the ledger's own status command reports it.",
+        }
+        return found
+
+    @app.get("/api/solana/wallets/analysis/queue")
+    async def wallet_analysis_queue(
+        request: Request,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+    ) -> dict[str, Any]:
+        return await wallets(request).analysis_queue(limit=limit, offset=offset)
+
+    @app.get("/api/solana/wallets/{address}/funding")
+    async def wallet_funding(
+        request: Request, address: str, as_of: datetime | None = None
+    ) -> dict[str, Any]:
+        if as_of is not None and as_of.tzinfo is None:
+            raise HTTPException(status_code=422, detail="as_of needs a time zone")
+        return await wallets(request).funding(_address(address), as_of=as_of)
 
     @app.get("/api/solana/wallets/{address}")
     async def wallet_detail(
