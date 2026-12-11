@@ -16,7 +16,10 @@ everything the provider said stays a claim:
   UNKNOWN unless a sampled `getTransaction` proves the block time.
 
 A `MIGRATION` claim only adds `MIGRATION_CLAIMED` to a known launch (and makes
-its curve a priority read): a phase moves only on on-chain evidence.
+its curve a priority read): a phase moves only on on-chain evidence. With
+`scope_since` set (a run scoped to its own launches), a launch first detected
+before it is never changed: its migration claim is stored as a claim and
+counted as `migrations_out_of_scope`.
 
 Duplicates: one claim row per (provider, kind, signature); one launch per
 curve account. A replayed or reconnected stream therefore adds nothing twice.
@@ -24,6 +27,7 @@ curve account. A replayed or reconnected stream therefore adds nothing twice.
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Final
 from uuid import UUID, uuid4
 
@@ -58,6 +62,7 @@ class ClaimStats:
     launches_created: int = 0
     migrations_matched: int = 0
     migrations_unmatched: int = 0
+    migrations_out_of_scope: int = 0
     by_kind: dict[str, int] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, object]:
@@ -111,6 +116,7 @@ class ClaimSink:
         self.sessions, self.is_fixture = sessions, is_fixture
         self.store = SqlLaunchStore(sessions)
         self.stats = ClaimStats()
+        self.scope_since: datetime | None = None
 
     async def accept(self, claim: Claim) -> UUID | None:
         """Store the claim (once); create or mark its launch. Returns the launch id."""
@@ -146,9 +152,10 @@ class ClaimSink:
         if claim.kind == ClaimKind.MIGRATION:
             if launch_id is None:
                 self.stats.migrations_unmatched += 1
-            else:
-                await self._mark_migration(launch_id)
+            elif await self._mark_migration(launch_id):
                 self.stats.migrations_matched += 1
+            else:
+                self.stats.migrations_out_of_scope += 1
             return launch_id
         if launch_id is None:
             record = launch_from_claim(claim, is_fixture=self.is_fixture)
@@ -190,7 +197,8 @@ class ClaimSink:
         ).all()
         return rows[0].id if len(rows) == 1 else None
 
-    async def _mark_migration(self, launch_id: UUID) -> None:
+    async def _mark_migration(self, launch_id: UUID) -> bool:
+        """Flag the launch; False when it lies before `scope_since` (left as it is)."""
         async with self.sessions() as session:
             row = (
                 await session.execute(
@@ -201,11 +209,19 @@ class ClaimSink:
             ).one()
         async with self.store.transaction() as transaction:
             record = await transaction.launch(row.network, row.source, row.curve_account)
+            if record is not None and self.scope_since is not None:
+                if _aware(record.first_detected_at) < self.scope_since:
+                    return False
             if record is None or MIGRATION_CLAIMED in record.flags:
-                return
+                return True
             await transaction.update_launch(
                 record.model_copy(update={"flags": (*record.flags, MIGRATION_CLAIMED)})
             )
+            return True
+
+
+def _aware(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value
 
 
 def slot_known(flags: Sequence[str]) -> bool:

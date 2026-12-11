@@ -239,6 +239,17 @@ class Plan:
         batches += -(-len(self.snapshots) // MAX_MULTIPLE_ACCOUNTS)
         return batches + 2 * len(self.holders) + 10 * len(self.latency)
 
+    def within(self, credits: int) -> "Plan":
+        """The plan cut to at most `credits`, lowest priority first: latency
+        samples, holder reads, curve snapshots, then account reads (newest kept)."""
+        trimmed = Plan(
+            list(self.accounts), list(self.snapshots), list(self.holders), list(self.latency)
+        )
+        for part in (trimmed.latency, trimmed.holders, trimmed.snapshots, trimmed.accounts):
+            while part and trimmed.credits() > max(credits, 0):
+                part.pop()
+        return trimmed
+
 
 def _needs_accounts(c: Candidate) -> bool:
     """A launch whose curve was never decoded, or a claim still unproven
@@ -435,6 +446,7 @@ def sample_from_snapshot(read_at: datetime, slot: int | None, facts: dict[str, A
 @dataclass
 class EnrichmentReport:
     planned_credits: int = 0
+    deferred_credits: int = 0  # planned, but left for a later pass (rate window)
     accounts_read: int = 0
     snapshots_read: int = 0
     holders_read: int = 0
@@ -466,12 +478,17 @@ class Enricher:
         self.store = SqlLaunchStore(sessions)
         self.caps = caps or EnrichmentCaps()
         self._wall = wall
+        # A run scoped to its own launches reads nothing about earlier ones.
+        self.scope_since: datetime | None = None
 
     # -- candidates --------------------------------------------------------------
 
     async def candidates(self, now: datetime) -> list[Candidate]:
         async with self.sessions() as session:
-            records = [_record(row) for row in await session.execute(select(launches))]
+            query = select(launches)
+            if self.scope_since is not None:
+                query = query.where(launches.c.first_detected_at >= self.scope_since)
+            records = [_record(row) for row in await session.execute(query)]
             reads: dict[UUID, dict[str, int]] = {}
             not_found: dict[UUID, int] = {}
             attempts: dict[UUID, dict[str, int]] = {}
@@ -527,11 +544,15 @@ class Enricher:
 
     # -- the pass ----------------------------------------------------------------
 
-    async def run_pass(self) -> EnrichmentReport:
-        """One planned pass. BudgetExhausted propagates (the caller pauses enrichment)."""
+    async def run_pass(self, *, max_credits: int | None = None) -> EnrichmentReport:
+        """One planned pass, within `max_credits` when given. BudgetExhausted
+        propagates (the caller pauses enrichment or stops the run)."""
         now = self._wall()
-        work = plan(await self.candidates(now), now=now, caps=self.caps)
-        report = EnrichmentReport(planned_credits=work.credits())
+        full = plan(await self.candidates(now), now=now, caps=self.caps)
+        work = full if max_credits is None else full.within(max_credits)
+        report = EnrichmentReport(
+            planned_credits=work.credits(), deferred_credits=full.credits() - work.credits()
+        )
         for start in range(0, len(work.accounts), MAX_MULTIPLE_ACCOUNTS // 2):
             await self._accounts(work.accounts[start : start + MAX_MULTIPLE_ACCOUNTS // 2], report)
         for start in range(0, len(work.snapshots), MAX_MULTIPLE_ACCOUNTS):

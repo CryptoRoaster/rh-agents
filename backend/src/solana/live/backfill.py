@@ -128,6 +128,7 @@ async def check_finality(
     min_age: timedelta = timedelta(seconds=20),
     drop_after: timedelta = timedelta(seconds=120),
     limit: int = 256,
+    since: datetime | None = None,
 ) -> FinalityReport:
     """One batched `getSignatureStatuses` (1..256 signatures) for open launches.
 
@@ -137,10 +138,13 @@ async def check_finality(
     `null` inside `STATUS_CACHE` and is still unknown after `drop_after` is
     DROPPED (reorg suspect); one first checked after the cache had passed it is
     UNVERIFIED — its finality stays UNKNOWN, never assumed.
+
+    `since`: only launches first detected at or after it (a run scoped to its
+    own launches never checks, or rewrites, an earlier run's signatures).
     """
     report = FinalityReport()
-    await state.track_new_launches(commitment=commitment, now=now)
-    batch = await state.unfinalized(older_than=now - min_age, limit=limit)
+    await state.track_new_launches(commitment=commitment, now=now, since=since)
+    batch = await state.unfinalized(older_than=now - min_age, limit=limit, since=since)
     if not batch:
         return report
     try:

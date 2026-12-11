@@ -140,6 +140,16 @@ class Passes:
         self.config = config or ScoreConfig()
         self._last: dict[UUID, tuple[tuple[object, ...], int]] = {}
         self._quality_since: datetime | None = None
+        self.scope_since: datetime | None = None
+
+    def limit_to(self, since: datetime) -> None:
+        """Score, measure and assess only launches first detected at or after
+        `since` (a run's own): an earlier run's rows are left exactly as they are."""
+        self.scope_since = since
+        self._quality_since = since
+
+    def _in_scope(self, record: LaunchRecord) -> bool:
+        return self.scope_since is None or _aware(record.first_detected_at) >= self.scope_since
 
     async def score(self, now: datetime) -> PassReport:
         report = PassReport()
@@ -150,6 +160,8 @@ class Passes:
             evidence_after=now - timedelta(seconds=EVIDENCE_LOOKBACK_SECONDS),
         )
         for record in active:
+            if not self._in_scope(record):
+                continue
             last = self._last.get(record.id)
             young = (now - record.first_detected_at).total_seconds() < (
                 RESCORE_WHILE_YOUNGER_THAN_SECONDS
@@ -235,9 +247,10 @@ class Passes:
     async def outcomes(self, now: datetime) -> PassReport:
         report = PassReport()
         # Windows are planned once, for launches new since the planning horizon.
-        fresh = await self.store.active_launches(
-            detected_after=now - timedelta(seconds=PLAN_LOOKBACK_SECONDS)
-        )
+        horizon = now - timedelta(seconds=PLAN_LOOKBACK_SECONDS)
+        if self.scope_since is not None:
+            horizon = max(horizon, self.scope_since)
+        fresh = await self.store.active_launches(detected_after=horizon)
         planned = [window for record in fresh for window in plan_outcome_windows(record)]
         report.windows_planned = await self.store.save_outcome_windows(planned)
         async with self.store.sessions() as session:
@@ -263,12 +276,13 @@ class Passes:
             for record in await self.store.active_launches(
                 ids=sorted({window.launch_id for window in due}, key=str)
             )
+            if self._in_scope(record)
         }
         runs = await self.state.coverage()
         measured: list[OutcomeWindow] = []
         for window in due:
             record = records.get(window.launch_id)
-            if record is None:  # pragma: no cover - windows reference launches by FK
+            if record is None:  # out of scope (or, never, without its launch)
                 continue
             history = await self._score_history(record.id)
             start = history[0][1] if history else None

@@ -13,6 +13,7 @@ There is no provider fallback: one configured endpoint, or none.
 import asyncio
 import json
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Protocol
@@ -24,6 +25,9 @@ from src.solana.live.budget import Budget
 RETRYABLE_RPC_ERRORS: Final = frozenset({-32005, -32004, -32603})
 MAX_RESPONSE_BYTES: Final = 8 * 1024 * 1024
 FATAL_HTTP: Final = frozenset({401, 403})
+# `strict`: this many 429 answers in a row end the run (a provider limit that
+# does not lift is a stop, not a reason to keep retrying until the budget ends).
+MAX_RATE_LIMITED_STREAK: Final = 10
 
 
 class HttpTransportError(Exception):
@@ -78,6 +82,8 @@ class RpcClient:
         closed: Callable[[], bool | str | None] | None = None,
         retry: bool = True,
         max_response_bytes: int = MAX_RESPONSE_BYTES,
+        max_attempts_per_second: int | None = None,
+        strict: bool = False,
     ) -> None:
         # `charge` (optional) spends the provider's day/month/run credits for
         # one HTTP attempt of `method` before it is sent, and raises
@@ -96,6 +102,20 @@ class RpcClient:
         if not 0 < max_response_bytes <= MAX_RESPONSE_BYTES:
             raise ValueError("A response cap is positive and within the transport's cap")
         self._max_response_bytes = max_response_bytes
+        # `max_attempts_per_second` (optional): no rolling second ever holds
+        # more HTTP attempts than this, retries included (the per-minute
+        # admission window counts logical requests only, and lets a burst
+        # through at the start of a minute).
+        if max_attempts_per_second is not None and max_attempts_per_second < 1:
+            raise ValueError("At least one attempt per second")
+        self._per_second = max_attempts_per_second
+        self._sent: deque[float] = deque()
+        self._pacing = asyncio.Lock()
+        # `strict` (an approved live run): every answer other than 200, 429 or
+        # 5xx is fatal (a 402, 413 or other refusal ends the run), and so is a
+        # run of `MAX_RATE_LIMITED_STREAK` 429s.
+        self._strict = strict
+        self._rate_limited_streak = 0
         self.refused_after_close = 0
         self.in_flight = 0
         self._monotonic, self._sleep, self._timeout = monotonic, sleep, timeout
@@ -123,12 +143,8 @@ class RpcClient:
         async with self._semaphore:
             attempt = 0
             while True:
-                self._refuse_if_closed()
-                self.budget.http_attempt()
-                if self._charge is not None:
-                    await self._charge(method)
-                    # The charge awaited the ledger: the window may have closed.
-                    self._refuse_if_closed()
+                await self._admit_attempt(method)
+                # Nothing is awaited between the admission and the send.
                 self.in_flight += 1
                 try:
                     delay, reason = await self._attempt(body, request_id, attempt)
@@ -142,6 +158,35 @@ class RpcClient:
                 self.budget.retry(reason)
                 await self._sleep(float(delay))
                 attempt += 1
+
+    async def _admit_attempt(self, method: str) -> None:
+        """Window open, attempt counted, budget charged; with a per-second cap,
+        also a free slot in the rolling second, taken at the moment of sending."""
+        if self._per_second is None:
+            await self._check_and_charge(method)
+            return
+        # Held through the charge, so the slot's time is the send time: no
+        # rolling second ever holds more sends, however long the ledger takes.
+        async with self._pacing:
+            while True:
+                now = self._monotonic()
+                while self._sent and now - self._sent[0] >= 1.0:
+                    self._sent.popleft()
+                if len(self._sent) < self._per_second:
+                    break
+                self._refuse_if_closed()  # never wait out a closed window
+                # At least 1 ms: a remainder of ~1e-16 s would not move a clock.
+                await self._sleep(max(0.001, 1.0 - (now - self._sent[0])))
+            await self._check_and_charge(method)
+            self._sent.append(self._monotonic())
+
+    async def _check_and_charge(self, method: str) -> None:
+        self._refuse_if_closed()
+        self.budget.http_attempt()
+        if self._charge is not None:
+            await self._charge(method)
+            # The charge awaited the ledger: the window may have closed.
+            self._refuse_if_closed()
 
     def _refuse_if_closed(self) -> None:
         if closed := self._closed():
@@ -159,13 +204,18 @@ class RpcClient:
             return self.budget.backoff_seconds(attempt), "TRANSPORT_ERROR"
         if reply.status == 429:
             self.budget.rate_limited()
+            self._rate_limited_streak += 1
+            if self._strict and self._rate_limited_streak >= MAX_RATE_LIMITED_STREAK:
+                self.budget.provider_error("HTTP_429_PERSISTENT")
+                raise RpcError("HTTP_429_PERSISTENT", fatal=True)
             retry_after = {k.lower(): v for k, v in reply.headers.items()}.get("retry-after")
             return self.budget.retry_after_seconds(retry_after, attempt), "HTTP_429"
+        self._rate_limited_streak = 0
         if 500 <= reply.status < 600:
             return self.budget.backoff_seconds(attempt), f"HTTP_{reply.status}"
         if reply.status != 200:
             self.budget.provider_error(f"HTTP_{reply.status}")
-            raise RpcError(f"HTTP_{reply.status}", fatal=reply.status in FATAL_HTTP)
+            raise RpcError(f"HTTP_{reply.status}", fatal=self._strict or reply.status in FATAL_HTTP)
         if len(reply.body) > self._max_response_bytes:
             self.budget.provider_error("RESPONSE_TOO_LARGE")
             raise RpcError("RESPONSE_TOO_LARGE")
