@@ -3,92 +3,187 @@ import Link from "next/link";
 import { SortableGroup } from "./sortable";
 import { ArrowUpRight } from "lucide-react";
 import { consoleAgents, type ConsoleAgent } from "@/lib/console-data";
-import { STAGE_LABEL, agentStatus } from "@/lib/agent-status";
-import { AgentBadge, DemoLabel, PanelHeading } from "./ui";
-export function AgentCard({ agent }: { agent: ConsoleAgent }) {
-  const service = agent.kind === "service";
-  const status = agentStatus(agent.name);
+import {
+  VALIDATION_LABEL,
+  share,
+  topEntries,
+  type AgentEntry,
+  type RunDetail,
+} from "@/lib/agents-api";
+import { useAgents } from "./use-agents";
+import { AgentBadge, PanelHeading } from "./ui";
+
+// Roles that decide or record rather than assess: their figure is how many
+// replay decisions passed through them, not a share of usable findings.
+const STAGES = new Set(["COMMANDER", "SENTINEL", "LEDGER"]);
+
+function stageFacts(entry: AgentEntry, run: RunDetail | null) {
+  const summary = run?.summary;
+  const decisions = summary?.decisions ?? 0;
+  if (entry.name === "COMMANDER") {
+    const [top] = topEntries(summary?.commander, 1);
+    return {
+      evaluated: decisions,
+      usable: decisions,
+      top,
+      unit: "Entscheidungen koordiniert",
+    };
+  }
+  if (entry.name === "SENTINEL") {
+    const [top] = topEntries(summary?.sentinel_reasons, 1);
+    return {
+      evaluated: decisions,
+      usable: decisions,
+      top,
+      unit: "Anfragen geprüft",
+    };
+  }
+  const verified = run?.integrity.verified ? (run.integrity.decisions ?? 0) : 0;
+  return {
+    evaluated: decisions,
+    usable: verified,
+    top: ["Hash-Kette verifiziert", verified] as [string, number],
+    unit: "Einträge protokolliert",
+  };
+}
+
+export function AgentCard({
+  agent,
+  entry,
+  run,
+}: {
+  agent: ConsoleAgent;
+  entry: AgentEntry;
+  run: RunDetail | null;
+}) {
+  const validation = entry.state.offline_validation;
+  const validated = validation.state === "OFFLINE_VALIDATED_REAL_DATA";
+  const stage = STAGES.has(entry.name);
+  const summary = run?.summary;
+  const facts = stage
+    ? stageFacts(entry, run)
+    : {
+        evaluated: summary?.agent_evaluated?.[entry.name] ?? 0,
+        usable: summary?.agent_usable?.[entry.name] ?? 0,
+        top: topEntries(summary?.agent_verdicts?.[entry.name], 1)[0],
+        unit: "Fälle bewertet",
+      };
+  const percent = share(facts.usable, facts.evaluated);
   return (
     <article className="agent-card">
       <div className="agent-title">
         <AgentBadge agent={agent} />
         <div>
-          <h3>{agent.name}</h3>
-          <p title={agent.role}>{agent.role}</p>
+          <h3>{entry.name}</h3>
+          <p title={entry.role}>{entry.role}</p>
         </div>
       </div>
-      <div className="agent-state" title="Entwicklungsstand aus Code und Doku">
-        <i
-          className={`dot ${status.stage === "SERVICE" ? "green" : status.stage === "BUILT_RUNNER" ? "blue" : "slate"}`}
-        />
-        {STAGE_LABEL[status.stage]}
+      <div
+        className="agent-state"
+        title={validation.basis}
+        data-validation={validation.state}
+      >
+        <i className={`dot ${validated ? "green" : "slate"}`} />
+        {VALIDATION_LABEL[validation.state]}
       </div>
-      <div className="agent-meter">
-        <div className={`meter tone-${agent.tone}`}>
-          <i style={{ width: `${agent.metric}%` }} />
-        </div>
-        <span>{agent.metric}%</span>
-      </div>
-      <div className="metric-caption">
-        {service ? "Demo-Gesundheit" : "Demo-Konfidenz"}
-      </div>
-      <dl className="agent-metrics">
-        <div>
-          <dt>{service ? "Demo-Prüfungen" : "Demo verarbeitet"}</dt>
-          <dd>{agent.processed}</dd>
-        </div>
-        <div>
-          <dt>
-            Angenommen <b>{agent.accepted}</b>
-          </dt>
-          <dd>
-            Abgelehnt <b>{agent.rejected}</b>
-          </dd>
-        </div>
-        {service && (
-          <div>
-            <dt>Demo-Latenz</dt>
-            <dd>{agent.name === "SENTINEL" ? "4" : "2"} ms</dd>
+      {validated ? (
+        <>
+          <div className="agent-meter">
+            <div className={`meter tone-${agent.tone}`}>
+              <i style={{ width: `${percent}%` }} />
+            </div>
+            <span>{percent}%</span>
           </div>
-        )}
-      </dl>
-      <div className="last-action">
-        <span>
-          Letzte Demo-Aktion <time>vor {agent.age}</time>
-        </span>
-        <strong title={agent.action}>{agent.action}</strong>
-      </div>
+          <div className="metric-caption">
+            {stage ? "Offline durchlaufen" : "Offline-Befund verwertbar"}
+          </div>
+          <dl className="agent-metrics">
+            <div>
+              <dt>{facts.unit}</dt>
+              <dd>{facts.evaluated}</dd>
+            </div>
+            <div>
+              <dt>
+                {stage ? "Durchlaufen" : "Verwertbar"} <b>{facts.usable}</b>
+              </dt>
+              <dd>
+                {stage ? "Offen" : "Unklar"}{" "}
+                <b>{Math.max(facts.evaluated - facts.usable, 0)}</b>
+              </dd>
+            </div>
+          </dl>
+          <div className="last-action">
+            <span>Häufigster Befund</span>
+            <strong title={facts.top?.[0]}>
+              {facts.top ? `${facts.top[0]} (${facts.top[1]})` : "—"}
+            </strong>
+          </div>
+        </>
+      ) : (
+        <p className="agent-card-empty">
+          Kein verifizierter Offline-Lauf. Es werden keine Ersatzwerte gezeigt.
+        </p>
+      )}
       <Link
         className="agent-status-link"
-        href={`/agents#${agent.name.toLowerCase()}`}
+        href={`/agents#${entry.name.toLowerCase()}`}
       >
-        Entwicklungsstand <ArrowUpRight size={12} aria-hidden="true" />
+        Fähigkeiten und Evidenz <ArrowUpRight size={12} aria-hidden="true" />
       </Link>
     </article>
   );
 }
+
 export function AgentOverview() {
+  const loaded = useAgents();
   return (
-    <section className="panel agent-overview" id="agents" data-source="demo">
+    <section
+      className="panel agent-overview"
+      id="agents"
+      data-source="offline"
+      lang="de"
+    >
       <PanelHeading title="Agent Overview">
         <span className="agent-overview-subtitle">
           10 Spezialisten- und Dienstrollen
         </span>
-        <DemoLabel />
+        <span className="offline-label">OFFLINE-REPLAY</span>
         <span className="agents-notice">
-          Kennzahlen illustrativ · Status aus Code · kein Agent läuft
+          aufgezeichnete Daten · keine Live-Aktivität · kein Agent läuft
         </span>
       </PanelHeading>
-      <SortableGroup
-        group="agents"
-        className="agent-grid"
-        label="Agentenkarten umsortieren"
-        items={consoleAgents.map((a) => ({
-          id: a.name,
-          label: a.name,
-          content: <AgentCard agent={a} />,
-        }))}
-      />
+      {loaded.state === "loading" ? (
+        <p className="solana-panel-state" role="status">
+          Lade Agenten-Registry …
+        </p>
+      ) : loaded.state === "error" ? (
+        <p className="solana-panel-state" data-tone="error" role="status">
+          Agenten-Registry nicht erreichbar ({loaded.message}). Es werden keine
+          Ersatzwerte gezeigt.
+        </p>
+      ) : (
+        <SortableGroup
+          group="agents"
+          className="agent-grid"
+          label="Agentenkarten umsortieren"
+          items={consoleAgents.flatMap((agent) => {
+            const entry = loaded.registry.agents.find(
+              (item) => item.name === agent.name,
+            );
+            return entry
+              ? [
+                  {
+                    id: agent.name,
+                    label: agent.name,
+                    content: (
+                      <AgentCard agent={agent} entry={entry} run={loaded.run} />
+                    ),
+                  },
+                ]
+              : [];
+          })}
+        />
+      )}
     </section>
   );
 }

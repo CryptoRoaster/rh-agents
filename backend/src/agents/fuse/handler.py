@@ -131,6 +131,51 @@ def _finding(
     )
 
 
+def synthesis_payload(
+    task_input: FuseTaskInput, synthesis: EvidenceSynthesis, policy_version: str
+) -> tuple[SynthesisPayload, str]:
+    """The recorded form of a synthesis, and its fingerprint.
+
+    Shared by the worker below and the offline replay, so a synthesis is recorded
+    the same way whoever ran it.
+    """
+    fingerprint = synthesis_fingerprint(task_input, synthesis, policy_version)
+    sources = tuple(
+        SynthesisSource(
+            role=item.role,
+            evidence_type=item.evidence_type,
+            evidence_id=item.evidence_id,
+            submission_fingerprint=item.submission_fingerprint,
+            status=item.status.value,
+            acceptance=item.acceptance.value,
+            observed_at=item.observed_at,
+            valid_until=item.valid_until,
+            required=item.required,
+            safety_critical=item.safety_critical,
+        )
+        for item in synthesis.sources
+    )
+    payload = SynthesisPayload(
+        disposition=synthesis.disposition.value,
+        source_evidence_ids=tuple(item.evidence_id for item in synthesis.sources),
+        synthesis=SynthesisDetail(
+            policy_version=synthesis.policy_version,
+            disposition=synthesis.disposition.value,
+            hard_blockers=tuple(_finding(item) for item in synthesis.hard_blockers),
+            unresolved_gaps=tuple(
+                _finding(item, safety_critical=item.safety_critical)
+                for item in synthesis.unresolved_gaps
+            ),
+            support_factors=tuple(_finding(item) for item in synthesis.support_factors),
+            caution_factors=tuple(_finding(item) for item in synthesis.caution_factors),
+            sources=sources,
+            input_digest=synthesis.input_digest,
+            synthesis_fingerprint=fingerprint,
+        ),
+    )
+    return payload, fingerprint
+
+
 @dataclass(frozen=True)
 class FuseWorkerHandler:
     """Claims SYNTHESIZE_EVIDENCE tasks and records one reading of the evidence."""
@@ -176,22 +221,7 @@ class FuseWorkerHandler:
     def _evidence(
         self, lease: TaskLease, task_input: FuseTaskInput, synthesis: EvidenceSynthesis
     ) -> EvidenceTaskResult:
-        fingerprint = synthesis_fingerprint(task_input, synthesis, self.policy.version)
-        sources = tuple(
-            SynthesisSource(
-                role=item.role,
-                evidence_type=item.evidence_type,
-                evidence_id=item.evidence_id,
-                submission_fingerprint=item.submission_fingerprint,
-                status=item.status.value,
-                acceptance=item.acceptance.value,
-                observed_at=item.observed_at,
-                valid_until=item.valid_until,
-                required=item.required,
-                safety_critical=item.safety_critical,
-            )
-            for item in synthesis.sources
-        )
+        payload, fingerprint = synthesis_payload(task_input, synthesis, self.policy.version)
         return EvidenceTaskResult(
             submission=EvidenceSubmission(
                 # Keyed by the synthesis itself, so the same reading of the same
@@ -222,24 +252,7 @@ class FuseWorkerHandler:
                 # "could the fact be observed", and it could.
                 status=EvidenceStatus.AVAILABLE,
                 reason_codes=(synthesis.disposition.value,),
-                payload=SynthesisPayload(
-                    disposition=synthesis.disposition.value,
-                    source_evidence_ids=tuple(item.evidence_id for item in synthesis.sources),
-                    synthesis=SynthesisDetail(
-                        policy_version=synthesis.policy_version,
-                        disposition=synthesis.disposition.value,
-                        hard_blockers=tuple(_finding(item) for item in synthesis.hard_blockers),
-                        unresolved_gaps=tuple(
-                            _finding(item, safety_critical=item.safety_critical)
-                            for item in synthesis.unresolved_gaps
-                        ),
-                        support_factors=tuple(_finding(item) for item in synthesis.support_factors),
-                        caution_factors=tuple(_finding(item) for item in synthesis.caution_factors),
-                        sources=sources,
-                        input_digest=synthesis.input_digest,
-                        synthesis_fingerprint=fingerprint,
-                    ),
-                ),
+                payload=payload,
                 # Each re-derivation replaces the last, so a case holds one
                 # current reading rather than a pile of readings of evidence
                 # sets it has already left behind.
@@ -250,4 +263,4 @@ class FuseWorkerHandler:
         )
 
 
-__all__ = ["FUSE_TASK_TYPE", "FuseWorkerHandler", "synthesis_fingerprint"]
+__all__ = ["FUSE_TASK_TYPE", "FuseWorkerHandler", "synthesis_fingerprint", "synthesis_payload"]

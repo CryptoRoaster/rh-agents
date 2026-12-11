@@ -20,31 +20,39 @@ CryptoRoaster/rh-agents is a new, independent autonomous on-chain trading system
 ```mermaid
 flowchart LR
   Feeds[Market / Data Feeds] --> ORBIT
-  ORBIT --> Open[COMMANDER opens TradeCase]
+  ORBIT --> Open[COMMANDER intake gates open a TradeCase]
   Open --> ATLAS
   Open --> SIGNAL
   Open --> VECTOR
   ATLAS --> FUSE
   SIGNAL --> FUSE
   VECTOR --> FUSE
-  FUSE --> PULSE --> ANCHOR --> SENTINEL --> COMMANDER
-  COMMANDER --> FinalRisk[Final SENTINEL revalidation]
+  ORBIT --> FUSE
+  VECTOR --> PULSE --> ANCHOR
+  ANCHOR --> Evaluator[TradeCaseEvaluator: READY_FOR_RISK]
+  FUSE -. advisory .-> COMMANDER
+  Evaluator --> COMMANDER --> SENTINEL
+  SENTINEL --> FinalRisk[Final SENTINEL revalidation]
   FinalRisk --> EXECUTOR --> LEDGER
   LEDGER --> DB[(PostgreSQL)]
 ```
 
+The order follows the workflow policy (`trade-case-v2`): ORBIT, ATLAS, SIGNAL and VECTOR evidence before the trigger, PULSE after a setup, ANCHOR after a trigger; FUSE is advisory and never gates; COMMANDER coordinates and SENTINEL decides. The offline replay (`src/offline`, [details](docs/agent-intelligence-foundation.md)) runs the same order on recorded Solana evidence and stops at LEDGER's decision protocol: it has no path to EXECUTOR.
+
+The authoritative description of each role (capabilities, dependencies, evidence, operation, gaps) is `backend/src/agents/registry.py`, served read-only at `/api/agents`; the table below is checked against it.
+
 | Component | Responsibility | Implementation |
 | --- | --- | --- |
-| ORBIT | Discover opportunities | Agent contract / planned |
-| ATLAS | On-chain, holders, wallets | Agent contract / planned |
-| SIGNAL | Sentiment, social activity, hype versus demand | Agent contract / planned |
-| VECTOR | Entry, invalidation, targets | Phase 2H worker; model-backed, disabled by default |
-| PULSE | Entry and exit triggers | Phase 2I worker; deterministic, no model, disabled by default |
-| ANCHOR | Liquidity, routes, impact, slippage | Agent contract / planned |
-| SENTINEL | Unconditional hard risk limits | Deterministic Python service |
-| FUSE | Combine validated information into proposals | Agent contract / planned |
-| COMMANDER | Autonomous orchestration and lifecycle | Agent contract; trusted paper coordinator |
-| LEDGER | Fills, cost basis, positions, PnL, reconciliation | Deterministic accounting; reconciliation planned |
+| ORBIT | Discover opportunities | Model-backed worker, disabled by default; deterministic Solana offline assessment |
+| ATLAS | On-chain, holders, wallets | Deterministic verdict, optional model commentary; Solana offline integrity |
+| SIGNAL | Sentiment, social activity, hype versus demand | Deterministic quality layer plus model reading, disabled by default |
+| VECTOR | Entry, invalidation, targets | Model-backed worker behind a deterministic sufficiency gate, disabled by default |
+| PULSE | Entry triggers | Deterministic trigger monitor, no model, disabled by default |
+| ANCHOR | Liquidity, routes, impact, slippage | Deterministic liquidity assessment, disabled by default |
+| FUSE | Advisory synthesis of validated evidence | Deterministic advisory synthesis, disabled by default |
+| COMMANDER | Intake, trade-case lifecycle, coordination | Deterministic coordinator; pure intake gates and context assembly; offline replay |
+| SENTINEL | Unconditional hard risk limits | Deterministic Python service; admission gate for incomplete requests |
+| LEDGER | Fills, positions, PnL; offline decision protocol | Deterministic accounting; hash-chained offline decision protocol |
 | EXECUTOR | Simulate; later sign, send, confirm, reconcile | Infrastructure service; paper only |
 
 The initial SENTINEL stage validates upstream information. A second check immediately before execution validates the **final** intent against the current portfolio; FUSE and COMMANDER cannot carry an earlier approval across changed terms. Phase 2A implements only the deterministic workflow and evidence boundary. LLM implementations and the autonomous scheduling loop remain future work.

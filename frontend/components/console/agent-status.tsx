@@ -1,37 +1,33 @@
+"use client";
 import Link from "next/link";
 import { ArrowUpRight, Info } from "lucide-react";
 import {
-  AGENT_STATUS,
-  AGENT_STATUS_BASIS,
   ENGINE_LABEL,
-  STAGE_LABEL,
-  type AgentStatus,
-  type BuildStage,
-} from "@/lib/agent-status";
+  MODEL_LABEL,
+  SCOPE_LABEL,
+  VALIDATION_LABEL,
+  topEntries,
+  type AgentEntry,
+  type RunDetail,
+} from "@/lib/agents-api";
 import { consoleAgents } from "@/lib/console-data";
 import { AgentNetwork } from "./agent-network";
+import { OfflineSection } from "./agent-offline";
 import { Sidebar } from "./sidebar";
 import { AgentBadge, StatusBadge } from "./ui";
-
-const STAGE_TONE: Record<BuildStage, "green" | "blue" | "slate"> = {
-  SERVICE: "green",
-  BUILT_RUNNER: "blue",
-  BUILT_DISABLED: "slate",
-};
+import { useAgents } from "./use-agents";
 
 const RELATION_LABEL = {
+  OFFLINE_CAPABILITY: "Offline-Fähigkeit",
   FUTURE_SCOPE: "Künftige Zuständigkeit",
   BUDGET_SHARE: "Budgetanteil",
   BOUNDARY: "Grenze",
 } as const;
 
-// The development state of the ten roles, one section per agent. Everything
-// shown is the documented build state of the code base, never telemetry.
+// The ten roles as the backend registry describes them, with the offline
+// evidence of the reference replay run. Nothing here is live telemetry.
 export function AgentStatusPage() {
-  const counts = AGENT_STATUS.reduce<Record<BuildStage, number>>(
-    (acc, item) => ({ ...acc, [item.stage]: acc[item.stage] + 1 }),
-    { SERVICE: 0, BUILT_RUNNER: 0, BUILT_DISABLED: 0 },
-  );
+  const loaded = useAgents();
   return (
     <div className="workspace">
       <a className="skip-link" href="#agents-main">
@@ -49,69 +45,116 @@ export function AgentStatusPage() {
           </div>
           <p className="page-top-note">
             <Info size={15} aria-hidden="true" />
-            Stand {AGENT_STATUS_BASIS.commit} · Quellen:{" "}
-            {AGENT_STATUS_BASIS.sources}
+            Quelle: Backend-Registry (/api/agents) und verifizierte
+            Offline-Läufe
           </p>
         </header>
         <main id="agents-main" className="agents-page" lang="de">
           <div className="evidence-banner" role="note">
-            <strong>Entwicklungsstand, keine Live-Aktivität.</strong>
+            <strong>Offline-Befunde, keine Live-Aktivität.</strong>
             <span>
-              {AGENT_STATUS_BASIS.note} Kein Agent läuft autonom: Alle
-              Worker-Schalter stehen standardmäßig auf aus, der Handelsmodus ist
-              OBSERVE.
+              Kein Agent läuft autonom: Alle Worker-Schalter stehen
+              standardmäßig auf aus, der Handelsmodus ist OBSERVE. Zahlen
+              stammen ausschließlich aus Offline-Replays aufgezeichneter
+              Beobachtungen.
             </span>
           </div>
-          <section
-            className="panel agents-summary"
-            aria-label="Zusammenfassung"
-          >
-            <dl>
-              <div>
-                <dt>{STAGE_LABEL.SERVICE}</dt>
-                <dd>{counts.SERVICE}</dd>
-              </div>
-              <div>
-                <dt>{STAGE_LABEL.BUILT_RUNNER}</dt>
-                <dd>{counts.BUILT_RUNNER}</dd>
-              </div>
-              <div>
-                <dt>{STAGE_LABEL.BUILT_DISABLED}</dt>
-                <dd>{counts.BUILT_DISABLED}</dd>
-              </div>
-              <div>
-                <dt>Autonom aktiv</dt>
-                <dd>0</dd>
-              </div>
-            </dl>
-            <p>
-              Zusätzlich gibt es die Rolle EARLY: ein deterministischer
-              Setup-Erzeuger für junge Pools, der im Early-Workflow VECTOR
-              ersetzt. Er gehört nicht zu den zehn Rollen.
+          {loaded.state === "loading" ? (
+            <p role="status">Lade Agenten-Registry …</p>
+          ) : loaded.state === "error" ? (
+            <p role="status" data-tone="error">
+              Agenten-Registry nicht erreichbar ({loaded.message}). Es werden
+              keine Ersatzwerte gezeigt.
             </p>
-          </section>
-          <div className="agents-network-wrap">
-            <AgentNetwork />
-          </div>
-          <nav className="agents-index" aria-label="Agenten">
-            {AGENT_STATUS.map((item) => (
-              <a key={item.name} href={`#${item.name.toLowerCase()}`}>
-                {item.name}
-              </a>
-            ))}
-          </nav>
-          {AGENT_STATUS.map((item) => (
-            <AgentSection key={item.name} status={item} />
-          ))}
+          ) : (
+            <Loaded
+              agents={loaded.registry.agents}
+              run={loaded.run}
+              auxiliary={loaded.registry.auxiliary}
+            />
+          )}
         </main>
       </div>
     </div>
   );
 }
 
-function AgentSection({ status }: { status: AgentStatus }) {
-  const agent = consoleAgents.find((item) => item.name === status.name)!;
-  const id = status.name.toLowerCase();
+function Loaded({
+  agents,
+  run,
+  auxiliary,
+}: {
+  agents: AgentEntry[];
+  run: RunDetail | null;
+  auxiliary: Record<string, string>;
+}) {
+  const implemented = agents.filter(
+    (item) => item.state.implementation.state === "IMPLEMENTED",
+  ).length;
+  const validated = agents.filter(
+    (item) =>
+      item.state.offline_validation.state === "OFFLINE_VALIDATED_REAL_DATA",
+  ).length;
+  return (
+    <>
+      <section className="panel agents-summary" aria-label="Zusammenfassung">
+        <dl>
+          <div>
+            <dt>Implementiert</dt>
+            <dd>{implemented}</dd>
+          </div>
+          <div>
+            <dt>Offline auf echten Daten geprüft</dt>
+            <dd>{validated}</dd>
+          </div>
+          <div>
+            <dt>Standardmäßig aus</dt>
+            <dd>
+              {
+                agents.filter(
+                  (item) =>
+                    item.state.activation.state === "DISABLED_BY_DEFAULT",
+                ).length
+              }
+            </dd>
+          </div>
+          <div>
+            <dt>Autonom aktiv</dt>
+            <dd>0</dd>
+          </div>
+        </dl>
+        <p>
+          {Object.entries(auxiliary)
+            .map(([name, text]) => `${name}: ${text}.`)
+            .join(" ")}
+        </p>
+      </section>
+      <div className="agents-network-wrap">
+        <AgentNetwork />
+      </div>
+      <OfflineSection run={run} />
+      <nav className="agents-index" aria-label="Agenten">
+        {agents.map((item) => (
+          <a key={item.name} href={`#${item.name.toLowerCase()}`}>
+            {item.name}
+          </a>
+        ))}
+      </nav>
+      {agents.map((item) => (
+        <AgentSection key={item.name} entry={item} />
+      ))}
+    </>
+  );
+}
+
+function AgentSection({ entry }: { entry: AgentEntry }) {
+  const agent = consoleAgents.find((item) => item.name === entry.name)!;
+  const id = entry.name.toLowerCase();
+  const validation = entry.state.offline_validation;
+  const verdicts = (validation.evidence?.verdicts ??
+    validation.evidence?.decisions ??
+    validation.evidence?.reasons) as Record<string, number> | undefined;
+  const gaps = validation.evidence?.gaps as Record<string, number> | undefined;
   return (
     <section
       className="panel agent-status"
@@ -121,47 +164,73 @@ function AgentSection({ status }: { status: AgentStatus }) {
       <header className="agent-status-head">
         <AgentBadge agent={agent} />
         <div>
-          <h2 id={`${id}-title`}>{status.name}</h2>
-          <p>{status.role}</p>
+          <h2 id={`${id}-title`}>{entry.name}</h2>
+          <p>{entry.role}</p>
         </div>
         <div className="agent-status-tags">
-          <StatusBadge tone={STAGE_TONE[status.stage]}>
-            {STAGE_LABEL[status.stage]}
+          <StatusBadge
+            tone={
+              validation.state === "OFFLINE_VALIDATED_REAL_DATA"
+                ? "green"
+                : "slate"
+            }
+          >
+            {VALIDATION_LABEL[validation.state]}
           </StatusBadge>
-          <span className="agent-engine">{ENGINE_LABEL[status.engine]}</span>
+          <StatusBadge tone="slate">
+            Standardmäßig aus · keine Laufzeit-Evidenz
+          </StatusBadge>
+          <span className="agent-engine">{ENGINE_LABEL[entry.engine]}</span>
         </div>
       </header>
-      <p className="agent-status-summary">{status.summary}</p>
+      <p className="agent-status-summary">{entry.summary}</p>
       <div className="agent-status-grid">
         <div>
-          <h3>Implementiert</h3>
+          <h3>Fähigkeiten</h3>
           <ul>
-            {status.built.map((item) => (
-              <li key={item.text}>
-                {item.text}
-                <code className="agent-path">{item.path}</code>
+            {entry.capabilities.map((item) => (
+              <li key={item.id}>
+                {item.title}
+                <span className="agent-cap-tags">
+                  {SCOPE_LABEL[item.scope]} · {MODEL_LABEL[item.model]}
+                  {entry.state.implementation.capabilities[item.id]
+                    ? ""
+                    : " · fehlt"}
+                </span>
+                <code className="agent-path">{item.module}</code>
               </li>
             ))}
           </ul>
         </div>
         <div>
-          <h3>Evidenz und Daten</h3>
+          <h3>Evidenz und Abhängigkeiten</h3>
           <ul>
-            {status.evidence.map((item) => (
-              <li key={item}>{item}</li>
+            {entry.workflow ? (
+              <li>
+                Liefert <code>{entry.workflow.evidence_type}</code> ·{" "}
+                {entry.workflow.required ? "Pflicht" : "optional"} ·{" "}
+                {entry.workflow.safety_critical
+                  ? "sicherheitskritisch"
+                  : "nicht sicherheitskritisch"}
+              </li>
+            ) : null}
+            {entry.needs.map((item) => (
+              <li key={item}>braucht: {item}</li>
+            ))}
+            {entry.produces.map((item) => (
+              <li key={item}>erzeugt: {item}</li>
             ))}
           </ul>
           <h3>Schnittstellen</h3>
           <ul>
-            {status.interfaces.map((item) => (
-              <li key={item}>{item}</li>
-            ))}
+            <li>von: {entry.depends_on.join(", ") || "—"}</li>
+            <li>an: {entry.feeds.join(", ") || "—"}</li>
           </ul>
         </div>
         <div>
           <h3>Betrieb</h3>
           <ul>
-            {status.operation.flags.map((item) => (
+            {entry.operation.flags.map((item) => (
               <li key={item}>
                 {item.includes("=") ? (
                   <code className="agent-flag">{item}</code>
@@ -170,29 +239,52 @@ function AgentSection({ status }: { status: AgentStatus }) {
                 )}
               </li>
             ))}
-            <li>{status.operation.requires}</li>
-            <li>{status.operation.realData}</li>
+            <li>{entry.operation.requires}</li>
+            <li>{entry.operation.real_data}</li>
+            {entry.interface_test_doubles.map((item) => (
+              <li key={item}>
+                Schnittstellentest mit Testdouble: {item} (kein Nachweis von
+                Modellurteil)
+              </li>
+            ))}
           </ul>
         </div>
         <div>
           <h3>Fehlt noch</h3>
           <ul>
-            {status.missing.map((item) => (
+            {entry.gaps.map((item) => (
               <li key={item}>{item}</li>
             ))}
           </ul>
         </div>
       </div>
-      <div className="agent-solana">
-        <h3>Bezug zu Solana Intelligence</h3>
-        {status.solana.length === 0 ? (
+      <div className="agent-offline">
+        <h3>Offline-Evidenz</h3>
+        {validation.state === "OFFLINE_VALIDATED_REAL_DATA" ? (
           <p>
-            Keine dokumentierte Zuordnung. Solana Intelligence ist vom
-            Agentensystem getrennt gebaut; nichts wird erzwungen.
+            {validation.decisions} Entscheidungen im Lauf{" "}
+            <code>{validation.run_id}</code> ({validation.knowledge_mode}).
+            Befunde:{" "}
+            {topEntries(verdicts, 4)
+              .map(([code, count]) => `${code} ${count}`)
+              .join(" · ") || "—"}
+            {gaps && Object.keys(gaps).length
+              ? `. Häufigste Lücken: ${topEntries(gaps, 3)
+                  .map(([code, count]) => `${code} ${count}`)
+                  .join(" · ")}`
+              : ""}
           </p>
         ) : (
+          <p>{validation.basis}</p>
+        )}
+      </div>
+      <div className="agent-solana">
+        <h3>Bezug zu Solana Intelligence</h3>
+        {entry.solana.length === 0 ? (
+          <p>Kein eigener Solana-Bezug über den Offline-Prozess hinaus.</p>
+        ) : (
           <ul>
-            {status.solana.map((relation) => (
+            {entry.solana.map((relation) => (
               <li key={relation.text}>
                 <span className="relation-kind">
                   {RELATION_LABEL[relation.kind]}
@@ -200,7 +292,7 @@ function AgentSection({ status }: { status: AgentStatus }) {
                 {relation.text} <small>Quelle: {relation.source}</small>
                 {relation.href ? (
                   <Link href={relation.href}>
-                    {relation.linkLabel}
+                    {relation.link_label}
                     <ArrowUpRight size={13} aria-hidden="true" />
                   </Link>
                 ) : null}

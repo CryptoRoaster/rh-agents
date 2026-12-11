@@ -36,36 +36,17 @@ is German; demo values are labelled `DEMO` and real values `ECHTE DATEN`.
 
 ## The ten agents
 
-`frontend/lib/agent-status.ts` is a static registry of COMMANDER, SENTINEL,
-ORBIT, VECTOR, PULSE, SIGNAL, ATLAS, ANCHOR, FUSE and LEDGER, bound to commit
-781cb41 and taken from `backend/src` and `docs/technical-handover.md`. Per role
-it states the responsibility, the implemented capabilities with their code
-paths, evidence and data, interfaces, operation (flags, defaults, whether it
-ever ran on real data) and what is missing. It is not telemetry: the console
-reads no agent state, so it never shows an agent as running.
+Since the agent intelligence foundation the cockpit has no agent registry of
+its own. `/agents` and the dashboard's Agent Overview read the backend registry
+(`GET /api/agents`, `backend/src/agents/registry.py`) through the GET-only
+proxy `app/api/agents/[[...path]]` (`AGENT_API_BASE_URL`, default
+`http://127.0.0.1:8120`). States, capabilities, gaps and the Solana relation
+come from there; the figures come from a verified offline replay run and are
+labelled `OFFLINE-REPLAY`. Nothing is telemetry: no agent is ever shown as
+running. See [agent-intelligence-foundation.md](agent-intelligence-foundation.md).
 
-Stages:
-
-- `SERVICE` "Deterministischer Dienst · im Paper-Pfad": SENTINEL, LEDGER.
-- `BUILT_RUNNER` "Implementiert · nur im Paper-Runner": COMMANDER
-  (`PAPER_RUNNER_ENABLED=false`, `--once` only).
-- `BUILT_DISABLED` "Implementiert · standardmäßig aus": the other seven; every
-  worker flag defaults to false and the trading mode is OBSERVE.
-
-The dashboard's Agent Overview shows this stage on each card next to the
-clearly named demo figures, with a link to `/agents#<name>`. The Agent Network
-diagram is unchanged and also heads `/agents`. The extra role EARLY is named on
-`/agents` but is not one of the ten.
-
-Solana links to agents only where documentation says so:
-
-- ATLAS: wallet and funding analysis is documented as ATLAS's future scope
-  (`docs/technical-handover.md` §13); it is not produced by ATLAS today. ATLAS
-  and the wallet graph share the daily Helius budget (`docs/solana-wallet-graph.md`).
-- SENTINEL: the Solana rug signals are context only; SENTINEL's
-  `LP_CONTROL_UNKNOWN` rejection is the boundary, nothing feeds it.
-
-Every other agent says "Keine dokumentierte Zuordnung".
+The Agent Network diagram is unchanged and also heads `/agents`. The extra role
+EARLY is named on `/agents` but is not one of the ten.
 
 ## Solana on the dashboard
 
@@ -92,7 +73,5 @@ The app ships a favicon (`app/icon.svg`).
 
 ## Not changed
 
-`backend/src/agents/registry.py` and the table in `ARCHITECTURE.md` still list
-several agents as planned; they were left as they are. The `/scout` page stays
-English. API routes, evidence classes, run selection, filters and the offline
+The `/scout` page stays English. API routes, evidence classes, run selection, filters and the offline
 policy simulation are unchanged.

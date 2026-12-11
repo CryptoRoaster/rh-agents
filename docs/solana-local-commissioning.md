@@ -280,3 +280,23 @@ run at once.
 After the run the key moved to `CONSUMED_APPROVALS` in a separate change, as
 it would have after a failed or refused run.
 
+
+
+## Agent registry API (port 8120)
+
+Since the agent intelligence foundation both web processes also read the agent
+registry. It is a separate, database-free process:
+
+```zsh
+cd <runtime-path>/backend
+AGENT_OFFLINE_EVIDENCE_DIR=<protected run directory> \
+  uv run uvicorn src.api.agents_app:app --host 127.0.0.1 --port 8120
+```
+
+Start both web processes with `AGENT_API_BASE_URL=http://127.0.0.1:8120` in
+addition to `SOLANA_API_BASE_URL`. The process reads only the protected run
+directory (mode 0700, outside the repository), opens no database and starts no
+agent. Smoke check: `GET :8120/health` and `GET :3000/api/agents` return 200.
+If it is down, the cockpits show "Agenten-Registry nicht erreichbar" and no
+figures; the Solana pages are unaffected. Rollback: stop it; the previous web
+processes never read it.

@@ -23,7 +23,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.core.clock import Clock, SystemClock
-from src.data.repository import aware
 from src.data.tables import AccountRow, TradeCaseRiskBindingRow
 from src.orchestration.commander.models import (
     AdvisorySynthesis,
@@ -298,49 +297,18 @@ class CommanderContextReader:
             raise
 
         evidence = await self.cases.evidence(trade_case_id)
-        current = active_evidence(evidence)
 
         # The stored status is a snapshot of the last write, and time moves
         # without writes: a case whose authorization or setup aged out keeps a
-        # stale row until something touches it. So the status is recomputed here
-        # from current state — by the *same* evaluator the workflow persists
-        # from, called read-only. That is deliberately reuse rather than a
-        # second engine: there is one requirement table, one transition matrix
-        # and one freshness rule, and this reads them at the present instant
-        # instead of trusting a row written at some earlier one.
+        # stale row until something touches it. So the status is recomputed
+        # (inside `assemble_context`) from current state — by the *same*
+        # evaluator the workflow persists from, called read-only. That is
+        # deliberately reuse rather than a second engine: there is one
+        # requirement table, one transition matrix and one freshness rule, and
+        # this reads them at the present instant instead of trusting a row
+        # written at some earlier one.
         workflow = self.workflow or policy_for(trade_case.workflow_version)
         binding_row = await self._binding_row(trade_case_id)
-        effective = self.evaluator.evaluate(
-            trade_case,
-            evidence,
-            risk_from_row(binding_row) if binding_row is not None else None,
-            now,
-        )
-        states: list[EvidenceState] = []
-        for evidence_type, item in sorted(current.items(), key=lambda kv: kv[0].value):
-            if evidence_type is EvidenceType.SYNTHESIS:
-                # Advisory, and it travels as `advisory` instead. Keeping it out
-                # of the canonical evidence list is what stops the advisory layer
-                # from acquiring fencing authority: were it here it would enter
-                # the digest, and recording a synthesis would then invalidate any
-                # in-flight coordination decision — which is real power over the
-                # control plane, granted to the one component that is explicitly
-                # authoritative over nothing.
-                continue
-            requirement = _requirement(workflow, evidence_type)
-            states.append(
-                EvidenceState(
-                    role=item.producer_role,
-                    evidence_type=evidence_type,
-                    evidence_id=item.evidence_id,
-                    submission_fingerprint=item.submission_fingerprint,
-                    status=item.effective_status(now),
-                    acceptance=item.payload.acceptance(),
-                    required=requirement[0],
-                    safety_critical=requirement[1],
-                )
-            )
-
         tasks = tuple(
             TaskState(
                 role=task.role,
@@ -354,42 +322,17 @@ class CommanderContextReader:
                 key=lambda item: (item.role.value, item.task_type),
             )
         )
-
-        digest = risk_input_digest(trade_case, current, workflow)
-        shelf_life = _shelf_life(trade_case, current, binding_row, now)
-        risk = None if binding_row is None else _risk_state(risk_from_row(binding_row), digest, now)
-        controls = await self._controls()
-        advisory = _advisory(current, now)
-
-        return CommanderContext(
-            trade_case_id=trade_case_id,
-            task_id=task_id,
-            workflow_version=trade_case.workflow_version,
+        return assemble_context(
+            trade_case=trade_case,
+            evidence=evidence,
+            binding=None if binding_row is None else risk_from_row(binding_row),
+            evaluator=self.evaluator,
+            workflow=workflow,
             policy_version=self.policy.version,
-            status=effective.status,
-            revision=trade_case.revision,
-            reason_code=effective.reason_code,
-            blocker_codes=tuple(item.code for item in effective.blockers)[:24],
-            evidence=tuple(states),
+            task_id=task_id,
             tasks=tasks,
-            risk=risk,
-            advisory=advisory,
-            controls=controls,
-            current_risk_input_digest=digest,
-            observed_at=now,
-            valid_until=shelf_life,
-            context_digest=context_digest(
-                trade_case_id=trade_case_id,
-                workflow_version=trade_case.workflow_version,
-                policy_version=self.policy.version,
-                status=effective.status.value,
-                revision=trade_case.revision,
-                evidence=tuple(states),
-                tasks=tasks,
-                risk=risk,
-                controls=controls,
-                current_risk_input_digest=digest,
-            ),
+            controls=await self._controls(),
+            now=now,
         )
 
     async def _binding_row(self, trade_case_id: UUID) -> TradeCaseRiskBindingRow | None:
@@ -448,10 +391,90 @@ class CommanderContextReader:
         )
 
 
+def assemble_context(
+    *,
+    trade_case: TradeCase,
+    evidence: tuple[EvidenceEnvelope, ...],
+    binding: RiskBinding | None,
+    evaluator: TradeCaseEvaluator,
+    workflow: WorkflowPolicy,
+    policy_version: str,
+    task_id: UUID,
+    tasks: tuple[TaskState, ...],
+    controls: SystemControls,
+    now: datetime,
+) -> CommanderContext:
+    """The COMMANDER view of one case from already-read facts, without I/O.
+
+    The single assembly used by the runtime read above and by the offline replay
+    (`src.offline.pipeline`), so both describe a case — status, evidence states,
+    advisory reading, shelf life and digest — by exactly the same rules.
+    """
+    current = active_evidence(evidence)
+    effective = evaluator.evaluate(trade_case, evidence, binding, now)
+    states: list[EvidenceState] = []
+    for evidence_type, item in sorted(current.items(), key=lambda kv: kv[0].value):
+        if evidence_type is EvidenceType.SYNTHESIS:
+            # Advisory, and it travels as `advisory` instead. Keeping it out
+            # of the canonical evidence list is what stops the advisory layer
+            # from acquiring fencing authority: were it here it would enter
+            # the digest, and recording a synthesis would then invalidate any
+            # in-flight coordination decision — which is real power over the
+            # control plane, granted to the one component that is explicitly
+            # authoritative over nothing.
+            continue
+        requirement = _requirement(workflow, evidence_type)
+        states.append(
+            EvidenceState(
+                role=item.producer_role,
+                evidence_type=evidence_type,
+                evidence_id=item.evidence_id,
+                submission_fingerprint=item.submission_fingerprint,
+                status=item.effective_status(now),
+                acceptance=item.payload.acceptance(),
+                required=requirement[0],
+                safety_critical=requirement[1],
+            )
+        )
+    digest = risk_input_digest(trade_case, current, workflow)
+    shelf_life = _shelf_life(trade_case, current, binding, now)
+    risk = None if binding is None else _risk_state(binding, digest, now)
+    return CommanderContext(
+        trade_case_id=trade_case.id,
+        task_id=task_id,
+        workflow_version=trade_case.workflow_version,
+        policy_version=policy_version,
+        status=effective.status,
+        revision=trade_case.revision,
+        reason_code=effective.reason_code,
+        blocker_codes=tuple(item.code for item in effective.blockers)[:24],
+        evidence=tuple(states),
+        tasks=tasks,
+        risk=risk,
+        advisory=_advisory(current, now),
+        controls=controls,
+        current_risk_input_digest=digest,
+        observed_at=now,
+        valid_until=shelf_life,
+        context_digest=context_digest(
+            trade_case_id=trade_case.id,
+            workflow_version=trade_case.workflow_version,
+            policy_version=policy_version,
+            status=effective.status.value,
+            revision=trade_case.revision,
+            evidence=tuple(states),
+            tasks=tasks,
+            risk=risk,
+            controls=controls,
+            current_risk_input_digest=digest,
+        ),
+    )
+
+
 def _shelf_life(
     trade_case: TradeCase,
     current: dict[EvidenceType, EvidenceEnvelope],
-    binding_row: TradeCaseRiskBindingRow | None,
+    binding: RiskBinding | None,
     now: datetime,
 ) -> datetime | None:
     """The first instant at which this view could stop describing the case.
@@ -482,8 +505,8 @@ def _shelf_life(
     horizons.extend(
         item.valid_until for kind, item in current.items() if kind is not EvidenceType.SYNTHESIS
     )
-    if binding_row is not None:
-        horizons.append(aware(binding_row.expires_at))
+    if binding is not None:
+        horizons.append(binding.expires_at)
     setup = current.get(EvidenceType.TRADE_SETUP)
     if setup is not None and isinstance(setup.payload, TradeSetupPayload):
         detail = setup.payload.setup

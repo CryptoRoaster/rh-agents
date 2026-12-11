@@ -25,6 +25,7 @@ it into durable storage a second time for no one's benefit.
 """
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
@@ -136,6 +137,92 @@ def source_view(payload: object) -> dict[str, object]:
     raise FuseContextUnavailable("UNSUPPORTED_EVIDENCE_PAYLOAD")
 
 
+def fuse_task_input(
+    *,
+    trade_case: TradeCase,
+    evidence: tuple[EvidenceEnvelope, ...],
+    task_id: UUID,
+    policy: FuseSynthesisPolicy,
+    workflow: WorkflowPolicy,
+    now: datetime,
+) -> FuseTaskInput:
+    """The synthesis view from already-read evidence, without I/O.
+
+    Shared by the runtime reader below and the offline replay, so both hand FUSE
+    the same admissible sources and the same named gaps.
+    """
+    current = active_evidence(evidence)
+    sources: list[FuseSourceEvidence] = []
+    missing: list[MissingSource] = []
+
+    for evidence_type in policy.sources:
+        requirement = workflow.requirement(evidence_type)
+        role = ROLE_FOR_TYPE[evidence_type]
+        item = current.get(evidence_type)
+        if item is None:
+            missing.append(
+                MissingSource(
+                    role=role,
+                    evidence_type=evidence_type,
+                    origin=GapOrigin.MISSING,
+                    safety_critical=requirement.safety_critical,
+                )
+            )
+            continue
+        if item.producer_role != role:
+            # A role that filed another role's evidence type is an integrity
+            # problem, not a synthesis input.
+            raise FuseContextUnavailable("EVIDENCE_ROLE_MISMATCH")
+        effective = item.effective_status(now)
+        if effective != EvidenceStatus.AVAILABLE:
+            missing.append(
+                MissingSource(
+                    role=role,
+                    evidence_type=evidence_type,
+                    origin=STATUS_ORIGINS.get(effective, GapOrigin.NOT_AVAILABLE),
+                    safety_critical=requirement.safety_critical,
+                    evidence_id=item.evidence_id,
+                    detail=effective.value,
+                )
+            )
+            continue
+        sources.append(
+            FuseSourceEvidence(
+                reference=SourceReference(
+                    role=role,
+                    evidence_type=evidence_type,
+                    evidence_id=item.evidence_id,
+                    submission_fingerprint=item.submission_fingerprint,
+                    status=effective,
+                    acceptance=item.payload.acceptance(),
+                    observed_at=item.observed_at,
+                    valid_until=item.valid_until,
+                    required=requirement.required,
+                    safety_critical=requirement.safety_critical,
+                ),
+                **source_view(item.payload),  # type: ignore[arg-type]
+            )
+        )
+
+    # No guard for "nothing at all" here, deliberately. The policy refuses to
+    # exist with an empty source list, and every type it names lands in one
+    # of the two lists above, so both being empty is unreachable. A branch
+    # that cannot fire is not a safeguard but an untested claim that one
+    # exists — and the real case, every source missing, is answered by the
+    # synthesis refusing rather than by the context pretending it cannot look.
+    previous = current.get(EvidenceType.SYNTHESIS)
+    return FuseTaskInput(
+        trade_case_id=trade_case.id,
+        task_id=task_id,
+        workflow_version=trade_case.workflow_version,
+        policy_version=policy.version,
+        sources=tuple(sources),
+        missing=tuple(missing),
+        supersedes_id=None if previous is None else previous.evidence_id,
+        evaluated_at=now,
+    )
+
+
 @dataclass(frozen=True)
 class FuseContextReader:
     """Assembles the synthesis view from existing workflow services only."""
@@ -155,74 +242,11 @@ class FuseContextReader:
             raise FuseContextUnavailable("TRADE_CASE_TERMINAL")
 
         evidence = await self.cases.evidence(trade_case_id)
-        current = active_evidence(evidence)
-        sources: list[FuseSourceEvidence] = []
-        missing: list[MissingSource] = []
-
-        workflow = self.workflow or policy_for(trade_case.workflow_version)
-        for evidence_type in self.policy.sources:
-            requirement = workflow.requirement(evidence_type)
-            role = ROLE_FOR_TYPE[evidence_type]
-            item = current.get(evidence_type)
-            if item is None:
-                missing.append(
-                    MissingSource(
-                        role=role,
-                        evidence_type=evidence_type,
-                        origin=GapOrigin.MISSING,
-                        safety_critical=requirement.safety_critical,
-                    )
-                )
-                continue
-            if item.producer_role != role:
-                # A role that filed another role's evidence type is an integrity
-                # problem, not a synthesis input.
-                raise FuseContextUnavailable("EVIDENCE_ROLE_MISMATCH")
-            effective = item.effective_status(now)
-            if effective != EvidenceStatus.AVAILABLE:
-                missing.append(
-                    MissingSource(
-                        role=role,
-                        evidence_type=evidence_type,
-                        origin=STATUS_ORIGINS.get(effective, GapOrigin.NOT_AVAILABLE),
-                        safety_critical=requirement.safety_critical,
-                        evidence_id=item.evidence_id,
-                        detail=effective.value,
-                    )
-                )
-                continue
-            sources.append(
-                FuseSourceEvidence(
-                    reference=SourceReference(
-                        role=role,
-                        evidence_type=evidence_type,
-                        evidence_id=item.evidence_id,
-                        submission_fingerprint=item.submission_fingerprint,
-                        status=effective,
-                        acceptance=item.payload.acceptance(),
-                        observed_at=item.observed_at,
-                        valid_until=item.valid_until,
-                        required=requirement.required,
-                        safety_critical=requirement.safety_critical,
-                    ),
-                    **source_view(item.payload),  # type: ignore[arg-type]
-                )
-            )
-
-        # No guard for "nothing at all" here, deliberately. The policy refuses to
-        # exist with an empty source list, and every type it names lands in one
-        # of the two lists above, so both being empty is unreachable. A branch
-        # that cannot fire is not a safeguard but an untested claim that one
-        # exists — and the real case, every source missing, is answered by the
-        # synthesis refusing rather than by the context pretending it cannot look.
-        previous = current.get(EvidenceType.SYNTHESIS)
-        return FuseTaskInput(
-            trade_case_id=trade_case_id,
+        return fuse_task_input(
+            trade_case=trade_case,
+            evidence=evidence,
             task_id=task_id,
-            workflow_version=trade_case.workflow_version,
-            policy_version=self.policy.version,
-            sources=tuple(sources),
-            missing=tuple(missing),
-            supersedes_id=None if previous is None else previous.evidence_id,
-            evaluated_at=now,
+            policy=self.policy,
+            workflow=self.workflow or policy_for(trade_case.workflow_version),
+            now=now,
         )
