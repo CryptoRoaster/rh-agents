@@ -81,6 +81,10 @@ async def types(engine):
                 "SELECT a.attname, format_type(a.atttypid, a.atttypmod) FROM pg_attribute a"
                 " JOIN pg_class c ON c.oid = a.attrelid"
                 " WHERE c.relname = 'discovery_stream_outcomes' AND a.attnum > 0"
+                # Only this test's own schema: the database also holds the table
+                # migrated to head (NUMERIC(24, 6)) in `public`, and which row a
+                # dict kept then depended on the catalog's order.
+                " AND c.relnamespace = current_schema()::regnamespace"
             )
         )
         found = dict(rows.all())

@@ -13,6 +13,28 @@ Two providers, two budgets, one database:
   Helius work **pauses** and discovery continues; the pause is recorded and
   shown. No other provider is tried, nothing is bought.
 
+An approved live run adds hard guards of its own (`CombinedConfig`), each
+enforced in code before a request is sent, never by watching:
+
+- `stop_on_helius_exhausted`: any exhausted Helius budget (run, day, month,
+  in-memory guard) ends the whole run instead of pausing enrichment, and so
+  does a provider refusal (any HTTP status but 200, 429 and 5xx, or ten 429s
+  in a row);
+- `allowed_methods`: any other JSON-RPC method stops the run unsent
+  (`UNEXPECTED_METHOD:<name>`);
+- `helius_attempts_per_second`: no rolling second holds more HTTP attempts,
+  retries included;
+- `helius_credit_rate` (credits, seconds): each enrichment pass plans only
+  what the trailing window still admits; a request that would still push the
+  reserved credits of the window above the cap (a retry) is not sent and
+  stops the run (`BUDGET_EXHAUSTED:HELIUS_CREDIT_RATE_EXCEEDED`);
+- `single_run`: the approval allows one run in its database, ever;
+- `run_scope`: only launches first detected in this run are read, scored,
+  measured or assessed; an earlier run's rows stay exactly as they are.
+
+The window also ends on the wall clock: a machine that slept (monotonic time
+stands still on macOS) never stretches it.
+
 Passes (every `pass_seconds`): finality → enrichment → scores → outcomes.
 Heartbeat every `heartbeat_seconds`. A stop (duration, signal, stop file,
 budget, fatal provider error) drains both loops within `DRAIN_SECONDS`, then
@@ -24,6 +46,7 @@ dependency; its only outputs are rows in its own database.
 
 import asyncio
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -52,6 +75,9 @@ DRAIN_SECONDS: Final = 15.0
 # The local close after the approved window (task drain + final database pass),
 # bounded separately from the window itself: no provider request belongs to it.
 LOCAL_DRAIN_LIMIT_SECONDS: Final = 2 * DRAIN_SECONDS
+# Credits a pass leaves free in the rate window: one retry of the dearest
+# method (`getTransaction`, reserved at 10) never crosses the cap.
+RATE_RESERVE_CREDITS: Final = 10
 DISCOVERY_COMMITMENT: Final = "processed"
 
 
@@ -106,12 +132,25 @@ class CombinedConfig:
     pass_seconds: float = 30.0
     idle_timeout: float = 120.0
     min_reconnect_seconds: float = 5.0
+    # The hard guards of an approved live run (see the module docstring).
+    stop_on_helius_exhausted: bool = False
+    allowed_methods: frozenset[str] | None = None
+    helius_attempts_per_second: int | None = None
+    helius_credit_rate: tuple[int, float] | None = None
+    single_run: bool = False
+    run_scope: bool = False
 
     def __post_init__(self) -> None:
         if not 0 < self.duration_seconds <= 24 * 3600:
             raise CombinedRefused("duration must be within 24 hours")
         if not self.approval_key:
             raise CombinedRefused("a run needs its approval key")
+        if self.helius_credit_rate is not None and not (
+            self.helius_credit_rate[0] > 0 and self.helius_credit_rate[1] > 0
+        ):
+            raise CombinedRefused("a credit rate cap is positive")
+        if self.allowed_methods is not None and not self.allowed_methods:
+            raise CombinedRefused("an allow-list names at least one method")
 
     @property
     def is_fixture(self) -> bool:
@@ -173,6 +212,10 @@ class CombinedObserver:
         # The approved window, fixed when `run` starts (monotonic), and when
         # each part of the stop happened (wall clock, for the run record).
         self._window_end: float | None = None
+        self._wall_end: datetime | None = None
+        self.scope_since: datetime | None = None
+        # Reserved Helius credits of the trailing rate window: (monotonic, credits).
+        self._credits_window: deque[tuple[float, int]] = deque()
         self.diagnostics_errors: dict[str, int] = {}
         self.timeline: dict[str, Any] = {
             "approved_seconds": config.duration_seconds,
@@ -183,6 +226,8 @@ class CombinedObserver:
             "last_helius_request_at": None,
             "helius_requests_after_window": 0,
             "helius_charged_not_sent": 0,
+            "helius_refused_unexpected_method": 0,
+            "helius_refused_credit_rate": 0,
             "last_pumpportal_frame_at": None,
             "socket_closed_at": None,
             "drain_started_at": None,
@@ -206,6 +251,8 @@ class CombinedObserver:
         ended, or once the run is stopping for any other reason."""
         if self._halt.is_set():
             return True
+        if self._wall_end is not None and self._wall() >= self._wall_end:
+            return True
         return self._window_end is not None and self._monotonic() >= self._window_end
 
     def _fail(self, error: BaseException) -> None:
@@ -222,10 +269,34 @@ class CombinedObserver:
         # Charged immediately before the request is sent (conservative: a charge
         # is never skipped). The RPC client checks the window again after this
         # charge; a request it then refuses is counted as charged, not sent.
-        await self.ledger.spend(
-            Provider.HELIUS_FREE,
-            Spend(credits=helius_credits(method), requests=1, http_attempts=1, method=method),
-        )
+        allowed = self.config.allowed_methods
+        if allowed is not None and method not in allowed:
+            self.timeline["helius_refused_unexpected_method"] += 1
+            self._stop(f"UNEXPECTED_METHOD:{method}"[:80])
+            raise RpcError("UNEXPECTED_METHOD", fatal=True)
+        credits = helius_credits(method)
+        rate = self.config.helius_credit_rate
+        if rate is not None:
+            cap, seconds = rate
+            now = self._monotonic()
+            while self._credits_window and now - self._credits_window[0][0] >= seconds:
+                self._credits_window.popleft()
+            if sum(item for _, item in self._credits_window) + credits > cap:
+                self.timeline["helius_refused_credit_rate"] += 1
+                self._stop("BUDGET_EXHAUSTED:HELIUS_CREDIT_RATE_EXCEEDED")
+                raise BudgetExhausted("HELIUS_CREDIT_RATE_EXCEEDED")
+            # Entered before the ledger is awaited: a concurrent charge sees it.
+            entry = (now, credits)
+            self._credits_window.append(entry)
+        try:
+            await self.ledger.spend(
+                Provider.HELIUS_FREE,
+                Spend(credits=credits, requests=1, http_attempts=1, method=method),
+            )
+        except BaseException:
+            if rate is not None and entry in self._credits_window:
+                self._credits_window.remove(entry)  # refused by the ledger: nothing reserved
+            raise
         if self.window_closed():
             self.timeline["helius_charged_not_sent"] += 1
             return
@@ -256,6 +327,16 @@ class CombinedObserver:
 
     # -- periodic work ------------------------------------------------------------------
 
+    def _rate_room(self) -> int | None:
+        """Credits the trailing rate window still admits (None: no rate cap)."""
+        rate = self.config.helius_credit_rate
+        if rate is None:
+            return None
+        cap, seconds = rate
+        now = self._monotonic()
+        used = sum(item for at, item in self._credits_window if now - at < seconds)
+        return max(0, cap - used)
+
     async def _helius_pass(self) -> None:
         # Re-checked every pass: a new UTC day (or month) resumes Helius work;
         # an exhausted run guard or run budget never does.
@@ -264,21 +345,41 @@ class CombinedObserver:
             await self.ledger.exhausted(Provider.HELIUS_FREE) or self.helius_budget.exhausted
         )
         if self.helius_paused is not None:
+            self._helius_exhausted(self.helius_paused)
             return
         now = self._wall()
         try:
-            finality = await check_finality(
-                rpc=self._rpc, state=self.state, commitment=DISCOVERY_COMMITMENT, now=now
+            room = self._rate_room()
+            if room is None or room > RATE_RESERVE_CREDITS:  # a status batch costs one credit
+                finality = await check_finality(
+                    rpc=self._rpc,
+                    state=self.state,
+                    commitment=DISCOVERY_COMMITMENT,
+                    now=now,
+                    since=self.scope_since,
+                )
+                self.reports["finality"].append({"at": now.isoformat(), **finality.__dict__})
+            else:
+                self.reports["finality"].append({"at": now.isoformat(), "deferred": True})
+            # The plan fits what the rate window still admits: the rate cap stays
+            # a backstop (retries), not the normal end of a run.
+            room = self._rate_room()
+            report = await self.enricher.run_pass(
+                max_credits=None if room is None else max(0, room - RATE_RESERVE_CREDITS)
             )
-            self.reports["finality"].append({"at": now.isoformat(), **finality.__dict__})
-            report = await self.enricher.run_pass()
             self.reports["enrichment"].append({"at": now.isoformat(), **report.__dict__})
         except BudgetExhausted as error:
-            # Helius ran out: enrichment pauses, discovery goes on.
+            # Helius ran out: enrichment pauses and discovery goes on, unless
+            # this run's approval ends the whole run on it.
             self.helius_paused = error.code
+            self._helius_exhausted(error.code)
         except ProviderWindowClosed:
             # The approved window ended inside the pass: nothing more is sent.
             self.reports["enrichment"].append({"at": now.isoformat(), "window_closed": True})
+
+    def _helius_exhausted(self, code: str) -> None:
+        if self.config.stop_on_helius_exhausted:
+            self._stop(f"BUDGET_EXHAUSTED:{code}")
 
     async def _passes(self, *, with_rpc: bool) -> None:
         now = self._wall()
@@ -337,8 +438,11 @@ class CombinedObserver:
             await asyncio.gather(sleeper, halted, return_exceptions=True)
 
     def _remaining(self) -> float:
-        assert self._window_end is not None
-        return max(0.0, self._window_end - self._monotonic())
+        """Seconds left in the window, by whichever clock ends it first."""
+        assert self._window_end is not None and self._wall_end is not None
+        monotonic = self._window_end - self._monotonic()
+        wall = (self._wall_end - self._wall()).total_seconds()
+        return max(0.0, min(monotonic, wall))
 
     async def _deadline(self) -> None:
         # Measured from the start of `run` (not from when this task starts), so
@@ -383,6 +487,7 @@ class CombinedObserver:
             "helius_guard": self.helius_budget.counters().model_dump(mode="json"),
             "budget_exhausted": self.discovery_budget.exhausted,
             "duration_seconds": self.config.duration_seconds,
+            "guards": self._guards_report(),
             "window": self._window_report(),
             "provider_schema": self.subscriber.schema.summary(),
             "diagnostic_samples": self.subscriber.samples.summary()
@@ -392,6 +497,20 @@ class CombinedObserver:
                 "are not recovered and completeness is not claimed."
             ),
             **{name: list(items) for name, items in self.reports.items()},
+        }
+
+    def _guards_report(self) -> dict[str, Any]:
+        rate = self.config.helius_credit_rate
+        return {
+            "stop_on_helius_exhausted": self.config.stop_on_helius_exhausted,
+            "allowed_methods": sorted(self.config.allowed_methods or ()) or None,
+            "helius_attempts_per_second": self.config.helius_attempts_per_second,
+            "helius_credit_rate": None
+            if rate is None
+            else {"credits": rate[0], "seconds": rate[1]},
+            "helius_credits_in_rate_window": sum(item for _, item in self._credits_window),
+            "single_run": self.config.single_run,
+            "scope_since": self.scope_since.isoformat() if self.scope_since else None,
         }
 
     def _window_report(self) -> dict[str, Any]:
@@ -412,6 +531,11 @@ class CombinedObserver:
     async def run(self, stop: asyncio.Event) -> CombinedResult:
         self._window_end = self._monotonic() + self.config.duration_seconds
         began = self._wall()
+        self._wall_end = began + timedelta(seconds=self.config.duration_seconds)
+        if self.config.run_scope:
+            self.scope_since = began
+            self.passes.limit_to(began)
+            self.claims.scope_since = began
         self.timeline["started_at"] = began.isoformat()
         self.timeline["window_end_at"] = (
             began + timedelta(seconds=self.config.duration_seconds)
@@ -430,6 +554,7 @@ class CombinedObserver:
             self.config.approval_key,
             PUMPPORTAL_RUN_GUARD,
             now=now,
+            single_run=self.config.single_run,
             run=RunRecord(
                 run_id=self.run_id,
                 mode=self.config.mode.value,
@@ -457,8 +582,11 @@ class CombinedObserver:
             sleep=self._sleep,
             charge=self._charge_helius,
             closed=self.window_closed,
+            max_attempts_per_second=self.config.helius_attempts_per_second,
+            strict=self.config.stop_on_helius_exhausted,
         )
         self.enricher = Enricher(self.sessions, self._rpc, caps=self.config.caps, wall=self._wall)
+        self.enricher.scope_since = self.scope_since
         self.subscriber = PumpPortalSubscriber(
             self._ws[0],
             self._ws[1],

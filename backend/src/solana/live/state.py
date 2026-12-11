@@ -144,7 +144,13 @@ class ObserverState:
     # -- budget ledger ---------------------------------------------------------
 
     async def open_budget(
-        self, key: str, limits: BudgetLimits, *, now: datetime, run: "RunRecord | None" = None
+        self,
+        key: str,
+        limits: BudgetLimits,
+        *,
+        now: datetime,
+        run: "RunRecord | None" = None,
+        single_run: bool = False,
     ) -> Budget:
         """Open (or resume) the budget `key`; with `run`, also take its lease.
 
@@ -152,6 +158,10 @@ class ObserverState:
         the key must not be exhausted, and no other run may hold the key (a run
         holds it until it stops or its heartbeat is older than `LEASE_SECONDS`).
         Two observers therefore never spend one budget side by side.
+
+        `single_run`: the key allows one run in this database, ever. Any run
+        recorded under it (stopped, crashed or still running) refuses the
+        start: no resume, no extension, no repetition.
         """
         stored_limits = limits.model_dump(mode="json")
         async with self.sessions.begin() as session:
@@ -173,6 +183,19 @@ class ObserverState:
                 raise LedgerRefused(f"Budget {key!r} was opened with other limits")
             if row.exhausted is not None:
                 raise LedgerRefused(f"Budget {key!r} is exhausted ({row.exhausted})")
+            if run is not None and single_run:
+                earlier = (
+                    await session.execute(
+                        select(observer_runs.c.run_id)
+                        .where(observer_runs.c.budget_key == key)
+                        .limit(1)
+                    )
+                ).first()
+                if earlier is not None:
+                    raise LedgerRefused(
+                        f"Budget {key!r} allows a single run and already had it "
+                        f"(run {earlier.run_id}): no resume, extension or repetition"
+                    )
             if run is not None:
                 holder = (
                     await session.execute(
@@ -307,12 +330,15 @@ class ObserverState:
 
     # -- finality ----------------------------------------------------------------
 
-    async def track_new_launches(self, *, commitment: str, now: datetime) -> int:
+    async def track_new_launches(
+        self, *, commitment: str, now: datetime, since: datetime | None = None
+    ) -> int:
         """Start tracking the first signature of every launch not tracked yet.
 
         `first_seen_at` is when the launch was first detected, not when this
         pass ran (LIVE01: tracking at pass time made the first check wait a
         second pass, and a 60 s run made no finality request at all).
+        `since`: only launches first detected at or after it (a run's own).
         """
         observed = (
             FinalityStatus.PROCESSED if commitment == "processed" else FinalityStatus.CONFIRMED
@@ -333,7 +359,10 @@ class ObserverState:
                             signature_finality.c.signature == launches.c.first_signature,
                         ),
                     )
-                    .where(signature_finality.c.signature.is_(None))
+                    .where(
+                        signature_finality.c.signature.is_(None),
+                        *([launches.c.first_detected_at >= since] if since is not None else []),
+                    )
                 )
             ).all()
             for row in rows:
@@ -354,9 +383,10 @@ class ObserverState:
         return len(rows)
 
     async def unfinalized(
-        self, *, older_than: datetime, limit: int
+        self, *, older_than: datetime, limit: int, since: datetime | None = None
     ) -> list[tuple[str, str, datetime, int]]:
-        """Open signatures (network, signature, first seen, checks so far), oldest first."""
+        """Open signatures (network, signature, first seen, checks so far), oldest
+        first; with `since`, only those first seen at or after it."""
         async with self.sessions() as session:
             rows = await session.execute(
                 select(
@@ -368,6 +398,7 @@ class ObserverState:
                 .where(
                     signature_finality.c.status.in_(OPEN_FINALITY),
                     signature_finality.c.first_seen_at <= older_than,
+                    *([signature_finality.c.first_seen_at >= since] if since is not None else []),
                 )
                 .order_by(signature_finality.c.first_seen_at)
                 .limit(limit)

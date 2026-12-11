@@ -4,7 +4,7 @@
     uv run python -m src.solana.live.run fixture --duration 600 --speed 1
     uv run python -m src.solana.live.run live --duration 1800     # needs approval 01
     uv run python -m src.solana.live.run discovery-fixture --duration 120 --speed 1
-    uv run python -m src.solana.live.run discovery-live --duration 3600  # needs approval 02
+    uv run python -m src.solana.live.run discovery-live --duration 3600  # needs approval 03
     uv run python -m src.solana.live.run stop
     uv run python -m src.solana.live.run status
     uv run python -m src.solana.live.run budgets
@@ -34,16 +34,23 @@ reach a provider, and it refuses to start unless
 `RH_SOLANA_LIVE_OBSERVATION_02` (LIVE02, 2026-12-06). That approval is
 **consumed** like approval 01: no further run starts under it, on any
 database (a fresh database would otherwise open a fresh run budget for the
-same key, multiplying one approval). A new run needs a new, explicit approval
-added here by a separately approved order; until then `discovery-live`
-refuses before any database or network is touched. The checks a future
-approval still passes through stay in place: an https Helius URL, at most
-`MAX_DISCOVERY_LIVE_DURATION` seconds, the fixed key-less PumpPortal URL with
-only the two free subscriptions.
+same key, multiplying one approval).
 
-Approval keys are never reused; each approval has its own run budget
-(`LIVE02_RUN_LIMITS`) on top of the Helius/PumpPortal day and month budgets
-in `src.solana.live.costs`.
+A live discovery approval is a `DiscoveryApproval`: one run, fixed in code
+with everything it may do. `RH_SOLANA_LIVE_OBSERVATION_03` (LIVE03) is open
+for exactly one run of at most 3600 s on `solana_discovery_live02`, with a
+run budget of 1500 Helius credits and 1500 Helius requests (every attempt,
+retries included), at most 5 attempts per second and 2 at a time, at most
+100 reserved credits in any 300 s, only the four enrichment methods, and
+PumpPortal at most 10 000 messages, 20 MB and 20 reconnects. Reaching any
+of them ends the run. The approval refuses before any database or network
+is touched when the key, the database name, the duration or the https URL
+do not match; the run itself refuses (before anything is sent) when its
+database already recorded a run under the key. After the run the key moves
+to `CONSUMED_APPROVALS` in a separate change.
+
+Approval keys are never reused; each approval has its own run budget on top
+of the Helius/PumpPortal day and month budgets in `src.solana.live.costs`.
 
 URLs are never printed or stored beyond scheme and host (they may carry an
 API key). A run stops at its duration, on SIGINT/SIGTERM, when the stop file
@@ -54,22 +61,30 @@ import argparse
 import asyncio
 import json
 import os
+import pwd
 import signal
 import stat
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Final
 from urllib.parse import urlsplit
 
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import ArgumentError
+from sqlalchemy.exc import ArgumentError, IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from src.solana.live.budget import BudgetLimits
-from src.solana.live.combined import CombinedConfig, CombinedMode, CombinedObserver
+from src.solana.live.combined import (
+    CombinedConfig,
+    CombinedMode,
+    CombinedObserver,
+    CombinedRefused,
+)
 from src.solana.live.costs import PeriodLimits, Provider
 from src.solana.live.fixture import FixtureHttpPort, FixtureWsPort, build_scenario
 from src.solana.live.ledger import ledger_rows
@@ -77,6 +92,7 @@ from src.solana.live.observer import Observer, ObserverConfig, ObserverMode
 from src.solana.live.pumpportal import PUMPPORTAL_URL
 from src.solana.live.pumpportal_fixture import HeliusFixturePort, PumpPortalFixturePort
 from src.solana.live.pumpportal_fixture import build_scenario as build_discovery_scenario
+from src.solana.live.state import LedgerRefused
 from src.solana.live.views import Views
 from src.solana.persistence import (
     MIGRATIONS,
@@ -103,6 +119,50 @@ LIVE02_RUN_LIMITS: Final = {
         credits=0, ws_messages=20_000, ws_bytes=50_000_000, reconnects=20
     ),
 }
+LIVE03_APPROVAL: Final = "RH_SOLANA_LIVE_OBSERVATION_03"
+
+
+@dataclass(frozen=True)
+class DiscoveryApproval:
+    """One approved live discovery run, and everything it may do."""
+
+    key: str
+    database: str  # the one database the run may write (its name)
+    max_duration_seconds: float
+    run_limits: Mapping[Provider, PeriodLimits]  # the approval's whole budget
+    allowed_methods: frozenset[str]
+    helius_attempts_per_second: int
+    helius_credit_rate: tuple[int, float]  # (credits, seconds), trailing window
+    # The database must already hold a stopped run under this key: it names
+    # the one database the approval was given for, not merely its name.
+    predecessor_key: str | None = None
+
+
+LIVE03: Final = DiscoveryApproval(
+    key=LIVE03_APPROVAL,
+    database="solana_discovery_live02",
+    max_duration_seconds=3_600,
+    run_limits=MappingProxyType(
+        {
+            Provider.HELIUS_FREE: PeriodLimits(credits=1_500, requests=1_500),
+            Provider.PUMPPORTAL_FREE: PeriodLimits(
+                credits=0, ws_messages=10_000, ws_bytes=20_000_000, reconnects=20
+            ),
+        }
+    ),
+    allowed_methods=frozenset(
+        {"getMultipleAccounts", "getSignatureStatuses", "getTokenLargestAccounts", "getTransaction"}
+    ),
+    helius_attempts_per_second=5,
+    helius_credit_rate=(100, 300.0),  # more than 20 credits a minute over 5 minutes
+    predecessor_key="RH_SOLANA_LIVE_OBSERVATION_02",  # LIVE03 continues LIVE02's database
+)
+# Only these URL parameters may accompany an approved run's database: one
+# such as `database=` or `dbname=` would connect elsewhere than the URL names.
+APPROVED_URL_PARAMETERS: Final = frozenset({"host", "port"})
+# One marker file per used approval, on this machine, outside any database: a
+# fresh or restored database cannot reopen an approval that already ran here.
+APPROVAL_MARKERS: Final = Path(".local/state/rh-solana-observer/approvals")
 FIXTURE_RUN_LIMITS: Final = {
     Provider.HELIUS_FREE: PeriodLimits(credits=2_000),
     Provider.PUMPPORTAL_FREE: PeriodLimits(credits=0, ws_messages=5_000),
@@ -131,8 +191,8 @@ def provider_url(environ: Mapping[str, str], name: str, scheme: str) -> str:
 # further run may start under it, whatever database is configured (a fresh
 # database would otherwise open a fresh budget for the same key).
 CONSUMED_APPROVALS: Final = frozenset({APPROVED_ORDER, DISCOVERY_APPROVED_ORDER})
-# Approvals `discovery-live` accepts now: none (approval 02 is consumed).
-DISCOVERY_APPROVALS: Final = frozenset[str]()
+# Approvals `discovery-live` accepts now: LIVE03, for its one run.
+DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType({LIVE03.key: LIVE03})
 
 
 def approve_live(environ: Mapping[str, str]) -> tuple[str, str]:
@@ -263,27 +323,99 @@ async def _quality_replay(url: str, *, dry_run: bool) -> int:
 
 
 def approve_discovery(
-    environ: Mapping[str, str], approvals: frozenset[str] = DISCOVERY_APPROVALS
-) -> str:
+    environ: Mapping[str, str],
+    approvals: Mapping[str, DiscoveryApproval] = DISCOVERY_APPROVALS,
+) -> tuple[str, DiscoveryApproval]:
+    """The Helius URL and the approval, or Refused: nothing is touched before."""
     given = environ.get(APPROVAL_ENV)
     if given in CONSUMED_APPROVALS:
         raise Refused(
             f"{given} is consumed: its run budget belongs to its one run and no further "
             "run starts under it, on any database. A new run needs a new, explicit approval."
         )
-    if given not in approvals:
+    approval = approvals.get(given or "")
+    if approval is None:
         raise Refused(
             "Cost-optimised live discovery is not approved: no approval is open for "
-            f"`discovery-live` ({DISCOVERY_APPROVED_ORDER} is consumed). Real provider "
-            "calls need a new, separately approved order."
+            f"`discovery-live` under {given or 'no key'} ({DISCOVERY_APPROVED_ORDER} is "
+            "consumed). Real provider calls need a new, separately approved order."
         )
-    return provider_url(environ, HTTP_URL_ENV, "https")
-
-
-def check_discovery_duration(duration: float) -> None:
-    if not 0 < duration <= MAX_DISCOVERY_LIVE_DURATION:
+    url = provider_url(environ, HTTP_URL_ENV, "https")
+    try:
+        parsed = make_url(database_url(environ))
+    except ArgumentError:
+        parsed = None
+    if parsed is None or parsed.database != approval.database:
         raise Refused(
-            f"A live discovery run lasts at most {MAX_DISCOVERY_LIVE_DURATION} s in this stage"
+            f"{approval.key} is bound to the database {approval.database}: "
+            "it never runs on another one"
+        )
+    if extra := sorted(set(parsed.query) - APPROVED_URL_PARAMETERS):
+        raise Refused(
+            f"{approval.key} is bound to the database {approval.database}: its URL takes "
+            f"only {', '.join(sorted(APPROVED_URL_PARAMETERS))}, not {', '.join(extra)}"
+        )
+    return url, approval
+
+
+async def check_bound_database(
+    sessions: async_sessionmaker,  # type: ignore[type-arg]
+    approval: DiscoveryApproval,
+) -> None:
+    """After connecting: the server's own database name, and the predecessor run."""
+    from sqlalchemy import select, text
+
+    from src.solana.discovery.sql import observer_runs
+
+    async with sessions() as session:
+        if session.get_bind().dialect.name == "postgresql":
+            name = (await session.execute(text("select current_database()"))).scalar_one()
+        else:  # SQLite (tests): the file's name
+            name = Path(session.get_bind().url.database or "").stem
+        if name != approval.database:
+            raise Refused(
+                f"{approval.key} is bound to the database {approval.database}, connected to {name}"
+            )
+        if approval.predecessor_key is not None:
+            earlier = (
+                await session.execute(
+                    select(observer_runs.c.run_id).where(
+                        observer_runs.c.budget_key == approval.predecessor_key,
+                        observer_runs.c.stopped_at.is_not(None),
+                    )
+                )
+            ).first()
+            if earlier is None:
+                raise Refused(
+                    f"{approval.key} runs only on the database that holds the stopped run "
+                    f"of {approval.predecessor_key}"
+                )
+
+
+def claim_approval(home: Path, key: str) -> Path:
+    """Mark the approval used on this machine, once (O_EXCL), or refuse."""
+    directory = home / APPROVAL_MARKERS
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    status = directory.lstat()
+    if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.getuid() or status.st_mode & 0o077:
+        raise Refused(f"{directory} must be a directory owned by this user with mode 0700")
+    path = directory / key
+    try:
+        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        raise Refused(
+            f"{key} was already used on this machine ({path}): an approval allows one run"
+        ) from None
+    with os.fdopen(descriptor, "w") as marker:
+        marker.write(f"{key} {datetime.now(UTC).isoformat()}\n")
+    return path
+
+
+def check_discovery_duration(duration: float, limit: float = MAX_DISCOVERY_LIVE_DURATION) -> None:
+    if not 0 < duration <= min(limit, MAX_DISCOVERY_LIVE_DURATION):
+        raise Refused(
+            f"A live discovery run lasts at most {min(limit, MAX_DISCOVERY_LIVE_DURATION):g} s "
+            "under its approval"
         )
 
 
@@ -297,6 +429,10 @@ async def _observe_combined(observer: CombinedObserver) -> int:
     watcher = asyncio.create_task(_watch_stop(stop, path))
     try:
         result = await observer.run(stop)
+    except (LedgerRefused, CombinedRefused) as error:  # refused before anything was sent
+        raise Refused(str(error)) from None
+    except IntegrityError:  # a second process opened the same approval at the same moment
+        raise Refused("another run opened this approval at the same moment") from None
     finally:
         watcher.cancel()
     summary = {
@@ -317,8 +453,8 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
         if not 0 < args.duration <= MAX_LIVE_DURATION:
             raise Refused(f"A live observation lasts at most {MAX_LIVE_DURATION} s in this stage")
     if args.command == "discovery-live":  # likewise refused before anything is touched
-        approve_discovery(environ)
-        check_discovery_duration(args.duration)
+        _, approval = approve_discovery(environ)
+        check_discovery_duration(args.duration, approval.max_duration_seconds)
     if args.command == "quality-replay":  # its own URL: never the observer's database
         return await _quality_replay(replay_url(environ), dry_run=args.dry_run)
     url = database_url(environ)
@@ -366,9 +502,12 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
             )
         )
     if args.command == "discovery-live":
-        helius_url = approve_discovery(environ)
-        # Its own key: a run budget (and any billing record) belongs to one approval.
-        approved = environ[APPROVAL_ENV]
+        helius_url, approval = approve_discovery(environ)
+        check_discovery_duration(args.duration, approval.max_duration_seconds)
+        await check_bound_database(sessions, approval)
+        # The account's own home (from the password database), not $HOME: a
+        # changed environment never finds a fresh marker directory.
+        claim_approval(Path(pwd.getpwuid(os.getuid()).pw_dir), approval.key)
         from src.solana.live import net  # the only network import, after the approval
 
         helius = net.HttpxPort()
@@ -377,9 +516,16 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
                 CombinedObserver(
                     CombinedConfig(
                         mode=CombinedMode.LIVE_OBSERVE,
-                        approval_key=approved,
+                        # Its own key: a run budget (and any billing) belongs to one approval.
+                        approval_key=approval.key,
                         duration_seconds=args.duration,
-                        run_limits=dict(LIVE02_RUN_LIMITS),
+                        run_limits=dict(approval.run_limits),
+                        stop_on_helius_exhausted=True,
+                        allowed_methods=approval.allowed_methods,
+                        helius_attempts_per_second=approval.helius_attempts_per_second,
+                        helius_credit_rate=approval.helius_credit_rate,
+                        single_run=True,
+                        run_scope=True,
                     ),
                     sessions=sessions,
                     ws_port=net.WebsocketsPort(),
@@ -450,7 +596,7 @@ def parser() -> argparse.ArgumentParser:
     discovery_fixture.add_argument("--duration", type=float, default=120)
     discovery_fixture.add_argument("--speed", type=float, default=1.0)
     discovery_live = commands.add_parser(
-        "discovery-live", help="free PumpPortal discovery + selective Helius (approval 02)"
+        "discovery-live", help="free PumpPortal discovery + selective Helius (approval 03)"
     )
     discovery_live.add_argument("--duration", type=float, default=MAX_DISCOVERY_LIVE_DURATION)
     commands.add_parser("stop", help="ask a running observer to stop")

@@ -132,12 +132,19 @@ touched, so nothing else is needed.
    ```
 
    Running it again is a no-op that prints the same result.
-4. **Verify.**
+4. **Restart both APIs (8100, 8103).** An API reads the schema version once,
+   when it starts. An API that was already running before the migration keeps
+   reporting `schema_version` 2 and leaves the data-quality views off, even
+   though the database is at 3. Restart each API with `stop.sh` and
+   `cockpit.sh` (§5); the web servers can keep running. Commissioning-A
+   needed this step on 2026-12-10: the status reported 2 until both APIs were
+   restarted at 22:32:40–43.
+5. **Verify.**
    - Version rows are 1, 2 and 3.
    - The four new tables exist and are empty.
    - Every earlier table's digest is unchanged.
    - The smoke checks from §5 pass.
-   - `status.schema_version` is 3.
+   - `status.schema_version` is 3 on 8100 and on 8103 (after step 4).
 
 **Rollback B.** Only needed if the #128 code must run again, because it
 refuses version 3. Nothing is ever downgraded or dropped in place:
@@ -194,13 +201,19 @@ pilot run, the provider-budget and approval procedures of
 
 ## 9. Observer stop, restart and crash recovery
 
-These rules apply to any approved `discovery-live` run. Each is covered by a
-test (`tests/solana/test_observer_restart.py`).
+These rules apply to any `discovery-live` observer. Each is covered by a
+test (`tests/solana/test_observer_restart.py`, `tests/solana/test_live03_guards.py`).
+An approved live run (a `DiscoveryApproval`, LIVE03 onwards) is stricter:
+its approval allows **one run**, so the restart rules below apply to
+fixture runs and to the code path, never to a live approval (§10).
 
 - **Stop.** `python -m src.solana.live.run stop` or SIGTERM. The run drains
   within `DRAIN_SECONDS`, writes its final heartbeat, budget and stop reason,
   and sends nothing after its window.
-- **Restart under the same approval.** Use the same database. The run budget
+- **Live approvals: no restart at all.** Any run recorded under the key in
+  its database (stopped, crashed or running) refuses the next start before
+  it connects. A run that ended early stays ended; its approval is used.
+- **Restart under the same key (fixture runs).** Use the same database. The run budget
   is counted on, not reset, and every Helius request appears once in the
   ledger. Replayed PumpPortal messages are duplicates. Launches during the
   downtime are not recovered: PumpPortal has no replay, and the gap is
@@ -213,7 +226,52 @@ test (`tests/solana/test_observer_restart.py`).
 - **Never a fresh database for the same approval.** The day and month
   budgets live per database. A fresh one would open fresh periods.
 - **Exhausted budget.** An exhausted PumpPortal run budget refuses the
-  restart. An exhausted Helius budget only pauses enrichment.
-- **Sleep.** On macOS the run window is measured on the monotonic clock,
-  which stops while the machine sleeps. Keep the machine awake for the whole
-  run, for example by starting the observer under `caffeinate -i`.
+  restart. An exhausted Helius budget pauses enrichment in a fixture run and
+  ends a live run.
+- **Sleep.** The window ends on the monotonic clock or on the wall clock,
+  whichever comes first. On macOS the monotonic clock stops while the
+  machine sleeps; the wall clock then ends the window within one heartbeat
+  of waking. Keep the machine awake anyway (`caffeinate -ims`), or the run
+  loses the sleeping time.
+
+## 10. LIVE03: one approved run (`RH_SOLANA_LIVE_OBSERVATION_03`)
+
+The approval is code: `LIVE03` in `src/solana/live/run.py`. It holds for
+exactly one run, and every limit is enforced before a request is sent:
+
+| Guard | LIVE03 | On reaching it |
+|---|---|---|
+| Database | `solana_discovery_live02` only: the URL's name (with no parameter but `host` and `port`), the server's `current_database()`, and a stopped LIVE02 run in it | refused before any provider is touched |
+| Duration | ≤ 3600 s, monotonic and wall clock | `DURATION_REACHED` |
+| Helius run budget | 1500 credits, 1500 requests (every attempt, retries included) | `BUDGET_EXHAUSTED:HELIUS_FREE_RUN_…` |
+| Helius day / month | 20 000 / 600 000 credits (no extra permission) | `BUDGET_EXHAUSTED:…` |
+| Helius pace | ≤ 5 attempts in any second, ≤ 2 at a time, ≤ 300 a minute | waits (never past the window) |
+| Helius credit rate | ≤ 100 reserved credits in any 300 s; each pass plans only what the window admits | a retry that would cross it: `BUDGET_EXHAUSTED:HELIUS_CREDIT_RATE_EXCEEDED` |
+| Provider refusals | any HTTP status but 200, 429, 5xx; ten 429s in a row | `PROVIDER_FATAL:<code>` |
+| Helius methods | `getMultipleAccounts`, `getSignatureStatuses`, `getTokenLargestAccounts`, `getTransaction` | `UNEXPECTED_METHOD:<name>` |
+| PumpPortal | 10 000 messages, 20 MB, 20 reconnects, ≤ 2000 messages a minute, ≥ 5 s between connects | `BUDGET_EXHAUSTED:…` |
+| Runs | one, ever: no earlier run under the key in its database, and no marker `~/.local/state/rh-solana-observer/approvals/<key>` on this machine (created with `O_EXCL` before the provider is touched) | refused |
+
+Reservation: each Helius attempt is charged to the day, month and run rows
+in one transaction before it is sent, at the higher documented cost
+(`getTransaction` 10). A charge that would cross a limit is refused and
+nothing is sent. Two tasks cannot spend past a limit together.
+
+Scope: the run reads, scores, measures and assesses only launches it first
+detected itself. The LIVE02 rows (launches, open outcome windows, finality,
+snapshots, scores) stay as they are; a migration claim about a LIVE02 launch
+is stored as a claim only (`migrations_out_of_scope`).
+
+The marker is created just before the provider is touched, after the
+database checks. A start that is refused after that point, or that fails,
+also uses the approval on this machine. Deleting the marker would reopen it.
+That is never done: a new run needs a new approval.
+
+What the guards cannot see: a copy of the database restored on another
+machine before LIVE03 ran would pass every check there. The change that moves
+the key to `CONSUMED_APPROVALS` closes that gap for good, so it follows the
+run at once.
+
+After the run the key moves to `CONSUMED_APPROVALS` in a separate change,
+also after a failed or refused run.
+
