@@ -40,6 +40,11 @@ Heartbeat every `heartbeat_seconds`. A stop (duration, signal, stop file,
 budget, fatal provider error) drains both loops within `DRAIN_SECONDS`, then
 runs a final database-only pass and writes the last heartbeat.
 
+The run's phases (observation, provider deadline, local drain, and the
+watchdog's TERM/KILL times) are one `RunDeadlines`, built at the start of
+`run` from the same instant as the window; `on_deadlines` receives it at once
+(the command line writes the watchdog's identity file from it).
+
 The observer never trades and holds no risk, approval, execution or signing
 dependency; its only outputs are rows in its own database.
 """
@@ -62,6 +67,7 @@ from src.solana.live.backfill import check_finality
 from src.solana.live.budget import Budget, BudgetExhausted, BudgetLimits
 from src.solana.live.claims import ClaimSink
 from src.solana.live.costs import PLANS, PeriodLimits, Provider, ProviderPlan, helius_credits
+from src.solana.live.deadlines import RunDeadlines
 from src.solana.live.enrichment import Enricher, EnrichmentCaps
 from src.solana.live.ledger import ProviderLedger, Spend
 from src.solana.live.passes import Passes
@@ -178,8 +184,11 @@ class CombinedObserver:
         wall: Callable[[], datetime] = lambda: datetime.now(UTC),
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        on_deadlines: Callable[[RunDeadlines], None] | None = None,
     ) -> None:
         self.config = config
+        self._on_deadlines = on_deadlines
+        self.deadlines: RunDeadlines | None = None
         self.sessions = sessions
         self.state = ObserverState(sessions)
         self.store = SqlLaunchStore(sessions)
@@ -222,6 +231,11 @@ class CombinedObserver:
             "local_drain_limit_seconds": LOCAL_DRAIN_LIMIT_SECONDS,
             "started_at": None,
             "window_end_at": None,
+            # From `self.deadlines` (see `src.solana.live.deadlines`).
+            "provider_deadline_at": None,
+            "drain_deadline_at": None,
+            "watchdog_term_at": None,
+            "watchdog_kill_at": None,
             "halted_at": None,
             "last_helius_request_at": None,
             "helius_requests_after_window": 0,
@@ -235,6 +249,7 @@ class CombinedObserver:
             "final_pass_seconds": None,
             "stopped_at": None,
             "local_drain_seconds": None,
+            "drain_within_deadline": None,
         }
 
     # -- stopping -------------------------------------------------------------------
@@ -536,10 +551,22 @@ class CombinedObserver:
             self.scope_since = began
             self.passes.limit_to(began)
             self.claims.scope_since = began
+        self.deadlines = deadlines = RunDeadlines.build(
+            began,
+            approved_seconds=self.config.duration_seconds,
+            local_drain_limit_seconds=LOCAL_DRAIN_LIMIT_SECONDS,
+        )
         self.timeline["started_at"] = began.isoformat()
-        self.timeline["window_end_at"] = (
-            began + timedelta(seconds=self.config.duration_seconds)
-        ).isoformat()
+        self.timeline["window_end_at"] = deadlines.observation_end_at.isoformat()
+        for name in (
+            "provider_deadline_at",
+            "drain_deadline_at",
+            "watchdog_term_at",
+            "watchdog_kill_at",
+        ):
+            self.timeline[name] = getattr(deadlines, name).isoformat()
+        if self._on_deadlines is not None:  # before anything is opened or sent
+            self._on_deadlines(deadlines)
         if await self.state.has_launches(is_fixture=not self.config.is_fixture):
             raise CombinedRefused(
                 "This database holds "
@@ -645,6 +672,7 @@ class CombinedObserver:
         self.timeline["local_drain_seconds"] = round(
             max(0.0, (stopped - closed_at).total_seconds()), 3
         )
+        self.timeline["drain_within_deadline"] = stopped <= deadlines.drain_deadline_at
         await self.state.save_budget(
             self.config.approval_key, self.discovery_budget, now=self._wall()
         )

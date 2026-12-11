@@ -53,6 +53,12 @@ now, and a new run needs a new order with its own key.
 Approval keys are never reused; each approval has its own run budget on top
 of the Helius/PumpPortal day and month budgets in `src.solana.live.costs`.
 
+`discovery-live --identity-file PATH` makes the observer write its own
+identity (pid, process start, approval key, `RunDeadlines`) to PATH as soon as
+its window starts, for `python -m src.solana.live.watchdog` (see
+docs/solana-observer-watchdog.md). PATH must not exist yet; it is never
+overwritten.
+
 URLs are never printed or stored beyond scheme and host (they may carry an
 API key). A run stops at its duration, on SIGINT/SIGTERM, when the stop file
 appears (`stop` creates it) or when any budget limit is reached.
@@ -67,7 +73,7 @@ import signal
 import stat
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -87,6 +93,7 @@ from src.solana.live.combined import (
     CombinedRefused,
 )
 from src.solana.live.costs import PeriodLimits, Provider
+from src.solana.live.deadlines import RunDeadlines
 from src.solana.live.fixture import FixtureHttpPort, FixtureWsPort, build_scenario
 from src.solana.live.ledger import ledger_rows
 from src.solana.live.observer import Observer, ObserverConfig, ObserverMode
@@ -95,6 +102,13 @@ from src.solana.live.pumpportal_fixture import HeliusFixturePort, PumpPortalFixt
 from src.solana.live.pumpportal_fixture import build_scenario as build_discovery_scenario
 from src.solana.live.state import LedgerRefused
 from src.solana.live.views import Views
+from src.solana.live.watchdog import (
+    IdentityError,
+    ProcessReader,
+    check_identity_target,
+    read_process,
+    write_identity,
+)
 from src.solana.persistence import (
     MIGRATIONS,
     IsolationError,
@@ -423,6 +437,28 @@ def check_discovery_duration(duration: float, limit: float = MAX_DISCOVERY_LIVE_
         )
 
 
+def check_identity_file(path: Path, *, read: ProcessReader = read_process) -> None:
+    """Before the approval is claimed: the identity file can be written later."""
+    try:
+        check_identity_target(path, read=read)
+    except IdentityError as error:
+        raise Refused(f"--identity-file: {error}") from None
+
+
+def identity_hook(
+    path: Path, approval_key: str, *, read: ProcessReader = read_process
+) -> Callable[[RunDeadlines], None]:
+    """The observer's own identity, written once its deadlines are fixed."""
+
+    def write(deadlines: RunDeadlines) -> None:
+        try:
+            write_identity(path, deadlines, approval_key, read=read)
+        except IdentityError as error:  # before anything is opened or sent
+            raise Refused(f"--identity-file: {error}") from None
+
+    return write
+
+
 async def _observe_combined(observer: CombinedObserver) -> int:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -459,6 +495,8 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     if args.command == "discovery-live":  # likewise refused before anything is touched
         _, approval = approve_discovery(environ)
         check_discovery_duration(args.duration, approval.max_duration_seconds)
+        if args.identity_file is not None:
+            check_identity_file(args.identity_file)
     if args.command == "quality-replay":  # its own URL: never the observer's database
         return await _quality_replay(replay_url(environ), dry_run=args.dry_run)
     url = database_url(environ)
@@ -537,6 +575,9 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
                     http_port=helius,
                     http_url=helius_url,
                     provider_hosts=f"{provider_host(PUMPPORTAL_URL)}+{provider_host(helius_url)}",
+                    on_deadlines=None
+                    if args.identity_file is None
+                    else identity_hook(args.identity_file, approval.key),
                 )
             )
         finally:
@@ -603,6 +644,12 @@ def parser() -> argparse.ArgumentParser:
         "discovery-live", help="free PumpPortal discovery + selective Helius (approval 03)"
     )
     discovery_live.add_argument("--duration", type=float, default=MAX_DISCOVERY_LIVE_DURATION)
+    discovery_live.add_argument(
+        "--identity-file",
+        type=Path,
+        default=None,
+        help="write this run's identity for the watchdog (a new file, mode 0600)",
+    )
     commands.add_parser("stop", help="ask a running observer to stop")
     commands.add_parser("status", help="print the cockpit status as JSON")
     commands.add_parser("budgets", help="print the provider day/month/run budgets as JSON")
