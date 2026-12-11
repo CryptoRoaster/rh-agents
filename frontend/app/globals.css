@@ -3032,3 +3032,14 @@ main {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+.agents-page > * {
+  min-width: 0;
+}
+.agent-offline p,
+.agent-status li,
+.offline-head p {
+  overflow-wrap: anywhere;
+}
+.offline-section .table-scroll {
+  position: relative;
+}
