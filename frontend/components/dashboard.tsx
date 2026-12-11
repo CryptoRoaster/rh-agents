@@ -9,6 +9,7 @@ import { KpiRow } from "./console/kpi-card";
 import { ActivityFeed } from "./console/activity-feed";
 import { AgentNetwork } from "./console/agent-network";
 import { AgentOverview } from "./console/agent-card";
+import { SolanaPanel } from "./console/solana-panel";
 import {
   MarketAnalytics,
   RiskDistribution,
@@ -18,16 +19,14 @@ import {
 const EquityChart = dynamic(() => import("./equity-chart"), {
   ssr: false,
   loading: () => (
-    <section className="panel chart-loading">
-      Loading paper equity chart…
-    </section>
+    <section className="panel chart-loading">Lade Paper-Equity-Chart …</section>
   ),
 });
 export function Dashboard() {
   return (
     <div className="workspace">
       <a className="skip-link" href="#dashboard">
-        Skip to dashboard
+        Zum Dashboard springen
       </a>
       <Sidebar />
       <div className="main-wrap">
@@ -36,14 +35,15 @@ export function Dashboard() {
           <div className="demo-banner">
             <span>
               <CircleHelp size={13} />
-              <strong>Paper workspace</strong> · Portfolio, performance & agent
-              activity are illustrative demo data.
+              <strong>Paper-Arbeitsbereich</strong> · Portfolio, Performance und
+              Agentenaktivität sind illustrative Demodaten. Echte Daten sind als
+              solche gekennzeichnet.
             </span>
             <span>
               <ShieldCheck size={13} />
-              SENTINEL: ACTIVE{" "}
+              SENTINEL: AKTIV{" "}
               <span className="policy-note">
-                paper policy · not runtime telemetry
+                Paper-Policy · keine Laufzeit-Telemetrie
               </span>
             </span>
           </div>
@@ -54,20 +54,21 @@ export function Dashboard() {
             <AgentNetwork />
           </div>
           <AgentOverview />
+          <SolanaPanel />
           <div className="lower-dashboard">
             <SortableGroup
               group="analytics"
               className="lower-row analytics-row"
-              label="Reorder analytics panels"
+              label="Analyse-Panels umsortieren"
               items={[
                 {
                   id: "analytics",
-                  label: "Market & Signal Analytics",
+                  label: "Markt- und Signalanalyse",
                   content: <MarketAnalytics />,
                 },
                 {
                   id: "risk",
-                  label: "Risk Distribution",
+                  label: "Risikoverteilung",
                   content: <RiskDistribution />,
                 },
               ]}
@@ -75,16 +76,16 @@ export function Dashboard() {
             <SortableGroup
               group="trading"
               className="lower-row trading-row"
-              label="Reorder trading panels"
+              label="Handels-Panels umsortieren"
               items={[
                 {
                   id: "trades",
-                  label: "Recent Trades",
+                  label: "Letzte Trades",
                   content: <RecentTrades />,
                 },
                 {
                   id: "positions",
-                  label: "Open Positions",
+                  label: "Offene Positionen",
                   content: <OpenPositions />,
                 },
               ]}
@@ -93,12 +94,12 @@ export function Dashboard() {
           <MarketFeedIndicator />
           <footer>
             <span>
-              <ShieldCheck size={12} /> Real market data / simulated execution ·
-              Live execution disabled
+              <ShieldCheck size={12} /> Echte Marktdaten / simulierte Ausführung
+              · Live-Ausführung deaktiviert
             </span>
             <span>
-              rh/agents <span className="footer-divider">/</span> Evidence
-              before execution.
+              rh/agents <span className="footer-divider">/</span> Evidenz vor
+              Ausführung.
             </span>
           </footer>
         </main>

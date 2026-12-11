@@ -1123,7 +1123,7 @@ describe("Lauf-Wähler", () => {
     ))
       expect(url.search).toBe("");
     const nav_ = screen.getByRole("navigation", {
-      name: "Bereiche des Cockpits",
+      name: "Solana-Bereiche",
     });
     for (const link of within(nav_).getAllByRole("link"))
       expect(link.getAttribute("href")).toMatch(
@@ -1712,11 +1712,19 @@ describe("Nur lesend", () => {
     });
     for (const details of container.querySelectorAll("details"))
       details.open = true;
+    // The product sidebar is navigation only: plain links to pages or
+    // dashboard sections, no button, no form, nothing that acts.
+    const sidebar = screen.getByRole("navigation", { name: "Hauptnavigation" });
+    expect(within(sidebar).queryAllByRole("button")).toEqual([]);
+    for (const link of within(sidebar).getAllByRole("link"))
+      expect(link.getAttribute("href")).toMatch(/^\/(#[a-z]+|[a-z]*)$/);
+    // Everything else of the Solana areas: header, area tabs and content.
+    const area = container.querySelector(".ck") as HTMLElement;
     const controls = [
-      ...screen.getAllByRole("button"),
-      ...screen.getAllByRole("link"),
-      ...screen.getAllByRole("option"),
-      ...Array.from(container.querySelectorAll("input, summary")),
+      ...within(area).getAllByRole("button"),
+      ...within(area).getAllByRole("link"),
+      ...within(area).getAllByRole("option"),
+      ...Array.from(area.querySelectorAll("input, summary")),
     ];
     expect(controls.length).toBeGreaterThan(10);
     for (const control of controls) {
@@ -1728,12 +1736,12 @@ describe("Nur lesend", () => {
       ].join(" ");
       expect(text).not.toMatch(FORBIDDEN);
     }
-    for (const link of screen.getAllByRole("link"))
-      expect(link.getAttribute("href")).toMatch(/^(#|\/solana)/);
+    for (const link of within(area).getAllByRole("link"))
+      expect(link.getAttribute("href")).toMatch(/^(#|\/solana|\/$)/);
     for (const form of container.querySelectorAll("form"))
       expect((form.getAttribute("method") ?? "get").toLowerCase()).toBe("get");
     expect(container.textContent).toMatch(
-      /Kein Handel, keine Freigabe, keine Signatur/,
+      /kein\s+Handel, keine Freigabe, keine Signatur/,
     );
     readOnly(fetch);
   });

@@ -1,185 +1,150 @@
-/* Solana Intelligence cockpit: design system. Scoped under .ck so the other
-   consoles keep their own styles. High contrast (body text ≥ 7:1 on white),
-   16 px base type, tabular figures, one evidence colour system used for every
-   value: measured, derived, pending, missing, not comparable, context. */
+/* Solana Intelligence inside the RH Agents console. The areas sit in the
+   original application frame (sidebar, light panels, Avenir) and use its
+   palette; this file adds only what the areas need on top of it: a readable
+   type scale (14 px base instead of the dashboard's 12 px), tabular figures and
+   one evidence colour system used for every value (measured, derived, pending,
+   missing, not comparable, context). Scoped under .ck. */
 
 .ck {
-  --ck-ink: #121a24;
-  --ck-ink-2: #36404d;
-  --ck-muted: #4a5566;
-  --ck-line: #c3ccd7;
-  --ck-line-soft: #dfe5ec;
-  --ck-page: #eceff3;
-  --ck-surface: #ffffff;
-  --ck-sunken: #f5f7f9;
-  --ck-accent: #0b5cad;
+  --ck-ink: var(--text-primary);
+  --ck-ink-2: #34445e;
+  --ck-muted: #4f5f78;
+  --ck-line: var(--border);
+  --ck-line-soft: #eef2f7;
+  --ck-page: var(--background);
+  --ck-surface: var(--surface);
+  --ck-sunken: var(--surface-muted);
+  --ck-accent: #1d5fd6;
   --ck-accent-ink: #ffffff;
-  --ck-accent-soft: #e3eef9;
-  --ck-focus: #0b5cad;
+  --ck-accent-soft: var(--blue-soft);
+  --ck-focus: var(--info);
 
-  --ck-measured: #1b6b39;
-  --ck-measured-bg: #e2f2e7;
-  --ck-derived: #5a3d99;
-  --ck-derived-bg: #ece6f8;
-  --ck-pending: #7d5200;
-  --ck-pending-bg: #fbefd5;
-  --ck-missing: #a1262a;
-  --ck-missing-bg: #f9e1df;
-  --ck-excluded: #4a5566;
-  --ck-excluded-bg: #e6eaef;
-  --ck-context: #285a73;
-  --ck-context-bg: #e1eef4;
+  --ck-measured: #12704a;
+  --ck-measured-bg: var(--green-soft);
+  --ck-derived: #6a35b0;
+  --ck-derived-bg: var(--purple-soft);
+  --ck-pending: #8a4d00;
+  --ck-pending-bg: var(--orange-soft);
+  --ck-missing: #b3263b;
+  --ck-missing-bg: var(--red-soft);
+  --ck-excluded: #4f5f78;
+  --ck-excluded-bg: var(--slate-soft);
+  --ck-context: #1d5fd6;
+  --ck-context-bg: var(--blue-soft);
 
-  --ck-radius-s: 4px;
-  --ck-radius-m: 8px;
-  --ck-gap: 20px;
-  --ck-nav: 248px;
+  --ck-radius-s: 6px;
+  --ck-radius-m: var(--radius);
+  --ck-gap: var(--gap);
 
   min-height: 100vh;
-  display: grid;
-  grid-template-columns: var(--ck-nav) minmax(0, 1fr);
-  /* The navigation column stays dark for the full page height. */
-  background: linear-gradient(
-    to right,
-    var(--ck-ink) var(--ck-nav),
-    var(--ck-page) var(--ck-nav)
-  );
+  min-width: 0;
   color: var(--ck-ink);
-  font-family:
-    "Source Sans 3",
-    "Segoe UI Variable Text",
-    "SF Pro Text",
-    -apple-system,
-    system-ui,
-    sans-serif;
-  font-size: 16px;
+  font-size: 14px;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
 }
 
 .ck *:focus-visible {
-  outline: 3px solid var(--ck-focus);
+  outline: 2px solid var(--ck-focus);
   outline-offset: 2px;
   border-radius: var(--ck-radius-s);
 }
 
-.ck-skip {
-  position: absolute;
-  left: 8px;
-  top: -60px;
-  z-index: 10;
-  padding: 10px 14px;
-  background: var(--ck-ink);
-  color: #fff;
-  border-radius: var(--ck-radius-s);
-}
-.ck-skip:focus {
-  top: 8px;
-}
+/* --- page header (original topbar style) ----------------------------------- */
 
-/* --- navigation ----------------------------------------------------------- */
-
-.ck-nav {
-  position: sticky;
-  top: 0;
-  height: 100vh;
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-  padding: 24px 16px;
-  background: var(--ck-ink);
-  color: #e9eef4;
-}
-.ck-brand {
-  display: grid;
-  gap: 2px;
-  padding: 0 8px;
-}
-.ck-brand strong {
-  font-size: 19px;
-  line-height: 1.2;
-  letter-spacing: -0.01em;
-}
-.ck-brand span {
-  font-size: 14px;
-  color: #b8c3cf;
-}
-.ck-nav ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 4px;
-}
-.ck-nav a {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: var(--ck-radius-m);
-  color: #e9eef4;
-  text-decoration: none;
-  font-size: 16px;
-}
-.ck-nav a:hover {
-  background: #243142;
-}
-.ck-nav a[aria-current="page"] {
-  background: #ffffff;
-  color: var(--ck-ink);
-  font-weight: 650;
-}
-.ck-nav-foot {
-  margin-top: auto;
-  padding: 12px;
-  border: 1px solid #3a4757;
-  border-radius: var(--ck-radius-m);
-  font-size: 14px;
-  color: #cdd6df;
-}
-.ck-nav-foot strong {
-  display: block;
-  color: #fff;
-}
-
-/* --- page frame ------------------------------------------------------------ */
-
-.ck-body {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
 .ck-top {
-  position: sticky;
-  top: 0;
-  z-index: 5;
+  min-height: 64px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px 20px;
-  padding: 16px 32px;
-  background: var(--ck-surface);
-  border-bottom: 1px solid var(--ck-line);
+  gap: 10px 20px;
+  padding: 10px 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.ck-eyebrow {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.ck-eyebrow a {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+.ck-eyebrow a:hover {
+  color: var(--info-text);
 }
 .ck-top h1 {
   margin: 0;
-  font-size: 26px;
-  line-height: 1.2;
-  letter-spacing: -0.015em;
-  font-weight: 700;
+  font-size: 20px;
+  line-height: 1.25;
+  letter-spacing: -0.4px;
+  font-weight: 800;
 }
 .ck-top-tools {
   margin-left: auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
+
+/* --- area tabs -------------------------------------------------------------- */
+
+.ck-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+  padding: 0 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.ck-tabs ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+}
+.ck-tabs a {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 12px 12px 10px;
+  border-bottom: 2px solid transparent;
+  color: var(--ck-muted);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ck-tabs a:hover {
+  color: var(--info-text);
+  background: var(--surface-muted);
+}
+.ck-tabs a[aria-current="page"] {
+  color: var(--info-text);
+  border-bottom-color: var(--info);
+  background: var(--blue-soft);
+}
+.ck-tabs-note {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ck-muted);
+}
+.ck-tabs-note svg {
+  color: var(--info-text);
+}
+
 .ck-main {
-  padding: 28px 32px 64px;
+  padding: 14px 14px 48px;
   display: grid;
   gap: var(--ck-gap);
-  max-width: 1440px;
   width: 100%;
 }
 .ck-lede {
@@ -295,13 +260,13 @@
 }
 .ck-panel h2 {
   margin: 0;
-  font-size: 20px;
+  font-size: 16px;
   line-height: 1.3;
   font-weight: 700;
 }
 .ck-panel h3 {
   margin: 0;
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 650;
 }
 .ck-panel p {
@@ -362,7 +327,7 @@
   background: var(--ck-marker, var(--ck-excluded));
 }
 .ck-figure-value {
-  font-size: 38px;
+  font-size: 32px;
   line-height: 1.05;
   font-weight: 700;
   letter-spacing: -0.02em;
@@ -680,34 +645,8 @@
 }
 
 @media (max-width: 860px) {
-  .ck {
-    grid-template-columns: minmax(0, 1fr);
-    background: var(--ck-page);
-  }
   .ck-tag {
     white-space: normal;
-  }
-  .ck-nav {
-    position: static;
-    height: auto;
-    padding: 12px;
-    gap: 10px;
-  }
-  .ck-nav ul {
-    display: flex;
-    overflow-x: auto;
-    gap: 4px;
-  }
-  .ck-nav a {
-    white-space: nowrap;
-    padding: 8px 10px;
-  }
-  .ck-nav-foot {
-    display: none;
-  }
-  .ck-top {
-    position: static;
-    padding: 12px 16px;
   }
   .ck-top-tools {
     margin-left: 0;
@@ -717,14 +656,17 @@
     min-width: 0;
     width: 100%;
   }
+  .ck-tabs-note {
+    display: none;
+  }
   .ck-main {
-    padding: 16px 12px 48px;
+    padding: 12px 9px 40px;
   }
   .ck-panel {
-    padding: 16px;
+    padding: 14px;
   }
   .ck-figure-value {
-    font-size: 30px;
+    font-size: 26px;
   }
   .ck-facts {
     grid-template-columns: minmax(0, 1fr);

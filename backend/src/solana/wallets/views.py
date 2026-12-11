@@ -407,6 +407,23 @@ class WalletViews:
             ).all()
             page = rows[:limit]
             latest = await self._latest_reputation(session, [row.address for row in page], None)
+            # The history coverage of each listed wallet, so the list can keep
+            # complete, partial and unknown apart without opening every detail.
+            checkpoints = {
+                point.address: point
+                for point in (
+                    await session.execute(
+                        select(
+                            analysis_checkpoints.c.address,
+                            analysis_checkpoints.c.coverage,
+                            analysis_checkpoints.c.is_fixture,
+                        ).where(
+                            analysis_checkpoints.c.chain == CHAIN,
+                            analysis_checkpoints.c.address.in_([row.address for row in page]),
+                        )
+                    )
+                ).all()
+            }
         moment = datetime.now(UTC)
         return {
             "items": [
@@ -423,6 +440,13 @@ class WalletViews:
                     "last_analyzed_at": _iso(row.last_analyzed_at),
                     "risk_level": _risk_level(latest.get(row.address), moment),
                     "is_fixture": row.is_fixture,
+                    # None: no funding analysis has run for this wallet yet.
+                    "history_coverage": None
+                    if row.address not in checkpoints
+                    else checkpoints[row.address].coverage,
+                    "history_coverage_fixture": None
+                    if row.address not in checkpoints
+                    else checkpoints[row.address].is_fixture,
                 }
                 for row in page
             ],

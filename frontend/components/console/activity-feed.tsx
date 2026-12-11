@@ -6,14 +6,14 @@ export function ActivityFeed() {
   const [filter, setFilter] = useState("all");
   return (
     <section className="panel activity-panel" id="activity" data-source="demo">
-      <PanelHeading title="Activity Feed">
+      <PanelHeading title="Aktivität">
         <DemoLabel />
         <select
-          aria-label="Filter activity by agent"
+          aria-label="Aktivität nach Agent filtern"
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
         >
-          <option value="all">All agents</option>
+          <option value="all">Alle Agenten</option>
           {consoleAgents.map((a) => (
             <option key={a.name}>{a.name}</option>
           ))}

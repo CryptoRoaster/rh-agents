@@ -16,6 +16,7 @@ import {
   LayoutDashboard,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Wallet,
 } from "lucide-react";
 import {
@@ -25,6 +26,7 @@ import {
   type RunCatalog,
 } from "@/lib/cockpit";
 import type { SolanaStatus } from "@/lib/solana";
+import { Sidebar } from "@/components/console/sidebar";
 import { usePoll, type Polled } from "../use-poll";
 
 export const AREAS = [
@@ -100,82 +102,89 @@ export function CockpitShell({ children }: { children: ReactNode }) {
   };
   return (
     <Cockpit.Provider value={value}>
-      <div className="ck" lang="de">
-        <a className="ck-skip" href="#ck-main">
+      <div className="workspace">
+        <a className="skip-link" href="#ck-main">
           Zum Inhalt springen
         </a>
-        <nav className="ck-nav" aria-label="Bereiche des Cockpits">
-          <div className="ck-brand">
-            <strong>Solana Intelligence</strong>
-            <span>Beobachtung und Auswertung</span>
-          </div>
-          <ul>
-            {AREAS.map((item) => {
-              const Icon = item.icon;
-              const current = item.href === area.href;
-              return (
-                <li key={item.href}>
-                  <Link
-                    href={`${item.href}${suffix}`}
-                    aria-current={current ? "page" : undefined}
-                  >
-                    <Icon size={20} aria-hidden="true" />
-                    {item.title}
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-          <div className="ck-nav-foot">
-            <strong>Nur lesend</strong>
-            Kein Handel, keine Freigabe, keine Signatur und keine
-            Provider-Abfrage aus dem Cockpit.
-          </div>
-        </nav>
-        <div className="ck-body">
-          <header className="ck-top">
-            <h1>{area.title}</h1>
-            <div className="ck-top-tools">
-              <label className="ck-field">
-                Lauf
-                <select
-                  className="ck-run"
-                  value={run ?? ""}
-                  onChange={(event) => selectRun(event.target.value)}
-                  aria-describedby="ck-run-hint"
-                >
-                  <option value="">
-                    {ready?.runs[0]
-                      ? `Neuester Lauf (${ready.runs[0].label})`
-                      : "Neuester Lauf"}
-                  </option>
-                  {ready?.runs.map((item) => (
-                    <option key={item.run_id} value={item.run_id}>
-                      {runOptionLabel(item)}
-                    </option>
-                  ))}
-                  <option value={ALL_RUNS}>Alle Läufe (Werte gemischt)</option>
-                </select>
-              </label>
-              <span id="ck-run-hint" className="ck-sr">
-                Die Auswahl gilt für alle Bereiche. Ohne Auswahl wird der
-                neueste Lauf gezeigt; Läufe werden nie stillschweigend gemischt.
-              </span>
-              <button type="button" className="ck-button" onClick={reload}>
-                <RefreshCw size={16} aria-hidden="true" /> Neu laden
-              </button>
-            </div>
-          </header>
-          <main id="ck-main" className="ck-main" tabIndex={-1}>
-            <DataMode status={status} />
-            {catalog.state === "error" ? (
-              <div className="ck-banner" data-tone="error" role="alert">
-                <strong>Läufe nicht lesbar.</strong> Schnittstelle antwortet mit{" "}
-                {catalog.message}. Die Bereiche zeigen keine Ersatzwerte.
+        <Sidebar current="solana" />
+        <div className="main-wrap">
+          <div className="ck" lang="de">
+            <header className="ck-top">
+              <div className="ck-title">
+                <p className="ck-eyebrow">
+                  <Link href="/">rh/agents</Link>{" "}
+                  <span aria-hidden="true">/</span> Solana Intelligence
+                </p>
+                <h1>{area.title}</h1>
               </div>
-            ) : null}
-            {children}
-          </main>
+              <div className="ck-top-tools">
+                <label className="ck-field">
+                  Lauf
+                  <select
+                    className="ck-run"
+                    value={run ?? ""}
+                    onChange={(event) => selectRun(event.target.value)}
+                    aria-describedby="ck-run-hint"
+                  >
+                    <option value="">
+                      {ready?.runs[0]
+                        ? `Neuester Lauf (${ready.runs[0].label})`
+                        : "Neuester Lauf"}
+                    </option>
+                    {ready?.runs.map((item) => (
+                      <option key={item.run_id} value={item.run_id}>
+                        {runOptionLabel(item)}
+                      </option>
+                    ))}
+                    <option value={ALL_RUNS}>
+                      Alle Läufe (Werte gemischt)
+                    </option>
+                  </select>
+                </label>
+                <span id="ck-run-hint" className="ck-sr">
+                  Die Auswahl gilt für alle Bereiche. Ohne Auswahl wird der
+                  neueste Lauf gezeigt; Läufe werden nie stillschweigend
+                  gemischt.
+                </span>
+                <button type="button" className="ck-button" onClick={reload}>
+                  <RefreshCw size={16} aria-hidden="true" /> Neu laden
+                </button>
+              </div>
+            </header>
+            <nav className="ck-tabs" aria-label="Solana-Bereiche">
+              <ul>
+                {AREAS.map((item) => {
+                  const Icon = item.icon;
+                  const current = item.href === area.href;
+                  return (
+                    <li key={item.href}>
+                      <Link
+                        href={`${item.href}${suffix}`}
+                        aria-current={current ? "page" : undefined}
+                      >
+                        <Icon size={17} aria-hidden="true" />
+                        {item.title}
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+              <p className="ck-tabs-note">
+                <ShieldCheck size={15} aria-hidden="true" /> Nur lesend: kein
+                Handel, keine Freigabe, keine Signatur, keine Provider-Abfrage.
+              </p>
+            </nav>
+            <main id="ck-main" className="ck-main" tabIndex={-1}>
+              <DataMode status={status} />
+              {catalog.state === "error" ? (
+                <div className="ck-banner" data-tone="error" role="alert">
+                  <strong>Läufe nicht lesbar.</strong> Schnittstelle antwortet
+                  mit {catalog.message}. Die Bereiche zeigen keine Ersatzwerte.
+                </div>
+              ) : null}
+              {children}
+            </main>
+          </div>
         </div>
       </div>
     </Cockpit.Provider>

@@ -29,6 +29,7 @@ function Sparkline({ variant = 0 }: { variant?: number }) {
   );
 }
 export function KpiCard({
+  id,
   title,
   value,
   detail,
@@ -36,6 +37,7 @@ export function KpiCard({
   positive = false,
   chart = false,
 }: {
+  id: string;
   title: string;
   value: string;
   detail: string;
@@ -44,7 +46,7 @@ export function KpiCard({
   chart?: boolean;
 }) {
   return (
-    <article className="kpi-card" data-kpi={title}>
+    <article className="kpi-card" data-kpi={id}>
       <div className="kpi-label">
         <Icon size={17} />
         <span>{title}</span>
@@ -52,7 +54,7 @@ export function KpiCard({
       <strong className={positive ? "positive" : ""}>{value}</strong>
       <div className="kpi-detail">
         <span className={positive ? "positive" : ""}>{detail}</span>
-        {chart && <Sparkline variant={title === "Win Rate" ? 1 : 0} />}
+        {chart && <Sparkline variant={id === "Win Rate" ? 1 : 0} />}
       </div>
     </article>
   );
@@ -61,51 +63,56 @@ export function KpiRow() {
   const cards = (
     <>
       <KpiCard
-        title="Paper Balance"
+        id="Paper Balance"
+        title="Paper-Kontostand"
         value="$10,128.40"
         detail="▲ 1.28% (24h)"
         icon={Wallet}
         chart
       />
       <KpiCard
-        title="Total PnL"
+        id="Total PnL"
+        title="Gesamt-PnL"
         value="+$128.40"
-        detail="▲ $42.18 today"
+        detail="▲ $42.18 heute"
         icon={ChartNoAxesCombined}
         positive
         chart
       />
       <KpiCard
-        title="Win Rate"
+        id="Win Rate"
+        title="Trefferquote"
         value="68.3%"
-        detail="28 / 41 closed trades"
+        detail="28 / 41 geschlossene Trades"
         icon={Crosshair}
         chart
       />
       <KpiCard
-        title="Active Positions"
+        id="Active Positions"
+        title="Aktive Positionen"
         value="4"
         detail="2 RH / 2 BSC · paper"
         icon={Layers}
       />
       <KpiCard
-        title="Market Candidates"
+        id="Market Candidates"
+        title="Marktkandidaten"
         value="27"
-        detail="32 reviewed · demo"
+        detail="32 geprüft · Demo"
         icon={Radar}
       />
       <article className="kpi-card" data-kpi="Trading Mode">
         <div className="kpi-label">
           <ToggleRight size={17} />
-          <span>Trading Mode</span>
+          <span>Handelsmodus</span>
         </div>
         <strong className="paper-mode">PAPER</strong>
-        <div className="kpi-detail">Simulated execution</div>
+        <div className="kpi-detail">Simulierte Ausführung</div>
       </article>
       <article className="kpi-card" data-kpi="Daily Risk Used">
         <div className="kpi-label">
           <ShieldHalf size={17} />
-          <span>Daily Risk Used</span>
+          <span>Tagesrisiko genutzt</span>
         </div>
         <div className="risk-kpi">
           <strong>12.8%</strong>
@@ -137,11 +144,11 @@ export function KpiRow() {
     }),
   );
   return (
-    <section aria-label="Illustrative paper metrics" data-source="demo">
+    <section aria-label="Illustrative Paper-Kennzahlen" data-source="demo">
       <SortableGroup
         group="kpis"
         className="kpi-row"
-        label="Reorder KPI cards"
+        label="KPI-Karten umsortieren"
         items={items}
       />
     </section>

@@ -36,10 +36,13 @@ export function MarketFeedIndicator() {
     };
   }, [refresh]);
   return (
-    <section className="market-feed-strip" aria-label="Real market data status">
+    <section
+      className="market-feed-strip"
+      aria-label="Status echter Marktdaten"
+    >
       <span className="feed-source">
         <Radio size={14} />
-        <strong>REAL MARKET FEED</strong>
+        <strong>ECHTER MARKTFEED</strong>
         <span>GeckoTerminal</span>
       </span>
       {(feed?.chains ?? emptyChains).map((chain) => (
@@ -52,24 +55,24 @@ export function MarketFeedIndicator() {
           </strong>
           <span>
             {chain.status === "available"
-              ? `${chain.count}${chain.capped ? "+" : ""} visible markets`
+              ? `${chain.count}${chain.capped ? "+" : ""} sichtbare Märkte`
               : loading
-                ? "Connecting…"
-                : "Unavailable"}
+                ? "Verbinde …"
+                : "Nicht verfügbar"}
           </span>
           <small>
             {chain.observedAt
-              ? `latest ${Math.max(0, Math.floor(((now || Date.parse(feed!.checkedAt)) - Date.parse(chain.observedAt)) / 1000))}s ago`
-              : "freshness —"}
+              ? `zuletzt vor ${Math.max(0, Math.floor(((now || Date.parse(feed!.checkedAt)) - Date.parse(chain.observedAt)) / 1000))} s`
+              : "Aktualität —"}
           </small>
           <small>
             {(() => {
               const runtime = feed?.runtimeChains?.find(
                 (item) => item.chain === chain.chain,
               );
-              if (!runtime) return "Runtime unavailable";
-              if (!runtime.configured) return "RPC / WSS: NOT CONFIGURED";
-              return `RPC configured · WSS ${runtime.connected ? "connected" : runtime.state.toLowerCase()} · head ${runtime.headAge === null ? "—" : `${runtime.headAge}s ago`}`;
+              if (!runtime) return "Runtime nicht verfügbar";
+              if (!runtime.configured) return "RPC / WSS: NICHT KONFIGURIERT";
+              return `RPC konfiguriert · WSS ${runtime.connected ? "verbunden" : runtime.state.toLowerCase()} · Head ${runtime.headAge === null ? "—" : `vor ${runtime.headAge} s`}`;
             })()}
           </small>
         </span>
@@ -78,10 +81,10 @@ export function MarketFeedIndicator() {
         className="feed-refresh"
         onClick={() => setRefresh((x) => x + 1)}
         disabled={loading}
-        aria-label="Refresh recorded market data"
+        aria-label="Aufgezeichnete Marktdaten neu laden"
       >
         <RefreshCw size={12} />
-        30s refresh
+        alle 30 s
       </button>
     </section>
   );

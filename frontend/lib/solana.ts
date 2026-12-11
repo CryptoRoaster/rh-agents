@@ -549,6 +549,10 @@ export interface WalletRow {
   last_analyzed_at: string | null;
   risk_level: RiskLevel;
   is_fixture: boolean;
+  // Coverage of the wallet's funding-history checkpoint; null without one.
+  // Absent from older APIs.
+  history_coverage?: string | null;
+  history_coverage_fixture?: boolean | null;
 }
 
 export interface WalletPage {

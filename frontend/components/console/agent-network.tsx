@@ -16,12 +16,12 @@ export function AgentNetwork() {
   return (
     <section className="panel network-panel">
       <PanelHeading title="Agent Network">
-        <span className="subtle-label">Architecture · planned roles</span>
+        <span className="subtle-label">Architektur · Rollen und Flüsse</span>
       </PanelHeading>
       <div
         className="network-diagram"
         role="img"
-        aria-label="Specialists send evidence to FUSE; FUSE sends the package to COMMANDER; COMMANDER requests SENTINEL validation. Only approved intents reach the paper executor and then LEDGER."
+        aria-label="Spezialisten liefern Evidenz an FUSE; FUSE gibt das Paket an COMMANDER; COMMANDER lässt SENTINEL prüfen. Nur freigegebene Absichten erreichen den Paper-Executor und danach LEDGER."
       >
         <svg
           viewBox="0 0 400 210"
@@ -76,7 +76,7 @@ export function AgentNetwork() {
             <path d="M120 113L120 198L328 198L328 180" />
           </g>
           <text x="200" y="195" className="network-route-label">
-            PASS → PAPER EXECUTOR
+            PASS → PAPER-EXECUTOR
           </text>
         </svg>
         {coordinates.map(([name, x, y]) => {
@@ -96,15 +96,15 @@ export function AgentNetwork() {
       <div className="network-legend">
         <span>
           <i className="dot green" />
-          Data flow
+          Datenfluss
         </span>
         <span>
           <i className="dot blue" />
-          Evidence flow
+          Evidenzfluss
         </span>
         <span>
           <i className="dot red" />
-          Execution flow
+          Ausführungsfluss
         </span>
       </div>
     </section>
