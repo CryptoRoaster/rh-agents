@@ -4,7 +4,7 @@ import { AgentStatusPage } from "@/components/console/agent-status";
 export const metadata: Metadata = {
   title: "RH Agents · Agenten",
   description:
-    "Entwicklungsstand der zehn Agentenrollen aus Code und Dokumentation. Keine Laufzeit-Telemetrie.",
+    "Die zehn Agentenrollen aus der Backend-Registry mit Offline-Befunden auf aufgezeichneten Daten. Keine Laufzeit-Telemetrie.",
 };
 
 export default function AgentsPage() {

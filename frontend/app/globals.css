@@ -2824,3 +2824,222 @@ main {
     margin-left: 0;
   }
 }
+
+/* Offline replay evidence (agent intelligence foundation). Reuses the cockpit
+   tokens; offline figures are marked apart from recorded and demo data. */
+.offline-label {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--info);
+  color: var(--info-text);
+  background: var(--blue-soft);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.agent-card-empty {
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+.offline-section {
+  padding: var(--panel-padding);
+  display: grid;
+  gap: 14px;
+  scroll-margin-top: 12px;
+}
+.offline-section h2 {
+  font-size: 16px;
+  font-weight: 800;
+}
+.offline-head {
+  display: grid;
+  gap: 10px;
+}
+.offline-head p {
+  color: var(--text-secondary);
+  max-width: 90ch;
+}
+.offline-facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.offline-facts > div {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  min-width: 0;
+}
+.offline-facts dt {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.offline-facts dd {
+  margin: 0;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.offline-facts code {
+  font-size: 11px;
+}
+.offline-facts dd[data-verified="false"] {
+  color: var(--danger-text);
+}
+.offline-stages {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  counter-reset: stage;
+}
+.offline-stages li {
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--info);
+  border-radius: var(--radius);
+  padding: 8px;
+  display: grid;
+  gap: 2px;
+  font-size: 12px;
+}
+.offline-stages span {
+  color: var(--text-secondary);
+}
+.offline-section table {
+  font-size: 12px;
+}
+.offline-section th,
+.offline-section td {
+  font-size: 12px;
+  padding: 6px 8px;
+}
+.offline-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+.offline-counts h3,
+.case-explorer h3 {
+  font-size: 12px;
+  font-weight: 700;
+  margin: 0 0 4px;
+}
+.offline-counts ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 3px;
+}
+.offline-counts li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.offline-counts code {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.offline-evaluation summary {
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 12px;
+}
+.offline-evaluation p {
+  color: var(--text-secondary);
+  font-size: 12px;
+  margin: 6px 0;
+}
+.case-explorer {
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.case-explorer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.case-explorer-head label {
+  font-size: 12px;
+}
+.case-explorer select,
+.case-explorer button {
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-primary);
+}
+.case-explorer button:disabled {
+  opacity: 0.5;
+}
+.case-explorer [data-tone="error"] {
+  color: var(--danger-text);
+}
+.case-pager {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+.decision-detail {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px;
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+}
+.decision-detail h4 {
+  margin: 0;
+  font-size: 13px;
+}
+.decision-detail pre {
+  margin: 0;
+  max-height: 360px;
+  overflow: auto;
+  font-size: 11px;
+  background: var(--surface-muted);
+  padding: 8px;
+  border-radius: 6px;
+}
+.agent-cap-tags {
+  display: block;
+  font-size: 11px;
+  color: var(--info-text);
+}
+.agent-offline {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.agent-offline p {
+  color: var(--text-secondary);
+}
+@media (max-width: 1100px) {
+  .offline-facts,
+  .offline-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .offline-stages {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.agents-page > * {
+  min-width: 0;
+}
+.agent-offline p,
+.agent-status li,
+.offline-head p {
+  overflow-wrap: anywhere;
+}
+.offline-section .table-scroll {
+  position: relative;
+}

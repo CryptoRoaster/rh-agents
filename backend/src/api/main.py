@@ -2,6 +2,7 @@ from fastapi import FastAPI, HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.agents.registry import COMPONENTS
+from src.api.agents import router as agents_router
 from src.api.markets import router as markets_router
 from src.api.paper import router as paper_router
 from src.api.runtime import router as runtime_router
@@ -18,6 +19,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(title="rh-agents", version="0.5.0", description="Phase 2B · paper only")
     app.state.settings = settings
+    app.include_router(agents_router)
     app.include_router(markets_router)
     app.include_router(runtime_router)
     app.include_router(trade_cases_router)

@@ -1,0 +1,307 @@
+// The agent registry and the offline-replay evidence, read from the backend.
+// The cockpit keeps no registry of its own: every role, capability and state
+// shown comes from GET /api/agents (backend/src/agents/registry.py), and every
+// offline figure from a verified replay run. Nothing here is live activity.
+
+export type AgentName =
+  | "COMMANDER"
+  | "SENTINEL"
+  | "ORBIT"
+  | "VECTOR"
+  | "PULSE"
+  | "SIGNAL"
+  | "ATLAS"
+  | "ANCHOR"
+  | "FUSE"
+  | "LEDGER";
+
+export interface Capability {
+  id: string;
+  title: string;
+  module: string;
+  scope: "EVM_RUNTIME" | "SOLANA_OFFLINE" | "SHARED";
+  model: "NONE" | "REQUIRED" | "OPTIONAL_COMMENTARY" | "NOT_RUN_OFFLINE";
+}
+
+export interface SolanaRelation {
+  kind: "OFFLINE_CAPABILITY" | "FUTURE_SCOPE" | "BUDGET_SHARE" | "BOUNDARY";
+  text: string;
+  href: string | null;
+  link_label: string | null;
+  source: string;
+}
+
+export interface OfflineValidation {
+  state: "OFFLINE_VALIDATED_REAL_DATA" | "NOT_VALIDATED";
+  basis: string;
+  run_id?: string;
+  decisions?: number;
+  knowledge_mode?: string;
+  evidence?: Record<string, unknown>;
+}
+
+export interface AgentEntry {
+  name: AgentName;
+  kind:
+    | "COORDINATOR"
+    | "SPECIALIST"
+    | "SAFETY_SERVICE"
+    | "RECORD_SERVICE"
+    | "SYNTHESIS";
+  role: string;
+  summary: string;
+  engine: "MODEL" | "DETERMINISTIC" | "DETERMINISTIC_PLUS_MODEL";
+  evidence_type: string | null;
+  depends_on: string[];
+  feeds: string[];
+  needs: string[];
+  produces: string[];
+  capabilities: Capability[];
+  tests: string[];
+  interface_test_doubles: string[];
+  operation: { flags: string[]; requires: string; real_data: string };
+  gaps: string[];
+  solana: SolanaRelation[];
+  workflow: {
+    workflow: string;
+    evidence_type: string;
+    required: boolean;
+    safety_critical: boolean;
+  } | null;
+  state: {
+    implementation: {
+      state: "IMPLEMENTED" | "INCOMPLETE";
+      capabilities: Record<string, boolean>;
+    };
+    offline_validation: OfflineValidation;
+    tests: { state: "PRESENT" | "MISSING"; paths: Record<string, boolean> };
+    interface_test_doubles: {
+      state: "INTERFACE_TEST_DOUBLE" | "NONE";
+      paths: string[];
+      note: string;
+    };
+    activation: { state: "DISABLED_BY_DEFAULT"; flags: string[] };
+    runtime: { state: "NO_RUNTIME_EVIDENCE"; basis: string };
+  };
+}
+
+export interface AgentsResponse {
+  source: string;
+  roles: AgentName[];
+  auxiliary: Record<string, string>;
+  agents: AgentEntry[];
+  offline_evidence: { configured: boolean; reference_run: string | null };
+  live_activity: { state: "NONE"; note: string };
+}
+
+export type Counts = Record<string, number>;
+
+export interface RunSummary {
+  decisions: number;
+  cases: number;
+  by_run: Counts;
+  dispositions_by_offset: Record<string, Counts>;
+  primary_reasons: Counts;
+  intake: Counts;
+  live_policy_intake: Counts;
+  workflow_status: Counts;
+  commander: Counts;
+  fuse: Counts;
+  sentinel_reasons: Counts;
+  agent_verdicts: Record<string, Counts>;
+  agent_gaps: Record<string, Counts>;
+  agent_usable?: Counts;
+  agent_evaluated?: Counts;
+  executions_forwarded: number;
+}
+
+export interface EvaluationRow {
+  offset_seconds: number;
+  disposition: string;
+  window_seconds: number;
+  decisions: number;
+  elapsed_before_decision: number;
+  status: Counts;
+  quality: Counts;
+  price_change_samples: number;
+  price_change_median: string | null;
+  price_change_quartiles: [string, string] | null;
+  drops_at_or_below_watch: number | null;
+}
+
+export interface Manifest {
+  run_id: string;
+  created_at: string;
+  code_version: string;
+  bundle: {
+    format: string;
+    content_sha256: string;
+    exported_at: string;
+    runs: { label: string; mode: string; is_fixture: boolean }[];
+    launches: number;
+    outcome_windows: number;
+    excluded: string[];
+  };
+  config: {
+    knowledge_mode: string;
+    open_after_seconds: number;
+    evaluation_offsets_seconds: number[];
+    kill_switch: boolean;
+    trading_mode: string;
+    workflow: string;
+    intake_policy: string;
+    pipeline: string;
+  };
+  counts: { decisions: number; cases: number };
+  execution: { forwarded: number; boundary: string };
+  network: string;
+  models: { external_calls: number; test_doubles_used: number };
+  label: string;
+  decisions_head: string;
+}
+
+export interface Integrity {
+  verified: boolean;
+  problems: string[];
+  decisions?: number;
+  head?: string;
+}
+
+export interface RunDetail {
+  manifest: Manifest;
+  integrity: Integrity;
+  summary?: RunSummary;
+  evaluation?: {
+    label: string;
+    windows_seconds: number[];
+    drop_watch_threshold: string;
+    rows: EvaluationRow[];
+  };
+}
+
+export interface RunListItem extends Omit<Manifest, "bundle"> {
+  bundle: Manifest["bundle"];
+  integrity: Integrity;
+}
+
+export interface CaseItem {
+  sequence: number;
+  case_id: string;
+  launch_id: string;
+  run_label: string | null;
+  offset_seconds: number;
+  decision_at: string;
+  disposition: string;
+  primary_reason: string;
+  workflow_status: string | null;
+  verdicts: Record<string, string>;
+}
+
+export interface CasesResponse {
+  total: number;
+  offset: number;
+  cases: CaseItem[];
+}
+
+export interface DecisionEntry {
+  sequence: number;
+  hash: string;
+  previous: string;
+  record: Record<string, unknown> & {
+    disposition: string;
+    primary_reason: string;
+    decision_at: string;
+    execution: string;
+  };
+}
+
+export const DISPOSITION_LABEL: Record<string, string> = {
+  HALTED_KILL_SWITCH: "Kill-Switch: angehalten",
+  REJECTED_INTAKE: "Bei Aufnahme abgelehnt",
+  REJECTED: "Abgelehnt (harter Befund)",
+  BLOCKED_INSUFFICIENT_EVIDENCE: "Blockiert: Evidenz unzureichend",
+  DEFERRED: "Zurückgestellt: Evidenz ausstehend",
+};
+
+export const VALIDATION_LABEL: Record<OfflineValidation["state"], string> = {
+  OFFLINE_VALIDATED_REAL_DATA: "Offline auf echten Daten geprüft",
+  NOT_VALIDATED: "Nicht offline geprüft",
+};
+
+export const ENGINE_LABEL: Record<AgentEntry["engine"], string> = {
+  MODEL: "Modellgestützt (LLM nötig)",
+  DETERMINISTIC: "Deterministisch, kein Modell",
+  DETERMINISTIC_PLUS_MODEL:
+    "Deterministisches Urteil, Modell nur für Kommentar (optional)",
+};
+
+export const SCOPE_LABEL: Record<Capability["scope"], string> = {
+  EVM_RUNTIME: "EVM-Laufzeit",
+  SOLANA_OFFLINE: "Solana offline",
+  SHARED: "gemeinsam",
+};
+
+export const MODEL_LABEL: Record<Capability["model"], string> = {
+  NONE: "kein Modell",
+  REQUIRED: "Modell nötig",
+  OPTIONAL_COMMENTARY: "Modell optional",
+  NOT_RUN_OFFLINE: "Modell offline nicht ausgeführt",
+};
+
+// Only the backend paths the cockpit reads; anything else is refused.
+const ALLOWED: RegExp[] = [
+  /^$/,
+  /^(COMMANDER|SENTINEL|ORBIT|VECTOR|PULSE|SIGNAL|ATLAS|ANCHOR|FUSE|LEDGER)$/i,
+  /^offline\/runs$/,
+  /^offline\/runs\/\d{8}T\d{6}Z-[A-Z_]+-[0-9a-f]{8}$/,
+  /^offline\/runs\/\d{8}T\d{6}Z-[A-Z_]+-[0-9a-f]{8}\/cases$/,
+  /^offline\/runs\/\d{8}T\d{6}Z-[A-Z_]+-[0-9a-f]{8}\/decisions\/\d{1,7}$/,
+];
+const QUERY: Record<string, RegExp> = {
+  disposition: /^[A-Z_]{1,40}$/,
+  offset: /^\d{1,7}$/,
+  limit: /^\d{1,3}$/,
+};
+
+export function agentsTarget(
+  path: string[],
+  search: URLSearchParams,
+  baseUrl: string = process.env.AGENT_API_BASE_URL ?? "http://127.0.0.1:8120",
+): URL | null {
+  const joined = path.join("/");
+  if (!ALLOWED.some((rule) => rule.test(joined))) return null;
+  const base = new URL(baseUrl);
+  if (
+    !["http:", "https:"].includes(base.protocol) ||
+    base.username ||
+    base.password
+  )
+    return null;
+  const url = new URL(joined ? `/api/agents/${joined}` : "/api/agents", base);
+  for (const [key, value] of search) {
+    const rule = QUERY[key];
+    if (rule && rule.test(value)) url.searchParams.set(key, value);
+  }
+  return url;
+}
+
+export async function readAgents<T>(path: string): Promise<T> {
+  const response = await fetch(path ? `/api/agents/${path}` : "/api/agents", {
+    cache: "no-store",
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return (await response.json()) as T;
+}
+
+export function share(part: number, whole: number): number {
+  return whole > 0 ? Math.round((part / whole) * 1000) / 10 : 0;
+}
+
+export function topEntries(
+  counts: Counts | undefined,
+  n = 3,
+): [string, number][] {
+  return Object.entries(counts ?? {})
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, n);
+}

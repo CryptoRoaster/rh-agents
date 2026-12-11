@@ -1,0 +1,2009 @@
+{
+  "_label": "SYNTHETIC UI FIXTURE: produced by the backend agents API from the synthetic test bundle (backend/tests/offline/builder.py); not operational data.",
+  "cases": {
+    "cases": [
+      {
+        "case_id": "09f8eafa-aa8c-502b-b748-fbc8fbe5dbd9",
+        "decision_at": "2026-12-06T19:21:00+00:00",
+        "disposition": "BLOCKED_INSUFFICIENT_EVIDENCE",
+        "launch_id": "071fabe1-e46a-5f11-b53a-b569dc9bc8a9",
+        "offset_seconds": 60.0,
+        "primary_reason": "ATLAS_INSUFFICIENT",
+        "run_label": "SYNTHETIC",
+        "sequence": 0,
+        "verdicts": {
+          "ANCHOR": "QUOTE_UNKNOWN",
+          "ATLAS": "INSUFFICIENT_DATA",
+          "FUSE": "INSUFFICIENT",
+          "ORBIT": "INSUFFICIENT_DATA",
+          "PULSE": "NOT_TRIGGERED",
+          "SIGNAL": "UNKNOWN",
+          "VECTOR": "INSUFFICIENT_MARKET_HISTORY"
+        },
+        "workflow_status": "BLOCKED"
+      },
+      {
+        "case_id": "09f8eafa-aa8c-502b-b748-fbc8fbe5dbd9",
+        "decision_at": "2026-12-06T19:26:00+00:00",
+        "disposition": "DEFERRED",
+        "launch_id": "071fabe1-e46a-5f11-b53a-b569dc9bc8a9",
+        "offset_seconds": 360.0,
+        "primary_reason": "VECTOR_TRADE_SETUP_EVIDENCE_MISSING",
+        "run_label": "SYNTHETIC",
+        "sequence": 1,
+        "verdicts": {
+          "ANCHOR": "QUOTE_UNKNOWN",
+          "ATLAS": "CLEAR",
+          "FUSE": "INSUFFICIENT",
+          "ORBIT": "INSUFFICIENT_DATA",
+          "PULSE": "NOT_TRIGGERED",
+          "SIGNAL": "UNKNOWN",
+          "VECTOR": "INSUFFICIENT_MARKET_HISTORY"
+        },
+        "workflow_status": "EVIDENCE_PENDING"
+      },
+      {
+        "case_id": "fdffcf74-90bc-53bd-b4e4-24aee151875e",
+        "decision_at": "2026-12-06T19:21:20+00:00",
+        "disposition": "REJECTED",
+        "launch_id": "549aa1c7-f121-5ed3-9215-2a6f53cefeac",
+        "offset_seconds": 60.0,
+        "primary_reason": "MINT_AUTHORITY_PRESENT",
+        "run_label": "SYNTHETIC",
+        "sequence": 2,
+        "verdicts": {
+          "ANCHOR": "QUOTE_UNKNOWN",
+          "ATLAS": "BLOCKED",
+          "FUSE": "BLOCKED",
+          "ORBIT": "INSUFFICIENT_DATA",
+          "PULSE": "NOT_TRIGGERED",
+          "SIGNAL": "UNKNOWN",
+          "VECTOR": "INSUFFICIENT_MARKET_HISTORY"
+        },
+        "workflow_status": "BLOCKED"
+      },
+      {
+        "case_id": "fdffcf74-90bc-53bd-b4e4-24aee151875e",
+        "decision_at": "2026-12-06T19:26:20+00:00",
+        "disposition": "REJECTED",
+        "launch_id": "549aa1c7-f121-5ed3-9215-2a6f53cefeac",
+        "offset_seconds": 360.0,
+        "primary_reason": "MINT_AUTHORITY_PRESENT",
+        "run_label": "SYNTHETIC",
+        "sequence": 3,
+        "verdicts": {
+          "ANCHOR": "QUOTE_UNKNOWN",
+          "ATLAS": "BLOCKED",
+          "FUSE": "BLOCKED",
+          "ORBIT": "INSUFFICIENT_DATA",
+          "PULSE": "NOT_TRIGGERED",
+          "SIGNAL": "UNKNOWN",
+          "VECTOR": "INSUFFICIENT_MARKET_HISTORY"
+        },
+        "workflow_status": "BLOCKED"
+      },
+      {
+        "case_id": "839cf3f3-b632-506b-95c7-c6b7bdadcebc",
+        "decision_at": "2026-12-06T19:21:40+00:00",
+        "disposition": "BLOCKED_INSUFFICIENT_EVIDENCE",
+        "launch_id": "78e4ea27-f397-514d-b915-78e73b9c4842",
+        "offset_seconds": 60.0,
+        "primary_reason": "ATLAS_INSUFFICIENT",
+        "run_label": "SYNTHETIC",
+        "sequence": 4,
+        "verdicts": {
+          "ANCHOR": "QUOTE_UNKNOWN",
+          "ATLAS": "INSUFFICIENT_DATA",
+          "FUSE": "INSUFFICIENT",
+          "ORBIT": "INSUFFICIENT_DATA",
+          "PULSE": "NOT_TRIGGERED",
+          "SIGNAL": "UNKNOWN",
+          "VECTOR": "INSUFFICIENT_MARKET_HISTORY"
+        },
+        "workflow_status": "BLOCKED"
+      },
+      {
+        "case_id": "839cf3f3-b632-506b-95c7-c6b7bdadcebc",
+        "decision_at": "2026-12-06T19:26:40+00:00",
+        "disposition": "BLOCKED_INSUFFICIENT_EVIDENCE",
+        "launch_id": "78e4ea27-f397-514d-b915-78e73b9c4842",
+        "offset_seconds": 360.0,
+        "primary_reason": "ATLAS_INSUFFICIENT",
+        "run_label": "SYNTHETIC",
+        "sequence": 5,
+        "verdicts": {
+          "ANCHOR": "QUOTE_UNKNOWN",
+          "ATLAS": "INSUFFICIENT_DATA",
+          "FUSE": "INSUFFICIENT",
+          "ORBIT": "INSUFFICIENT_DATA",
+          "PULSE": "NOT_TRIGGERED",
+          "SIGNAL": "UNKNOWN",
+          "VECTOR": "INSUFFICIENT_MARKET_HISTORY"
+        },
+        "workflow_status": "BLOCKED"
+      }
+    ],
+    "offset": 0,
+    "total": 6
+  },
+  "decision": {
+    "hash": "692993a1badf480d879103fbc40592c519b31460be98ce6491d46bfb78382cf2",
+    "previous": "0000000000000000000000000000000000000000000000000000000000000000",
+    "record": {
+      "agents": {
+        "ANCHOR": {
+          "capability": "anchor.liquidity-offline-v1",
+          "data_gaps": [
+            "NO_EXECUTABLE_QUOTE_SOURCE",
+            "SLIPPAGE_UNKNOWN",
+            "FEES_UNKNOWN",
+            "LIQUIDITY_USD_UNKNOWN"
+          ],
+          "detail": {
+            "curve_complete": false,
+            "curve_real_quote_reserves_sol": "1",
+            "policy": "anchor-execution-v1",
+            "position_size": null,
+            "read_age_seconds": 44.0
+          },
+          "evidence": [
+            {
+              "basis": "MEASURED",
+              "kind": "CURVE_READ",
+              "known_at": "2026-12-06T19:20:16Z",
+              "source": "synthetic:CURVE_READ"
+            }
+          ],
+          "in_workflow_path": false,
+          "model": "NONE",
+          "reason_codes": [],
+          "role": "ANCHOR",
+          "verdict": "QUOTE_UNKNOWN"
+        },
+        "ATLAS": {
+          "capability": "atlas.solana-integrity-offline-v1",
+          "data_gaps": ["HOLDERS_NOT_READ_YET", "WALLET_MEMORY_NOT_EXPORTED"],
+          "detail": {
+            "contract_integrity": "PASS",
+            "creator_basis": "MEASURED",
+            "dev_wallet_integrity": "PASS",
+            "funding_edges_admitted": 0,
+            "holder_integrity": "UNKNOWN",
+            "holder_scope": null,
+            "knowledge_mode": "STRICT",
+            "observed_from": "2026-12-06T19:20:16+00:00",
+            "observed_to": "2026-12-06T19:20:16+00:00",
+            "origin_required": false,
+            "prior_creator_launches": 2,
+            "top10_share_excl_curve": null
+          },
+          "evidence": [
+            {
+              "basis": "MEASURED",
+              "kind": "MINT_READ",
+              "known_at": "2026-12-06T19:20:16Z",
+              "source": "synthetic:MINT_READ"
+            }
+          ],
+          "in_workflow_path": true,
+          "model": "NONE",
+          "reason_codes": ["SERIAL_CREATOR_WATCH"],
+          "role": "ATLAS",
+          "verdict": "INSUFFICIENT_DATA"
+        },
+        "FUSE": {
+          "capability": "fuse.synthesis-v1 (runtime code)",
+          "data_gaps": [
+            "SENTIMENT_EVIDENCE_NOT_AVAILABLE",
+            "TRADE_SETUP_EVIDENCE_MISSING",
+            "ONCHAIN_EVIDENCE_INSUFFICIENT"
+          ],
+          "detail": {
+            "caution": [],
+            "input_digest": "65d39fe84fc1702ebe02afeb3da07eb2c4c49fe61099ad1d01d53313e96233b4",
+            "sources": ["DISCOVERY_EVIDENCE", "ONCHAIN_EVIDENCE"],
+            "support": [],
+            "synthesis_fingerprint": "85dbd20502ce0e7ff9d45b99772ee445837344fe5f583c1901f5237d9d7d2142"
+          },
+          "evidence": [],
+          "in_workflow_path": true,
+          "model": "NONE",
+          "reason_codes": [],
+          "role": "FUSE",
+          "verdict": "INSUFFICIENT"
+        },
+        "ORBIT": {
+          "capability": "orbit.solana-candidate-offline-v1",
+          "data_gaps": ["SCORE_SPEED_TRADES_NOT_OBSERVED"],
+          "detail": {
+            "score_age_seconds": 33.0,
+            "score_coverage": "0.2000",
+            "score_rules": "synthetic:DISCOVERY_SCORE",
+            "score_total": null,
+            "strength": null
+          },
+          "evidence": [
+            {
+              "basis": "PROVIDER_STATED",
+              "kind": "NEW_TOKEN_CLAIM",
+              "known_at": "2026-12-06T19:20:00.200000Z",
+              "source": "synthetic:NEW_TOKEN_CLAIM"
+            },
+            {
+              "basis": "DERIVED",
+              "kind": "DISCOVERY_SCORE",
+              "known_at": "2026-12-06T19:20:27Z",
+              "source": "synthetic:DISCOVERY_SCORE"
+            },
+            {
+              "basis": "MEASURED",
+              "kind": "FINALITY_CHECK",
+              "known_at": "2026-12-06T19:20:25Z",
+              "source": "synthetic:FINALITY_CHECK"
+            }
+          ],
+          "in_workflow_path": true,
+          "model": "NOT_RUN_OFFLINE",
+          "reason_codes": ["OBSERVER_PRIORITY_UNSCORED"],
+          "role": "ORBIT",
+          "verdict": "INSUFFICIENT_DATA"
+        },
+        "PULSE": {
+          "capability": "pulse.trigger-window-offline-v1",
+          "data_gaps": ["NO_SETUP_TO_WATCH"],
+          "detail": {
+            "max_observation_age_seconds": 120.0,
+            "observation_age_seconds": 44.0,
+            "observation_fresh": true,
+            "observations_in_trace": 1,
+            "policy": "pulse-trigger-v1"
+          },
+          "evidence": [
+            {
+              "basis": "MEASURED",
+              "kind": "CURVE_READ",
+              "known_at": "2026-12-06T19:20:16Z",
+              "source": "synthetic:CURVE_READ"
+            }
+          ],
+          "in_workflow_path": false,
+          "model": "NONE",
+          "reason_codes": [],
+          "role": "PULSE",
+          "verdict": "NOT_TRIGGERED"
+        },
+        "SIGNAL": {
+          "capability": "signal.solana-evidence-offline-v1",
+          "data_gaps": [
+            "SOCIAL_DATA_NOT_COLLECTED",
+            "ONCHAIN_TRADE_FLOW_NOT_OBSERVED",
+            "SCORE_SPEED_TRADES_NOT_OBSERVED"
+          ],
+          "detail": {
+            "social_source": null,
+            "trades_observed": 0
+          },
+          "evidence": [],
+          "in_workflow_path": true,
+          "model": "NOT_RUN_OFFLINE",
+          "reason_codes": [],
+          "role": "SIGNAL",
+          "verdict": "UNKNOWN"
+        },
+        "VECTOR": {
+          "capability": "vector.setup-sufficiency-offline-v1",
+          "data_gaps": [
+            "MARKET_HISTORY_PRICE_BASIS_MISMATCH",
+            "MARKET_HISTORY_TOO_SHORT",
+            "NO_TRADES_OBSERVED"
+          ],
+          "detail": {
+            "closed_hour_bars": 0,
+            "price_points": 1,
+            "recorded_basis": "LAMPORTS_PER_RAW_TOKEN",
+            "required_basis": "USD_PER_BASE_UNIT",
+            "required_closed_bars": 24,
+            "setup_proposed": false,
+            "timeframe": "hour"
+          },
+          "evidence": [
+            {
+              "basis": "MEASURED",
+              "kind": "CURVE_READ",
+              "known_at": "2026-12-06T19:20:16Z",
+              "source": "synthetic:CURVE_READ"
+            }
+          ],
+          "in_workflow_path": true,
+          "model": "NOT_RUN_OFFLINE",
+          "reason_codes": [],
+          "role": "VECTOR",
+          "verdict": "INSUFFICIENT_MARKET_HISTORY"
+        }
+      },
+      "case_id": "09f8eafa-aa8c-502b-b748-fbc8fbe5dbd9",
+      "commander": {
+        "context_digest": "898750c738d43773a16a5fcd51e2eda13669c2f94f2cf83fa93522c61c248689",
+        "controls": {
+          "account_paused": false,
+          "kill_switch": false,
+          "trading_mode": "OBSERVE"
+        },
+        "disposition": "PAUSED",
+        "hypothetical_paper_reading": {
+          "disposition": "HALTED",
+          "label": "HYPOTHETICAL: same evidence under PAPER controls; never acted on",
+          "reason_code": "SAFETY_EVIDENCE_BLOCKED"
+        },
+        "reason_code": "OBSERVE_MODE"
+      },
+      "decision_at": "2026-12-06T19:21:00+00:00",
+      "disposition": "BLOCKED_INSUFFICIENT_EVIDENCE",
+      "evidence": [
+        {
+          "acceptance": "ACCEPTED",
+          "evidence_id": "d371e4ba-f58d-535b-be5f-253c27d870e8",
+          "fingerprint": "4ad0a0c57883e274e51f62aaa7cbc755b4fe129852d5475c6cc4ce11a982b580",
+          "observed_at": "2026-12-06T19:20:27+00:00",
+          "role": "ORBIT",
+          "status": "AVAILABLE",
+          "type": "DISCOVERY_EVIDENCE",
+          "valid_until": "2026-12-06T19:50:27+00:00"
+        },
+        {
+          "acceptance": "INSUFFICIENT",
+          "evidence_id": "4ef06384-f36e-5fe1-9b5e-1aafaf014c65",
+          "fingerprint": "fe7229e84c512fb72f4fab4a59f59699cb8961938566c830d6c88370d618ab3c",
+          "observed_at": "2026-12-06T19:20:16+00:00",
+          "role": "ATLAS",
+          "status": "AVAILABLE",
+          "type": "ONCHAIN_EVIDENCE",
+          "valid_until": "2026-12-06T19:30:16+00:00"
+        },
+        {
+          "acceptance": "ACCEPTED",
+          "evidence_id": "23019593-e026-5c16-a2d0-e8aafc7c281b",
+          "fingerprint": "3e8b2a1758eb611146b165f73dbcd82d8f25f2da75bb2e7c054b01d3f117a2a4",
+          "observed_at": "2026-12-06T19:21:00+00:00",
+          "role": "SIGNAL",
+          "status": "UNAVAILABLE",
+          "type": "SENTIMENT_EVIDENCE",
+          "valid_until": "2026-12-06T19:51:00+00:00"
+        },
+        {
+          "acceptance": "INSUFFICIENT",
+          "evidence_id": "c4b88533-2def-52ba-8f27-9b6aba902fca",
+          "fingerprint": "f6ac02b8280d52f57118a63d33b5236d782c753e1245cc80a416b4666d67a38e",
+          "observed_at": "2026-12-06T19:20:16+00:00",
+          "role": "FUSE",
+          "status": "AVAILABLE",
+          "type": "SYNTHESIS_EVIDENCE",
+          "valid_until": "2026-12-06T19:30:16+00:00"
+        }
+      ],
+      "execution": "NOT_FORWARDED",
+      "first_detected_at": "2026-12-06T19:20:00+00:00",
+      "intake": {
+        "live_policy": "commander-control-v1",
+        "live_policy_refusal": "CHAIN_NOT_ENABLED",
+        "opened_at": "2026-12-06T19:21:00+00:00",
+        "policy": "commander-offline-replay-v1",
+        "refusal": null
+      },
+      "knowledge_mode": "STRICT",
+      "launch_id": "071fabe1-e46a-5f11-b53a-b569dc9bc8a9",
+      "offset_seconds": 60.0,
+      "operational_gates": ["MODE_NOT_EXECUTABLE", "OBSERVE_MODE"],
+      "primary_reason": "ATLAS_INSUFFICIENT",
+      "run_label": "SYNTHETIC",
+      "sentinel": {
+        "engine_evaluated": false,
+        "issue_114_reasons": ["HOLDERS_UNKNOWN", "HOLDER_METRICS_UNKNOWN"],
+        "limits": {
+          "kill_switch": "false",
+          "max_position_size_usd": "2500",
+          "max_slippage_bps": "100",
+          "max_snapshot_age_seconds": "30",
+          "max_top_ten_holder_fraction": "0.35",
+          "min_liquidity_usd": "100000"
+        },
+        "outcome": "REJECT",
+        "reason_codes": [
+          "MODE_NOT_EXECUTABLE",
+          "MARKET_SNAPSHOT_UNAVAILABLE",
+          "INTENT_SIZE_UNAVAILABLE",
+          "ROUTING_UNKNOWN",
+          "HOLDERS_UNKNOWN",
+          "ACCOUNTING_UNKNOWN",
+          "HOLDER_METRICS_UNKNOWN",
+          "LIQUIDITY_UNKNOWN",
+          "FDV_UNKNOWN",
+          "SLIPPAGE_UNKNOWN",
+          "FEES_UNKNOWN",
+          "PORTFOLIO_DATA_UNKNOWN"
+        ]
+      },
+      "stage_reached": "SENTINEL",
+      "withheld_later_observations": {
+        "HOLDER_READ": 1
+      },
+      "workflow": {
+        "blockers": [
+          {
+            "code": "ATLAS_INSUFFICIENT",
+            "evidence_type": "ONCHAIN_EVIDENCE",
+            "role": "ATLAS"
+          }
+        ],
+        "reason_code": "SAFETY_EVIDENCE_BLOCKED",
+        "status": "BLOCKED",
+        "version": "trade-case-v2"
+      }
+    },
+    "sequence": 0
+  },
+  "registry": {
+    "agents": [
+      {
+        "architecture": "Deterministic coordinator; pure intake gates and context assembly; offline replay",
+        "capabilities": [
+          {
+            "id": "commander.intake-gates",
+            "model": "NONE",
+            "module": "src.orchestration.commander.intake",
+            "scope": "SHARED",
+            "title": "Reine Aufnahme-Gates (Chain, Fixture, Alter)"
+          },
+          {
+            "id": "commander.context",
+            "model": "NONE",
+            "module": "src.orchestration.commander.context",
+            "scope": "SHARED",
+            "title": "Kontext-Montage ohne I/O (Runtime und Offline identisch)"
+          },
+          {
+            "id": "commander.decide",
+            "model": "NONE",
+            "module": "src.orchestration.commander.decision",
+            "scope": "SHARED",
+            "title": "Koordinationsentscheidung (Pause, Halt, Warten, Risiko)"
+          },
+          {
+            "id": "commander.offline-replay",
+            "model": "NONE",
+            "module": "src.offline.pipeline",
+            "scope": "SOLANA_OFFLINE",
+            "title": "Offline-Fallprozess \u00fcber aufgezeichnete Solana-Daten"
+          }
+        ],
+        "depends_on": [
+          "ORBIT",
+          "ATLAS",
+          "SIGNAL",
+          "VECTOR",
+          "PULSE",
+          "ANCHOR",
+          "FUSE"
+        ],
+        "engine": "DETERMINISTIC",
+        "evidence_type": null,
+        "feeds": ["SENTINEL"],
+        "gaps": [
+          "Live-Aufnahmepolicy kennt Solana nicht (CHAIN_NOT_ENABLED); Offline-Policy nur im Replay",
+          "Kein Sizing-Input: Entscheidung endet vor SENTINEL mit AUTONOMOUS_SIZING_INPUT_MISSING",
+          "Flags commander_worker_enabled / commander_intake_enabled werden im Code nicht gelesen"
+        ],
+        "interface_test_doubles": [],
+        "kind": "COORDINATOR",
+        "name": "COMMANDER",
+        "needs": [
+          "Case-Status",
+          "aktuelle Evidenz je Typ",
+          "Systemsteuerung (Kill-Switch, Modus)"
+        ],
+        "operation": {
+          "flags": ["PAPER_RUNNER_ENABLED=false", "Runner nur mit --once"],
+          "real_data": "Offline-Replay auf LIVE02/LIVE03; kein Lauf im Live-Betrieb.",
+          "requires": "kein Modell"
+        },
+        "produces": [
+          "trade_cases",
+          "Koordinationsentscheidung mit Kontext-Digest"
+        ],
+        "role": "Orchestrierung und Lebenszyklus der Trade-Cases",
+        "solana": [],
+        "state": {
+          "activation": {
+            "flags": ["PAPER_RUNNER_ENABLED=false", "Runner nur mit --once"],
+            "state": "DISABLED_BY_DEFAULT"
+          },
+          "implementation": {
+            "capabilities": {
+              "commander.context": true,
+              "commander.decide": true,
+              "commander.intake-gates": true,
+              "commander.offline-replay": true
+            },
+            "state": "IMPLEMENTED"
+          },
+          "interface_test_doubles": {
+            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "paths": [],
+            "state": "NONE"
+          },
+          "offline_validation": {
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "decisions": 6,
+            "evidence": {
+              "decisions": {
+                "OBSERVE_MODE": 6
+              },
+              "intake": {
+                "OPENED": 6
+              }
+            },
+            "knowledge_mode": "STRICT",
+            "run_id": "20261211T193312Z-STRICT-17fe2bcb",
+            "state": "OFFLINE_VALIDATED_REAL_DATA"
+          },
+          "runtime": {
+            "basis": "Kein Telemetriekanal zu Agenten-Workern; das Cockpit startet keine Agenten.",
+            "state": "NO_RUNTIME_EVIDENCE"
+          },
+          "tests": {
+            "paths": {
+              "tests/commander": true,
+              "tests/offline": true
+            },
+            "state": "PRESENT"
+          }
+        },
+        "summary": "\u00d6ffnet Trade-Cases \u00fcber deterministische Aufnahme-Gates, liest den Case \u00fcber eine gemeinsame Kontext-Montage und entscheidet koordinierend; kann weder Evidenz noch Risiko \u00fcberstimmen.",
+        "tests": ["tests/commander", "tests/offline"],
+        "workflow": null
+      },
+      {
+        "architecture": "Deterministic Python service; admission gate for incomplete requests",
+        "capabilities": [
+          {
+            "id": "sentinel.engine",
+            "model": "NONE",
+            "module": "src.risk.engine",
+            "scope": "SHARED",
+            "title": "Risiko-Engine (Kill-Switch, Modus, Frische, Holder, Liquidit\u00e4t, FDV, Slippage, Portfolio)"
+          },
+          {
+            "id": "sentinel.authorization",
+            "model": "NONE",
+            "module": "src.risk.authorization",
+            "scope": "SHARED",
+            "title": "Autorisierung APPROVED / LIMITED / REJECTED"
+          },
+          {
+            "id": "sentinel.admission",
+            "model": "NONE",
+            "module": "src.risk.admission",
+            "scope": "SHARED",
+            "title": "Admission: Engine-Aufruf oder fail-closed Ablehnung mit Engine-Codes"
+          }
+        ],
+        "depends_on": ["ATLAS", "VECTOR", "PULSE", "ANCHOR", "LEDGER"],
+        "engine": "DETERMINISTIC",
+        "evidence_type": null,
+        "feeds": ["COMMANDER"],
+        "gaps": [
+          "Issue #114 offen: SELL bei unbekannter Holder-Dom\u00e4ne (nur gekennzeichnet, unver\u00e4ndert)"
+        ],
+        "interface_test_doubles": [],
+        "kind": "SAFETY_SERVICE",
+        "name": "SENTINEL",
+        "needs": [
+          "Marktsnapshot in USD",
+          "Holder- und Token-Sicherheit",
+          "Portfoliofakten",
+          "Grenzwerte"
+        ],
+        "operation": {
+          "flags": [
+            "immer aktiv in jedem PAPER-Pfad",
+            "offline in jedem Replay-Fall"
+          ],
+          "real_data": "Hat nie einen echten Kauf freigegeben; im Replay jede Entscheidung abgelehnt.",
+          "requires": "kein Modell"
+        },
+        "produces": ["risk_decisions", "Admission mit Begr\u00fcndungscodes"],
+        "role": "Unbedingte harte Risikogrenzen",
+        "solana": [
+          {
+            "href": "/agents#offline",
+            "kind": "BOUNDARY",
+            "link_label": "Offline-Entscheidungen ansehen",
+            "source": "backend/src/risk/admission.py",
+            "text": "F\u00fcr Solana existiert kein USD-Marktsnapshot und keine Quote: die Admission lehnt mit MARKET_SNAPSHOT_UNAVAILABLE ab. Solana-Scores sind nie eine SENTINEL-Eingabe."
+          }
+        ],
+        "state": {
+          "activation": {
+            "flags": [
+              "immer aktiv in jedem PAPER-Pfad",
+              "offline in jedem Replay-Fall"
+            ],
+            "state": "DISABLED_BY_DEFAULT"
+          },
+          "implementation": {
+            "capabilities": {
+              "sentinel.admission": true,
+              "sentinel.authorization": true,
+              "sentinel.engine": true
+            },
+            "state": "IMPLEMENTED"
+          },
+          "interface_test_doubles": {
+            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "paths": [],
+            "state": "NONE"
+          },
+          "offline_validation": {
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "decisions": 6,
+            "evidence": {
+              "reasons": {
+                "ACCOUNTING_UNKNOWN": 6,
+                "FDV_UNKNOWN": 6,
+                "FEES_UNKNOWN": 6,
+                "HOLDERS_UNKNOWN": 6,
+                "HOLDER_METRICS_UNKNOWN": 6,
+                "INTENT_SIZE_UNAVAILABLE": 6,
+                "LIQUIDITY_UNKNOWN": 6,
+                "MARKET_SNAPSHOT_UNAVAILABLE": 6,
+                "MODE_NOT_EXECUTABLE": 6,
+                "PORTFOLIO_DATA_UNKNOWN": 6,
+                "ROUTING_UNKNOWN": 6,
+                "SLIPPAGE_UNKNOWN": 6,
+                "TOKEN_FAIL": 2
+              }
+            },
+            "knowledge_mode": "STRICT",
+            "run_id": "20261211T193312Z-STRICT-17fe2bcb",
+            "state": "OFFLINE_VALIDATED_REAL_DATA"
+          },
+          "runtime": {
+            "basis": "Kein Telemetriekanal zu Agenten-Workern; das Cockpit startet keine Agenten.",
+            "state": "NO_RUNTIME_EVIDENCE"
+          },
+          "tests": {
+            "paths": {
+              "tests/offline": true,
+              "tests/test_risk.py": true,
+              "tests/test_risk_authorization.py": true
+            },
+            "state": "PRESENT"
+          }
+        },
+        "summary": "Deterministische Risiko-Engine ohne LLM. Jede Anfrage passiert sie; ist eine Anfrage unvollst\u00e4ndig, lehnt die Admission mit den Codes der Engine ab, statt sie zu umgehen.",
+        "tests": [
+          "tests/test_risk.py",
+          "tests/test_risk_authorization.py",
+          "tests/offline"
+        ],
+        "workflow": null
+      },
+      {
+        "architecture": "Model-backed worker, disabled by default; deterministic Solana offline assessment",
+        "capabilities": [
+          {
+            "id": "orbit.worker",
+            "model": "REQUIRED",
+            "module": "src.agents.orbit.handler",
+            "scope": "EVM_RUNTIME",
+            "title": "Modellgest\u00fctzter Worker mit semantischer Validierung"
+          },
+          {
+            "id": "orbit.scout",
+            "model": "REQUIRED",
+            "module": "src.scout.service",
+            "scope": "EVM_RUNTIME",
+            "title": "Watch-Reviews im Early-Discovery-Scout"
+          },
+          {
+            "id": "orbit.solana-offline",
+            "model": "NOT_RUN_OFFLINE",
+            "module": "src.agents.orbit.offline",
+            "scope": "SOLANA_OFFLINE",
+            "title": "Kandidatenbewertung aus Score und Claim, punktgenau"
+          }
+        ],
+        "depends_on": [],
+        "engine": "MODEL",
+        "evidence_type": "DISCOVERY_EVIDENCE",
+        "feeds": ["FUSE", "COMMANDER"],
+        "gaps": [
+          "Evaluationskampagne v2 nicht gelaufen",
+          "Modellbudget nicht freigegeben",
+          "Solana-Score ohne Trades unvollst\u00e4ndig (SPEED/WHALES/PULSE unbekannt)"
+        ],
+        "interface_test_doubles": [
+          "tests/orbit (aufgezeichnete/Fake-Modellantworten)"
+        ],
+        "kind": "SPECIALIST",
+        "name": "ORBIT",
+        "needs": [
+          "Erstellungs-Claim",
+          "Finalit\u00e4t",
+          "Observer-Score mit Coverage"
+        ],
+        "operation": {
+          "flags": [
+            "ORBIT_WORKER_ENABLED=false",
+            "REASONING_PROVIDER=disabled"
+          ],
+          "real_data": "Offline-Replay auf LIVE02/LIVE03; Observer-Score ohne Trades meist UNSCORED.",
+          "requires": "LLM erforderlich (offline: kein Modell)"
+        },
+        "produces": ["DISCOVERY_EVIDENCE"],
+        "role": "Marktchancen entdecken",
+        "solana": [
+          {
+            "href": "/agents#offline",
+            "kind": "OFFLINE_CAPABILITY",
+            "link_label": "Offline-Befunde",
+            "source": "backend/src/agents/orbit/offline.py",
+            "text": "Bewertet jeden aufgezeichneten Launch zum Entscheidungszeitpunkt."
+          }
+        ],
+        "state": {
+          "activation": {
+            "flags": [
+              "ORBIT_WORKER_ENABLED=false",
+              "REASONING_PROVIDER=disabled"
+            ],
+            "state": "DISABLED_BY_DEFAULT"
+          },
+          "implementation": {
+            "capabilities": {
+              "orbit.scout": true,
+              "orbit.solana-offline": true,
+              "orbit.worker": true
+            },
+            "state": "IMPLEMENTED"
+          },
+          "interface_test_doubles": {
+            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "paths": ["tests/orbit (aufgezeichnete/Fake-Modellantworten)"],
+            "state": "INTERFACE_TEST_DOUBLE"
+          },
+          "offline_validation": {
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "decisions": 6,
+            "evidence": {
+              "gaps": {
+                "SCORE_SPEED_TRADES_NOT_OBSERVED": 6
+              },
+              "verdicts": {
+                "INSUFFICIENT_DATA": 6
+              }
+            },
+            "knowledge_mode": "STRICT",
+            "run_id": "20261211T193312Z-STRICT-17fe2bcb",
+            "state": "OFFLINE_VALIDATED_REAL_DATA"
+          },
+          "runtime": {
+            "basis": "Kein Telemetriekanal zu Agenten-Workern; das Cockpit startet keine Agenten.",
+            "state": "NO_RUNTIME_EVIDENCE"
+          },
+          "tests": {
+            "paths": {
+              "tests/offline": true,
+              "tests/orbit": true
+            },
+            "state": "PRESENT"
+          }
+        },
+        "summary": "Liefert DISCOVERY-Evidenz, nie Kauf, Gr\u00f6\u00dfe oder Route. Offline klassifiziert ORBIT anhand des aufgezeichneten Observer-Scores und der Erstellungsbelege, ohne Modell.",
+        "tests": ["tests/orbit", "tests/offline"],
+        "workflow": {
+          "evidence_type": "DISCOVERY_EVIDENCE",
+          "required": true,
+          "safety_critical": false,
+          "workflow": "trade-case-v2"
+        }
+      },
+      {
+        "architecture": "Deterministic verdict, optional model commentary; Solana offline integrity",
+        "capabilities": [
+          {
+            "id": "atlas.policy",
+            "model": "NONE",
+            "module": "src.agents.atlas.policy",
+            "scope": "EVM_RUNTIME",
+            "title": "Policy atlas-policy-v2"
+          },
+          {
+            "id": "atlas.worker",
+            "model": "OPTIONAL_COMMENTARY",
+            "module": "src.agents.atlas.handler",
+            "scope": "EVM_RUNTIME",
+            "title": "EVM-Worker mit Holder- und Creator-Quellen"
+          },
+          {
+            "id": "atlas.v4-census",
+            "model": "NONE",
+            "module": "src.agents.atlas.v4.census",
+            "scope": "EVM_RUNTIME",
+            "title": "Uniswap-V4-Pool-Zensus und Positionskontrolle"
+          },
+          {
+            "id": "atlas.funding-graph",
+            "model": "NONE",
+            "module": "src.agents.atlas.funding.graph",
+            "scope": "EVM_RUNTIME",
+            "title": "Creator-Funding-Graph (EVM)"
+          },
+          {
+            "id": "atlas.solana-offline",
+            "model": "NONE",
+            "module": "src.agents.atlas.offline",
+            "scope": "SOLANA_OFFLINE",
+            "title": "Solana-Integrit\u00e4t: Vertrag, Holder, Creator-Signale"
+          }
+        ],
+        "depends_on": [],
+        "engine": "DETERMINISTIC_PLUS_MODEL",
+        "evidence_type": "ONCHAIN_EVIDENCE",
+        "feeds": ["FUSE", "SENTINEL", "COMMANDER"],
+        "gaps": [
+          "Holder-Lesung erst nach ~5 min: bei +60 s immer INSUFFICIENT",
+          "Creator-Historien nur HISTORY_PARTIAL; keine vollst\u00e4ndige Wallet-Analyse",
+          "V2/V3-LP-Kontrolle offen (#102)"
+        ],
+        "interface_test_doubles": ["tests/atlas (Fake-Kommentar-Modell)"],
+        "kind": "SPECIALIST",
+        "name": "ATLAS",
+        "needs": [
+          "Mint-Lesung",
+          "Holder-Lesung",
+          "Creator-Rollen und Funding-Kanten (Wallet Intelligence)"
+        ],
+        "operation": {
+          "flags": [
+            "ATLAS_WORKER_ENABLED=false",
+            "ATLAS_V4_POOL_CONTROL_ENABLED=false",
+            "ATLAS_FUNDING_GRAPH_ENABLED=false"
+          ],
+          "real_data": "Offline-Replay auf LIVE02/LIVE03 und Wallet Intelligence; Holder-Lesungen nur f\u00fcr wenige Launches.",
+          "requires": "Modell optional"
+        },
+        "produces": ["ONCHAIN_EVIDENCE"],
+        "role": "On-Chain-, Holder- und Wallet-Analyse",
+        "solana": [
+          {
+            "href": "/agents#offline",
+            "kind": "OFFLINE_CAPABILITY",
+            "link_label": "Offline-Befunde",
+            "source": "backend/src/agents/atlas/offline.py",
+            "text": "Liest Mint-, Holder- und Wallet-Evidenz nur bis zum Entscheidungszeitpunkt."
+          },
+          {
+            "href": "/solana/system",
+            "kind": "BUDGET_SHARE",
+            "link_label": "System & Budget ansehen",
+            "source": "docs/solana-wallet-graph.md",
+            "text": "Das Solana-Provider-Budget h\u00e4lt f\u00fcr ATLAS einen Tagesanteil von 1.000 Credits vor; offline wird nichts verbraucht."
+          }
+        ],
+        "state": {
+          "activation": {
+            "flags": [
+              "ATLAS_WORKER_ENABLED=false",
+              "ATLAS_V4_POOL_CONTROL_ENABLED=false",
+              "ATLAS_FUNDING_GRAPH_ENABLED=false"
+            ],
+            "state": "DISABLED_BY_DEFAULT"
+          },
+          "implementation": {
+            "capabilities": {
+              "atlas.funding-graph": true,
+              "atlas.policy": true,
+              "atlas.solana-offline": true,
+              "atlas.v4-census": true,
+              "atlas.worker": true
+            },
+            "state": "IMPLEMENTED"
+          },
+          "interface_test_doubles": {
+            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "paths": ["tests/atlas (Fake-Kommentar-Modell)"],
+            "state": "INTERFACE_TEST_DOUBLE"
+          },
+          "offline_validation": {
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "decisions": 6,
+            "evidence": {
+              "gaps": {
+                "HOLDERS_NOT_READ_YET": 5,
+                "WALLET_MEMORY_NOT_EXPORTED": 6
+              },
+              "verdicts": {
+                "BLOCKED": 2,
+                "CLEAR": 1,
+                "INSUFFICIENT_DATA": 3
+              }
+            },
+            "knowledge_mode": "STRICT",
+            "run_id": "20261211T193312Z-STRICT-17fe2bcb",
+            "state": "OFFLINE_VALIDATED_REAL_DATA"
+          },
+          "runtime": {
+            "basis": "Kein Telemetriekanal zu Agenten-Workern; das Cockpit startet keine Agenten.",
+            "state": "NO_RUNTIME_EVIDENCE"
+          },
+          "tests": {
+            "paths": {
+              "tests/atlas": true,
+              "tests/offline": true
+            },
+            "state": "PRESENT"
+          }
+        },
+        "summary": "Fakten zuerst, dann ein versioniertes Policy-Urteil CLEAR, BLOCKED oder INSUFFICIENT_DATA. Offline: Mint-Authorities, Holder-Lesung und Creator-Funding aus Solana-Beobachtungen, punktgenau.",
+        "tests": ["tests/atlas", "tests/offline"],
+        "workflow": {
+          "evidence_type": "ONCHAIN_EVIDENCE",
+          "required": true,
+          "safety_critical": true,
+          "workflow": "trade-case-v2"
+        }
+      },
+      {
+        "architecture": "Deterministic quality layer plus model reading, disabled by default",
+        "capabilities": [
+          {
+            "id": "signal.quality",
+            "model": "NONE",
+            "module": "src.agents.signal.quality",
+            "scope": "EVM_RUNTIME",
+            "title": "Qualit\u00e4ts- und Manipulationsschicht"
+          },
+          {
+            "id": "signal.neynar",
+            "model": "REQUIRED",
+            "module": "src.agents.signal.sources.neynar",
+            "scope": "EVM_RUNTIME",
+            "title": "Neynar/Farcaster-Adapter"
+          },
+          {
+            "id": "signal.solana-offline",
+            "model": "NOT_RUN_OFFLINE",
+            "module": "src.agents.signal.offline",
+            "scope": "SOLANA_OFFLINE",
+            "title": "Explizite Fehlanzeige sozialer und Fluss-Evidenz"
+          }
+        ],
+        "depends_on": [],
+        "engine": "DETERMINISTIC_PLUS_MODEL",
+        "evidence_type": "SENTIMENT_EVIDENCE",
+        "feeds": ["FUSE"],
+        "gaps": [
+          "Keine Solana-Sozialquelle",
+          "solana_trades leer: kein Handelsfluss"
+        ],
+        "interface_test_doubles": [
+          "src/agents/signal/fake.py (Fake-Quelle, nur Schnittstellentests)"
+        ],
+        "kind": "SPECIALIST",
+        "name": "SIGNAL",
+        "needs": ["soziale Beobachtungen", "On-Chain-Handelsfluss"],
+        "operation": {
+          "flags": [
+            "SIGNAL_WORKER_ENABLED=false",
+            "SIGNAL_SOCIAL_PROVIDER=disabled"
+          ],
+          "real_data": "Offline: keine sozialen Daten erhoben, keine Trades beobachtet.",
+          "requires": "LLM und Neynar-Schl\u00fcssel erforderlich"
+        },
+        "produces": ["SENTIMENT_EVIDENCE"],
+        "role": "Stimmung, soziale Aktivit\u00e4t, Hype gegen\u00fcber Nachfrage",
+        "solana": [],
+        "state": {
+          "activation": {
+            "flags": [
+              "SIGNAL_WORKER_ENABLED=false",
+              "SIGNAL_SOCIAL_PROVIDER=disabled"
+            ],
+            "state": "DISABLED_BY_DEFAULT"
+          },
+          "implementation": {
+            "capabilities": {
+              "signal.neynar": true,
+              "signal.quality": true,
+              "signal.solana-offline": true
+            },
+            "state": "IMPLEMENTED"
+          },
+          "interface_test_doubles": {
+            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "paths": [
+              "src/agents/signal/fake.py (Fake-Quelle, nur Schnittstellentests)"
+            ],
+            "state": "INTERFACE_TEST_DOUBLE"
+          },
+          "offline_validation": {
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "decisions": 6,
+            "evidence": {
+              "gaps": {
+                "ONCHAIN_TRADE_FLOW_NOT_OBSERVED": 6,
+                "SCORE_SPEED_TRADES_NOT_OBSERVED": 6,
+                "SOCIAL_DATA_NOT_COLLECTED": 6
+              },
+              "verdicts": {
+                "UNKNOWN": 6
+              }
+            },
+            "knowledge_mode": "STRICT",
+            "run_id": "20261211T193312Z-STRICT-17fe2bcb",
+            "state": "OFFLINE_VALIDATED_REAL_DATA"
+          },
+          "runtime": {
+            "basis": "Kein Telemetriekanal zu Agenten-Workern; das Cockpit startet keine Agenten.",
+            "state": "NO_RUNTIME_EVIDENCE"
+          },
+          "tests": {
+            "paths": {
+              "tests/offline": true,
+              "tests/signal": true
+            },
+            "state": "PRESENT"
+          }
+        },
+        "summary": "Sechs getrennte Achsen statt eines Scores. Offline gibt es weder soziale Daten noch beobachtete Trades; SIGNAL meldet beides ausdr\u00fccklich als fehlend.",
+        "tests": ["tests/signal", "tests/offline"],
+        "workflow": {
+          "evidence_type": "SENTIMENT_EVIDENCE",
+          "required": false,
+          "safety_critical": false,
+          "workflow": "trade-case-v2"
+        }
+      },
+      {
+        "architecture": "Model-backed worker behind a deterministic sufficiency gate, disabled by default",
+        "capabilities": [
+          {
+            "id": "vector.worker",
+            "model": "REQUIRED",
+            "module": "src.agents.vector.handler",
+            "scope": "EVM_RUNTIME",
+            "title": "Setup-Worker mit Prompt, Validierung und Policy"
+          },
+          {
+            "id": "vector.sufficiency",
+            "model": "NONE",
+            "module": "src.agents.vector.sufficiency",
+            "scope": "SHARED",
+            "title": "Deterministisches Datenlage-Gate vor dem Modell"
+          },
+          {
+            "id": "vector.solana-offline",
+            "model": "NOT_RUN_OFFLINE",
+            "module": "src.agents.vector.offline",
+            "scope": "SOLANA_OFFLINE",
+            "title": "Gate-Pr\u00fcfung auf Solana-Kurvenlesungen"
+          }
+        ],
+        "depends_on": ["ORBIT"],
+        "engine": "MODEL",
+        "evidence_type": "TRADE_SETUP_EVIDENCE",
+        "feeds": ["PULSE", "ANCHOR", "SENTINEL", "FUSE"],
+        "gaps": ["Keine USD-Preisbasis f\u00fcr Solana", "Nur Long-Setups"],
+        "interface_test_doubles": ["tests/vector (Fake-Modellantworten)"],
+        "kind": "SPECIALIST",
+        "name": "VECTOR",
+        "needs": [
+          "Markthistorie in USD je Basiseinheit, 24 geschlossene Stundenbalken"
+        ],
+        "operation": {
+          "flags": [
+            "VECTOR_WORKER_ENABLED=false",
+            "VECTOR_HISTORY_PROVIDER=disabled"
+          ],
+          "real_data": "Offline: Gate auf allen F\u00e4llen geschlossen (Preisbasis SOL, Historie Minuten statt Stunden).",
+          "requires": "LLM erforderlich"
+        },
+        "produces": ["TRADE_SETUP_EVIDENCE"],
+        "role": "Einstieg, Invalidierung, Ziele",
+        "solana": [],
+        "state": {
+          "activation": {
+            "flags": [
+              "VECTOR_WORKER_ENABLED=false",
+              "VECTOR_HISTORY_PROVIDER=disabled"
+            ],
+            "state": "DISABLED_BY_DEFAULT"
+          },
+          "implementation": {
+            "capabilities": {
+              "vector.solana-offline": true,
+              "vector.sufficiency": true,
+              "vector.worker": true
+            },
+            "state": "IMPLEMENTED"
+          },
+          "interface_test_doubles": {
+            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "paths": ["tests/vector (Fake-Modellantworten)"],
+            "state": "INTERFACE_TEST_DOUBLE"
+          },
+          "offline_validation": {
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "decisions": 6,
+            "evidence": {
+              "gaps": {
+                "MARKET_HISTORY_PRICE_BASIS_MISMATCH": 6,
+                "MARKET_HISTORY_TOO_SHORT": 6,
+                "NO_TRADES_OBSERVED": 6
+              },
+              "verdicts": {
+                "INSUFFICIENT_MARKET_HISTORY": 6
+              }
+            },
+            "knowledge_mode": "STRICT",
+            "run_id": "20261211T193312Z-STRICT-17fe2bcb",
+            "state": "OFFLINE_VALIDATED_REAL_DATA"
+          },
+          "runtime": {
+            "basis": "Kein Telemetriekanal zu Agenten-Workern; das Cockpit startet keine Agenten.",
+            "state": "NO_RUNTIME_EVIDENCE"
+          },
+          "tests": {
+            "paths": {
+              "tests/offline": true,
+              "tests/vector": true
+            },
+            "state": "PRESENT"
+          }
+        },
+        "summary": "Schl\u00e4gt Setups nur nach bestandenem Datenlage-Gate vor. Offline pr\u00fcft VECTOR das Gate auf den Kurvenlesungen: zu kurz und falsche Preisbasis, daher kein Setup.",
+        "tests": ["tests/vector", "tests/offline"],
+        "workflow": {
+          "evidence_type": "TRADE_SETUP_EVIDENCE",
+          "required": true,
+          "safety_critical": true,
+          "workflow": "trade-case-v2"
+        }
+      },
+      {
+        "architecture": "Deterministic trigger monitor, no model, disabled by default",
+        "capabilities": [
+          {
+            "id": "pulse.evaluator",
+            "model": "NONE",
+            "module": "src.agents.pulse.evaluator",
+            "scope": "SHARED",
+            "title": "PRICE_GTE, PRICE_LTE und Bereich \u00fcber ein Fenster"
+          },
+          {
+            "id": "pulse.solana-offline",
+            "model": "NONE",
+            "module": "src.agents.pulse.offline",
+            "scope": "SOLANA_OFFLINE",
+            "title": "Fenster- und Frischepr\u00fcfung auf Kurvenlesungen"
+          }
+        ],
+        "depends_on": ["VECTOR"],
+        "engine": "DETERMINISTIC",
+        "evidence_type": "TRIGGER_EVIDENCE",
+        "feeds": ["ANCHOR"],
+        "gaps": ["Keine Tick-genaue Beobachtung"],
+        "interface_test_doubles": [],
+        "kind": "SPECIALIST",
+        "name": "PULSE",
+        "needs": ["aktuelles Setup", "frische Marktbeobachtungen"],
+        "operation": {
+          "flags": ["PULSE_WORKER_ENABLED=false"],
+          "real_data": "Offline-Replay: kein Setup vorhanden, kein Trigger.",
+          "requires": "kein Modell"
+        },
+        "produces": ["TRIGGER_EVIDENCE"],
+        "role": "Einstiegs-Trigger",
+        "solana": [],
+        "state": {
+          "activation": {
+            "flags": ["PULSE_WORKER_ENABLED=false"],
+            "state": "DISABLED_BY_DEFAULT"
+          },
+          "implementation": {
+            "capabilities": {
+              "pulse.evaluator": true,
+              "pulse.solana-offline": true
+            },
+            "state": "IMPLEMENTED"
+          },
+          "interface_test_doubles": {
+            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "paths": [],
+            "state": "NONE"
+          },
+          "offline_validation": {
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "decisions": 6,
+            "evidence": {
+              "gaps": {
+                "NO_SETUP_TO_WATCH": 6,
+                "OBSERVATION_STALE": 3
+              },
+              "verdicts": {
+                "NOT_TRIGGERED": 6
+              }
+            },
+            "knowledge_mode": "STRICT",
+            "run_id": "20261211T193312Z-STRICT-17fe2bcb",
+            "state": "OFFLINE_VALIDATED_REAL_DATA"
+          },
+          "runtime": {
+            "basis": "Kein Telemetriekanal zu Agenten-Workern; das Cockpit startet keine Agenten.",
+            "state": "NO_RUNTIME_EVIDENCE"
+          },
+          "tests": {
+            "paths": {
+              "tests/offline": true,
+              "tests/pulse": true
+            },
+            "state": "PRESENT"
+          }
+        },
+        "summary": "Deterministischer Trigger-Monitor \u00fcber Beobachtungsfenster. Offline pr\u00fcft PULSE Frische und Fenster auf den aufgezeichneten Spuren und feuert ohne Setup nie.",
+        "tests": ["tests/pulse", "tests/offline"],
+        "workflow": {
+          "evidence_type": "TRIGGER_EVIDENCE",
+          "required": true,
+          "safety_critical": true,
+          "workflow": "trade-case-v2"
+        }
+      },
+      {
+        "architecture": "Deterministic liquidity assessment, disabled by default",
+        "capabilities": [
+          {
+            "id": "anchor.assessment",
+            "model": "NONE",
+            "module": "src.agents.anchor.assessment",
+            "scope": "EVM_RUNTIME",
+            "title": "Quote-Leiter und Kapazit\u00e4t BOUNDED/AT_LEAST/NONE/UNKNOWN"
+          },
+          {
+            "id": "anchor.solana-offline",
+            "model": "NONE",
+            "module": "src.agents.anchor.offline",
+            "scope": "SOLANA_OFFLINE",
+            "title": "Kurvenreserve als Fakt, keine simulierte Quote"
+          }
+        ],
+        "depends_on": ["VECTOR", "PULSE"],
+        "engine": "DETERMINISTIC",
+        "evidence_type": "LIQUIDITY_EXECUTION_EVIDENCE",
+        "feeds": ["SENTINEL"],
+        "gaps": [
+          "Keine Solana-Quote-Quelle",
+          "Kein USD-Wert der Kurvenreserve"
+        ],
+        "interface_test_doubles": [],
+        "kind": "SPECIALIST",
+        "name": "ANCHOR",
+        "needs": ["ausf\u00fchrbare Quotes", "Trigger"],
+        "operation": {
+          "flags": [
+            "ANCHOR_WORKER_ENABLED=false",
+            "EXECUTION_QUOTE_PROVIDER=disabled"
+          ],
+          "real_data": "Offline: im Workflow nie erreicht (kein Trigger).",
+          "requires": "kein Modell"
+        },
+        "produces": ["LIQUIDITY_EXECUTION_EVIDENCE"],
+        "role": "Liquidit\u00e4t, Routen, Preiswirkung, Slippage",
+        "solana": [],
+        "state": {
+          "activation": {
+            "flags": [
+              "ANCHOR_WORKER_ENABLED=false",
+              "EXECUTION_QUOTE_PROVIDER=disabled"
+            ],
+            "state": "DISABLED_BY_DEFAULT"
+          },
+          "implementation": {
+            "capabilities": {
+              "anchor.assessment": true,
+              "anchor.solana-offline": true
+            },
+            "state": "IMPLEMENTED"
+          },
+          "interface_test_doubles": {
+            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "paths": [],
+            "state": "NONE"
+          },
+          "offline_validation": {
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "decisions": 6,
+            "evidence": {
+              "gaps": {
+                "FEES_UNKNOWN": 6,
+                "LIQUIDITY_USD_UNKNOWN": 6,
+                "NO_EXECUTABLE_QUOTE_SOURCE": 6,
+                "SLIPPAGE_UNKNOWN": 6
+              },
+              "verdicts": {
+                "QUOTE_UNKNOWN": 6
+              }
+            },
+            "knowledge_mode": "STRICT",
+            "run_id": "20261211T193312Z-STRICT-17fe2bcb",
+            "state": "OFFLINE_VALIDATED_REAL_DATA"
+          },
+          "runtime": {
+            "basis": "Kein Telemetriekanal zu Agenten-Workern; das Cockpit startet keine Agenten.",
+            "state": "NO_RUNTIME_EVIDENCE"
+          },
+          "tests": {
+            "paths": {
+              "tests/anchor": true,
+              "tests/offline": true
+            },
+            "state": "PRESENT"
+          }
+        },
+        "summary": "Ausf\u00fchrungsliquidit\u00e4t aus Quotes. F\u00fcr Solana gibt es keine Quote-Quelle: ANCHOR meldet die gemessene Kurvenreserve als Fakt und Quote, Slippage und Gr\u00f6\u00dfe als unbekannt.",
+        "tests": ["tests/anchor", "tests/offline"],
+        "workflow": {
+          "evidence_type": "LIQUIDITY_EXECUTION_EVIDENCE",
+          "required": true,
+          "safety_critical": true,
+          "workflow": "trade-case-v2"
+        }
+      },
+      {
+        "architecture": "Deterministic advisory synthesis, disabled by default",
+        "capabilities": [
+          {
+            "id": "fuse.synthesis",
+            "model": "NONE",
+            "module": "src.agents.fuse.synthesis",
+            "scope": "SHARED",
+            "title": "Deterministischer Synthesizer"
+          },
+          {
+            "id": "fuse.context",
+            "model": "NONE",
+            "module": "src.agents.fuse.context",
+            "scope": "SHARED",
+            "title": "Quellen- und L\u00fcckenaufbau ohne I/O"
+          }
+        ],
+        "depends_on": ["ORBIT", "ATLAS", "SIGNAL", "VECTOR"],
+        "engine": "DETERMINISTIC",
+        "evidence_type": "SYNTHESIS_EVIDENCE",
+        "feeds": ["COMMANDER"],
+        "gaps": ["COMMANDER liest die Synthese nur beratend"],
+        "interface_test_doubles": [],
+        "kind": "SYNTHESIS",
+        "name": "FUSE",
+        "needs": ["aktuelle Evidenz von ORBIT, ATLAS, SIGNAL, VECTOR"],
+        "operation": {
+          "flags": ["FUSE_WORKER_ENABLED=false"],
+          "real_data": "Offline-Replay auf LIVE02/LIVE03.",
+          "requires": "kein Modell"
+        },
+        "produces": ["SYNTHESIS_EVIDENCE"],
+        "role": "Validierte Evidenz zusammenf\u00fchren",
+        "solana": [],
+        "state": {
+          "activation": {
+            "flags": ["FUSE_WORKER_ENABLED=false"],
+            "state": "DISABLED_BY_DEFAULT"
+          },
+          "implementation": {
+            "capabilities": {
+              "fuse.context": true,
+              "fuse.synthesis": true
+            },
+            "state": "IMPLEMENTED"
+          },
+          "interface_test_doubles": {
+            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "paths": [],
+            "state": "NONE"
+          },
+          "offline_validation": {
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "decisions": 6,
+            "evidence": {
+              "gaps": {
+                "ONCHAIN_EVIDENCE_INSUFFICIENT": 3,
+                "SENTIMENT_EVIDENCE_NOT_AVAILABLE": 6,
+                "TRADE_SETUP_EVIDENCE_MISSING": 6
+              },
+              "verdicts": {
+                "BLOCKED": 2,
+                "INSUFFICIENT": 4
+              }
+            },
+            "knowledge_mode": "STRICT",
+            "run_id": "20261211T193312Z-STRICT-17fe2bcb",
+            "state": "OFFLINE_VALIDATED_REAL_DATA"
+          },
+          "runtime": {
+            "basis": "Kein Telemetriekanal zu Agenten-Workern; das Cockpit startet keine Agenten.",
+            "state": "NO_RUNTIME_EVIDENCE"
+          },
+          "tests": {
+            "paths": {
+              "tests/fuse": true,
+              "tests/offline": true
+            },
+            "state": "PRESENT"
+          }
+        },
+        "summary": "Beratende Synthese: L\u00fccken, Blocker und Vorsichtsfaktoren mit Herkunft, Frische und Grenzen, ohne Score oder Gewichte. Offline l\u00e4uft der echte Synthesizer.",
+        "tests": ["tests/fuse", "tests/offline"],
+        "workflow": {
+          "evidence_type": "SYNTHESIS_EVIDENCE",
+          "required": false,
+          "safety_critical": false,
+          "workflow": "trade-case-v2"
+        }
+      },
+      {
+        "architecture": "Deterministic accounting; hash-chained offline decision protocol",
+        "capabilities": [
+          {
+            "id": "ledger.accounting",
+            "model": "NONE",
+            "module": "src.ledger.accounting",
+            "scope": "EVM_RUNTIME",
+            "title": "apply_fill, gewichteter Einstand"
+          },
+          {
+            "id": "ledger.portfolio",
+            "model": "NONE",
+            "module": "src.ledger.portfolio",
+            "scope": "EVM_RUNTIME",
+            "title": "Portfoliofakten f\u00fcr SENTINEL"
+          },
+          {
+            "id": "ledger.decisions",
+            "model": "NONE",
+            "module": "src.ledger.decisions",
+            "scope": "SHARED",
+            "title": "Hashverkettetes Entscheidungsprotokoll mit Pr\u00fcfung"
+          }
+        ],
+        "depends_on": ["COMMANDER", "SENTINEL"],
+        "engine": "DETERMINISTIC",
+        "evidence_type": null,
+        "feeds": [],
+        "gaps": ["Abgleich (Reconciliation) geplant"],
+        "interface_test_doubles": [],
+        "kind": "RECORD_SERVICE",
+        "name": "LEDGER",
+        "needs": ["Entscheidungen", "(Paper) Fills"],
+        "operation": {
+          "flags": ["immer Teil des PAPER-Pfads", "Protokoll in jedem Replay"],
+          "real_data": "Keine echten Fills; Offline-Protokolle verifiziert.",
+          "requires": "kein Modell"
+        },
+        "produces": [
+          "paper_accounts",
+          "positions",
+          "Entscheidungsprotokoll (JSONL, Hash-Kette)"
+        ],
+        "role": "Fills, Positionen, PnL und Entscheidungsprotokoll",
+        "solana": [],
+        "state": {
+          "activation": {
+            "flags": [
+              "immer Teil des PAPER-Pfads",
+              "Protokoll in jedem Replay"
+            ],
+            "state": "DISABLED_BY_DEFAULT"
+          },
+          "implementation": {
+            "capabilities": {
+              "ledger.accounting": true,
+              "ledger.decisions": true,
+              "ledger.portfolio": true
+            },
+            "state": "IMPLEMENTED"
+          },
+          "interface_test_doubles": {
+            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "paths": [],
+            "state": "NONE"
+          },
+          "offline_validation": {
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "decisions": 6,
+            "evidence": {
+              "decisions": 6,
+              "head": "17fe2bcb39cca8f466f178bd5968233f5be9d84b7532b05bcc4ce9e5a57dd40b"
+            },
+            "knowledge_mode": "STRICT",
+            "run_id": "20261211T193312Z-STRICT-17fe2bcb",
+            "state": "OFFLINE_VALIDATED_REAL_DATA"
+          },
+          "runtime": {
+            "basis": "Kein Telemetriekanal zu Agenten-Workern; das Cockpit startet keine Agenten.",
+            "state": "NO_RUNTIME_EVIDENCE"
+          },
+          "tests": {
+            "paths": {
+              "tests/offline": true,
+              "tests/test_ledger.py": true
+            },
+            "state": "PRESENT"
+          }
+        },
+        "summary": "Deterministische Buchhaltung, ma\u00dfgeblich f\u00fcr Positionen. Neu: ein hashverkettetes, nur anh\u00e4ngendes Protokoll der Offline-Entscheidungen, ohne Fills oder Ergebnisse.",
+        "tests": ["tests/test_ledger.py", "tests/offline"],
+        "workflow": null
+      }
+    ],
+    "auxiliary": {
+      "EARLY": "deterministischer Setup-Erzeuger f\u00fcr junge Pools (trade-case-early-v1), ersetzt dort VECTOR; keine der zehn Rollen"
+    },
+    "live_activity": {
+      "note": "Das Cockpit startet und beobachtet keine Agenten; alle Befunde stammen aus Offline-Replays.",
+      "state": "NONE"
+    },
+    "offline_evidence": {
+      "configured": true,
+      "reference_run": "20261211T193312Z-STRICT-17fe2bcb"
+    },
+    "roles": [
+      "COMMANDER",
+      "SENTINEL",
+      "ORBIT",
+      "VECTOR",
+      "PULSE",
+      "SIGNAL",
+      "ATLAS",
+      "ANCHOR",
+      "FUSE",
+      "LEDGER"
+    ],
+    "source": "backend registry (src/agents/registry.py)"
+  },
+  "run": {
+    "evaluation": {
+      "drop_watch_threshold": "-0.50",
+      "label": "Descriptive only: observed bonding-curve price change after each decision, not a realisable trading result (fees, slippage, own price impact, latency and exit liquidity excluded). No trade was made or simulated.",
+      "price_basis": "observer curve price (SOL per token); comparable or unassessed windows only",
+      "rows": [
+        {
+          "decisions": 2,
+          "disposition": "BLOCKED_INSUFFICIENT_EVIDENCE",
+          "drops_at_or_below_watch": 1,
+          "elapsed_before_decision": 0,
+          "offset_seconds": 60,
+          "price_change_median": "-0.60",
+          "price_change_quartiles": null,
+          "price_change_samples": 1,
+          "quality": {
+            "UNASSESSED": 1
+          },
+          "status": {
+            "MEASURED": 1,
+            "NO_WINDOW": 1
+          },
+          "window_seconds": 300
+        },
+        {
+          "decisions": 2,
+          "disposition": "BLOCKED_INSUFFICIENT_EVIDENCE",
+          "drops_at_or_below_watch": null,
+          "elapsed_before_decision": 0,
+          "offset_seconds": 60,
+          "price_change_median": null,
+          "price_change_quartiles": null,
+          "price_change_samples": 0,
+          "quality": {},
+          "status": {
+            "NO_WINDOW": 2
+          },
+          "window_seconds": 900
+        },
+        {
+          "decisions": 2,
+          "disposition": "BLOCKED_INSUFFICIENT_EVIDENCE",
+          "drops_at_or_below_watch": null,
+          "elapsed_before_decision": 0,
+          "offset_seconds": 60,
+          "price_change_median": null,
+          "price_change_quartiles": null,
+          "price_change_samples": 0,
+          "quality": {},
+          "status": {
+            "NO_WINDOW": 2
+          },
+          "window_seconds": 1800
+        },
+        {
+          "decisions": 1,
+          "disposition": "REJECTED",
+          "drops_at_or_below_watch": null,
+          "elapsed_before_decision": 0,
+          "offset_seconds": 60,
+          "price_change_median": null,
+          "price_change_quartiles": null,
+          "price_change_samples": 0,
+          "quality": {},
+          "status": {
+            "NO_WINDOW": 1
+          },
+          "window_seconds": 300
+        },
+        {
+          "decisions": 1,
+          "disposition": "REJECTED",
+          "drops_at_or_below_watch": 0,
+          "elapsed_before_decision": 0,
+          "offset_seconds": 60,
+          "price_change_median": "0.10",
+          "price_change_quartiles": null,
+          "price_change_samples": 1,
+          "quality": {
+            "COMPARABLE": 1
+          },
+          "status": {
+            "MEASURED": 1
+          },
+          "window_seconds": 900
+        },
+        {
+          "decisions": 1,
+          "disposition": "REJECTED",
+          "drops_at_or_below_watch": null,
+          "elapsed_before_decision": 0,
+          "offset_seconds": 60,
+          "price_change_median": null,
+          "price_change_quartiles": null,
+          "price_change_samples": 0,
+          "quality": {},
+          "status": {
+            "NO_WINDOW": 1
+          },
+          "window_seconds": 1800
+        },
+        {
+          "decisions": 1,
+          "disposition": "BLOCKED_INSUFFICIENT_EVIDENCE",
+          "drops_at_or_below_watch": null,
+          "elapsed_before_decision": 0,
+          "offset_seconds": 360,
+          "price_change_median": null,
+          "price_change_quartiles": null,
+          "price_change_samples": 0,
+          "quality": {},
+          "status": {
+            "NO_WINDOW": 1
+          },
+          "window_seconds": 300
+        },
+        {
+          "decisions": 1,
+          "disposition": "BLOCKED_INSUFFICIENT_EVIDENCE",
+          "drops_at_or_below_watch": null,
+          "elapsed_before_decision": 0,
+          "offset_seconds": 360,
+          "price_change_median": null,
+          "price_change_quartiles": null,
+          "price_change_samples": 0,
+          "quality": {},
+          "status": {
+            "NO_WINDOW": 1
+          },
+          "window_seconds": 900
+        },
+        {
+          "decisions": 1,
+          "disposition": "BLOCKED_INSUFFICIENT_EVIDENCE",
+          "drops_at_or_below_watch": null,
+          "elapsed_before_decision": 0,
+          "offset_seconds": 360,
+          "price_change_median": null,
+          "price_change_quartiles": null,
+          "price_change_samples": 0,
+          "quality": {},
+          "status": {
+            "NO_WINDOW": 1
+          },
+          "window_seconds": 1800
+        },
+        {
+          "decisions": 1,
+          "disposition": "DEFERRED",
+          "drops_at_or_below_watch": null,
+          "elapsed_before_decision": 1,
+          "offset_seconds": 360,
+          "price_change_median": null,
+          "price_change_quartiles": null,
+          "price_change_samples": 0,
+          "quality": {},
+          "status": {},
+          "window_seconds": 300
+        },
+        {
+          "decisions": 1,
+          "disposition": "DEFERRED",
+          "drops_at_or_below_watch": null,
+          "elapsed_before_decision": 0,
+          "offset_seconds": 360,
+          "price_change_median": null,
+          "price_change_quartiles": null,
+          "price_change_samples": 0,
+          "quality": {},
+          "status": {
+            "NO_WINDOW": 1
+          },
+          "window_seconds": 900
+        },
+        {
+          "decisions": 1,
+          "disposition": "DEFERRED",
+          "drops_at_or_below_watch": null,
+          "elapsed_before_decision": 0,
+          "offset_seconds": 360,
+          "price_change_median": null,
+          "price_change_quartiles": null,
+          "price_change_samples": 0,
+          "quality": {},
+          "status": {
+            "NO_WINDOW": 1
+          },
+          "window_seconds": 1800
+        },
+        {
+          "decisions": 1,
+          "disposition": "REJECTED",
+          "drops_at_or_below_watch": null,
+          "elapsed_before_decision": 0,
+          "offset_seconds": 360,
+          "price_change_median": null,
+          "price_change_quartiles": null,
+          "price_change_samples": 0,
+          "quality": {},
+          "status": {
+            "NO_WINDOW": 1
+          },
+          "window_seconds": 300
+        },
+        {
+          "decisions": 1,
+          "disposition": "REJECTED",
+          "drops_at_or_below_watch": 0,
+          "elapsed_before_decision": 0,
+          "offset_seconds": 360,
+          "price_change_median": "0.10",
+          "price_change_quartiles": null,
+          "price_change_samples": 1,
+          "quality": {
+            "COMPARABLE": 1
+          },
+          "status": {
+            "MEASURED": 1
+          },
+          "window_seconds": 900
+        },
+        {
+          "decisions": 1,
+          "disposition": "REJECTED",
+          "drops_at_or_below_watch": null,
+          "elapsed_before_decision": 0,
+          "offset_seconds": 360,
+          "price_change_median": null,
+          "price_change_quartiles": null,
+          "price_change_samples": 0,
+          "quality": {},
+          "status": {
+            "NO_WINDOW": 1
+          },
+          "window_seconds": 1800
+        }
+      ],
+      "sealed_decisions_head": "17fe2bcb39cca8f466f178bd5968233f5be9d84b7532b05bcc4ce9e5a57dd40b",
+      "windows_seconds": [300, 900, 1800]
+    },
+    "integrity": {
+      "decisions": 6,
+      "head": "17fe2bcb39cca8f466f178bd5968233f5be9d84b7532b05bcc4ce9e5a57dd40b",
+      "problems": [],
+      "verified": true
+    },
+    "manifest": {
+      "bundle": {
+        "content_sha256": "b9d6db93a0ec5833cc69764e415c0b0bbe07e240ae474b359a38b532d74c4313",
+        "discovery_schema": 3,
+        "excluded": ["synthetic"],
+        "exported_at": "2026-12-07T20:20:00+00:00",
+        "format": "rh-solana-evidence-v1",
+        "launches": 3,
+        "outcome_windows": 2,
+        "runs": [
+          {
+            "is_fixture": true,
+            "label": "SYNTHETIC",
+            "mode": "LIVE_OBSERVE"
+          }
+        ],
+        "wallet_schema": null
+      },
+      "code_version": "fixture",
+      "config": {
+        "evaluation_offsets_seconds": [60.0, 360.0],
+        "intake_policy": "commander-offline-replay-v1",
+        "kill_switch": false,
+        "knowledge_mode": "STRICT",
+        "open_after_seconds": 60.0,
+        "pipeline": "offline-pipeline-v1",
+        "trading_mode": "OBSERVE",
+        "workflow": "trade-case-v2"
+      },
+      "counts": {
+        "cases": 3,
+        "decisions": 6
+      },
+      "created_at": "2026-12-11T19:33:12.860443+00:00",
+      "decisions_head": "17fe2bcb39cca8f466f178bd5968233f5be9d84b7532b05bcc4ce9e5a57dd40b",
+      "execution": {
+        "boundary": "NOT_FORWARDED",
+        "forwarded": 0
+      },
+      "files": {
+        "cases.json": "8bcb6fa3b08744cf90eac53dfa4ef637d74be5d3d388e3a1886c274d5fe8258a",
+        "decisions.jsonl": "ae2374e680a69741d499783930f82c0a20d47ab27afce0cb5a0eaa47811f29bf",
+        "evaluation.json": "08ae6c71cea9d0993b357a9fd86bff81f865b0fe8bb86e5d4098912215b7abc9",
+        "summary.json": "2d2ca35924d19339ceedf58b39d8729a2f1fea25f01e0f384cc769b5663b03ff"
+      },
+      "format": "rh-agent-offline-run-v1",
+      "label": "Offline replay of recorded observations. No live activity, no orders, no trades.",
+      "models": {
+        "external_calls": 0,
+        "test_doubles_used": 0
+      },
+      "network": "LOCKED",
+      "run_id": "20261211T193312Z-STRICT-17fe2bcb"
+    },
+    "summary": {
+      "agent_evaluated": {
+        "ANCHOR": 6,
+        "ATLAS": 6,
+        "FUSE": 6,
+        "ORBIT": 6,
+        "PULSE": 6,
+        "SIGNAL": 6,
+        "VECTOR": 6
+      },
+      "agent_gaps": {
+        "ANCHOR": {
+          "FEES_UNKNOWN": 6,
+          "LIQUIDITY_USD_UNKNOWN": 6,
+          "NO_EXECUTABLE_QUOTE_SOURCE": 6,
+          "SLIPPAGE_UNKNOWN": 6
+        },
+        "ATLAS": {
+          "HOLDERS_NOT_READ_YET": 5,
+          "WALLET_MEMORY_NOT_EXPORTED": 6
+        },
+        "FUSE": {
+          "ONCHAIN_EVIDENCE_INSUFFICIENT": 3,
+          "SENTIMENT_EVIDENCE_NOT_AVAILABLE": 6,
+          "TRADE_SETUP_EVIDENCE_MISSING": 6
+        },
+        "ORBIT": {
+          "SCORE_SPEED_TRADES_NOT_OBSERVED": 6
+        },
+        "PULSE": {
+          "NO_SETUP_TO_WATCH": 6,
+          "OBSERVATION_STALE": 3
+        },
+        "SIGNAL": {
+          "ONCHAIN_TRADE_FLOW_NOT_OBSERVED": 6,
+          "SCORE_SPEED_TRADES_NOT_OBSERVED": 6,
+          "SOCIAL_DATA_NOT_COLLECTED": 6
+        },
+        "VECTOR": {
+          "MARKET_HISTORY_PRICE_BASIS_MISMATCH": 6,
+          "MARKET_HISTORY_TOO_SHORT": 6,
+          "NO_TRADES_OBSERVED": 6
+        }
+      },
+      "agent_usable": {
+        "ANCHOR": 0,
+        "ATLAS": 3,
+        "FUSE": 2,
+        "ORBIT": 0,
+        "PULSE": 0,
+        "SIGNAL": 0,
+        "VECTOR": 0
+      },
+      "agent_verdicts": {
+        "ANCHOR": {
+          "QUOTE_UNKNOWN": 6
+        },
+        "ATLAS": {
+          "BLOCKED": 2,
+          "CLEAR": 1,
+          "INSUFFICIENT_DATA": 3
+        },
+        "FUSE": {
+          "BLOCKED": 2,
+          "INSUFFICIENT": 4
+        },
+        "ORBIT": {
+          "INSUFFICIENT_DATA": 6
+        },
+        "PULSE": {
+          "NOT_TRIGGERED": 6
+        },
+        "SIGNAL": {
+          "UNKNOWN": 6
+        },
+        "VECTOR": {
+          "INSUFFICIENT_MARKET_HISTORY": 6
+        }
+      },
+      "by_run": {
+        "SYNTHETIC": 6
+      },
+      "cases": 3,
+      "commander": {
+        "OBSERVE_MODE": 6
+      },
+      "decisions": 6,
+      "dispositions_by_offset": {
+        "360": {
+          "BLOCKED_INSUFFICIENT_EVIDENCE": 1,
+          "DEFERRED": 1,
+          "REJECTED": 1
+        },
+        "60": {
+          "BLOCKED_INSUFFICIENT_EVIDENCE": 2,
+          "REJECTED": 1
+        }
+      },
+      "executions_forwarded": 0,
+      "fuse": {
+        "BLOCKED": 2,
+        "INSUFFICIENT": 4
+      },
+      "intake": {
+        "OPENED": 6
+      },
+      "live_policy_intake": {
+        "CHAIN_NOT_ENABLED": 6
+      },
+      "primary_reasons": {
+        "ATLAS_INSUFFICIENT": 3,
+        "MINT_AUTHORITY_PRESENT": 2,
+        "VECTOR_TRADE_SETUP_EVIDENCE_MISSING": 1
+      },
+      "sentinel_reasons": {
+        "ACCOUNTING_UNKNOWN": 6,
+        "FDV_UNKNOWN": 6,
+        "FEES_UNKNOWN": 6,
+        "HOLDERS_UNKNOWN": 6,
+        "HOLDER_METRICS_UNKNOWN": 6,
+        "INTENT_SIZE_UNAVAILABLE": 6,
+        "LIQUIDITY_UNKNOWN": 6,
+        "MARKET_SNAPSHOT_UNAVAILABLE": 6,
+        "MODE_NOT_EXECUTABLE": 6,
+        "PORTFOLIO_DATA_UNKNOWN": 6,
+        "ROUTING_UNKNOWN": 6,
+        "SLIPPAGE_UNKNOWN": 6,
+        "TOKEN_FAIL": 2
+      },
+      "workflow_status": {
+        "BLOCKED": 5,
+        "EVIDENCE_PENDING": 1
+      }
+    }
+  }
+}

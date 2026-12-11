@@ -1,12 +1,24 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { Sidebar } from "@/components/console/sidebar";
 import { AgentOverview } from "@/components/console/agent-card";
 import { AgentNetwork } from "@/components/console/agent-network";
 import { AgentStatusPage } from "@/components/console/agent-status";
 import { SolanaPanel } from "@/components/console/solana-panel";
 import { consoleAgents } from "@/lib/console-data";
-import { AGENT_STATUS, STAGE_LABEL } from "@/lib/agent-status";
+import type {
+  AgentsResponse,
+  CasesResponse,
+  DecisionEntry,
+  RunDetail,
+} from "@/lib/agents-api";
+import FIXTURE from "./fixtures/agents-api.json";
 
 const TEN = [
   "COMMANDER",
@@ -63,12 +75,37 @@ describe("Hauptnavigation", () => {
   });
 });
 
+// Labelled UI fixture: produced by the backend agents API from the synthetic
+// test bundle (see its _label); not operational data.
+const API = FIXTURE as unknown as {
+  registry: AgentsResponse;
+  run: RunDetail;
+  cases: CasesResponse;
+  decision: DecisionEntry;
+};
+
+function serveAgents(registry: AgentsResponse = API.registry) {
+  const fetch = vi.fn(async (input: string | URL) => {
+    const url = String(input);
+    let body: unknown = null;
+    if (url === "/api/agents") body = registry;
+    else if (/^\/api\/agents\/offline\/runs\/[^/]+$/.test(url)) body = API.run;
+    else if (url.includes("/cases")) body = API.cases;
+    else if (url.includes("/decisions/")) body = API.decision;
+    return body === null
+      ? new Response("{}", { status: 404 })
+      : new Response(JSON.stringify(body), { status: 200 });
+  });
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
 describe("Die zehn Agents", () => {
-  it("behält alle zehn Rollen in Daten, Status und Netzwerk", () => {
+  it("behält alle zehn Rollen in Daten, Registry und Netzwerk", () => {
     expect(consoleAgents.map((agent) => agent.name).sort()).toEqual(
       [...TEN].sort(),
     );
-    expect(AGENT_STATUS.map((item) => item.name).sort()).toEqual(
+    expect(API.registry.agents.map((item) => item.name).sort()).toEqual(
       [...TEN].sort(),
     );
     render(<AgentNetwork />);
@@ -77,45 +114,87 @@ describe("Die zehn Agents", () => {
       expect(within(diagram).getByText(name)).toBeTruthy();
   });
 
-  it("zeigt im Agent Overview den belegten Entwicklungsstand neben klar markierten Demowerten", () => {
+  it("zeigt im Agent Overview Offline-Befunde aus der Backend-Registry statt Demowerten", async () => {
+    const fetch = serveAgents();
     const { container } = render(<AgentOverview />);
+    await screen.findByRole("heading", { name: "ATLAS" });
     const overview = container.querySelector("#agents") as HTMLElement;
-    expect(overview.dataset.source).toBe("demo");
-    expect(within(overview).getByText("DEMO")).toBeTruthy();
-    expect(overview.textContent).toMatch(/kein Agent läuft/);
-    for (const status of AGENT_STATUS) {
+    expect(overview.dataset.source).toBe("offline");
+    expect(overview.textContent).toMatch(/OFFLINE-REPLAY/);
+    expect(overview.textContent).toMatch(/keine Live-Aktivität/);
+    expect(overview.textContent).not.toMatch(/DEMO|Demo-/);
+    for (const name of TEN) {
       const card = within(overview)
-        .getByRole("heading", { name: status.name })
+        .getByRole("heading", { name })
         .closest("article") as HTMLElement;
-      expect(card.textContent).toContain(STAGE_LABEL[status.stage]);
-      // Every number on a card is named a demo value.
-      expect(card.textContent).toMatch(/Demo-(Konfidenz|Gesundheit)/);
-      expect(card.textContent).not.toMatch(/Planned specialist|Paper service/);
+      expect(card.textContent).toMatch(/Offline auf echten Daten geprüft/);
       expect(
         within(card)
-          .getByRole("link", { name: /Entwicklungsstand/ })
+          .getByRole("link", { name: /Fähigkeiten und Evidenz/ })
           .getAttribute("href"),
-      ).toBe(`/agents#${status.name.toLowerCase()}`);
+      ).toBe(`/agents#${name.toLowerCase()}`);
+    }
+    const atlas = within(overview)
+      .getByRole("heading", { name: "ATLAS" })
+      .closest("article") as HTMLElement;
+    const usable = API.run.summary!.agent_usable!.ATLAS;
+    const evaluated = API.run.summary!.agent_evaluated!.ATLAS;
+    expect(atlas.textContent).toContain(`Fälle bewertet${evaluated}`);
+    expect(atlas.textContent).toContain(`Verwertbar ${usable}`);
+    for (const [input, init] of fetch.mock.calls as unknown as [
+      string,
+      RequestInit | undefined,
+    ][]) {
+      expect(String(input)).toMatch(/^\/api\/agents/);
+      expect(init?.method ?? "GET").toBe("GET");
     }
   });
 
-  it("stuft nur SENTINEL und LEDGER als laufende Dienste ein und keinen Agent als autonom aktiv", () => {
-    const services = AGENT_STATUS.filter((item) => item.stage === "SERVICE");
-    expect(services.map((item) => item.name).sort()).toEqual([
-      "LEDGER",
-      "SENTINEL",
-    ]);
-    for (const item of AGENT_STATUS) {
-      expect(item.built.length).toBeGreaterThan(0);
-      expect(item.missing.length).toBeGreaterThan(0);
+  it("zeigt ohne verifizierten Lauf keine Ersatzzahlen", async () => {
+    const registry = structuredClone(API.registry);
+    registry.offline_evidence.reference_run = null;
+    for (const item of registry.agents)
+      item.state.offline_validation = {
+        state: "NOT_VALIDATED",
+        basis: "Kein verifizierter Offline-Lauf vorhanden.",
+      };
+    serveAgents(registry);
+    const { container } = render(<AgentOverview />);
+    await screen.findByRole("heading", { name: "ATLAS" });
+    const overview = container.querySelector("#agents") as HTMLElement;
+    expect(overview.querySelectorAll(".agent-meter")).toHaveLength(0);
+    expect(overview.textContent).toMatch(/Nicht offline geprüft/);
+    expect(overview.textContent).toMatch(/keine Ersatzwerte/);
+  });
+
+  it("zeigt bei nicht erreichbarer Registry den Fehler und keine Karten", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("{}", { status: 502 })),
+    );
+    const { container } = render(<AgentOverview />);
+    await screen.findByText(/Agenten-Registry nicht erreichbar/);
+    expect(container.querySelectorAll("article")).toHaveLength(0);
+  });
+
+  it("führt keinen Agent als laufend oder aktiviert", () => {
+    for (const item of API.registry.agents) {
+      expect(item.state.runtime.state).toBe("NO_RUNTIME_EVIDENCE");
+      expect(item.state.activation.state).toBe("DISABLED_BY_DEFAULT");
+      expect(item.capabilities.length).toBeGreaterThan(0);
+      expect(item.gaps.length).toBeGreaterThan(0);
       for (const flag of item.operation.flags.filter((f) => f.includes("=")))
         expect(flag).toMatch(/=(false|disabled)$/);
     }
+    expect(API.registry.live_activity.state).toBe("NONE");
+    expect(API.run.manifest.execution.forwarded).toBe(0);
+    expect(API.run.manifest.models.external_calls).toBe(0);
   });
 });
 
 describe("Agenten-Seite", () => {
-  it("zeigt je Agent Zuständigkeit, Fähigkeiten, Evidenz, Betrieb und Lücken ohne erfundene Kennzahlen", () => {
+  it("zeigt je Agent Fähigkeiten, Evidenz, Betrieb und Lücken ohne erfundene Kennzahlen", async () => {
+    serveAgents();
     const { container } = render(<AgentStatusPage />);
     expect(
       screen.getByRole("heading", {
@@ -123,6 +202,9 @@ describe("Agenten-Seite", () => {
         name: "Agenten und Entwicklungsstand",
       }),
     ).toBeTruthy();
+    await screen.findByRole("heading", {
+      name: "Offline-Entscheidungsprozess",
+    });
     expect(container.textContent).toMatch(/keine Live-Aktivität/);
     expect(
       screen.getByRole("navigation", { name: "Hauptnavigation" }),
@@ -133,42 +215,65 @@ describe("Agenten-Seite", () => {
       ) as HTMLElement;
       expect(section).toBeTruthy();
       for (const heading of [
-        "Implementiert",
-        "Evidenz und Daten",
+        "Fähigkeiten",
+        "Evidenz und Abhängigkeiten",
         "Schnittstellen",
         "Betrieb",
         "Fehlt noch",
+        "Offline-Evidenz",
         "Bezug zu Solana Intelligence",
       ])
         expect(
           within(section).getByRole("heading", { name: heading }),
         ).toBeTruthy();
-      // No confidence, health, win rate or activity figure on the status page
-      // (a documented policy limit such as SENTINEL's 35 % stays allowed).
+      expect(section.textContent).toMatch(/keine Laufzeit-Evidenz/);
       expect(section.textContent).not.toMatch(
-        /confidence|Konfidenz|Gesundheit|Trefferquote|verarbeitet|Letzte (Demo-)?Aktion/i,
+        /confidence|Konfidenz|Gesundheit|Trefferquote|Rendite|Gewinn|Letzte (Demo-)?Aktion/i,
       );
     }
     const summary = screen.getByRole("region", { name: "Zusammenfassung" });
     expect(summary.textContent).toMatch(/Autonom aktiv0/);
+    expect(summary.textContent).toMatch(/EARLY/);
   });
 
-  it("ordnet Solana nur dort zu, wo die Dokumentation es belegt", () => {
-    const related = AGENT_STATUS.filter((item) => item.solana.length > 0);
-    expect(related.map((item) => item.name).sort()).toEqual([
-      "ATLAS",
-      "SENTINEL",
-    ]);
+  it("zeigt den Offline-Prozess mit Entscheidungen, Gründen und Protokoll je Fall", async () => {
+    serveAgents();
     const { container } = render(<AgentStatusPage />);
-    const atlas = container.querySelector("#atlas") as HTMLElement;
-    expect(atlas.textContent).toMatch(/nicht an ATLAS angebunden/);
+    await screen.findByRole("heading", {
+      name: "Offline-Entscheidungsprozess",
+    });
+    const offline = container.querySelector("#offline") as HTMLElement;
+    expect(offline.textContent).toMatch(/Hash-Kette verifiziert/);
+    expect(offline.textContent).toMatch(/An Ausführung weitergegeben0/);
+    expect(offline.textContent).toMatch(/gesperrt \/ 0/);
+    const stages = within(offline).getByRole("list", { name: "Ablauf" });
     expect(
-      within(atlas)
-        .getAllByRole("link")
-        .map((link) => link.getAttribute("href")),
-    ).toEqual(["/solana/wallets", "/solana/system"]);
-    const orbit = container.querySelector("#orbit") as HTMLElement;
-    expect(orbit.textContent).toMatch(/Keine dokumentierte Zuordnung/);
+      within(stages)
+        .getAllByRole("listitem")
+        .map((item) => item.querySelector("strong")?.textContent),
+    ).toEqual([
+      "Aufnahme",
+      "Spezialisten",
+      "Workflow",
+      "FUSE",
+      "COMMANDER",
+      "SENTINEL",
+      "LEDGER",
+    ]);
+    const table = within(offline).getByRole("table", {
+      name: "Entscheidungen je Zeitpunkt",
+    });
+    expect(table.textContent).toMatch(/\+60 s/);
+    expect(table.textContent).toMatch(/Blockiert: Evidenz unzureichend/);
+    const cases = await within(offline).findByRole("table", { name: "Fälle" });
+    expect(within(cases).getAllByRole("row")).toHaveLength(
+      API.cases.cases.length + 1,
+    );
+    fireEvent.click(
+      within(cases).getAllByRole("button", { name: "Protokoll" })[0],
+    );
+    const detail = await within(offline).findByLabelText("Protokolleintrag");
+    expect(detail.textContent).toMatch(/NOT_FORWARDED/);
   });
 });
 

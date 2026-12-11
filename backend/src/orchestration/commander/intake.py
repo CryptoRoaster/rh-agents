@@ -121,6 +121,33 @@ class IntakeRefusal(StrEnum):
     OPEN_REFUSED = "OPEN_REFUSED"
 
 
+def eligibility(
+    *,
+    chain: str,
+    is_fixture: bool,
+    observed_at: datetime,
+    now: datetime,
+    policy: CommanderControlPolicy,
+) -> IntakeRefusal | None:
+    """The stateless intake gates, in the order intake applies them.
+
+    Pure: no store is read, so the offline replay (`src.offline.pipeline`) asks
+    exactly the question the runtime intake asks. The stateful gates (an active
+    case, a barred market, a replayed generation) follow in `_refusal`.
+    """
+    if chain not in policy.enabled_chains:
+        return IntakeRefusal.CHAIN_NOT_ENABLED
+    if is_fixture and not policy.allow_fixtures:
+        # A synthetic market must never start a real workflow.
+        return IntakeRefusal.FIXTURE_MARKET
+    # Age is measured from the market's own observation time, never from
+    # when we fetched it: a candidate recorded from an hour-old reading
+    # describes a market that has moved on.
+    if now - observed_at > policy.max_candidate_age:
+        return IntakeRefusal.CANDIDATE_TOO_OLD
+    return None
+
+
 @dataclass(frozen=True)
 class IntakeOutcome:
     """What one intake cycle did, and precisely what it declined to do."""
@@ -351,16 +378,15 @@ class CommanderIntakeService:
 
         Operational checks only. Nothing here weighs the market.
         """
-        if candidate.chain not in self.policy.enabled_chains:
-            return IntakeRefusal.CHAIN_NOT_ENABLED, None
-        if candidate.is_fixture and not self.policy.allow_fixtures:
-            # A synthetic market must never start a real workflow.
-            return IntakeRefusal.FIXTURE_MARKET, None
-        # Age is measured from the market's own observation time, never from
-        # when we fetched it: a candidate recorded from an hour-old reading
-        # describes a market that has moved on.
-        if now - candidate.observed_at > self.policy.max_candidate_age:
-            return IntakeRefusal.CANDIDATE_TOO_OLD, None
+        refusal = eligibility(
+            chain=candidate.chain,
+            is_fixture=candidate.is_fixture,
+            observed_at=candidate.observed_at,
+            now=now,
+            policy=self.policy,
+        )
+        if refusal is not None:
+            return refusal, None
 
         if await self._active_case(candidate):
             return IntakeRefusal.ACTIVE_CASE_EXISTS, None
