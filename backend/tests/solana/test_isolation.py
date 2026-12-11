@@ -56,6 +56,8 @@ NETWORK_MODULE = SOLANA / "live" / "net.py"
 # The wallet pilot launcher: the one other module that may start a process,
 # and only `ps` and `lsof` (its exclusivity scan), with fixed argument lists.
 PILOT_LAUNCHER = SOLANA / "wallets" / "live.py"
+# The observer watchdog: it may start `ps` only (the observer's identity check).
+WATCHDOG = SOLANA / "live" / "watchdog.py"
 
 
 def _imports(path: Path) -> set[str]:
@@ -76,7 +78,7 @@ def test_discovery_reaches_no_trading_signing_or_network_module(path):
         NETWORK
         if path == NETWORK_MODULE
         else frozenset({"subprocess"})
-        if path == PILOT_LAUNCHER
+        if path in {PILOT_LAUNCHER, WATCHDOG}
         else frozenset()
     )
     for name in _imports(path):
@@ -154,6 +156,31 @@ def test_the_pilot_launcher_starts_only_ps_and_lsof():
 
     assert all(item.startswith("/") and item.endswith("/ps") for item in live.PS_BINARIES)
     assert all(item.startswith("/") and item.endswith("/lsof") for item in live.LSOF_BINARIES)
+
+
+def test_the_watchdog_starts_only_ps():
+    tree = ast.parse(WATCHDOG.read_text())
+    started = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in {"subprocess", "os"}
+            and (
+                node.func.value.id == "subprocess"
+                or node.func.attr.startswith(("exec", "spawn", "system", "popen"))
+            )
+        ):
+            assert (node.func.value.id, node.func.attr) == ("subprocess", "run")
+            argv = node.args[0]
+            assert isinstance(argv, ast.List) and isinstance(argv.elts[0], ast.Name)
+            started.append(argv.elts[0].id)
+            assert not any(item.arg == "shell" for item in node.keywords)
+    assert started == ["ps_binary"]
+    from src.solana.live import watchdog
+
+    assert all(item.startswith("/") and item.endswith("/ps") for item in watchdog.PS_BINARIES)
 
 
 def test_nothing_outside_the_solana_package_imports_it():

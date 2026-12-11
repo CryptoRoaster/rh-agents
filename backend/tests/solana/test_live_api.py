@@ -12,7 +12,8 @@ from sqlalchemy import text
 
 from src.solana.api import create_app, read_only
 from src.solana.live.state import RunRecord
-from src.solana.live.views import connection
+from src.solana.live.views import Views, connection
+from src.solana.persistence import MIGRATIONS
 from tests.solana.live_support import START, SimulatedClock
 from tests.solana.test_live_observer import observer
 
@@ -44,6 +45,12 @@ def test_every_route_is_a_get():
         "/api/solana/wallets/{address}/funding",
         "/api/solana/wallets/{address}/graph",
         "/api/solana/wallet-incidents",
+        "/api/solana/runs",
+        "/api/solana/overview",
+        "/api/solana/quality",
+        "/api/solana/rug",
+        "/api/solana/monitoring",
+        "/api/solana/budget",
     }
     assert all(route.methods == {"GET"} for route in routes)
     assert app.openapi_url is None and app.docs_url is None
@@ -186,3 +193,86 @@ async def test_outcome_ranking_and_quality_filters_are_read_only_and_validated(a
     listing = (await api.get("/api/solana/launches", params={"mode": "UNKNOWN"})).json()
     assert all(row["launch_mode"] == "UNKNOWN" for row in listing["items"])
     assert (await api.post("/api/solana/outcomes")).status_code == 405
+
+
+async def test_intelligence_routes_are_per_run_read_only_and_validated(api):
+    catalog = (await api.get("/api/solana/runs")).json()
+    assert len(catalog["runs"]) == 1 and catalog["unattributed_launches"] == 0
+    run = catalog["runs"][0]
+    assert run["run_id"] == catalog["default_run_id"]
+    assert run["launches"] > 0
+    for path in ("overview", "quality", "rug", "monitoring", "budget"):
+        default = (await api.get(f"/api/solana/{path}")).json()
+        assert default["selection"]["scope"] == "RUN"
+        assert default["selection"]["run_id"] == run["run_id"]
+        every = (await api.get(f"/api/solana/{path}", params={"run": "all"})).json()
+        assert every["selection"]["scope"] == "ALL"
+        missing = await api.get(f"/api/solana/{path}", params={"run": str(uuid4())})
+        assert missing.status_code == 404
+        bad = await api.get(f"/api/solana/{path}", params={"run": "LIVE03; DROP"})
+        assert bad.status_code == 422
+    quality = (await api.get("/api/solana/quality")).json()
+    assert quality["runs"][0]["launches"] == run["launches"]
+    rug = (await api.get("/api/solana/rug", params={"level": "REVIEW"})).json()
+    assert rug["rules_version"] == "rug-v1" and "not a probability" in rug["disclaimer"]
+    assert (await api.get("/api/solana/rug", params={"level": "FRAUD"})).status_code == 422
+    monitoring = (await api.get("/api/solana/monitoring")).json()
+    assert monitoring["runs"][0]["replay"]["kind"] == "SIMULATION"
+    assert monitoring["active_monitoring"].startswith("NONE")
+
+
+async def test_launches_are_listed_per_run_with_time_sources_and_search(api):
+    run_id = (await api.get("/api/solana/runs")).json()["default_run_id"]
+    page = (await api.get("/api/solana/launches", params={"run": run_id, "limit": 200})).json()
+    assert page["selection"]["run_id"] == run_id
+    assert page["total"] > 0
+    item = page["items"][0]
+    assert item["run_id"] == run_id
+    assert item["time_sources"]["observed_at"] == item["discovered_at"]
+    if item["created_at"] is None:
+        assert item["time_sources"]["creation"]["quality"] == "UNKNOWN"
+        assert item["time_sources"]["created_no_later_than"] == item["discovered_at"]
+    symbol = next(i["symbol"] for i in page["items"] if i["symbol"])
+    found = (await api.get("/api/solana/launches", params={"search": symbol.lower()})).json()
+    assert found["total"] >= 1
+    assert all(
+        symbol.lower() in (i["symbol"] or "").lower()
+        or symbol.lower() in (i["name"] or "").lower()
+        or symbol.lower() in (i["mint"] or "").lower()
+        for i in found["items"]
+    )
+    nothing = (await api.get("/api/solana/launches", params={"search": "zz-no-such-token"})).json()
+    assert nothing["total"] == 0
+    assert (await api.get("/api/solana/launches", params={"run": str(uuid4())})).status_code == 404
+
+
+async def test_outcome_ranking_is_scoped_to_the_selected_run(api):
+    run_id = (await api.get("/api/solana/runs")).json()["default_run_id"]
+    params = {"window_seconds": 300}
+    default = (await api.get("/api/solana/outcomes", params=params)).json()
+    chosen = (await api.get("/api/solana/outcomes", params={**params, "run": run_id})).json()
+    mixed = (await api.get("/api/solana/outcomes", params={**params, "run": "all"})).json()
+    assert default["selection"]["run_id"] == chosen["selection"]["run_id"] == run_id
+    # "mixed" is only claimed when more than one run is combined.
+    assert mixed["selection"]["scope"] == "ALL" and mixed["selection"]["mixed"] is False
+    # One recorded run: the run and the explicit union rank the same launches.
+    assert chosen["raw_total"] == mixed["raw_total"]
+    assert chosen["ranking"] == mixed["ranking"]
+    missing = await api.get("/api/solana/outcomes", params={**params, "run": str(uuid4())})
+    assert missing.status_code == 404
+    assert (await api.get("/api/solana/outcomes", params={**params, "run": "x"})).status_code == 422
+
+
+async def test_outcome_view_drops_launches_outside_the_run(live_sessions):
+    clock = SimulatedClock()
+    await asyncio.wait_for(observer(live_sessions, clock, duration=150).run(asyncio.Event()), 30)
+    views = Views(live_sessions, schema_version=len(MIGRATIONS))
+    now = clock.wall()
+    every = await views.outcomes(now=now, window_seconds=300)
+    none = await views.outcomes(now=now, window_seconds=300, launch_ids=set())
+    # The 150 s run schedules 300 s windows but cannot measure them yet: the
+    # statistics exist for every launch and vanish for an empty selection.
+    assert every["statistics"] is not None
+    assert none["statistics"] is None
+    assert none["ranking"] == [] and none["raw_observations"] == []
+    assert none["raw_total"] == 0

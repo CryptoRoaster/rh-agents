@@ -459,6 +459,13 @@ async def test_the_run_stops_requests_at_the_window_and_measures_the_local_drain
     assert 0 <= window["local_drain_seconds"] <= LOCAL_DRAIN_LIMIT_SECONDS
     assert window["final_pass_seconds"] is not None
     assert window["approved_seconds"] == 6.0
+    # The run's own deadlines (src.solana.live.deadlines), on the real clock.
+    assert window["provider_deadline_at"] == window["window_end_at"]
+    assert datetime.fromisoformat(window["drain_deadline_at"]) == datetime.fromisoformat(
+        window["window_end_at"]
+    ) + timedelta(seconds=LOCAL_DRAIN_LIMIT_SECONDS)
+    assert window["stopped_at"] <= window["drain_deadline_at"]
+    assert window["drain_within_deadline"] is True
 
 
 # --- persistence, cockpit and replay ------------------------------------------------

@@ -1003,6 +1003,13 @@ const ALLOWED = [
   new RegExp(`^wallets/${BASE58}/graph$`),
   new RegExp(`^wallets/${BASE58}/funding$`),
   /^wallet-incidents$/,
+  // Per-run intelligence views (read-only).
+  /^runs$/,
+  /^overview$/,
+  /^quality$/,
+  /^rug$/,
+  /^monitoring$/,
+  /^budget$/,
 ];
 const QUERY: Record<string, RegExp> = {
   sort: /^(age|score)$/,
@@ -1022,6 +1029,9 @@ const QUERY: Record<string, RegExp> = {
     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/,
   limit: /^\d{1,3}$/,
   offset: /^\d{1,6}$/,
+  run: new RegExp(`^(all|${UUID})$`),
+  search: /^[\p{L}\p{N} ._-]{1,64}$/u,
+  level: /^(REVIEW|WATCH|CONTEXT)$/,
 };
 
 // Read-only boundary: GET only (the route exports nothing else), a fixed path

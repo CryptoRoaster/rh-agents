@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
-import { SolanaCockpit } from "@/components/solana/cockpit";
+import { OverviewArea } from "@/components/solana/ck/areas/overview";
 
 export const metadata: Metadata = {
-  title: "RH Agents · Solana Discovery",
+  title: "Solana Intelligence · Übersicht",
   description:
-    "Read-only Solana launch observation cockpit. Observations, not trade recommendations.",
+    "Lesendes Solana-Cockpit: Beobachtungen und Auswertungen, keine Handelsempfehlungen.",
 };
 
 export default function SolanaPage() {
-  return <SolanaCockpit />;
+  return <OverviewArea />;
 }

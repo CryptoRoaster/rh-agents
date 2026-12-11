@@ -192,8 +192,30 @@ LIVE02_HELIUS_BILLING: Final = BillingEvidence(
     ),
     other_usage_between_readings="NONE (stated by the operator)",
 )
+# LIVE03: 322 HTTP attempts, 321 answered; the one unanswered attempt (a
+# transport error, retried) was not billed. The dashboard rose by exactly 321.
+# A second reconciliation, not a general price model: getTransaction was called
+# once, so its reservation stays 10 (see `HELIUS_RESERVED_CREDITS`).
+LIVE03_HELIUS_BILLING: Final = BillingEvidence(
+    provider=Provider.HELIUS_FREE,
+    run_key="RH_SOLANA_LIVE_OBSERVATION_03",
+    source="Helius dashboard (Usage), read by the operator before and after the run",
+    cycle="2026-12-06..2027-01-06",
+    dashboard_before=1_063,
+    dashboard_after=1_384,
+    requests=321,
+    reserved_credits=331,
+    by_method=(
+        ("getMultipleAccounts", 214),
+        ("getSignatureStatuses", 101),
+        ("getTokenLargestAccounts", 5),
+        ("getTransaction", 1),
+    ),
+    other_usage_between_readings="NONE (stated by the operator; no provider process ran "
+    "between the readings)",
+)
 CONFIRMED_BILLING: Final = {
-    (item.provider, item.run_key): item for item in (LIVE02_HELIUS_BILLING,)
+    (item.provider, item.run_key): item for item in (LIVE02_HELIUS_BILLING, LIVE03_HELIUS_BILLING)
 }
 
 
@@ -255,6 +277,7 @@ __all__ = [
     "HELIUS_EXPECTED_CREDITS",
     "HELIUS_RESERVED_CREDITS",
     "LIVE02_HELIUS_BILLING",
+    "LIVE03_HELIUS_BILLING",
     "BillingEvidence",
     "CostBasis",
     "credit_report",

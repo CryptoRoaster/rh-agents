@@ -20,7 +20,7 @@ tables say they are not available.
 """
 
 import os
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, Final, Literal
@@ -30,6 +30,8 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from src.solana.intelligence.runs import ALL_RUNS, UnknownRun, attribute
+from src.solana.intelligence.views import IntelligenceViews
 from src.solana.live.views import Views
 from src.solana.outcomes import DEFAULT_WINDOWS_SECONDS
 from src.solana.persistence import (
@@ -58,6 +60,12 @@ Phase = Literal["BONDING_CURVE", "CURVE_COMPLETE", "MIGRATED"]
 Quality = Literal["HIGH", "MEDIUM", "LOW", "UNSCORED"]
 Mode = Literal["STANDARD", "MAYHEM", "UNKNOWN"]
 PriceQualityName = Literal["VERIFIED", "VIRTUAL_ADJUSTED", "UNVERIFIED", "UNKNOWN"]
+SignalLevel = Literal["REVIEW", "WATCH", "CONTEXT"]
+# A run id, or `all` for every run at once (explicitly mixed).
+RUN_PATTERN: Final = (
+    rf"^({ALL_RUNS}|[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}})$"
+)
+RunQuery = Annotated[str | None, Query(pattern=RUN_PATTERN)]
 
 
 def read_only(engine: AsyncEngine) -> None:
@@ -181,6 +189,47 @@ def create_app(
     def views(request: Request) -> Views:
         return request.app.state.views  # type: ignore[no-any-return]
 
+    def intelligence(request: Request) -> IntelligenceViews:
+        return IntelligenceViews(
+            views(request), getattr(request.app.state, "wallet_sessions", None)
+        )
+
+    async def scoped[T](call: Awaitable[T]) -> T:
+        try:
+            return await call
+        except UnknownRun as error:
+            raise HTTPException(status_code=404, detail="Unknown run") from error
+
+    @app.get("/api/solana/runs")
+    async def run_catalog(request: Request) -> dict[str, Any]:
+        return await intelligence(request).runs()
+
+    @app.get("/api/solana/overview")
+    async def overview(request: Request, run: RunQuery = None) -> dict[str, Any]:
+        return await scoped(intelligence(request).overview(run, now=clock()))
+
+    @app.get("/api/solana/quality")
+    async def quality(request: Request, run: RunQuery = None) -> dict[str, Any]:
+        return await scoped(intelligence(request).quality(run, now=clock()))
+
+    @app.get("/api/solana/rug")
+    async def rug_signals(
+        request: Request,
+        run: RunQuery = None,
+        level: SignalLevel | None = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+    ) -> dict[str, Any]:
+        return await scoped(intelligence(request).rug(run, level=level, limit=limit, offset=offset))
+
+    @app.get("/api/solana/monitoring")
+    async def monitoring(request: Request, run: RunQuery = None) -> dict[str, Any]:
+        return await scoped(intelligence(request).monitoring(run))
+
+    @app.get("/api/solana/budget")
+    async def budget(request: Request, run: RunQuery = None) -> dict[str, Any]:
+        return await scoped(intelligence(request).budget(run))
+
     @app.get("/api/solana/status")
     async def status(request: Request) -> dict[str, Any]:
         return await views(request).status(now=clock())
@@ -195,8 +244,20 @@ def create_app(
         price_quality: PriceQualityName | None = None,
         limit: Annotated[int, Query(ge=1, le=200)] = 100,
         offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+        run: RunQuery = None,
+        search: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
     ) -> dict[str, Any]:
-        return await views(request).launches(
+        found = await scoped(intelligence(request).context(run))
+        runs = found.dataset.runs
+
+        def label(record: Any) -> dict[str, Any]:
+            owner = attribute(record.first_detected_at, runs)
+            return {
+                "run_id": str(owner.run_id) if owner else None,
+                "run_label": owner.label if owner else None,
+            }
+
+        result = await views(request).launches(
             now=clock(),
             sort=sort,
             phase=phase,
@@ -205,19 +266,29 @@ def create_app(
             price_quality=price_quality,
             limit=limit,
             offset=offset,
+            launch_ids={record.id for record in found.launches()},
+            search=search,
+            annotate=label,
         )
+        return {**result, "selection": found.selection.as_json()}
 
     @app.get("/api/solana/outcomes")
     async def outcomes(
         request: Request,
         window_seconds: Annotated[int, Query(ge=1, le=259_200)] = 300,
         limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        run: RunQuery = None,
     ) -> dict[str, Any]:
         if window_seconds not in DEFAULT_WINDOWS_SECONDS:
             raise HTTPException(status_code=422, detail="Unknown outcome window")
-        return await views(request).outcomes(
-            now=clock(), window_seconds=window_seconds, limit=limit
+        found = await scoped(intelligence(request).context(run))
+        result = await views(request).outcomes(
+            now=clock(),
+            window_seconds=window_seconds,
+            limit=limit,
+            launch_ids={record.id for record in found.launches()},
         )
+        return {**result, "selection": found.selection.as_json()}
 
     def wallets(request: Request) -> WalletViews:
         found = request.app.state.wallets

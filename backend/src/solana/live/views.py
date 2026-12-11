@@ -32,7 +32,7 @@ offline), or MIXED/NONE.
 """
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from fractions import Fraction
@@ -50,6 +50,7 @@ from src.solana.discovery.sql import (
     scores,
 )
 from src.solana.discovery.store import LaunchRecord
+from src.solana.intelligence.timesources import time_sources
 from src.solana.live.ledger import ledger_rows
 from src.solana.live.quality_store import curve_samples, window_from_row
 from src.solana.live.state import ObserverState, RunRecord
@@ -406,6 +407,7 @@ class Views:
             "flags": list(record.flags),
             "missing_at_detection": list(record.missing_at_detection),
             "unknown_fields": unknown,
+            "time_sources": time_sources(record),
             "safety": SAFETY,
         }
 
@@ -420,7 +422,13 @@ class Views:
         price_quality: str | None = None,
         limit: int = 100,
         offset: int = 0,
+        launch_ids: set[UUID] | None = None,
+        search: str | None = None,
+        annotate: Callable[[LaunchRecord], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
+        """`launch_ids` limits the listing to one run's launches (see
+        `src.solana.intelligence.runs`); `search` matches symbol, name or mint
+        (case-insensitive, plain text); `annotate` adds per-launch fields."""
         if sort not in SORTS:
             raise ValueError("sort must be age or score")
         if mode is not None and mode not in MODES:
@@ -430,15 +438,30 @@ class Views:
         latest = await self._latest_scores()
         finality = await self.state.finality_by_launch()
         records = await self.store.launches()
+        if launch_ids is not None:
+            records = [record for record in records if record.id in launch_ids]
+        if search:
+            needle = search.casefold()
+            records = [
+                record
+                for record in records
+                if any(
+                    needle in (value or "").casefold()
+                    for value in (record.symbol, record.name, record.mint)
+                )
+            ]
         qualities, _ = await self._qualities(records, now)
         rows = [
-            self._row(
-                record,
-                latest.get(record.id),
-                finality.get(record.id),
-                now,
-                qualities.get(record.id),
-            )
+            {
+                **self._row(
+                    record,
+                    latest.get(record.id),
+                    finality.get(record.id),
+                    now,
+                    qualities.get(record.id),
+                ),
+                **(annotate(record) if annotate is not None else {}),
+            }
             for record in records
         ]
         if phase is not None:
@@ -634,10 +657,22 @@ class Views:
         return records, qualities, items
 
     async def outcomes(
-        self, *, now: datetime, window_seconds: int, limit: int = 50
+        self,
+        *,
+        now: datetime,
+        window_seconds: int,
+        limit: int = 50,
+        launch_ids: set[UUID] | None = None,
     ) -> dict[str, Any]:
-        """Comparable windows ranked apart from every raw measured observation."""
+        """Comparable windows ranked apart from every raw measured observation.
+
+        ``launch_ids`` limits ranking, raw observations and statistics to one
+        run's launches; ``None`` keeps every launch.
+        """
         records, _, items = await self._assess_all(now)
+        if launch_ids is not None:
+            records = [record for record in records if record.id in launch_ids]
+            items = [item for item in items if item.launch_id in launch_ids]
         by_id = {record.id: record for record in records}
 
         def label(item: OutcomeQuality) -> dict[str, Any]:
