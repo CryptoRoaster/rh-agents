@@ -154,7 +154,7 @@ async def test_the_four_enrichment_methods_pass_the_allow_list(live_sessions):
 # -- credit rate ------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("cap", [6, None])
+@pytest.mark.parametrize("cap", [16, None])
 async def test_a_run_plans_within_the_credit_rate_cap(live_sessions, cap):
     clock = SimulatedClock()
     run, _, http = guarded(
@@ -167,11 +167,11 @@ async def test_a_run_plans_within_the_credit_rate_cap(live_sessions, cap):
     helius = await run_rows(live_sessions, Provider.HELIUS_FREE, "RUN")
     assert result.stop_reason == "DURATION_REACHED"
     if cap is None:  # the scenario spends far more than the cap without the guard
-        assert helius["credits_used"] > 6
+        assert helius["credits_used"] > 16
         return
     # The whole run lies in one 300 s window: it never reserved more than the cap,
     # because each pass planned only what the window still admitted.
-    assert helius["credits_used"] <= cap
+    assert 0 < helius["credits_used"] <= cap
     assert len(http.calls) == helius["requests"] - run.timeline["helius_charged_not_sent"]
     assert result.stats["window"]["helius_refused_credit_rate"] == 0
     deferred = [item.get("deferred_credits", 0) for item in result.stats["enrichment"]] + [
@@ -448,6 +448,26 @@ async def test_a_rate_limit_that_does_not_lift_ends_a_strict_run(strict):
         await rpc.call("getMultipleAccounts", [])
     assert error.value.code == "HTTP_429_PERSISTENT" and error.value.fatal
     assert len(http.requests) == 10  # the tenth 429 in a row ends it
+
+
+async def test_alternating_429_and_5xx_still_end_a_strict_run():
+    from tests.solana.live_support import ManualClock, ScriptedHttp
+
+    clock = ManualClock()
+    replies = [HttpReply(429 if i % 2 else 503, b"") for i in range(12)] + [1]
+    http = ScriptedHttp(replies)
+    rpc = RpcClient(
+        http,
+        "fixture://helius",
+        Budget(BudgetLimits()),
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        strict=True,
+    )
+    with pytest.raises(RpcError) as error:
+        await rpc.call("getMultipleAccounts", [])
+    assert error.value.fatal and error.value.code.endswith("_PERSISTENT")
+    assert len(http.requests) == 10  # no 200 between them: one streak
 
 
 def test_a_plan_is_cut_to_its_credits_lowest_priority_first():

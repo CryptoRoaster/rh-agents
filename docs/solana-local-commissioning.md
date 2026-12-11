@@ -262,6 +262,16 @@ detected itself. The LIVE02 rows (launches, open outcome windows, finality,
 snapshots, scores) stay as they are; a migration claim about a LIVE02 launch
 is stored as a claim only (`migrations_out_of_scope`).
 
+The marker is created just before the provider is touched, after the
+database checks. A start that is refused after that point, or that fails,
+also uses the approval on this machine. Deleting the marker would reopen it.
+That is never done: a new run needs a new approval.
+
+What the guards cannot see: a copy of the database restored on another
+machine before LIVE03 ran would pass every check there. The change that moves
+the key to `CONSUMED_APPROVALS` closes that gap for good, so it follows the
+run at once.
+
 After the run the key moves to `CONSUMED_APPROVALS` in a separate change,
 also after a failed or refused run.
 

@@ -25,8 +25,9 @@ from src.solana.live.budget import Budget
 RETRYABLE_RPC_ERRORS: Final = frozenset({-32005, -32004, -32603})
 MAX_RESPONSE_BYTES: Final = 8 * 1024 * 1024
 FATAL_HTTP: Final = frozenset({401, 403})
-# `strict`: this many 429 answers in a row end the run (a provider limit that
-# does not lift is a stop, not a reason to keep retrying until the budget ends).
+# `strict`: this many 429 or 5xx answers without a 200 between them end the run
+# (a provider limit that does not lift is a stop, not a reason to keep retrying
+# until the budget ends).
 MAX_RATE_LIMITED_STREAK: Final = 10
 
 
@@ -202,15 +203,17 @@ class RpcClient:
                 reply = await self._port.post(self._url, body, timeout_seconds=self._timeout)
         except (HttpTransportError, TimeoutError, OSError):
             return self.budget.backoff_seconds(attempt), "TRANSPORT_ERROR"
-        if reply.status == 429:
-            self.budget.rate_limited()
+        if reply.status == 429 or 500 <= reply.status < 600:
             self._rate_limited_streak += 1
             if self._strict and self._rate_limited_streak >= MAX_RATE_LIMITED_STREAK:
-                self.budget.provider_error("HTTP_429_PERSISTENT")
-                raise RpcError("HTTP_429_PERSISTENT", fatal=True)
+                self.budget.provider_error(f"HTTP_{reply.status}_PERSISTENT")
+                raise RpcError(f"HTTP_{reply.status}_PERSISTENT", fatal=True)
+        else:
+            self._rate_limited_streak = 0
+        if reply.status == 429:
+            self.budget.rate_limited()
             retry_after = {k.lower(): v for k, v in reply.headers.items()}.get("retry-after")
             return self.budget.retry_after_seconds(retry_after, attempt), "HTTP_429"
-        self._rate_limited_streak = 0
         if 500 <= reply.status < 600:
             return self.budget.backoff_seconds(attempt), f"HTTP_{reply.status}"
         if reply.status != 200:

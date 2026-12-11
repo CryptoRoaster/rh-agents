@@ -75,6 +75,9 @@ DRAIN_SECONDS: Final = 15.0
 # The local close after the approved window (task drain + final database pass),
 # bounded separately from the window itself: no provider request belongs to it.
 LOCAL_DRAIN_LIMIT_SECONDS: Final = 2 * DRAIN_SECONDS
+# Credits a pass leaves free in the rate window: one retry of the dearest
+# method (`getTransaction`, reserved at 10) never crosses the cap.
+RATE_RESERVE_CREDITS: Final = 10
 DISCOVERY_COMMITMENT: Final = "processed"
 
 
@@ -347,7 +350,7 @@ class CombinedObserver:
         now = self._wall()
         try:
             room = self._rate_room()
-            if room is None or room >= 1:  # a status batch costs one credit
+            if room is None or room > RATE_RESERVE_CREDITS:  # a status batch costs one credit
                 finality = await check_finality(
                     rpc=self._rpc,
                     state=self.state,
@@ -360,7 +363,10 @@ class CombinedObserver:
                 self.reports["finality"].append({"at": now.isoformat(), "deferred": True})
             # The plan fits what the rate window still admits: the rate cap stays
             # a backstop (retries), not the normal end of a run.
-            report = await self.enricher.run_pass(max_credits=self._rate_room())
+            room = self._rate_room()
+            report = await self.enricher.run_pass(
+                max_credits=None if room is None else max(0, room - RATE_RESERVE_CREDITS)
+            )
             self.reports["enrichment"].append({"at": now.isoformat(), **report.__dict__})
         except BudgetExhausted as error:
             # Helius ran out: enrichment pauses and discovery goes on, unless

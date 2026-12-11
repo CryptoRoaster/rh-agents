@@ -61,6 +61,7 @@ import argparse
 import asyncio
 import json
 import os
+import pwd
 import signal
 import stat
 import sys
@@ -504,7 +505,9 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
         helius_url, approval = approve_discovery(environ)
         check_discovery_duration(args.duration, approval.max_duration_seconds)
         await check_bound_database(sessions, approval)
-        claim_approval(Path(environ.get("HOME") or Path.home()), approval.key)
+        # The account's own home (from the password database), not $HOME: a
+        # changed environment never finds a fresh marker directory.
+        claim_approval(Path(pwd.getpwuid(os.getuid()).pw_dir), approval.key)
         from src.solana.live import net  # the only network import, after the approval
 
         helius = net.HttpxPort()
