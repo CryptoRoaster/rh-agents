@@ -345,7 +345,7 @@ async def test_a_consumed_approval_is_never_usable_again(ledger_db):
         await _reserve(restarted, 1)
 
 
-async def test_live01_and_live02_stay_consumed_in_every_ledger(ledger_db):
+async def test_every_used_live_approval_stays_consumed_in_every_ledger(ledger_db):
     assert CONSUMED_APPROVALS == LIVE_CONSUMED
     clock = Clock()
     sessions, budget = await _ledger(ledger_db, clock)
