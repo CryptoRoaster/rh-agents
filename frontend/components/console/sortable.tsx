@@ -87,7 +87,7 @@ export function SortableGroup({
     }
     window.dispatchEvent(new Event(eventName));
     setAnnouncement(
-      `${items.find((item) => item.id === id)?.label} moved to position ${target + 1} of ${items.length}`,
+      `${items.find((item) => item.id === id)?.label} an Position ${target + 1} von ${items.length} verschoben`,
     );
   }
   return (
@@ -110,11 +110,11 @@ export function SortableGroup({
             <div
               className="sort-tools"
               role="group"
-              aria-label={`Arrange ${item.label}`}
+              aria-label={`${item.label} anordnen`}
             >
               <button
                 className="drag-handle"
-                aria-label={`Drag ${item.label} to reorder`}
+                aria-label={`${item.label} zum Umsortieren ziehen`}
                 title="Drag to reorder; use arrows for keyboard or touch"
                 onPointerDown={(event) => {
                   if (event.button !== 0) return;
@@ -162,14 +162,14 @@ export function SortableGroup({
                 <GripVertical size={13} />
               </button>
               <button
-                aria-label={`Move ${item.label} earlier`}
+                aria-label={`${item.label} nach vorn`}
                 disabled={index === 0}
                 onClick={() => move(id, index - 1)}
               >
                 <ArrowLeft size={11} />
               </button>
               <button
-                aria-label={`Move ${item.label} later`}
+                aria-label={`${item.label} nach hinten`}
                 disabled={index === order.length - 1}
                 onClick={() => move(id, index + 1)}
               >

@@ -11,6 +11,7 @@ import {
   levelEvidence,
   num,
   percent,
+  plain,
   reasonLabel,
   ruleText,
   runOptionLabel,
@@ -197,9 +198,29 @@ describe("Deutsche Beschriftungen", () => {
     expect(
       apiNote("A shared funder is a relation, not proof of common control."),
     ).toMatch(/kein Beweis gemeinsamer Kontrolle/);
-    expect(apiNote("Synthetic <b>note</b>‮!")).toBe("Synthetic <b>note</b>?!");
-    expect(apiNote("y".repeat(300))).toBe(`${"y".repeat(240)}…`);
-    expect(apiNote("z".repeat(30), 10)).toBe(`${"z".repeat(10)}…`);
+    // Unknown notes are marked as untranslated original text, still bounded
+    // and with control characters neutralised.
+    const original = "Hinweis der Schnittstelle (englisch, nicht übersetzt): ";
+    expect(apiNote("Synthetic <b>note</b>‮!")).toBe(
+      `${original}Synthetic <b>note</b>?!`,
+    );
+    expect(apiNote("y".repeat(300))).toBe(`${original}${"y".repeat(240)}…`);
+    expect(apiNote("z".repeat(30), 10)).toBe(`${original}${"z".repeat(10)}…`);
+    // A coded note keeps the German label of its code and the English rest as
+    // the original; a code-like first word without a separator is not a code.
+    expect(
+      apiNote("WALLET_DATABASE_NOT_CONFIGURED (SYNTH_URL is not set)"),
+    ).toMatch(/^Dieses Cockpit ist ohne Wallet-Datenbank gestartet/);
+    expect(apiNote("MODE_MAYHEM: synthetic explanation")).toBe(
+      "Mayhem-Modus. Originalhinweis (englisch): synthetic explanation",
+    );
+    expect(apiNote("SYNTH_UNKNOWN_CODE")).toBe(
+      "Code der Schnittstelle: SYNTH_UNKNOWN_CODE",
+    );
+    expect(apiNote("UNKNOWN is not risk-free.")).toBe(
+      `${original}UNKNOWN is not risk-free.`,
+    );
+    expect(apiNote(null)).toBe(plain(null));
   });
 
   it("ruleText liefert die deutsche Regel und sonst den API-Text als Klartext", () => {

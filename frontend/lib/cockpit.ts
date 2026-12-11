@@ -468,6 +468,11 @@ export function cleanSearch(value: string): string {
 // --- German labels -----------------------------------------------------------------------
 
 const LABELS: Record<string, string> = {
+  // wallet funding reasons
+  PROVIDER_ARCHIVE_COMPLETENESS_NOT_VERIFIED:
+    "Vollständigkeit des Provider-Archivs nicht geprüft",
+  FIRST_FUNDING_UNKNOWN: "Erste Finanzierung unbekannt",
+  NO_FUNDING_EDGE_IN_MEMORY: "Keine Funding-Kante in der Datenbank",
   // outcome exclusion reasons and stop reasons
   MODE_MAYHEM: "Mayhem-Modus",
   MODE_UNKNOWN: "Modus unbekannt",
@@ -693,6 +698,14 @@ export function runOptionLabel(run: RunCatalogEntry): string {
 // known here is shown as bounded plain text, never dropped.
 const API_NOTES: [string, string][] = [
   [
+    "WALLET_DATABASE_NOT_CONFIGURED",
+    "Dieses Cockpit ist ohne Wallet-Datenbank gestartet. Wallet Intelligence zeigt Daten nur in einem Cockpit, das mit der Wallet-Datenbank verbunden ist (lokal das Wallet-Cockpit).",
+  ],
+  [
+    "Wallet memory not configured",
+    "Dieses Cockpit ist ohne Wallet-Datenbank gestartet.",
+  ],
+  [
     "A provider-claimed signer is not a verified creator",
     "Ein vom Provider gemeldeter Signierer ist kein verifizierter Ersteller; ein On-Chain-Erstellerfeld, das eine PDA ist, kann nicht signieren und belegt deshalb keine Wallet.",
   ],
@@ -755,7 +768,18 @@ export function apiNote(value: unknown, max = 240): string {
   const text = typeof value === "string" ? value : "";
   const known = API_NOTES.find(([start]) => text.startsWith(start));
   if (known) return known[1];
-  return plain(value, max);
+  // A coded note ("CODE: explanation") keeps its German code label; the
+  // English explanation is shown as the original, never silently as German.
+  const coded = /^([A-Z][A-Z0-9_]{2,})(?:\s*[:(]\s*([\s\S]*))?$/.exec(text);
+  if (coded && LABELS[coded[1]]) {
+    const rest = (coded[2] ?? "").replace(/\)$/, "").trim();
+    return rest
+      ? `${LABELS[coded[1]]}. Originalhinweis (englisch): ${plain(rest, max)}`
+      : LABELS[coded[1]];
+  }
+  if (!text) return plain(value, max);
+  if (coded) return `Code der Schnittstelle: ${plain(value, max)}`;
+  return `Hinweis der Schnittstelle (englisch, nicht übersetzt): ${plain(value, max)}`;
 }
 
 // German origin, statement limit and levels of each Rug Intelligence V1 rule.

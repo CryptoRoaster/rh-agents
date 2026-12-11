@@ -415,6 +415,48 @@ afterEach(() => {
 });
 
 describe("Wallet Intelligence (Cockpit)", () => {
+  it("zeigt die Funding-Abdeckung jeder Wallet schon in der Liste", async () => {
+    const rows = [
+      {
+        ...ROW,
+        history_coverage: "HISTORY_COMPLETE",
+        history_coverage_fixture: false,
+        last_analyzed_at: "2026-12-08T10:00:00+00:00",
+      },
+      {
+        ...ROW,
+        address: FUNDER,
+        history_coverage: "HISTORY_PARTIAL",
+        history_coverage_fixture: true,
+      },
+      {
+        ...ROW,
+        address: SERVICE,
+        history_coverage: null,
+        history_coverage_fixture: null,
+      },
+    ];
+    const table = routes().map(([prefix, body]): [string, unknown] =>
+      prefix === "solana/wallets?"
+        ? [prefix, { items: rows, limit: 25, offset: 0, has_more: false }]
+        : [prefix, body],
+    );
+    const { fetch } = setup(table);
+    const list = await screen.findByRole("table", { name: "Wallets" });
+    const cells = within(list)
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => row.querySelectorAll("td")[4].textContent ?? "");
+    expect(cells[0]).toMatch(/^Belegt: Historie vollständig gelesen/);
+    expect(cells[1]).toMatch(/^Teilweise abgedeckt: Historie unterbrochen/);
+    expect(cells[1]).toMatch(/Testdaten|Fixture/);
+    expect(cells[2]).toBe("Unbekannt: noch nicht analysiert");
+    expect(
+      within(list).getByRole("columnheader", { name: "Funding-Abdeckung" }),
+    ).toBeTruthy();
+    readOnly(fetch);
+  });
+
   it("sagt, wenn die Wallet-Datenbank nicht eingerichtet ist, und liest nichts weiter", async () => {
     const { fetch, urls } = setup([
       [
@@ -722,7 +764,7 @@ describe("Wallet Intelligence (Cockpit)", () => {
     expect(text).toMatch(/Bestätigte AbrechnungUnbekannt/);
     expect(text).toMatch(/simulierte Anfragen, nie an einen Provider gesendet/);
     expect(text).toMatch(
-      /Budget-Ledger nicht angebunden\. Grund: no budget credentials/,
+      /Budget-Ledger nicht angebunden\. Grund: Hinweis der Schnittstelle \(englisch, nicht übersetzt\): no budget credentials/,
     );
     expect(
       within(panel).getByRole("table", { name: "Kostenmodell der Analyse" })
@@ -919,7 +961,7 @@ describe("Wallet Intelligence (Cockpit)", () => {
     expect(text).toMatch(/\(HISTORY_TRUNCATED\)/);
     expect(text).toMatch(/Erste gelistete FinanzierungUnbekannt/);
     expect(text).toMatch(
-      /Ursprüngliche FinanzierungNicht verifiziert Grund: PROVIDER_ARCHIVE_COMPLETENESS_NOT_VERIFIED/,
+      /Ursprüngliche FinanzierungNicht verifiziert Grund: Vollständigkeit des Provider-Archivs nicht geprüft/,
     );
     expect(text).toMatch(/Einzahlungen bei Nullsaldo1/);
     expect(

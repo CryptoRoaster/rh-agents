@@ -10,6 +10,9 @@ area reads the same run selection (`?lauf=<run id>` or `?lauf=all`); without a
 selection the latest run is shown. Runs are never mixed silently: `all` is an
 explicit choice and the UI says that values of several runs are combined.
 
+Since RH-MASTER-COCKPIT-INTEGRATION-01 the six areas live inside the main
+console frame (sidebar, light theme) as tabs; see `docs/master-cockpit.md`.
+
 | Area | Route | API |
 | --- | --- | --- |
 | Übersicht | `/solana` | `GET /api/solana/overview` |

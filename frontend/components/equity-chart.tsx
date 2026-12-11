@@ -40,7 +40,7 @@ export default function EquityChart() {
   return (
     <section className="panel equity-panel" data-source="demo">
       <PanelHeading title="Portfolio Equity">
-        <div className="range-tabs" aria-label="Demo chart period">
+        <div className="range-tabs" aria-label="Demo-Zeitraum">
           {ranges.map((r) => (
             <button
               key={r}
@@ -61,7 +61,7 @@ export default function EquityChart() {
       <div
         className="equity-chart"
         role="img"
-        aria-label="Illustrative paper equity chart, not actual portfolio performance"
+        aria-label="Illustrativer Paper-Equity-Chart, keine echte Portfolio-Performance"
       >
         <ResponsiveContainer
           width="100%"
@@ -105,7 +105,7 @@ export default function EquityChart() {
               tick={{ fill: "var(--text-secondary)", fontSize: 10 }}
             />
             <Tooltip
-              formatter={(v) => [`$${Number(v).toFixed(2)}`, "Demo equity"]}
+              formatter={(v) => [`$${Number(v).toFixed(2)}`, "Demo-Equity"]}
               contentStyle={{
                 fontSize: 11,
                 border: "1px solid var(--border)",
@@ -125,9 +125,9 @@ export default function EquityChart() {
       </div>
       <div className="chart-caption">
         <span>
-          <i className="dot green" /> Paper portfolio
+          <i className="dot green" /> Paper-Portfolio
         </span>
-        <span>Illustrative series · period preview</span>
+        <span>Illustrative Reihe · Zeitraumvorschau</span>
       </div>
     </section>
   );

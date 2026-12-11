@@ -1000,6 +1000,7 @@ async def test_the_analysis_api_is_read_only_bounded_and_marks_fixtures(
             summary = (await client.get("/api/solana/wallets/analysis")).json()
             queue = await client.get("/api/solana/wallets/analysis/queue", params={"limit": 1})
             funding_view = (await client.get(f"/api/solana/wallets/{creator}/funding")).json()
+            listed = (await client.get("/api/solana/wallets", params={"limit": 200})).json()
             refused = [
                 await client.get("/api/solana/wallets/analysis/queue", params={"limit": 500}),
                 await client.get("/api/solana/wallets/not-an-address/funding"),
@@ -1027,6 +1028,16 @@ async def test_the_analysis_api_is_read_only_bounded_and_marks_fixtures(
     assert funding_view["first_listed_funding"]["status"] == "EARLIEST_LISTED_FUNDING"
     assert [item.status_code for item in refused] == [422, 422, 422]
     assert all(item.status_code == 405 for item in writes)
+    # Every listed row carries its own checkpoint's coverage, or None without one.
+    rows = {item["address"]: item for item in listed["items"]}
+    assert rows[creator]["history_coverage"] == Coverage.HISTORY_COMPLETE.value
+    assert rows[creator]["history_coverage_fixture"] is True
+    for address, item in rows.items():
+        points = await _rows(
+            wallet_sessions, analysis_checkpoints, analysis_checkpoints.c.address == address
+        )
+        expected = points[0].coverage if points else None
+        assert item["history_coverage"] == expected, address
 
 
 def test_pilot_cost_model_separates_expectation_reservation_and_hard_maximum():

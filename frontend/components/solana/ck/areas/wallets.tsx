@@ -21,6 +21,7 @@ import {
   type WalletDetail,
   type WalletFunding,
   type WalletPage,
+  type WalletRow,
   type WalletSummary,
 } from "@/lib/solana";
 import type { Polled } from "../../use-poll";
@@ -230,9 +231,9 @@ export function WalletArea() {
             <Workspace summary={data} />
           ) : (
             <Empty>
-              <strong>Wallet-Datenbank nicht eingerichtet.</strong>
-              Grund laut Schnittstelle: {plain(data.reason, 160)}. Ohne
-              Datenbank gibt es keine Wallet-Aussage, auch keine Entwarnung.
+              <strong>Wallet-Datenbank nicht eingerichtet.</strong>{" "}
+              {apiNote(data.reason, 160)} Ohne Datenbank gibt es keine
+              Wallet-Aussage, auch keine Entwarnung.
             </Empty>
           )
         }
@@ -555,7 +556,7 @@ function WalletList({
                   { text: "Art" },
                   { text: "Rollen" },
                   { text: "Launches on-chain / Provider", numeric: true },
-                  { text: "Analyse" },
+                  { text: "Funding-Abdeckung" },
                   { text: "Reputation laut Schnittstelle" },
                 ]}
               >
@@ -590,11 +591,7 @@ function WalletList({
                       {num(row.creator_launches)} / {num(row.claimed_launches)}
                     </td>
                     <td>
-                      {row.last_analyzed_at ? (
-                        <>Analysiert {when(row.last_analyzed_at)}</>
-                      ) : (
-                        <Tag evidence="missing">nicht analysiert</Tag>
-                      )}
+                      <RowCoverage row={row} />
                     </td>
                     <td>
                       <Tag evidence={riskEvidence(row.risk_level)}>
@@ -614,6 +611,35 @@ function WalletList({
         }
       </Read>
     </Panel>
+  );
+}
+
+// The funding-history coverage of one listed wallet: complete, partial or
+// unknown, from the wallet's own checkpoint. An API without the field (older
+// backend) falls back to the analysis time only.
+function RowCoverage({ row }: { row: WalletRow }) {
+  if (row.history_coverage === undefined)
+    return row.last_analyzed_at ? (
+      <>Analysiert {when(row.last_analyzed_at)}</>
+    ) : (
+      <Tag evidence="missing">nicht analysiert</Tag>
+    );
+  if (row.history_coverage === null)
+    return <Tag evidence="missing">Unbekannt: noch nicht analysiert</Tag>;
+  const state = coverage(row.history_coverage);
+  return (
+    <>
+      <Tag evidence={state.evidence}>{state.text}</Tag>
+      {row.history_coverage_fixture ? (
+        <>
+          {" "}
+          <Fixture />
+        </>
+      ) : null}
+      {row.last_analyzed_at ? (
+        <span className="ck-note"> {when(row.last_analyzed_at)}</span>
+      ) : null}
+    </>
   );
 }
 
@@ -1007,7 +1033,7 @@ function FundingBody({ funding }: { funding: WalletFunding }) {
             <>
               <Tag evidence="missing">Nicht verifiziert</Tag>{" "}
               <span className="ck-note">
-                Grund: {plain(funding.original_funding.reason, 120)}
+                Grund: {apiNote(funding.original_funding.reason, 120)}
               </span>
             </>,
           ],
@@ -1023,7 +1049,7 @@ function FundingBody({ funding }: { funding: WalletFunding }) {
           <h3>Gründe für „Unbekannt“</h3>
           <ul aria-label="Gründe für Unbekannt">
             {funding.unknown_reasons.map((reason) => (
-              <li key={reason}>{plain(reason, 200)}</li>
+              <li key={reason}>{apiNote(reason, 200)}</li>
             ))}
           </ul>
         </div>
@@ -1090,8 +1116,8 @@ function AnalysisPanel({ analysis }: { analysis: Polled<WalletAnalysis> }) {
         {(data) =>
           data.available === false ? (
             <Empty>
-              <strong>Funding-Analyse nicht eingerichtet.</strong>
-              Grund laut Schnittstelle: {plain(data.reason, 160)}.
+              <strong>Funding-Analyse nicht eingerichtet.</strong>{" "}
+              {apiNote(data.reason, 160)}
             </Empty>
           ) : (
             <AnalysisBody data={data} />
@@ -1254,11 +1280,11 @@ function AnalysisBody({ data }: { data: WalletAnalysis }) {
             ["Cache-Treffer", num(data.cache_hits)],
           ]}
         />
-        <p className="ck-note">{plain(data.billed_note, 200)}</p>
+        <p className="ck-note">{apiNote(data.billed_note, 200)}</p>
         {data.budget_ledger && !data.budget_ledger.connected ? (
           <p className="ck-note">
             Budget-Ledger nicht angebunden. Grund:{" "}
-            {plain(data.budget_ledger.reason, 200)}
+            {apiNote(data.budget_ledger.reason, 200)}
           </p>
         ) : null}
         <p className="ck-note">{apiNote(data.note)}</p>

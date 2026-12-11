@@ -39,18 +39,18 @@ export function PolicyMenu() {
         }}
       >
         <SlidersHorizontal size={14} />
-        Controls
+        Steuerung
       </button>
       {open && (
         <div
           id="execution-policy"
           className="policy-popover"
           role="region"
-          aria-label="Execution policy"
+          aria-label="Ausführungs-Policy"
         >
           <button
             className="policy-close"
-            aria-label="Close controls"
+            aria-label="Steuerung schließen"
             onClick={() => {
               setOpen(false);
               trigger.current?.focus();
@@ -67,10 +67,12 @@ export function PolicyMenu() {
               }}
             >
               <RotateCcw size={13} />
-              Reset layout
+              Layout zurücksetzen
             </button>
             <small role="status">
-              {reset ? "Default order restored" : "Local layout preferences"}
+              {reset
+                ? "Standardreihenfolge wiederhergestellt"
+                : "Lokale Layout-Einstellungen"}
             </small>
           </div>
         </div>

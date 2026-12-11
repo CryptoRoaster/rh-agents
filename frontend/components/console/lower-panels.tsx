@@ -14,13 +14,13 @@ export function MarketAnalytics() {
       id="analytics"
       data-source="demo"
     >
-      <PanelHeading title="Market & Signal Analytics">
+      <PanelHeading title="Markt- und Signalanalyse">
         <DemoLabel />
         <span className="subtle-label">24H</span>
       </PanelHeading>
       <div className="analytics-metrics">
         <div>
-          <h3>Discovery Rate</h3>
+          <h3>Entdeckungsrate</h3>
           <div className="mini-bars" aria-hidden="true">
             {[22, 38, 30, 60, 44, 80, 51, 63, 46, 43].map((height, i) => (
               <i key={i} style={{ height: `${height}%` }} />
@@ -32,7 +32,7 @@ export function MarketAnalytics() {
           <small className="positive">▲ 28%</small>
         </div>
         <div>
-          <h3>Liquidity Quality</h3>
+          <h3>Liquiditätsqualität</h3>
           <svg viewBox="0 0 100 60" aria-hidden="true">
             <path d="M0 37L10 26L20 30L30 17L40 30L50 28L60 42L70 45L80 35L90 30L100 35" />
             <path
@@ -46,15 +46,15 @@ export function MarketAnalytics() {
           <small className="positive">▲ 6%</small>
         </div>
         <div>
-          <h3>Signal Quality</h3>
+          <h3>Signalqualität</h3>
           <div className="signal-gauge">
             <span>72</span>
           </div>
-          <strong>Balanced</strong>
-          <small>Demo score</small>
+          <strong>Ausgewogen</strong>
+          <small>Demo-Wert</small>
         </div>
         <div>
-          <h3>Avg. Obs. Slippage</h3>
+          <h3>Ø beob. Slippage</h3>
           <svg
             className="slippage-line"
             viewBox="0 0 100 60"
@@ -73,18 +73,18 @@ export function MarketAnalytics() {
 export function RiskDistribution() {
   return (
     <section className="panel risk-panel" data-source="demo">
-      <PanelHeading title="Risk Distribution">
+      <PanelHeading title="Risikoverteilung">
         <DemoLabel />
       </PanelHeading>
       <div className="risk-content">
         <div
           className="risk-donut"
           role="img"
-          aria-label="Demo exposure: RH Chain 14 percent, BSC 20 percent, cash 66 percent"
+          aria-label="Demo-Exposure: RH Chain 14 Prozent, BSC 20 Prozent, Cash 66 Prozent"
         >
           <div>
             <strong>34%</strong>
-            <small>Paper exposure</small>
+            <small>Paper-Exposure</small>
           </div>
         </div>
         <div className="risk-legend">
@@ -100,7 +100,7 @@ export function RiskDistribution() {
             <i className="dot green" />
             Cash<strong>66%</strong>
           </div>
-          <small>Illustrative allocation</small>
+          <small>Illustrative Aufteilung</small>
         </div>
       </div>
     </section>
@@ -116,19 +116,19 @@ function Pnl({ value }: { value: string }) {
 export function RecentTrades() {
   return (
     <section className="panel table-panel" id="trades" data-source="demo">
-      <PanelHeading title="Recent Trades">
+      <PanelHeading title="Letzte Trades">
         <DemoLabel />
       </PanelHeading>
       <div
         className="table-scroll"
         tabIndex={0}
         role="region"
-        aria-label="Demo recent trades"
+        aria-label="Demo: letzte Trades"
       >
         <table>
           <thead>
             <tr>
-              {["Time", "Chain", "Pair", "Side", "Size", "PnL"].map((x) => (
+              {["Zeit", "Chain", "Paar", "Seite", "Größe", "PnL"].map((x) => (
                 <th key={x}>{x}</th>
               ))}
             </tr>
@@ -156,7 +156,7 @@ export function RecentTrades() {
         </table>
       </div>
       <div className="table-caption">
-        Simulated fills · illustrative instruments
+        Simulierte Fills · illustrative Instrumente
       </div>
     </section>
   );
@@ -164,19 +164,19 @@ export function RecentTrades() {
 export function OpenPositions() {
   return (
     <section className="panel table-panel" id="positions" data-source="demo">
-      <PanelHeading title="Open Positions">
+      <PanelHeading title="Offene Positionen">
         <DemoLabel />
       </PanelHeading>
       <div
         className="table-scroll"
         tabIndex={0}
         role="region"
-        aria-label="Demo open positions"
+        aria-label="Demo: offene Positionen"
       >
         <table>
           <thead>
             <tr>
-              {["Pair", "Chain", "Side", "Size", "PnL", "ROI"].map((x) => (
+              {["Paar", "Chain", "Seite", "Größe", "PnL", "ROI"].map((x) => (
                 <th key={x}>{x}</th>
               ))}
             </tr>
@@ -204,7 +204,7 @@ export function OpenPositions() {
         </table>
       </div>
       <div className="table-caption">
-        Paper portfolio fixture · no actual holdings
+        Paper-Portfolio-Fixture · keine echten Bestände
       </div>
     </section>
   );
@@ -212,8 +212,8 @@ export function OpenPositions() {
 export function GlobalControls() {
   return (
     <section className="panel controls-panel">
-      <PanelHeading title="Global Controls">
-        <span className="subtle-label">Read-only</span>
+      <PanelHeading title="Globale Steuerung">
+        <span className="subtle-label">Nur lesend</span>
         <SlidersHorizontal size={14} />
       </PanelHeading>
       <div className="control-rows">
@@ -225,14 +225,14 @@ export function GlobalControls() {
           <button
             disabled
             className="switch"
-            aria-label="Kill switch unavailable: read-only policy preview"
+            aria-label="Kill-Switch nicht verfügbar: lesende Policy-Vorschau"
           />
         </div>
         {[
-          ["Max Exposure", "$10,000"],
-          ["Max Position", "$2,500"],
-          ["Max Slippage", "1.0%"],
-          ["Daily Loss Limit", "$500"],
+          ["Max. Exposure", "$10,000"],
+          ["Max. Position", "$2,500"],
+          ["Max. Slippage", "1.0%"],
+          ["Tagesverlustlimit", "$500"],
         ].map(([label, value]) => (
           <div key={label}>
             <span>
@@ -245,17 +245,17 @@ export function GlobalControls() {
       </div>
       <div className="execution-boundary">
         <div>
-          Live execution<strong>DISABLED</strong>
+          Live-Ausführung<strong>DEAKTIVIERT</strong>
         </div>
         <div>
           <span>
             <LockKeyhole size={11} /> Wallet / Signer
           </span>
-          <strong>NOT CONFIGURED</strong>
+          <strong>NICHT KONFIGURIERT</strong>
         </div>
       </div>
       <p className="control-caption">
-        <TrendingUp size={11} /> Read-only paper policy preview
+        <TrendingUp size={11} /> Lesende Paper-Policy-Vorschau
       </p>
     </section>
   );
