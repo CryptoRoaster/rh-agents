@@ -63,35 +63,15 @@ URLS = {
             ["discovery-live"],
             "not approved",
         ),
-        # LIVE03 is bound to its database, its duration and an https URL.
-        (DB | URLS | LIVE03_KEY, ["discovery-live"], "bound to the database"),
-        (
-            LIVE03_DB | URLS | LIVE03_KEY,
-            ["discovery-live", "--duration", "3601"],
-            "at most 3600",
-        ),
-        (
-            LIVE03_DB | URLS | LIVE03_KEY,
-            ["discovery-live", "--duration", "0"],
-            "at most 3600",
-        ),
+        # LIVE03 is consumed (2026-12-11): its own database, duration and URL
+        # no longer open it, and neither does anything else.
+        (LIVE03_DB | URLS | LIVE03_KEY, ["discovery-live"], "consumed"),
+        (LIVE03_DB | URLS | LIVE03_KEY, ["discovery-live", "--duration", "60"], "consumed"),
+        (DB | URLS | LIVE03_KEY, ["discovery-live"], "consumed"),
         (
             LIVE03_DB | LIVE03_KEY | {"SOLANA_RPC_HTTP_URL": "http://rpc.example.invalid"},
             ["discovery-live"],
-            "https",
-        ),
-        (LIVE03_DB | LIVE03_KEY, ["discovery-live"], "https"),
-        # A URL parameter that would connect elsewhere than the name says.
-        (
-            {
-                "SOLANA_DISCOVERY_DATABASE_URL": (
-                    "postgresql+asyncpg://u@/solana_discovery_live02?host=/x&database=solana_x"
-                )
-            }
-            | URLS
-            | LIVE03_KEY,
-            ["discovery-live"],
-            "not database",
+            "consumed",
         ),
         # Consumed whatever else the call carries: a fresh database, a shorter
         # run or other URLs never reopen its budget.
@@ -153,6 +133,17 @@ def test_a_future_discovery_approval_still_needs_https_and_the_duration_cap():
         approve_discovery(environ | {"SOLANA_RPC_HTTP_URL": "http://x"}, future)
     with pytest.raises(Refused, match="bound to the database solana_future"):
         approve_discovery(environ | URLS | DB, future)
+    with pytest.raises(Refused, match="not database"):  # a parameter that connects elsewhere
+        approve_discovery(
+            environ
+            | URLS
+            | {
+                "SOLANA_DISCOVERY_DATABASE_URL": (
+                    "postgresql+asyncpg://u@/solana_future?host=/x&database=solana_x"
+                )
+            },
+            future,
+        )
     assert approve_discovery(environ | URLS, future) == (URLS["SOLANA_RPC_HTTP_URL"], spec)
     for duration in (0, -1, 3601):
         with pytest.raises(Refused, match="at most 3600"):
@@ -163,10 +154,11 @@ def test_a_future_discovery_approval_still_needs_https_and_the_duration_cap():
     check_discovery_duration(600, spec.max_duration_seconds)
 
 
-def test_live03_is_open_for_exactly_the_approved_run():
-    # The order RH-SOLANA-LIVE-OBSERVATION-03, word for word in code.
-    assert dict(DISCOVERY_APPROVALS) == {LIVE03_APPROVAL: LIVE03}
-    assert LIVE03_APPROVAL not in CONSUMED_APPROVALS
+def test_live03_is_consumed_and_its_limits_stay_on_record():
+    # No approval is open; LIVE03 keeps the order RH-SOLANA-LIVE-OBSERVATION-03
+    # word for word, as the record of what its one run was allowed to do.
+    assert dict(DISCOVERY_APPROVALS) == {}
+    assert LIVE03_APPROVAL in CONSUMED_APPROVALS
     assert LIVE03.database == "solana_discovery_live02"
     assert LIVE03.max_duration_seconds == 3600
     assert dict(LIVE03.run_limits) == {
@@ -184,7 +176,10 @@ def test_live03_is_open_for_exactly_the_approved_run():
     assert LIVE03.helius_attempts_per_second == 5
     assert LIVE03.helius_credit_rate == (100, 300.0)  # > 20 credits/min over 5 min
     environ = LIVE03_DB | URLS | LIVE03_KEY
-    assert approve_discovery(environ) == (URLS["SOLANA_RPC_HTTP_URL"], LIVE03)
+    with pytest.raises(Refused, match="consumed"):
+        approve_discovery(environ)
+    with pytest.raises(Refused, match="consumed"):  # even handed its own definition
+        approve_discovery(environ, {LIVE03.key: LIVE03})
 
 
 def test_discovery_live_hands_every_guard_of_its_approval_to_the_observer():
@@ -210,9 +205,10 @@ def test_discovery_live_hands_every_guard_of_its_approval_to_the_observer():
         assert item in branch, item
 
 
-def test_both_live_approvals_are_consumed_and_never_accepted_again():
-    assert {APPROVED_ORDER, DISCOVERY_APPROVED_ORDER} <= CONSUMED_APPROVALS
-    for key in (APPROVED_ORDER, DISCOVERY_APPROVED_ORDER):
+def test_every_used_live_approval_is_consumed_and_never_accepted_again():
+    used = {APPROVED_ORDER, DISCOVERY_APPROVED_ORDER, LIVE03_APPROVAL}
+    assert used == CONSUMED_APPROVALS
+    for key in sorted(used):
         with pytest.raises(Refused, match="consumed"):
             approve_discovery({"SOLANA_LIVE_OBSERVATION_APPROVAL": key} | URLS, frozenset({key}))
 

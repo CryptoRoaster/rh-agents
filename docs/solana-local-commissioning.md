@@ -236,8 +236,13 @@ fixture runs and to the code path, never to a live approval (§10).
 
 ## 10. LIVE03: one approved run (`RH_SOLANA_LIVE_OBSERVATION_03`)
 
-The approval is code: `LIVE03` in `src/solana/live/run.py`. It holds for
-exactly one run, and every limit is enforced before a request is sent:
+**Status: consumed.** LIVE03 had its one run on 2026-12-11. The key is in
+`CONSUMED_APPROVALS` (`src/solana/live/run.py` and the provider budget ledger),
+and `DISCOVERY_APPROVALS` is empty: `discovery-live` refuses every key until a
+new order adds its own. The table stays as the record of the run's limits.
+
+The approval is code: `LIVE03` in `src/solana/live/run.py`. It held for
+exactly one run, and every limit was enforced before a request was sent:
 
 | Guard | LIVE03 | On reaching it |
 |---|---|---|
@@ -272,6 +277,6 @@ machine before LIVE03 ran would pass every check there. The change that moves
 the key to `CONSUMED_APPROVALS` closes that gap for good, so it follows the
 run at once.
 
-After the run the key moves to `CONSUMED_APPROVALS` in a separate change,
-also after a failed or refused run.
+After the run the key moved to `CONSUMED_APPROVALS` in a separate change, as
+it would have after a failed or refused run.
 

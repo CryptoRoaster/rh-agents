@@ -37,7 +37,7 @@ database (a fresh database would otherwise open a fresh run budget for the
 same key, multiplying one approval).
 
 A live discovery approval is a `DiscoveryApproval`: one run, fixed in code
-with everything it may do. `RH_SOLANA_LIVE_OBSERVATION_03` (LIVE03) is open
+with everything it may do. `RH_SOLANA_LIVE_OBSERVATION_03` (LIVE03) was open
 for exactly one run of at most 3600 s on `solana_discovery_live02`, with a
 run budget of 1500 Helius credits and 1500 Helius requests (every attempt,
 retries included), at most 5 attempts per second and 2 at a time, at most
@@ -46,8 +46,9 @@ PumpPortal at most 10 000 messages, 20 MB and 20 reconnects. Reaching any
 of them ends the run. The approval refuses before any database or network
 is touched when the key, the database name, the duration or the https URL
 do not match; the run itself refuses (before anything is sent) when its
-database already recorded a run under the key. After the run the key moves
-to `CONSUMED_APPROVALS` in a separate change.
+database already recorded a run under the key. That run took place on
+2026-12-11, and LIVE03 is consumed: no approval is open for `discovery-live`
+now, and a new run needs a new order with its own key.
 
 Approval keys are never reused; each approval has its own run budget on top
 of the Helius/PumpPortal day and month budgets in `src.solana.live.costs`.
@@ -190,9 +191,12 @@ def provider_url(environ: Mapping[str, str], name: str, scheme: str) -> str:
 # Approval 01 was used by LIVE01 and its budget key is exhausted for good; no
 # further run may start under it, whatever database is configured (a fresh
 # database would otherwise open a fresh budget for the same key).
-CONSUMED_APPROVALS: Final = frozenset({APPROVED_ORDER, DISCOVERY_APPROVED_ORDER})
-# Approvals `discovery-live` accepts now: LIVE03, for its one run.
-DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType({LIVE03.key: LIVE03})
+# Approval 02 (LIVE02) and approval 03 (LIVE03, 2026-12-11) likewise: each
+# had its one run.
+CONSUMED_APPROVALS: Final = frozenset({APPROVED_ORDER, DISCOVERY_APPROVED_ORDER, LIVE03_APPROVAL})
+# Approvals `discovery-live` accepts now: none. LIVE03 stays defined above as
+# the record of what its run was allowed to do.
+DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType({})
 
 
 def approve_live(environ: Mapping[str, str]) -> tuple[str, str]:
