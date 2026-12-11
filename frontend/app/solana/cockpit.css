@@ -1,0 +1,769 @@
+/* Solana Intelligence cockpit: design system. Scoped under .ck so the other
+   consoles keep their own styles. High contrast (body text ≥ 7:1 on white),
+   16 px base type, tabular figures, one evidence colour system used for every
+   value: measured, derived, pending, missing, not comparable, context. */
+
+.ck {
+  --ck-ink: #121a24;
+  --ck-ink-2: #36404d;
+  --ck-muted: #4a5566;
+  --ck-line: #c3ccd7;
+  --ck-line-soft: #dfe5ec;
+  --ck-page: #eceff3;
+  --ck-surface: #ffffff;
+  --ck-sunken: #f5f7f9;
+  --ck-accent: #0b5cad;
+  --ck-accent-ink: #ffffff;
+  --ck-accent-soft: #e3eef9;
+  --ck-focus: #0b5cad;
+
+  --ck-measured: #1b6b39;
+  --ck-measured-bg: #e2f2e7;
+  --ck-derived: #5a3d99;
+  --ck-derived-bg: #ece6f8;
+  --ck-pending: #7d5200;
+  --ck-pending-bg: #fbefd5;
+  --ck-missing: #a1262a;
+  --ck-missing-bg: #f9e1df;
+  --ck-excluded: #4a5566;
+  --ck-excluded-bg: #e6eaef;
+  --ck-context: #285a73;
+  --ck-context-bg: #e1eef4;
+
+  --ck-radius-s: 4px;
+  --ck-radius-m: 8px;
+  --ck-gap: 20px;
+  --ck-nav: 248px;
+
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: var(--ck-nav) minmax(0, 1fr);
+  /* The navigation column stays dark for the full page height. */
+  background: linear-gradient(
+    to right,
+    var(--ck-ink) var(--ck-nav),
+    var(--ck-page) var(--ck-nav)
+  );
+  color: var(--ck-ink);
+  font-family:
+    "Source Sans 3",
+    "Segoe UI Variable Text",
+    "SF Pro Text",
+    -apple-system,
+    system-ui,
+    sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.ck *:focus-visible {
+  outline: 3px solid var(--ck-focus);
+  outline-offset: 2px;
+  border-radius: var(--ck-radius-s);
+}
+
+.ck-skip {
+  position: absolute;
+  left: 8px;
+  top: -60px;
+  z-index: 10;
+  padding: 10px 14px;
+  background: var(--ck-ink);
+  color: #fff;
+  border-radius: var(--ck-radius-s);
+}
+.ck-skip:focus {
+  top: 8px;
+}
+
+/* --- navigation ----------------------------------------------------------- */
+
+.ck-nav {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: 24px 16px;
+  background: var(--ck-ink);
+  color: #e9eef4;
+}
+.ck-brand {
+  display: grid;
+  gap: 2px;
+  padding: 0 8px;
+}
+.ck-brand strong {
+  font-size: 19px;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+.ck-brand span {
+  font-size: 14px;
+  color: #b8c3cf;
+}
+.ck-nav ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.ck-nav a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--ck-radius-m);
+  color: #e9eef4;
+  text-decoration: none;
+  font-size: 16px;
+}
+.ck-nav a:hover {
+  background: #243142;
+}
+.ck-nav a[aria-current="page"] {
+  background: #ffffff;
+  color: var(--ck-ink);
+  font-weight: 650;
+}
+.ck-nav-foot {
+  margin-top: auto;
+  padding: 12px;
+  border: 1px solid #3a4757;
+  border-radius: var(--ck-radius-m);
+  font-size: 14px;
+  color: #cdd6df;
+}
+.ck-nav-foot strong {
+  display: block;
+  color: #fff;
+}
+
+/* --- page frame ------------------------------------------------------------ */
+
+.ck-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ck-top {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  padding: 16px 32px;
+  background: var(--ck-surface);
+  border-bottom: 1px solid var(--ck-line);
+}
+.ck-top h1 {
+  margin: 0;
+  font-size: 26px;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  font-weight: 700;
+}
+.ck-top-tools {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.ck-main {
+  padding: 28px 32px 64px;
+  display: grid;
+  gap: var(--ck-gap);
+  max-width: 1440px;
+  width: 100%;
+}
+.ck-lede {
+  max-width: 72ch;
+  color: var(--ck-ink-2);
+  font-size: 17px;
+}
+
+/* --- run picker and controls ---------------------------------------------- */
+
+.ck-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  color: var(--ck-muted);
+}
+.ck select,
+.ck input[type="search"],
+.ck input[type="text"] {
+  min-height: 40px;
+  padding: 6px 10px;
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-s);
+  background: var(--ck-surface);
+  color: var(--ck-ink);
+  font: inherit;
+  font-size: 15px;
+}
+.ck select.ck-run {
+  min-width: 320px;
+  font-weight: 600;
+}
+.ck-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 6px 14px;
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-s);
+  background: var(--ck-surface);
+  color: var(--ck-ink);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ck-button:hover {
+  border-color: var(--ck-ink-2);
+}
+.ck-button[aria-pressed="true"] {
+  background: var(--ck-accent);
+  border-color: var(--ck-accent);
+  color: var(--ck-accent-ink);
+}
+.ck-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.ck-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px 16px;
+}
+.ck-toolbar label {
+  display: grid;
+  gap: 4px;
+  font-size: 14px;
+  color: var(--ck-muted);
+}
+
+/* --- banner (selection and data origin) ------------------------------------ */
+
+.ck-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: baseline;
+  padding: 12px 16px;
+  border-left: 6px solid var(--ck-context);
+  background: var(--ck-context-bg);
+  border-radius: var(--ck-radius-s);
+  font-size: 15px;
+}
+.ck-banner[data-tone="warn"] {
+  border-left-color: var(--ck-pending);
+  background: var(--ck-pending-bg);
+}
+.ck-banner[data-tone="error"] {
+  border-left-color: var(--ck-missing);
+  background: var(--ck-missing-bg);
+}
+
+/* --- panels ------------------------------------------------------------------ */
+
+.ck-panel {
+  background: var(--ck-surface);
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-m);
+  padding: 20px 24px;
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  min-width: 0;
+}
+.ck-panel > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.ck-panel h2 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 700;
+}
+.ck-panel h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+}
+.ck-panel p {
+  margin: 0;
+  max-width: 78ch;
+}
+.ck-note {
+  color: var(--ck-muted);
+  font-size: 15px;
+}
+.ck-cols > *,
+.ck-split > * {
+  min-width: 0;
+}
+.ck-cols {
+  display: grid;
+  gap: var(--ck-gap);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+}
+.ck-split {
+  display: grid;
+  gap: var(--ck-gap);
+  grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr);
+  align-items: start;
+}
+.ck-split > :last-child {
+  position: sticky;
+  top: 96px;
+  max-height: calc(100vh - 112px);
+  overflow-y: auto;
+}
+
+/* --- key figures --------------------------------------------------------------
+   The one loud element: big tabular figures, each with its evidence marker. */
+
+.ck-figures {
+  display: grid;
+  gap: 0;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  border-top: 1px solid var(--ck-line-soft);
+}
+.ck-figure {
+  position: relative;
+  padding: 14px 16px 14px 20px;
+  border-bottom: 1px solid var(--ck-line-soft);
+  display: grid;
+  gap: 2px;
+  align-content: start;
+}
+.ck-figure::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 16px;
+  bottom: 16px;
+  width: 5px;
+  border-radius: 3px;
+  background: var(--ck-marker, var(--ck-excluded));
+}
+.ck-figure-value {
+  font-size: 38px;
+  line-height: 1.05;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.ck-figure-label {
+  font-size: 15px;
+  color: var(--ck-ink-2);
+  font-weight: 600;
+}
+.ck-figure-hint {
+  font-size: 14px;
+  color: var(--ck-muted);
+}
+
+[data-evidence="measured"] {
+  --ck-marker: var(--ck-measured);
+  --ck-tag: var(--ck-measured);
+  --ck-tag-bg: var(--ck-measured-bg);
+}
+[data-evidence="derived"] {
+  --ck-marker: var(--ck-derived);
+  --ck-tag: var(--ck-derived);
+  --ck-tag-bg: var(--ck-derived-bg);
+}
+[data-evidence="pending"] {
+  --ck-marker: var(--ck-pending);
+  --ck-tag: var(--ck-pending);
+  --ck-tag-bg: var(--ck-pending-bg);
+}
+[data-evidence="missing"] {
+  --ck-marker: var(--ck-missing);
+  --ck-tag: var(--ck-missing);
+  --ck-tag-bg: var(--ck-missing-bg);
+}
+[data-evidence="excluded"] {
+  --ck-marker: var(--ck-excluded);
+  --ck-tag: var(--ck-excluded);
+  --ck-tag-bg: var(--ck-excluded-bg);
+}
+[data-evidence="context"] {
+  --ck-marker: var(--ck-context);
+  --ck-tag: var(--ck-context);
+  --ck-tag-bg: var(--ck-context-bg);
+}
+
+.ck-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--ck-tag, var(--ck-excluded));
+  background: var(--ck-tag-bg, var(--ck-excluded-bg));
+  color: var(--ck-tag, var(--ck-excluded));
+  font-size: 14px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.ck-tag::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.ck-tag[data-evidence="pending"]::before {
+  background: transparent;
+  border: 2px solid currentColor;
+  width: 5px;
+  height: 5px;
+}
+.ck-tag[data-evidence="missing"]::before {
+  border-radius: 1px;
+}
+
+.ck-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* --- bars (share of a whole) ---------------------------------------------------- */
+
+.ck-stack {
+  display: flex;
+  height: 14px;
+  border-radius: 7px;
+  overflow: hidden;
+  background: var(--ck-line-soft);
+}
+.ck-stack > span {
+  background: var(--ck-marker);
+}
+.ck-meter {
+  height: 10px;
+  border-radius: 5px;
+  background: var(--ck-line-soft);
+  overflow: hidden;
+}
+.ck-meter > span {
+  display: block;
+  height: 100%;
+  background: var(--ck-accent);
+}
+
+/* --- tables ----------------------------------------------------------------- */
+
+.ck-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--ck-line-soft);
+  border-radius: var(--ck-radius-s);
+}
+.ck table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15px;
+  white-space: normal;
+}
+/* The console's global table rules (8 px, no wrap, last column right) do not
+   apply inside the cockpit. */
+.ck th,
+.ck td,
+.ck td:first-child,
+.ck th:first-child,
+.ck td:last-child,
+.ck th:last-child {
+  padding: 10px 12px;
+  font-size: 15px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--ck-line-soft);
+}
+.ck th {
+  font-size: 14px;
+  background: var(--ck-sunken);
+  color: var(--ck-ink-2);
+  font-weight: 650;
+  white-space: nowrap;
+}
+.ck td.ck-num,
+.ck th.ck-num,
+.ck td.ck-num:last-child,
+.ck th.ck-num:last-child {
+  text-align: right;
+  white-space: nowrap;
+}
+.ck td.ck-mono {
+  overflow-wrap: normal;
+  white-space: nowrap;
+}
+.ck td .ck-tag {
+  white-space: normal;
+}
+.ck td.ck-wide {
+  min-width: 220px;
+}
+.ck tbody tr:hover {
+  background: #f7f9fb;
+}
+.ck tbody tr[aria-selected="true"] {
+  background: var(--ck-accent-soft);
+}
+.ck-row-button {
+  all: unset;
+  cursor: pointer;
+  font-weight: 650;
+  color: var(--ck-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ck-row-button:focus-visible {
+  outline: 3px solid var(--ck-focus);
+}
+.ck-main a:not(.ck-button) {
+  color: var(--ck-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-weight: 600;
+}
+.ck-main a:not(.ck-button):hover {
+  text-decoration-thickness: 2px;
+}
+.ck-mono {
+  overflow-wrap: anywhere;
+  font-family: "SF Mono", "Cascadia Mono", Menlo, monospace;
+  font-size: 14px;
+}
+
+/* --- definition lists (facts) ------------------------------------------------- */
+
+.ck-facts {
+  display: grid;
+  grid-template-columns: minmax(150px, max-content) minmax(0, 1fr);
+  gap: 8px 20px;
+  margin: 0;
+}
+.ck-facts dt {
+  color: var(--ck-muted);
+  font-size: 15px;
+}
+.ck-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* --- disclosure (technical details stay secondary) ------------------------------ */
+
+.ck details {
+  border: 1px solid var(--ck-line-soft);
+  border-radius: var(--ck-radius-s);
+  background: var(--ck-sunken);
+}
+.ck summary {
+  cursor: pointer;
+  padding: 10px 14px;
+  font-weight: 650;
+  color: var(--ck-ink-2);
+}
+.ck details[open] > summary {
+  border-bottom: 1px solid var(--ck-line-soft);
+}
+.ck details > div {
+  padding: 14px;
+  display: grid;
+  gap: 12px;
+}
+
+/* --- states ---------------------------------------------------------------------- */
+
+.ck-state {
+  padding: 18px 20px;
+  border: 1px dashed var(--ck-line);
+  border-radius: var(--ck-radius-m);
+  color: var(--ck-ink-2);
+  background: var(--ck-surface);
+}
+.ck-state[data-kind="error"] {
+  border: 1px solid var(--ck-missing);
+  background: var(--ck-missing-bg);
+  color: var(--ck-missing);
+}
+.ck-state strong {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--ck-ink);
+}
+
+/* --- signals ------------------------------------------------------------------- */
+
+.ck-signal-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.ck-signal {
+  border: 1px solid var(--ck-line-soft);
+  border-left: 5px solid var(--ck-marker);
+  border-radius: var(--ck-radius-s);
+  padding: 10px 14px;
+  display: grid;
+  gap: 4px;
+}
+.ck-signal header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+}
+.ck-signal-limit {
+  font-size: 14px;
+  color: var(--ck-muted);
+}
+
+/* --- graph ---------------------------------------------------------------------- */
+
+.ck-graph {
+  width: 100%;
+  height: auto;
+  background: var(--ck-sunken);
+  border: 1px solid var(--ck-line-soft);
+  border-radius: var(--ck-radius-m);
+}
+.ck-graph text {
+  font-size: 12px;
+  fill: var(--ck-ink);
+}
+.ck-graph .ck-node {
+  cursor: pointer;
+}
+.ck-graph .ck-node:focus-visible circle {
+  stroke: var(--ck-focus);
+  stroke-width: 4;
+}
+
+/* --- timeline chart ------------------------------------------------------------- */
+
+.ck-spark {
+  width: 100%;
+  height: 120px;
+  display: block;
+}
+
+/* --- responsive ----------------------------------------------------------------- */
+
+@media (max-width: 1100px) {
+  .ck-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ck-split > :last-child {
+    position: static;
+    max-height: none;
+  }
+}
+
+@media (max-width: 860px) {
+  .ck {
+    grid-template-columns: minmax(0, 1fr);
+    background: var(--ck-page);
+  }
+  .ck-tag {
+    white-space: normal;
+  }
+  .ck-nav {
+    position: static;
+    height: auto;
+    padding: 12px;
+    gap: 10px;
+  }
+  .ck-nav ul {
+    display: flex;
+    overflow-x: auto;
+    gap: 4px;
+  }
+  .ck-nav a {
+    white-space: nowrap;
+    padding: 8px 10px;
+  }
+  .ck-nav-foot {
+    display: none;
+  }
+  .ck-top {
+    position: static;
+    padding: 12px 16px;
+  }
+  .ck-top-tools {
+    margin-left: 0;
+    width: 100%;
+  }
+  .ck select.ck-run {
+    min-width: 0;
+    width: 100%;
+  }
+  .ck-main {
+    padding: 16px 12px 48px;
+  }
+  .ck-panel {
+    padding: 16px;
+  }
+  .ck-figure-value {
+    font-size: 30px;
+  }
+  .ck-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px 0;
+  }
+  .ck-facts dd {
+    margin-bottom: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ck * {
+    scroll-behavior: auto !important;
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+.ck-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.ck-panel > header .ck-field select {
+  min-width: 200px;
+}
+
+/* The detail column is narrow: facts stack, tags wrap. */
+.ck-split > :last-child .ck-facts {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px 0;
+}
+.ck-split > :last-child .ck-facts dd {
+  margin-bottom: 8px;
+}
+.ck-facts dd .ck-tag {
+  white-space: normal;
+}

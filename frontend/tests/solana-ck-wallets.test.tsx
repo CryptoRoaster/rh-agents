@@ -1,0 +1,998 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { WalletArea } from "@/components/solana/ck/areas/wallets";
+
+// The area only reads; the shell's navigation hooks are never called here, but
+// the shell module imports them.
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/solana/wallets",
+  useRouter: () => ({ replace: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+// Labelled UI fixture: synthetic addresses and values for component tests only.
+const WALLET = "Synthetic1111111111111111111111111111111111";
+const FUNDER = "SyntheticFunder11111111111111111111111111111";
+const SERVICE = "SyntheticService1111111111111111111111111111";
+const MINT = "SyntheticMint1111111111111111111111111111111";
+const SIGNATURE = "SyntheticSignature1111111111111111111111111111111111111111";
+
+function summary(overrides: Record<string, unknown> = {}) {
+  return {
+    available: true,
+    rules_version: "wi-v1",
+    wallets: { total: 2, by_kind: { SIGNING_KEY: 1, PDA: 1 } },
+    roles: { CURVE_CREATOR: 1 },
+    creators: {
+      verified_onchain: 7,
+      creator_field_is_pda: 1,
+      claimed_by_provider: 5,
+      provider_claim_only: 3,
+      repeat_verified: 2,
+      repeat_claimed: 0,
+      launches_claim_differs_from_onchain: 1,
+    },
+    launches: {
+      total: 1,
+      by_mode: { MAYHEM: 1 },
+      by_creator_status: { VERIFIED_ONCHAIN_ACCOUNT: 1 },
+      authority_read: 1,
+      holder_aggregates: 0,
+    },
+    evidence: { by_type: { ONCHAIN_ACCOUNT_READ: 2 }, by_quality: { HIGH: 2 } },
+    incidents: { by_status: {}, by_type: {} },
+    external_labels: {
+      by_label: { '<img src=x onerror="alert(1)">': 1 },
+      verification: "EXTERNAL_UNVERIFIED",
+      note: "claims",
+    },
+    risk_levels: { UNKNOWN: 2, CONFIRMED_RUG: 0 },
+    risk_note: "UNKNOWN is not risk-free: it means not assessed.",
+    service_wallets: 0,
+    funding_edges: { real: 11, fixture: 4 },
+    missing_evidence: ["NO_FUNDING_EVIDENCE: transfers were never read"],
+    sources: [],
+    ...overrides,
+  };
+}
+
+const ROW = {
+  address: WALLET,
+  address_kind: "SIGNING_KEY",
+  roles: ["CURVE_CREATOR"],
+  creator_launches: 1,
+  claimed_launches: 0,
+  verification: "VERIFIED_ONCHAIN",
+  first_seen_at: null,
+  last_seen_at: null,
+  last_verified_slot: 7,
+  last_analyzed_at: null,
+  risk_level: "UNKNOWN",
+  is_fixture: false,
+};
+
+function detail(address: string, edges: unknown[] = []) {
+  return {
+    address,
+    as_of: null,
+    address_kind: "SIGNING_KEY",
+    verification: "VERIFIED_ONCHAIN",
+    first_seen_at: null,
+    last_seen_at: null,
+    last_verified_slot: 7,
+    last_analyzed_at: null,
+    analysis_note: '<script>alert("x")</script> provider note',
+    roles: [
+      {
+        role: "CURVE_CREATOR",
+        launch_mint: MINT,
+        verification: "VERIFIED_ONCHAIN",
+        known_at: null,
+      },
+    ],
+    roles_truncated: false,
+    launches: [
+      {
+        mint: MINT,
+        curve_account: null,
+        launch_signature: null,
+        launched_at: null,
+        launch_mode: "MAYHEM",
+        price_quality: "VIRTUAL_ADJUSTED",
+        liquidity_quality: "REAL_RESERVES",
+        creator_status: "VERIFIED_ONCHAIN_ACCOUNT",
+        relation: "ONCHAIN_CREATOR",
+        creator_claimed: null,
+        creator_onchain: address,
+        authority_status: "READ",
+        mint_authority: null,
+        freeze_authority: null,
+        outcomes: [
+          {
+            window_seconds: 300,
+            stored_status: "MEASURED",
+            comparable: false,
+            price_change: "-0.9",
+          },
+        ],
+        is_fixture: false,
+      },
+    ],
+    launches_truncated: false,
+    launch_modes: { MAYHEM: 1 },
+    evidence: [],
+    evidence_truncated: false,
+    reputation: {
+      current: "UNKNOWN",
+      note: "UNKNOWN is not risk-free.",
+      history: [],
+    },
+    incidents: [],
+    service_labels: [],
+    external_labels: [],
+    connections: {
+      edges,
+      truncated: false,
+      funding_evidence: edges.length ? "PRESENT" : "NONE",
+      note: edges.length
+        ? null
+        : "No funding evidence in the memory: transfers were never read.",
+    },
+  };
+}
+
+function edge(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "e1",
+    source: FUNDER,
+    target: WALLET,
+    relation: "SOL_TRANSFER",
+    asset: "SOL",
+    amount_raw: "1000",
+    signature: null,
+    slot: 1,
+    occurred_at: null,
+    finality: "CONFIRMED",
+    evidence_quality: "HIGH",
+    is_fixture: true,
+    ...overrides,
+  };
+}
+
+function graph(edges: unknown[] = [], overrides: Record<string, unknown> = {}) {
+  const others = new Set<string>();
+  for (const item of edges as { source: string; target: string }[]) {
+    if (item.source !== WALLET) others.add(item.source);
+    if (item.target !== WALLET) others.add(item.target);
+  }
+  return {
+    root: WALLET,
+    depth: 1,
+    nodes: [
+      { address: WALLET, depth: 0, service: false, expanded: true },
+      ...[...others].map((address) => ({
+        address,
+        depth: 1,
+        service: address === SERVICE,
+        expanded: false,
+      })),
+    ],
+    edges,
+    truncated: false,
+    truncation_reasons: [],
+    note: "Only evidenced relations held in the memory; empty is not 'none on chain'.",
+    ...overrides,
+  };
+}
+
+const ANALYSIS = {
+  eligible_creators: 3,
+  analysed: 1,
+  analysed_eligible: 1,
+  not_analysed: 2,
+  partially_analysed: 0,
+  coverage: { HISTORY_TRUNCATED: 1 },
+  queue: { QUEUED: 2 },
+  transactions_cached: 1,
+  transactions_fetched: 1,
+  cache_hits: 0,
+  provider_spend: {
+    fixture: { requests: 4, expected_credits: 4, reserved_credits: 31 },
+  },
+  billed_credits: "UNKNOWN",
+  billed_note: "Reserved credits are a cap, not a bill.",
+  funding_edges: { real: 0, fixture: 1 },
+  known_funders: 0,
+  outgoing_transfers: 0,
+  shared_funding_sources: {
+    count: 0,
+    services_excluded: 0,
+    truncated: false,
+    note: "A shared funder is a relation, not proof of common control.",
+  },
+  open_work: { queued: 2, pending_transactions: 0, partial_histories: 0 },
+  repeat_creators: 0,
+  service_wallets: 0,
+  runs: [
+    {
+      run_id: "r1",
+      profile: "TEST",
+      status: "FINISHED",
+      stop_reason: null,
+      started_at: "2026-12-08T10:00:00+00:00",
+      finished_at: null,
+      is_fixture: true,
+    },
+  ],
+  cost_model: [
+    {
+      wallets_requested: 25,
+      profile: "LEAN_PILOT",
+      primaries: 25,
+      funders_expected: 7.5,
+      requests_expected: 335,
+      expected_credits: {
+        if_signatures_bill_1: 335,
+        if_signatures_bill_10: 628,
+        basis: "conflict",
+      },
+      reserved_credits_expected: 3215,
+      hard_maximum: { reserved_credits: 4275, requests: 450, wallets: 50 },
+      fits_wallet_intel_day_share: true,
+      discovery_room_left_today: 13000,
+    },
+  ],
+  budget_ledger: { connected: false, reason: "no budget credentials" },
+  note: "missing evidence",
+};
+
+const QUEUE = {
+  total: 2,
+  limit: 25,
+  offset: 0,
+  items: [
+    {
+      batch_id: "b1",
+      address: WALLET,
+      priority: 25,
+      reasons: ["NOT_ANALYSED", "VERIFIED_CREATOR"],
+      comparison_sample: false,
+      state: "QUEUED",
+      note: null,
+      enqueued_at: null,
+    },
+  ],
+};
+
+function funding(address: string, edges: unknown[] = []) {
+  return {
+    address,
+    as_of: null,
+    checkpoint: {
+      profile: "LEAN_PILOT",
+      hop: 0,
+      analysed_at: "2026-12-08T10:00:00+00:00",
+      coverage: "HISTORY_TRUNCATED",
+      reached_start: false,
+      signatures_seen: 1000,
+      pending_transactions: 0,
+      transactions_fetched: 10,
+      cache_hits: 0,
+      gaps: 0,
+      requests: 11,
+      credits_reserved: 110,
+      credits_expected: 11,
+      is_fixture: true,
+    },
+    first_listed_funding: {
+      status: "UNKNOWN",
+      funder: null,
+      signature: null,
+      kind: null,
+    },
+    original_funding: {
+      status: "NOT_VERIFIED",
+      reason: "PROVIDER_ARCHIVE_COMPLETENESS_NOT_VERIFIED",
+    },
+    earliest_observed_inflow: null,
+    zero_balance_deposits: 1,
+    incoming: edges,
+    outgoing: [],
+    timeline: edges,
+    truncated: false,
+    withdrawn_edges: 0,
+    proofs: [],
+    unknown_reasons: [
+      "HISTORY_TRUNCATED: older history exists that was not read",
+      "FIRST_FUNDING_UNKNOWN: only a complete history can name it",
+    ],
+    note: "A connection to a flagged wallet is a relation, not proof of fraud.",
+  };
+}
+
+function fundingEdge(overrides: Record<string, unknown> = {}) {
+  return {
+    direction: "incoming",
+    source: FUNDER,
+    target: WALLET,
+    counterparty: FUNDER,
+    relation: "FUNDING_PROVEN",
+    asset: "SOL",
+    amount_raw: "1000",
+    signature: null,
+    slot: 3,
+    occurred_at: null,
+    finality: "FINALIZED",
+    evidence_quality: "HIGH",
+    counterparty_service: false,
+    counterparty_risk: "LINKED_RISK",
+    is_fixture: true,
+    ...overrides,
+  };
+}
+
+type Routes = [string, unknown][];
+
+function routes(
+  options: {
+    graph?: unknown;
+    funding?: unknown;
+    analysis?: unknown;
+    summary?: unknown;
+  } = {},
+): Routes {
+  return [
+    ["solana/wallets/summary", options.summary ?? summary()],
+    ["solana/wallets/analysis/queue", QUEUE],
+    ["solana/wallets/analysis", options.analysis ?? ANALYSIS],
+    [`solana/wallets/${WALLET}/funding`, options.funding ?? funding(WALLET)],
+    [`solana/wallets/${WALLET}/graph`, options.graph ?? graph()],
+    [`solana/wallets/${FUNDER}/funding`, funding(FUNDER)],
+    [
+      `solana/wallets/${FUNDER}/graph`,
+      { ...graph(), root: FUNDER, nodes: [{ address: FUNDER, depth: 0 }] },
+    ],
+    [`solana/wallets/${FUNDER}`, detail(FUNDER)],
+    [`solana/wallets/${WALLET}`, detail(WALLET)],
+    ["solana/wallets?", { items: [ROW], limit: 25, offset: 0, has_more: true }],
+  ];
+}
+
+function respond(table: Routes, failing: string[] = []) {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  return vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+    const url = String(input);
+    if (failing.some((part) => url.includes(part)))
+      return new Response("{}", { status: 503 });
+    const hit = table.find(([prefix]) => url.includes(prefix));
+    if (hit === undefined) return new Response("{}", { status: 404 });
+    return new Response(JSON.stringify(hit[1]), { status: 200 });
+  });
+}
+
+function setup(table: Routes = routes(), failing: string[] = []) {
+  const fetch = respond(table, failing);
+  vi.stubGlobal("fetch", fetch);
+  const view = render(<WalletArea />);
+  const urls = () => fetch.mock.calls.map((call) => String(call[0]));
+  return { fetch, urls, ...view };
+}
+
+async function openWallet() {
+  const table = await screen.findByRole("table", { name: "Wallets" });
+  fireEvent.click(
+    within(table).getByRole("button", { name: /im Detail öffnen/ }),
+  );
+  return screen.findByRole("region", { name: "Wallet-Detail" });
+}
+
+function detailStatus(): string {
+  const view = screen.getByRole("region", { name: "Wallet-Detail" });
+  return (
+    within(view)
+      .getAllByRole("status")
+      .map((item) => item.textContent ?? "")
+      .find((item) => item.startsWith("Im Detail")) ?? ""
+  );
+}
+
+function readOnly(fetch: ReturnType<typeof respond>) {
+  for (const [input, init] of fetch.mock.calls) {
+    expect(init?.method ?? "GET").toBe("GET");
+    expect(String(input).startsWith("/api/solana/wallets")).toBe(true);
+  }
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("Wallet Intelligence (Cockpit)", () => {
+  it("sagt, wenn die Wallet-Datenbank nicht eingerichtet ist, und liest nichts weiter", async () => {
+    const { fetch, urls } = setup([
+      [
+        "solana/wallets/summary",
+        { available: false, reason: "NOT_CONFIGURED: no wallet database" },
+      ],
+    ]);
+    const empty = await screen.findByText(
+      /Wallet-Datenbank nicht eingerichtet/,
+    );
+    expect(empty.parentElement?.textContent).toMatch(/NOT_CONFIGURED/);
+    expect(empty.parentElement?.textContent).toMatch(/keine Entwarnung/);
+    expect(screen.getByRole("note").textContent).toMatch(
+      /Die Wallet-Datenbank ist laufübergreifend; sie enthält importierte Launches bis LIVE02/,
+    );
+    expect(urls()).toEqual(["/api/solana/wallets/summary"]);
+    readOnly(fetch);
+  });
+
+  it("zeigt Kennzahlen mit Evidenzklassen, Unbekannt als nicht risikofrei und die Legende", async () => {
+    const { fetch, container } = setup();
+    const figures = await screen.findByRole("region", {
+      name: "Kennzahlen der Wallet-Datenbank",
+    });
+    const text = figures.textContent ?? "";
+    expect(text).toMatch(/7Ersteller, on-chain verifiziert/);
+    expect(text).toMatch(/3Ersteller nur laut Provider/);
+    expect(text).toMatch(
+      /nicht on-chain bestätigt; Provider-Angaben gesamt: 5/,
+    );
+    expect(text).toMatch(/11Belegte Funding-Kanten/);
+    expect(text).toMatch(
+      /zusätzlich 4 synthetische Fixture-Kanten, nicht gezählt/,
+    );
+    expect(text).toMatch(/Unbekannt ist nicht risikofrei/);
+    expect(
+      within(figures).getByRole("list", { name: "Fehlende Belege" })
+        .textContent,
+    ).toMatch(/NO_FUNDING_EVIDENCE/);
+    await vi.waitFor(() =>
+      expect(figures.textContent).toMatch(
+        /1 \/ 3Ersteller vollständig analysiert.*Teilweise abgedeckt: 0 · Unbekannt \(nicht analysiert\): 2/,
+      ),
+    );
+    const legend = screen.getByRole("region", {
+      name: "So lesen Sie die Belege",
+    });
+    for (const name of ["Belegt", "Teilweise abgedeckt", "Unbekannt"])
+      expect(within(legend).getByText(name)).toBeTruthy();
+    expect(legend.textContent).toMatch(/weder „kein Geldgeber“ noch/);
+    // Untrusted text stays text: no markup from the API is ever executed.
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("script")).toBeNull();
+    readOnly(fetch);
+  });
+
+  it("zeigt im Detail fehlende Funding-Belege nie als „kein Geldgeber“", async () => {
+    const { fetch, container } = setup();
+    const view = await openWallet();
+    await within(view).findByText("Ersteller laut On-Chain");
+    expect(view.textContent).toMatch(
+      /Keine Funding-Belege in der Wallet-Datenbank/,
+    );
+    expect(view.textContent).toMatch(
+      /nicht der Beleg, dass es keinen Geldgeber gibt/,
+    );
+    expect(view.textContent).toMatch(
+      /Nie bewertet: Unbekannt ist nicht risikofrei/,
+    );
+    expect(view.textContent).toMatch(/UNKNOWN is not risk-free\./);
+    expect(view.textContent).toMatch(/Mayhem/);
+    await within(view).findByText(/Keine belegte Beziehung/);
+    expect(view.textContent).toMatch(
+      /kein Beleg dafür, dass es keine Finanzierung gibt/,
+    );
+    expect(container.querySelector("script")).toBeNull();
+    readOnly(fetch);
+  });
+
+  it("kennzeichnet einen synthetischen Fixture-Graphen und blättert per GET", async () => {
+    const { fetch, urls } = setup(routes({ graph: graph([edge()]) }));
+    const view = await openWallet();
+    const graphView = await within(view).findByRole("region", {
+      name: "Funding-Graph",
+    });
+    await within(graphView).findByText("Synthetische Fixture-Kanten");
+    const table = within(graphView).getByRole("table", {
+      name: "Kanten des Funding-Graphen",
+    });
+    expect(table.textContent).toMatch(/Fixture \(synthetisch\)/);
+    expect(table.textContent).not.toMatch(/Belegt/);
+    fireEvent.click(screen.getByRole("button", { name: "Weiter" }));
+    await vi.waitFor(() =>
+      expect(urls()).toContain(
+        "/api/solana/wallets?creators_only=true&limit=25&offset=25",
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Nur Ersteller" }));
+    await vi.waitFor(() =>
+      expect(urls()).toContain(
+        "/api/solana/wallets?creators_only=false&limit=25&offset=0",
+      ),
+    );
+    readOnly(fetch);
+  });
+
+  it.each(["TIMEOUT", "CONNECTION_TIMEOUT", "BUSY"])(
+    "liest einen nicht gelesenen Graphen (%s) nie als „keine Beziehung“",
+    async (reason) => {
+      setup(
+        routes({
+          graph: {
+            ...graph(),
+            nodes: [],
+            truncated: true,
+            truncation_reasons: [reason],
+          },
+        }),
+      );
+      const view = await openWallet();
+      const graphView = await within(view).findByRole("region", {
+        name: "Funding-Graph",
+      });
+      const alert = await within(graphView).findByRole("alert");
+      expect(alert.textContent).toMatch(/Funding-Graph konnte nicht gelesen/);
+      expect(alert.textContent).toContain(`(${reason})`);
+      expect(alert.textContent).toMatch(/auch nicht, dass es keine gibt/);
+      expect(screen.queryByText(/Keine belegte Beziehung/)).toBeNull();
+      expect(graphView.querySelector("svg.ck-graph")).toBeNull();
+    },
+  );
+
+  it("zeigt einen unlesbaren Graphen als Fehler, nie als leeren Graphen", async () => {
+    setup(routes(), ["/graph"]);
+    const view = await openWallet();
+    const graphView = await within(view).findByRole("region", {
+      name: "Funding-Graph",
+    });
+    expect((await within(graphView).findByRole("alert")).textContent).toMatch(
+      /Funding-Graph konnte nicht gelesen werden.*HTTP 503/,
+    );
+    expect(screen.queryByText(/Keine belegte Beziehung/)).toBeNull();
+  });
+
+  it("macht Graph-Knoten per Tastatur auswählbar und steuert Tiefe und Richtung", async () => {
+    const proven = edge({
+      id: "e-proven",
+      relation: "FUNDING_PROVEN",
+      signature: SIGNATURE,
+      finality: "FINALIZED",
+      is_fixture: false,
+    });
+    const fee = edge({
+      id: "e-fee",
+      source: SERVICE,
+      relation: "FEE_PAYER",
+      signature: SIGNATURE,
+      is_fixture: false,
+    });
+    const { fetch, urls } = setup(routes({ graph: graph([proven, fee]) }));
+    const view = await openWallet();
+    const graphView = await within(view).findByRole("region", {
+      name: "Funding-Graph",
+    });
+    const nodes = (await within(graphView).findAllByRole("button")).filter(
+      (item) => item.tagName.toLowerCase() === "g",
+    );
+    expect(nodes).toHaveLength(3);
+    for (const node of nodes) {
+      expect(node.getAttribute("tabindex")).toBe("0");
+      expect(node.getAttribute("aria-label")).toMatch(/Kanten/);
+    }
+    const service = nodes.find(
+      (node) => node.getAttribute("data-address") === SERVICE,
+    );
+    expect(service?.getAttribute("aria-label")).toMatch(/Dienst-Wallet/);
+    const lines = graphView.querySelectorAll("g[data-relation] line");
+    const byRelation = Object.fromEntries(
+      [...lines].map((line) => [
+        line.parentElement?.getAttribute("data-relation"),
+        line.getAttribute("stroke-dasharray"),
+      ]),
+    );
+    expect(byRelation.FUNDING_PROVEN).toBeNull();
+    expect(byRelation.FEE_PAYER).toBe("8 5");
+    expect(
+      within(graphView).getByRole("table", {
+        name: "Kanten des Funding-Graphen",
+      }).textContent,
+    ).toMatch(/Erstfinanzierung \(FUNDING_PROVEN\).*Belegt/);
+
+    const target = nodes.find(
+      (node) => node.getAttribute("data-address") === FUNDER,
+    )!;
+    expect(target.getAttribute("aria-label")).toMatch(
+      /^Wallet Synt…1111, direkte Gegenpartei, 1 Kanten/,
+    );
+    target.focus();
+    expect(document.activeElement).toBe(target);
+    fireEvent.keyDown(target, { key: "Enter" });
+    await vi.waitFor(() =>
+      expect(urls()).toContain(`/api/solana/wallets/${FUNDER}`),
+    );
+    expect(detailStatus()).toContain(FUNDER);
+
+    fireEvent.click(screen.getByRole("button", { name: "Tiefe 2" }));
+    await vi.waitFor(() =>
+      expect(urls()).toContain(
+        `/api/solana/wallets/${FUNDER}/graph?depth=2&direction=both`,
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "ein" }));
+    await vi.waitFor(() =>
+      expect(urls()).toContain(
+        `/api/solana/wallets/${FUNDER}/graph?depth=2&direction=in`,
+      ),
+    );
+    expect(
+      screen.getByRole("button", { name: "ein" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    readOnly(fetch);
+  });
+
+  it("wählt auch mit der Leertaste und zeigt Kürzungsgründe", async () => {
+    setup(
+      routes({
+        graph: graph([edge()], {
+          truncated: true,
+          truncation_reasons: ["MAX_NODES", `POTENTIAL_HUB:${FUNDER}`],
+        }),
+      }),
+    );
+    const view = await openWallet();
+    const reasons = await within(view).findByRole("list", {
+      name: "Gründe der Kürzung",
+    });
+    expect(reasons.textContent).toMatch(/Höchstzahl an Knoten erreicht/);
+    expect(reasons.textContent).toMatch(
+      /Mögliche Verteiler-Wallet bei Synt…1111/,
+    );
+    const node = view.querySelector(`g[data-address="${FUNDER}"]`)!;
+    fireEvent.keyDown(node, { key: " " });
+    await vi.waitFor(() => expect(detailStatus()).toContain(FUNDER));
+  });
+
+  it("weist eine ungültige Adresse ohne Anfrage zurück und öffnet eine gültige", async () => {
+    const { fetch, urls } = setup();
+    await screen.findByRole("table", { name: "Wallets" });
+    const input = screen.getByRole("textbox", {
+      name: "Adresse direkt öffnen",
+    });
+    const before = fetch.mock.calls.length;
+    fireEvent.change(input, { target: { value: "not-an-address/../status" } });
+    fireEvent.click(screen.getByRole("button", { name: "Wallet öffnen" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /Keine gültige Solana-Adresse.*Es wurde keine Anfrage gesendet/,
+    );
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(fetch.mock.calls.length).toBe(before);
+    expect(urls().some((url) => url.includes("not-an-address"))).toBe(false);
+    expect(screen.queryByRole("region", { name: "Wallet-Detail" })).toBeNull();
+
+    fireEvent.change(input, { target: { value: ` ${FUNDER} ` } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await screen.findByRole("region", { name: "Wallet-Detail" });
+    await vi.waitFor(() =>
+      expect(urls()).toContain(`/api/solana/wallets/${FUNDER}`),
+    );
+    expect(screen.queryByText(/Keine gültige Solana-Adresse/)).toBeNull();
+    readOnly(fetch);
+  });
+
+  it("hat keine Steuerung für Handel, Kauf, Verkauf, Freigabe, Signatur oder Label", async () => {
+    const { fetch, container } = setup(routes({ graph: graph([edge()]) }));
+    const view = await openWallet();
+    await within(view).findByRole("region", { name: "Funding-Graph" });
+    await within(view).findByText("Synthetische Fixture-Kanten");
+    const controls = [
+      ...container.querySelectorAll("button, input, select, [role=button]"),
+    ]
+      .map(
+        (item) =>
+          `${item.textContent ?? ""} ${item.getAttribute("aria-label") ?? ""}`,
+      )
+      .join(" ");
+    expect(controls).not.toMatch(
+      /buy|sell|trade|approve|sign|assess|label|confirm|order|kauf|handel|freigeb|signier|bewert|markier|melden/i,
+    );
+    expect(container.querySelector("form")).toBeNull();
+    readOnly(fetch);
+  });
+
+  it("zeigt Analyse-Abdeckung, Kosten und Warteschlange in eingeklappten Details, ohne etwas zu starten", async () => {
+    const { fetch, container } = setup();
+    const panel = await screen.findByRole("region", {
+      name: "Funding-Analyse",
+    });
+    await within(panel).findByText("Technische Zahlen der Analyse");
+    for (const item of container.querySelectorAll("#wallet-analysis details"))
+      expect((item as HTMLDetailsElement).open).toBe(false);
+    const text = panel.textContent ?? "";
+    expect(text).toMatch(/1Belegt: vollständig analysiert/);
+    expect(text).toMatch(/0Teilweise abgedeckt/);
+    expect(text).toMatch(/2Unbekannt: nicht analysiert/);
+    expect(text).toMatch(/Bestätigte AbrechnungUnbekannt/);
+    expect(text).toMatch(/simulierte Anfragen, nie an einen Provider gesendet/);
+    expect(text).toMatch(
+      /Budget-Ledger nicht angebunden\. Grund: no budget credentials/,
+    );
+    expect(
+      within(panel).getByRole("table", { name: "Kostenmodell der Analyse" })
+        .textContent,
+    ).toMatch(/4\.275/);
+    const queue = await within(panel).findByRole("table", {
+      name: "Warteschlange der Analyse",
+    });
+    expect(queue.textContent).toMatch(/NOT_ANALYSED, VERIFIED_CREATOR/);
+    expect(
+      within(panel).getByRole("button", { name: "Warteschlange: weiter" }),
+    ).toHaveProperty("disabled", true);
+    readOnly(fetch);
+  });
+
+  it("zählt einen gestoppten Abruf als Versuch, nie als Analyse", async () => {
+    const stopped = {
+      ...ANALYSIS,
+      analysed: 0,
+      analysed_eligible: 0,
+      not_analysed: 3,
+      coverage: { ANALYSIS_PENDING: 1 },
+      progress: {
+        scope: "ELIGIBLE_CREATORS",
+        eligible: 3,
+        selected: 25,
+        attempted: 1,
+        analysed: 0,
+        analysed_empty_history: 0,
+        partially_analysed: 0,
+        stopped: 1,
+        pending: 3,
+        unavailable: 0,
+        budget_exhausted: 0,
+        note: "Attempted: a request was sent for the wallet.",
+      },
+      runs: [
+        {
+          run_id: "r-legacy",
+          profile: "LEAN_PILOT",
+          status: "STOPPED",
+          stop_reason: "PROVIDER_DATE_MISSING",
+          started_at: "2026-12-08T12:11:11+00:00",
+          finished_at: null,
+          is_fixture: false,
+          summary: {
+            planned: 25,
+            attempted: 1,
+            analysed: 0,
+            summary_version: 1,
+          },
+        },
+        {
+          run_id: "r-running",
+          profile: "LEAN_PILOT",
+          status: "RUNNING",
+          stop_reason: null,
+          started_at: "2026-12-09T13:00:00+00:00",
+          finished_at: null,
+          is_fixture: false,
+          summary: {},
+        },
+        {
+          run_id: "r-current",
+          profile: "LEAN_PILOT",
+          status: "FINISHED",
+          stop_reason: null,
+          started_at: "2026-12-09T12:00:00+00:00",
+          finished_at: null,
+          is_fixture: true,
+          summary: {
+            planned: 25,
+            attempted: 25,
+            analysed: 24,
+            partially_analysed: 1,
+            not_reached: 0,
+            summary_version: 3,
+          },
+        },
+      ],
+    };
+    setup(routes({ analysis: stopped }));
+    const panel = await screen.findByRole("region", {
+      name: "Funding-Analyse",
+    });
+    const text = (await within(panel).findByText(/Versucht:/)).textContent;
+    expect(text).toMatch(
+      /Versucht: 1, davon gestoppt: 1\. Ein gestoppter Abruf zählt als Versuch, nie als Analyse/,
+    );
+    expect(panel.textContent).toMatch(/0Belegt: vollständig analysiert/);
+    expect(panel.textContent).toMatch(/3Unbekannt: nicht analysiert/);
+    expect(panel.textContent).not.toMatch(/1Belegt: vollständig analysiert/);
+    const runs = within(panel).getByRole("list", { name: "Analyse-Läufe" });
+    expect(runs.textContent).toMatch(
+      /Gestoppt · PROVIDER_DATE_MISSING · geplant 25 · versucht 1 · vollständig analysiert 0 \(alte Zusammenfassung, Version 1\)/,
+    );
+    expect(runs.textContent).toMatch(
+      /geplant 25 · versucht 25 · vollständig analysiert 24 · teilweise 1 · nicht erreicht 0 · Fixture \(synthetisch\)/,
+    );
+    expect(runs.textContent).not.toMatch(/planned|attempted|legacy/);
+    const running = within(runs)
+      .getAllByRole("listitem")
+      .find((item) => item.textContent?.includes("Läuft"));
+    expect(running?.textContent).not.toMatch(/geplant|alte Zusammenfassung/);
+  });
+
+  it("hält teilweise gelesene Historien von analysierten getrennt (LIVE02-Form)", async () => {
+    const live02 = {
+      ...ANALYSIS,
+      eligible_creators: 124,
+      analysed: 0,
+      partially_analysed: 5,
+      analysed_eligible: 0,
+      partially_analysed_eligible: 4,
+      not_analysed: 120,
+      coverage: { HISTORY_PARTIAL: 5 },
+      progress: {
+        scope: "ELIGIBLE_CREATORS",
+        eligible: 124,
+        selected: 25,
+        attempted: 4,
+        analysed: 0,
+        analysed_empty_history: 0,
+        partially_analysed: 4,
+        stopped: 2,
+        pending: 120,
+        unavailable: 0,
+        budget_exhausted: 0,
+        note: "Eligible creators over all runs.",
+      },
+      addresses: {
+        scope: "EVERY_ANALYSED_ADDRESS",
+        attempted: 5,
+        analysed: 0,
+        analysed_empty_history: 0,
+        partially_analysed: 5,
+        funders_followed: 1,
+      },
+      runs: [
+        {
+          run_id: "r-live02",
+          profile: "LEAN_PILOT",
+          status: "STOPPED",
+          stop_reason: "PROVIDER_RATE_LIMITED",
+          started_at: "2026-12-08T16:02:46+00:00",
+          finished_at: null,
+          is_fixture: false,
+          summary: {
+            planned: 25,
+            attempted: 5,
+            analysed: 0,
+            partially_analysed: 5,
+            not_reached: 21,
+            summary_version: 2,
+            recounted_from: 2,
+          },
+        },
+      ],
+    };
+    setup(routes({ analysis: live02 }));
+    const panel = await screen.findByRole("region", {
+      name: "Funding-Analyse",
+    });
+    await within(panel).findByText("Technische Zahlen der Analyse");
+    const text = panel.textContent ?? "";
+    expect(text).toMatch(/0Belegt: vollständig analysiert/);
+    expect(text).toMatch(/4Teilweise abgedeckt/);
+    expect(text).toMatch(/120Unbekannt: nicht analysiert/);
+    expect(text).toMatch(/Alle analysierten Adressen/);
+    expect(text).toMatch(/Verfolgte Geldgeber1/);
+    expect(text).toMatch(
+      /Teilweise abgedeckt: Historie unterbrochen 5 HISTORY_PARTIAL/,
+    );
+    const figures = screen.getByRole("region", {
+      name: "Kennzahlen der Wallet-Datenbank",
+    });
+    expect(figures.textContent).toMatch(
+      /0 \/ 124Ersteller vollständig analysiert.*Teilweise abgedeckt: 4 · Unbekannt \(nicht analysiert\): 120/,
+    );
+    const runs = within(panel).getByRole("list", { name: "Analyse-Läufe" });
+    expect(runs.textContent).toMatch(
+      /PROVIDER_RATE_LIMITED · geplant 25 · versucht 5 · vollständig analysiert 0 · teilweise 5 · nicht erreicht 21 \(Zusammenfassung v2, neu gezählt\)/,
+    );
+  });
+
+  it("zeigt Funding-Abdeckung, Unbekannt-Gründe und Markierungen, ohne etwas Betrug zu nennen", async () => {
+    setup(routes({ funding: funding(WALLET, [fundingEdge()]) }));
+    const view = await openWallet();
+    const history = await within(view).findByRole("region", {
+      name: "Funding-Historie",
+    });
+    await within(history).findByText(/Teilweise abgedeckt: ältere Historie/);
+    const text = history.textContent ?? "";
+    expect(text).toMatch(/\(HISTORY_TRUNCATED\)/);
+    expect(text).toMatch(/Erste gelistete FinanzierungUnbekannt/);
+    expect(text).toMatch(
+      /Ursprüngliche FinanzierungNicht verifiziert Grund: PROVIDER_ARCHIVE_COMPLETENESS_NOT_VERIFIED/,
+    );
+    expect(text).toMatch(/Einzahlungen bei Nullsaldo1/);
+    expect(
+      within(history).getByRole("list", { name: "Gründe für Unbekannt" })
+        .textContent,
+    ).toMatch(/only a complete history can name it/);
+    expect(text).toMatch(/markiert: Verbunden mit markierter Wallet/);
+    expect(text).toMatch(/Beziehung, kein Betrugsbeweis/);
+    expect(text).toMatch(/Synthetische Fixture-Daten/);
+    const incoming = within(history).getByRole("table", {
+      name: "Eingehende Kanten",
+    });
+    expect(incoming.textContent).toMatch(/Fixture \(synthetisch\)/);
+    expect(incoming.textContent).not.toMatch(/Belegt/);
+    expect(text).toMatch(/Ausgehende Kanten: keine Kante/);
+    const visible = text
+      .replaceAll("kein Betrugsbeweis", "")
+      .replace("relation, not proof of fraud", "");
+    expect(visible).not.toMatch(/Betrug|fraud|Betrüger/i);
+  });
+
+  it("belegt eine echte Kante nur mit Signatur und Finalität", async () => {
+    const real = fundingEdge({
+      signature: SIGNATURE,
+      is_fixture: false,
+      counterparty_risk: null,
+    });
+    const unsigned = fundingEdge({
+      relation: "SOL_TRANSFER",
+      is_fixture: false,
+      counterparty_risk: null,
+    });
+    setup(routes({ funding: funding(WALLET, [real, unsigned]) }));
+    const view = await openWallet();
+    const incoming = await within(view).findByRole("table", {
+      name: "Eingehende Kanten",
+    });
+    const rows = within(incoming).getAllByRole("row").slice(1);
+    expect(rows[0].textContent).toMatch(
+      /Synt…1111.*Erstfinanzierung.*Finalisiert.*Belegt/,
+    );
+    expect(rows[1].textContent).toMatch(/keine.*Unbekannt: ohne Signatur/);
+  });
+
+  it("sagt, wenn die Funding-Historie nicht gelesen werden kann", async () => {
+    setup(routes(), ["/funding"]);
+    const view = await openWallet();
+    const history = await within(view).findByRole("region", {
+      name: "Funding-Historie",
+    });
+    expect((await within(history).findByRole("alert")).textContent).toMatch(
+      /Funding-Historie konnte nicht gelesen werden/,
+    );
+    expect(screen.queryByText(/Erste gelistete Finanzierung/)).toBeNull();
+  });
+
+  it("zeigt eine nicht erfasste Adresse als Unbekannt, nicht als unauffällig", async () => {
+    const table = routes().filter(
+      ([prefix]) => prefix !== `solana/wallets/${FUNDER}`,
+    );
+    const { urls } = setup(table);
+    await screen.findByRole("table", { name: "Wallets" });
+    const input = screen.getByRole("textbox", {
+      name: "Adresse direkt öffnen",
+    });
+    fireEvent.change(input, { target: { value: FUNDER } });
+    fireEvent.click(screen.getByRole("button", { name: "Wallet öffnen" }));
+    const view = await screen.findByRole("region", { name: "Wallet-Detail" });
+    expect(
+      (await within(view).findByText(/nicht als Wallet erfasst/)).parentElement
+        ?.textContent,
+    ).toMatch(/Unbekannt, keine Entwarnung/);
+    await within(view).findByRole("region", { name: "Funding-Historie" });
+    expect(urls()).toContain(`/api/solana/wallets/${FUNDER}/funding`);
+  });
+});
