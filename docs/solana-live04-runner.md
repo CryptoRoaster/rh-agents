@@ -115,3 +115,41 @@ Runs the whole collection against `depth_fixture` (fixture rows,
 The approval moves to `CONSUMED_APPROVALS` in a deactivation PR; the host
 marker and the claim row stay. A further collection needs a new approval and
 a new database.
+
+## 8. Cockpit
+
+LIVE04 has its own database (schema 4); LIVE02 and LIVE03 stay in
+`solana_discovery_live02` (schema 3). The read-only cockpit API reads both:
+
+```sh
+SOLANA_DISCOVERY_DATABASE_URL=<…/solana_discovery_live02>        # primary
+SOLANA_DISCOVERY_EXTRA_DATABASE_URLS=<…/solana_discovery_live04>  # further, whitespace separated
+```
+
+Each further URL is validated like the first (`postgresql+asyncpg`, name
+contains `solana`, never migrated). Databases are never mixed:
+
+- `/api/solana/runs` lists the runs of every database, newest first, each with
+  `database` and `schema_version`; `databases` and `all_runs_scope` say which
+  database `all` covers;
+- a `run` id is answered by the one database that holds it (every answer then
+  names its `database`); an id held by none is 404;
+- no `run`: the newest run over all databases; `run=all`: every run of the
+  primary database only;
+- a launch id is looked up in each database in turn.
+
+`/api/solana/depth?run=<id>` (one run, never `all`) and
+`/api/solana/launches/{id}/depth` show the depth collection: followed launches,
+task outcomes, trade windows, holder series, curve reads and the funding chain.
+A schema-3 run answers `available: false` (`NO_DEPTH_COLLECTION`). In the web
+cockpit they appear under Token Discovery (run panel and token detail).
+
+## 9. Offline export
+
+`src.solana.intelligence.export` reads schema 4 into the agent bundle:
+`TRADE` observations (known at their receipt), `TRADE_COVERAGE` (the
+contiguous span of complete windows, known when the window was written) and
+`TRADE_COVERAGE_GAP` (incomplete windows with their reasons). Depth funding
+becomes the bundle's wallet section (`DEPTH_RUN_MEASURED`); a bundle never
+combines it with a wallet database (`ExportRefused`). As before, the export
+reads only a marked copy, never the operative database.
