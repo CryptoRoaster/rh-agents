@@ -58,17 +58,17 @@ def test_a_solana_named_asyncpg_url_is_accepted():
 async def test_migrate_is_versioned_idempotent_and_refuses_newer(live_sessions):
     engine = live_sessions.kw["bind"]
     async with engine.begin() as connection:
-        assert await schema_version(connection) == len(MIGRATIONS) == 3
-        assert await migrate(connection, before=_no_isolation_check) == 3  # no-op
+        assert await schema_version(connection) == len(MIGRATIONS) == 4
+        assert await migrate(connection, before=_no_isolation_check) == 4  # no-op
     applied: list[int] = []
-    extra = (*MIGRATIONS, Migration(4, "test step", lambda sync: applied.append(4)))
+    extra = (*MIGRATIONS, Migration(5, "test step", lambda sync: applied.append(5)))
     async with engine.begin() as connection:
-        assert await migrate(connection, extra, before=_no_isolation_check) == 4
-        assert await schema_version(connection) == 4
-    assert applied == [4]
+        assert await migrate(connection, extra, before=_no_isolation_check) == 5
+        assert await schema_version(connection) == 5
+    assert applied == [5]
     async with engine.begin() as connection:
         with pytest.raises(SchemaTooNew):
-            await migrate(connection, before=_no_isolation_check)  # code knows only v3
+            await migrate(connection, before=_no_isolation_check)  # code knows only v4
 
 
 async def test_migrations_must_be_numbered_without_gaps(live_sessions):

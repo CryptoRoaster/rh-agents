@@ -567,7 +567,8 @@ async def test_migrating_a_v2_recording_to_v3_only_adds_tables(tmp_path):
             await connection.execute(launches.insert().values(**_launch_values(_point_record("a"))))
             before = set(await connection.run_sync(lambda sync: inspect(sync).get_table_names()))
         async with engine.begin() as connection:
-            assert await migrate(connection, before=_no_isolation_check) == 3
+            # Version 3 is the newest a recording is ever migrated to (4 is fresh-only).
+            assert await migrate(connection, MIGRATIONS[:3], before=_no_isolation_check) == 3
             assert await schema_version(connection) == 3
             after = set(await connection.run_sync(lambda sync: inspect(sync).get_table_names()))
             kept = (await connection.execute(select(func.count()).select_from(launches))).scalar()

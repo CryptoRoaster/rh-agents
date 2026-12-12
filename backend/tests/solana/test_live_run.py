@@ -32,6 +32,12 @@ LIVE03_DB = {
     )
 }
 LIVE03_KEY = {"SOLANA_LIVE_OBSERVATION_APPROVAL": LIVE03_APPROVAL}
+LIVE04_DB = {
+    "SOLANA_DISCOVERY_DATABASE_URL": (
+        "postgresql+asyncpg://u@/solana_discovery_live04?host=/nonexistent"
+    )
+}
+LIVE04_KEY = {"SOLANA_LIVE_OBSERVATION_APPROVAL": "RH_SOLANA_LIVE_OBSERVATION_04"}
 URLS = {
     "SOLANA_RPC_HTTP_URL": "https://rpc.example.invalid/?api-key=secret",
     "SOLANA_RPC_WS_URL": "wss://rpc.example.invalid/?api-key=secret",
@@ -58,8 +64,26 @@ URLS = {
             ["discovery-live"],
             "consumed",
         ),
+        # LIVE04 is open for its one run, bound to its fresh database, its
+        # duration and the approved commit: anything else is refused unsent.
         (
             DB | URLS | {"SOLANA_LIVE_OBSERVATION_APPROVAL": "RH_SOLANA_LIVE_OBSERVATION_04"},
+            ["discovery-live"],
+            "bound to the database solana_discovery_live04",
+        ),
+        (
+            LIVE04_DB | URLS | LIVE04_KEY,
+            ["discovery-live", "--duration", "4561"],
+            "at most 4560",
+        ),
+        (LIVE04_DB | URLS | LIVE04_KEY, ["discovery-live"], "SOLANA_LIVE_CODE_SHA"),
+        (
+            LIVE04_DB | URLS | LIVE04_KEY | {"SOLANA_LIVE_CODE_SHA": "0" * 40},
+            ["discovery-live"],
+            "not at the approved",
+        ),
+        (
+            DB | URLS | {"SOLANA_LIVE_OBSERVATION_APPROVAL": "RH_SOLANA_LIVE_OBSERVATION_05"},
             ["discovery-live"],
             "not approved",
         ),
@@ -94,6 +118,9 @@ URLS = {
             ["discovery-live"],
             "consumed",
         ),
+        # The synthetic depth run is bounded like a live one.
+        (DB, ["depth-fixture", "--duration", "30"], "depth-fixture lasts"),
+        (DB, ["depth-fixture", "--duration", "4561"], "depth-fixture lasts"),
         ({"SOLANA_RPC_HTTP_URL": "x"}, ["status"], "not set"),
         (
             {"SOLANA_DISCOVERY_DATABASE_URL": "postgresql+asyncpg://u@h/rh_agents"},
@@ -145,19 +172,19 @@ def test_a_future_discovery_approval_still_needs_https_and_the_duration_cap():
             future,
         )
     assert approve_discovery(environ | URLS, future) == (URLS["SOLANA_RPC_HTTP_URL"], spec)
-    for duration in (0, -1, 3601):
-        with pytest.raises(Refused, match="at most 3600"):
+    for duration in (0, -1, 4561):
+        with pytest.raises(Refused, match="at most 4560"):
             check_discovery_duration(duration)
-    check_discovery_duration(3600)
+    check_discovery_duration(4560)
     with pytest.raises(Refused, match="at most 600"):
         check_discovery_duration(601, spec.max_duration_seconds)
     check_discovery_duration(600, spec.max_duration_seconds)
 
 
 def test_live03_is_consumed_and_its_limits_stay_on_record():
-    # No approval is open; LIVE03 keeps the order RH-SOLANA-LIVE-OBSERVATION-03
+    # Only LIVE04 is open; LIVE03 keeps the order RH-SOLANA-LIVE-OBSERVATION-03
     # word for word, as the record of what its one run was allowed to do.
-    assert dict(DISCOVERY_APPROVALS) == {}
+    assert set(DISCOVERY_APPROVALS) == {"RH_SOLANA_LIVE_OBSERVATION_04"}
     assert LIVE03_APPROVAL in CONSUMED_APPROVALS
     assert LIVE03.database == "solana_discovery_live02"
     assert LIVE03.max_duration_seconds == 3600
@@ -201,8 +228,23 @@ def test_discovery_live_hands_every_guard_of_its_approval_to_the_observer():
         "single_run=True",
         "run_scope=True",
         "check_discovery_duration(args.duration, approval.max_duration_seconds)",
+        "stop_on_rate_limited=approval.stop_on_rate_limited",
+        "depth=approval.depth",
+        "run_id=run_id",
     ):
         assert item in branch, item
+    # Everything that proves and claims happens before the network module is
+    # imported, in this order: code, database, exclusivity, host, database claim.
+    order = [
+        "code_version(environ)",
+        "await check_bound_database(sessions, approval)",
+        "check_exclusive(os.getpid())",
+        "claim_approval(",
+        "await claim_in_database(sessions, approval, record)",
+        "from src.solana.live import net",
+    ]
+    positions = [branch.index(item) for item in order]
+    assert positions == sorted(positions)
 
 
 def test_every_used_live_approval_is_consumed_and_never_accepted_again():

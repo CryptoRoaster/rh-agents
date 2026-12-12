@@ -747,7 +747,27 @@ class Enricher:
             update["missing_at_detection"] = record.missing_at_detection
             await transaction.update_launch(record.model_copy(update=update))
 
-    async def _snapshots(self, batch: Sequence[LaunchRecord], report: EnrichmentReport) -> None:
+    # -- reads for the depth collection (src.solana.live.depth) -----------------
+
+    async def read_accounts(self, batch: Sequence[LaunchRecord]) -> EnrichmentReport:
+        """Mint and curve of these launches (≤ 50), decoded and applied as in a pass."""
+        if not 0 < len(batch) <= MAX_MULTIPLE_ACCOUNTS // 2:
+            raise ValueError("One accounts read covers 1..50 launches")
+        report = EnrichmentReport(planned_credits=1, deferred_credits=0)
+        await self._accounts(batch, report)
+        return report
+
+    async def read_curves(self, batch: Sequence[LaunchRecord], *, purpose: str) -> EnrichmentReport:
+        """The curves of these launches (≤ 100) as snapshots with `purpose`."""
+        if not 0 < len(batch) <= MAX_MULTIPLE_ACCOUNTS:
+            raise ValueError("One curve read covers 1..100 launches")
+        report = EnrichmentReport(planned_credits=1, deferred_credits=0)
+        await self._snapshots(batch, report, purpose=purpose)
+        return report
+
+    async def _snapshots(
+        self, batch: Sequence[LaunchRecord], report: EnrichmentReport, *, purpose: str = "OUTCOME"
+    ) -> None:
         keys = [record.curve_account for record in batch]
         answer = await self._call(
             report, self.rpc.get_multiple_accounts(keys, commitment=READ_COMMITMENT)
@@ -762,7 +782,7 @@ class Enricher:
             return
         for record, value in zip(batch, values, strict=True):
             report.snapshots_read += 1
-            curve = await self._decode_curve(record, value, slot, "OUTCOME", report)
+            curve = await self._decode_curve(record, value, slot, purpose, report)
             if curve is not None:
                 await self._apply(record.id, None, curve, slot)
 

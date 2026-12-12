@@ -85,6 +85,7 @@ class RpcClient:
         max_response_bytes: int = MAX_RESPONSE_BYTES,
         max_attempts_per_second: int | None = None,
         strict: bool = False,
+        stop_on_rate_limited: bool = False,
     ) -> None:
         # `charge` (optional) spends the provider's day/month/run credits for
         # one HTTP attempt of `method` before it is sent, and raises
@@ -116,6 +117,9 @@ class RpcClient:
         # 5xx is fatal (a 402, 413 or other refusal ends the run), and so is a
         # run of `MAX_RATE_LIMITED_STREAK` 429s.
         self._strict = strict
+        # `stop_on_rate_limited`: the first 429 is fatal, never retried (an
+        # approval that says a rate limit ends the run, not a retry series).
+        self._stop_on_429 = stop_on_rate_limited
         self._rate_limited_streak = 0
         self.refused_after_close = 0
         self.in_flight = 0
@@ -212,6 +216,9 @@ class RpcClient:
             self._rate_limited_streak = 0
         if reply.status == 429:
             self.budget.rate_limited()
+            if self._stop_on_429:
+                self.budget.provider_error("HTTP_429")
+                raise RpcError("HTTP_429", fatal=True)
             retry_after = {k.lower(): v for k, v in reply.headers.items()}.get("retry-after")
             return self.budget.retry_after_seconds(retry_after, attempt), "HTTP_429"
         if 500 <= reply.status < 600:

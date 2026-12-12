@@ -58,6 +58,8 @@ NETWORK_MODULE = SOLANA / "live" / "net.py"
 PILOT_LAUNCHER = SOLANA / "wallets" / "live.py"
 # The observer watchdog: it may start `ps` only (the observer's identity check).
 WATCHDOG = SOLANA / "live" / "watchdog.py"
+# The code-version proof of a live run: it may start `git` only (read-only).
+CODE_VERSION = SOLANA / "live" / "codeversion.py"
 
 
 def _imports(path: Path) -> set[str]:
@@ -78,7 +80,7 @@ def test_discovery_reaches_no_trading_signing_or_network_module(path):
         NETWORK
         if path == NETWORK_MODULE
         else frozenset({"subprocess"})
-        if path in {PILOT_LAUNCHER, WATCHDOG}
+        if path in {PILOT_LAUNCHER, WATCHDOG, CODE_VERSION}
         else frozenset()
     )
     for name in _imports(path):
@@ -156,6 +158,27 @@ def test_the_pilot_launcher_starts_only_ps_and_lsof():
 
     assert all(item.startswith("/") and item.endswith("/ps") for item in live.PS_BINARIES)
     assert all(item.startswith("/") and item.endswith("/lsof") for item in live.LSOF_BINARIES)
+
+
+def test_the_code_version_proof_starts_only_git_from_a_fixed_path():
+    tree = ast.parse(CODE_VERSION.read_text())
+    started = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "subprocess"
+        ):
+            assert node.func.attr == "run"
+            argv = node.args[0]
+            assert isinstance(argv, ast.List) and isinstance(argv.elts[0], ast.Name)
+            started.append(argv.elts[0].id)
+            assert not any(item.arg == "shell" for item in node.keywords)
+    assert started == ["git_binary"]
+    from src.solana.live import codeversion
+
+    assert all(item.startswith("/") and item.endswith("/git") for item in codeversion.GIT_BINARIES)
 
 
 def test_the_watchdog_starts_only_ps():

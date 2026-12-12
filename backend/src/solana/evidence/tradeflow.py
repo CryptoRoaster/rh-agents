@@ -40,8 +40,17 @@ from typing import Any, Final, Literal
 RULES_VERSION: Final = "tradeflow-v1"
 Basis = Literal["PROVIDER_STATED", "MEASURED"]
 Side = Literal["BUY", "SELL"]
+# SAMPLED: only some of the window's transactions were fetched (a transaction
+# cap or the budget); PAGE_TRUNCATED: the signature page was full, so earlier
+# signatures of the window may be missing. Both make every count a lower bound.
 GapReason = Literal[
-    "DISCONNECTED", "RECONNECTING", "RATE_LIMITED", "NOT_SUBSCRIBED", "PROVIDER_ERROR"
+    "DISCONNECTED",
+    "RECONNECTING",
+    "RATE_LIMITED",
+    "NOT_SUBSCRIBED",
+    "PROVIDER_ERROR",
+    "SAMPLED",
+    "PAGE_TRUNCATED",
 ]
 _BASIS_RANK: Final = {"PROVIDER_STATED": 0, "MEASURED": 1}
 
@@ -82,6 +91,9 @@ class TradeEvent:
     # Curve reserves after the trade, when the event carries them.
     virtual_quote_reserves: int | None = None
     virtual_token_reserves: int | None = None
+    # Where `occurred_at` comes from: "EVENT_TIMESTAMP" (the program's clock in
+    # the event), "BLOCK_TIME" (the block's time) or None (unknown).
+    occurred_at_basis: str | None = None
 
     @property
     def key(self) -> tuple[str, int]:
