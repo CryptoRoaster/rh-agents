@@ -53,7 +53,7 @@ opens the database or sends anything:
 
 - its own `os.getpid()`;
 - its start time from the process table (`ps -o lstart=`, C locale, UTC);
-- its kernel start record to the microsecond (`process_start_precise`, see §3a);
+- its kernel start record below one second (`process_start_precise`, see §3a);
 - the command marker `src.solana.live.run`;
 - its approval key and its `RunDeadlines`;
 - a random `run_nonce` (16 bytes, hex) that makes every identity file unique.
@@ -96,8 +96,11 @@ the signal. `src/solana/live/procid.py` closes both:
 - **Kernel start record.** `precise_start(pid)` reads the start time the
   kernel keeps for the process: on macOS `sysctl(KERN_PROC_PID)` →
   `kinfo_proc.p_starttime` (microseconds); on Linux field 22 of
-  `/proc/<pid>/stat` (clock ticks since boot) bound to the boot id. The
-  watchdog compares it as well; a mismatch is `precise_start_mismatch`.
+  `/proc/<pid>/stat` (clock ticks since boot, 1/`SC_CLK_TCK` s, usually
+  10 ms) bound to the boot id. The watchdog compares it as well; a mismatch is
+  `precise_start_mismatch`. `resolution()` states the granularity: two
+  processes started within one tick on Linux share a record, so there the
+  pidfd guard, which is bound to the process itself, is what separates them.
   Unreadable means unknown, and unknown is never signalled.
 - **A guard armed before verification.** Before the first check the watchdog
   arms a `SignalGuard` on the pid: on Linux a pidfd (`os.pidfd_open`), signalled
@@ -184,7 +187,8 @@ path for the next run; a claimed identity is never watched again.
   guard between poll and signal; the guard armed before verification; no
   guard available; a second claim or replay; an identity long past its kill
   time; version-1 and incomplete files. On real processes: the kernel start
-  record is stable, differs for two processes started in the same second and
+  record is stable, differs for two processes started a few resolution units
+  apart within the same second and
   is absent for a finished one; a guard never signals an exited process and,
   on macOS, sees an exec.
 - The combined observer offline: the timeline carries the deadlines,

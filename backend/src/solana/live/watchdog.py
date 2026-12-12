@@ -18,7 +18,7 @@ signal, ever. It sends SIGTERM once at/after `watchdog_term_at`, SIGKILL
 at/after `watchdog_kill_at`, nothing before and nothing to any other pid.
 
 Since identity v2 (`procid`) the check also covers what `lstart` cannot: the
-kernel's start record to the microsecond (`process_start_precise`), so a pid
+kernel's start record below one second (`process_start_precise`), so a pid
 reused within the same second by a program with the same marker is refused;
 and every signal goes through a `SignalGuard` armed on the pid *before* it is
 verified (Linux pidfd, macOS kqueue exit/exec watch), so an exit or exec
@@ -82,7 +82,7 @@ class ProcessRow:
     state: str
     started: str  # `lstart`, whitespace normalised
     command: str
-    # The kernel's start record to the microsecond (`procid.precise_start`);
+    # The kernel's start record below one second (`procid.precise_start`);
     # None when it could not be read.
     precise: str | None = None
 

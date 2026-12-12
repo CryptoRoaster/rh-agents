@@ -29,7 +29,7 @@ from typing import Any
 import pytest
 
 from src.solana.live import procid
-from src.solana.live.procid import GuardUnavailable, platform_guard, precise_start
+from src.solana.live.procid import GuardUnavailable, platform_guard, precise_start, resolution
 from src.solana.live.watchdog import (
     EXIT_GONE,
     EXIT_REFUSED,
@@ -318,11 +318,17 @@ def test_the_kernel_start_record_is_stable_and_read_with_the_process_table():
 
 @REAL
 def test_two_processes_started_in_the_same_second_have_different_start_records():
-    children = [
-        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"]) for _ in range(2)
-    ]
+    # The record is only as fine as the platform keeps it (1 us on macOS, one
+    # clock tick on Linux): start the second child three units after the first,
+    # still well inside one second, which `lstart` could not tell apart.
+    unit = resolution()
+    assert unit is not None and unit <= 0.01
+    children = [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])]
+    first = read_process(children[0].pid)
+    time.sleep(3 * unit)
+    children.append(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"]))
     try:
-        rows = [read_process(child.pid) for child in children]
+        rows = [first, read_process(children[1].pid)]
         assert all(row is not None and row.precise for row in rows)
         assert rows[0].precise != rows[1].precise  # type: ignore[union-attr]
     finally:
@@ -387,3 +393,9 @@ def test_the_macos_guard_sees_an_exec():
 def test_unknown_platforms_have_no_start_record():
     assert procid.precise_start(os.getpid(), platform="sunos5") is None
     assert procid.precise_start(1) is None
+
+
+def test_the_resolution_is_stated_per_platform_and_unknown_elsewhere():
+    assert resolution(platform="darwin") == 1e-6
+    assert resolution(platform="linux") == 1 / os.sysconf("SC_CLK_TCK")
+    assert resolution(platform="win32") is None

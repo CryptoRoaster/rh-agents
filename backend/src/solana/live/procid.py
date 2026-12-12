@@ -1,4 +1,4 @@
-"""A process's identity to the microsecond, and a signal bound to that process.
+"""A process's identity below one second, and a signal bound to that process.
 
 Two gaps the `ps` check alone leaves, closed here:
 
@@ -9,8 +9,13 @@ Two gaps the `ps` check alone leaves, closed here:
 
   - macOS: `sysctl(CTL_KERN, KERN_PROC, KERN_PROC_PID, pid)` → `kinfo_proc`,
     whose first field is `p_starttime` (`struct timeval`, microseconds);
-  - Linux: field 22 of `/proc/<pid>/stat` (start in clock ticks since boot),
-    bound to `/proc/sys/kernel/random/boot_id` so a reboot cannot repeat it.
+  - Linux: field 22 of `/proc/<pid>/stat` (start in clock ticks since boot,
+    1/`SC_CLK_TCK` seconds, usually 10 ms), bound to
+    `/proc/sys/kernel/random/boot_id` so a reboot cannot repeat it.
+
+  `resolution()` states the platform's granularity. Two processes started
+  within one unit of it have the same record; on Linux that case is left to
+  the pidfd guard below, which is bound to the process, not to its start time.
 
   Anything else, or any read that does not parse, is `None`: unknown, and an
   unknown identity is never signalled (fail closed).
@@ -101,6 +106,16 @@ def _linux_start(pid: int, proc: Path = Path("/proc")) -> str | None:
     if len(fields) < 20 or not fields[19].isdigit() or not boot_id:
         return None
     return f"linux:{boot_id}:{fields[19]}"
+
+
+def resolution(*, platform: str = sys.platform) -> float | None:
+    """Seconds between two distinguishable start records on this platform."""
+    if platform == "darwin":
+        return 1e-6
+    if platform.startswith("linux"):
+        ticks = os.sysconf("SC_CLK_TCK")
+        return 1 / ticks if ticks > 0 else None
+    return None
 
 
 def precise_start(pid: int, *, platform: str = sys.platform) -> str | None:
@@ -196,4 +211,4 @@ def platform_guard(pid: int) -> SignalGuard:
     raise GuardUnavailable(f"no pidfd or kqueue process watch on {sys.platform}")
 
 
-__all__ = ["GuardUnavailable", "SignalGuard", "platform_guard", "precise_start"]
+__all__ = ["GuardUnavailable", "SignalGuard", "platform_guard", "precise_start", "resolution"]
