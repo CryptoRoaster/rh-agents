@@ -15,7 +15,12 @@ Order, taken from the workflow (`TRADE_CASE_V2`) and the runtime cycle
    under PAPER controls is recorded and labelled hypothetical.
 6. SENTINEL — `admit`, for every case, whatever the stages above concluded: no
    path reaches the end without it, and the kill switch outranks everything.
-7. LEDGER — each decision appended to the hash-chained protocol.
+   Beside it the complete analytical risk request (`analytical_request`):
+   every engine input, known or not, never executable.
+7. Cross-agent consistency (`consistency`): no finding may cite evidence known
+   after the instant (the replay stops if one does); conflicts and agreements
+   between findings are recorded, never resolved into a verdict.
+8. LEDGER — each decision appended to the hash-chained protocol.
 
 The process ends there. There is no executor, order, signature, transaction or
 simulated fill anywhere downstream; `execution` is recorded as NOT_FORWARDED and
@@ -46,6 +51,7 @@ from src.agents.vector import offline as vector
 from src.core.models import AgentRole, RiskContext, RiskLimits, SafetyStatus, TradingMode
 from src.ledger.decisions import DecisionLog
 from src.markets.models import MarketIdentity
+from src.offline import analytical_request, consistency
 from src.offline.contract import Bundle, Launch
 from src.offline.findings import AgentFinding
 from src.offline.pointintime import CaseView, Index, KnowledgeMode, withheld
@@ -71,7 +77,7 @@ from src.orchestration.workflow.models import (
 from src.orchestration.workflow.policy import TRADE_CASE_V2
 from src.risk.admission import AdmissionRequest, admit
 
-PIPELINE_VERSION: Final = "offline-pipeline-v1"
+PIPELINE_VERSION: Final = "offline-pipeline-v2"
 CHAIN: Final = "solana"
 WORKFLOW: Final = TRADE_CASE_V2
 # The live intake policy, with Solana enabled for this replay only. Everything
@@ -585,6 +591,8 @@ def run(
             )
             hypothetical = decide(hypothetical_context, at, COMMANDER_OFFLINE_REPLAY_V1)
             admission = admit(_sentinel_request(case, launch, view, found), limits, now=at)
+            checked = consistency.check(found, at)
+            request = analytical_request.build(view, found["ATLAS"], decided_at=at)
             blockers = tuple(item.code for item in evaluation.blockers)
             disposition, reason = _final(
                 kill_switch=config.kill_switch,
@@ -641,6 +649,8 @@ def run(
                     },
                 },
                 "sentinel": admission.model_dump(mode="json"),
+                "risk_request": request,
+                "consistency": checked,
                 "withheld_later_observations": withheld(launch, at),
                 "disposition": disposition,
                 "primary_reason": reason,
@@ -669,6 +679,11 @@ def summary(records: list[dict[str, Any]]) -> dict[str, Any]:
     intake: Counter[str] = Counter()
     live_intake: Counter[str] = Counter()
     runs: Counter[str] = Counter()
+    conflicts: Counter[str] = Counter()
+    agreements: Counter[str] = Counter()
+    completeness: Counter[str] = Counter()
+    missing: Counter[str] = Counter()
+    depth: dict[str, Counter[str]] = {}
     for record in records:
         offset = str(int(record["offset_seconds"]))
         by_offset.setdefault(offset, Counter())[record["disposition"]] += 1
@@ -684,6 +699,14 @@ def summary(records: list[dict[str, Any]]) -> dict[str, Any]:
             for role, finding in record["agents"].items():
                 verdicts.setdefault(role, Counter())[finding["verdict"]] += 1
                 gaps.setdefault(role, Counter()).update(finding["data_gaps"])
+            if "consistency" in record:
+                conflicts.update(record["consistency"]["conflicts"])
+                agreements.update(record["consistency"]["agreements"])
+            if "risk_request" in record:
+                completeness[str(record["risk_request"]["completeness"])] += 1
+                missing.update(record["risk_request"]["missing"])
+            for key, value in _depth_marks(record["agents"]).items():
+                depth.setdefault(key, Counter())[value] += 1
     return {
         "decisions": len(records),
         "cases": len({record["case_id"] for record in records}),
@@ -711,4 +734,38 @@ def summary(records: list[dict[str, Any]]) -> dict[str, Any]:
         "executions_forwarded": sum(
             1 for record in records if record["execution"] != "NOT_FORWARDED"
         ),
+        "consistency_conflicts": dict(conflicts.most_common()),
+        "consistency_agreements": dict(agreements.most_common()),
+        "risk_request_completeness": dict(sorted(completeness.items())),
+        "risk_request_missing": dict(missing.most_common()),
+        "evidence_depth": {
+            key: dict(sorted(value.items())) for key, value in sorted(depth.items())
+        },
+    }
+
+
+def _depth_marks(agents: dict[str, Any]) -> dict[str, str]:
+    """Which evidence each case had at its instant: counts, not quality."""
+    vector = agents.get("VECTOR", {}).get("detail", {}).get("price_path", {})
+    orbit = agents.get("ORBIT", {}).get("detail", {})
+    atlas = agents.get("ATLAS", {}).get("detail", {})
+    anchor = agents.get("ANCHOR", {}).get("detail", {}).get("analytical_size_check", {})
+    holders = atlas.get("holder_series", {})
+    links = atlas.get("creator_links", {})
+    points = int(vector.get("points") or 0)
+    return {
+        "curve_points": str(min(points, 5)) + ("+" if points >= 5 else ""),
+        "trade_flow": "CAPTURED"
+        if (orbit.get("trade_flow") or {}).get("available")
+        else "NOT_CAPTURED",
+        "curve_net_flow": "DERIVED"
+        if (orbit.get("curve_flow") or {}).get("net_quote_inflow_sol") is not None
+        else "UNAVAILABLE",
+        "holder_reads": str(min(int(holders.get("reads") or 0), 3)),
+        "holder_at_detection": "MEASURED"
+        if holders.get("at_detection_top10_share") is not None
+        else "NOT_MEASURED",
+        "size_check": "ANALYTICAL" if anchor.get("available") else "UNAVAILABLE",
+        "creator_history_coverage": str(links.get("coverage") or "UNKNOWN"),
+        "indirect_funders": "EVIDENCED" if links.get("indirect_funders") else "NONE_KNOWN",
     }

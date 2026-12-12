@@ -33,6 +33,7 @@ class KnowledgeMode(StrEnum):
 
 # Roles in the wallet memory that make an address a launch creator.
 CREATOR_ROLES: Final = frozenset({"CURVE_CREATOR", "EVENT_CREATOR", "CREATE_SIGNER_CLAIMED"})
+MAX_INDIRECT: Final = 25
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,9 @@ class FundingView:
     incoming: tuple[FundingEdge, ...]
     # Other creators (known by the instant) that a funder of this creator funded.
     shared_funders: tuple[tuple[str, int], ...]
+    # Funders of the direct funders (two hops), as (funder, via): evidenced
+    # edges only, at most `MAX_INDIRECT` of them, never deeper.
+    indirect: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -171,7 +175,15 @@ class Index:
             }
             if others:
                 shared.append((funder, len(others)))
-        return FundingView(available, checkpoint, incoming, tuple(shared))
+        indirect = sorted(
+            {
+                (edge.source, via)
+                for via in {edge.source for edge in incoming}
+                for edge in self.incoming.get(via, [])
+                if edge.source != creator and _edge_admitted(edge, at, mode)
+            }
+        )[:MAX_INDIRECT]
+        return FundingView(available, checkpoint, incoming, tuple(shared), tuple(indirect))
 
     def view(self, launch: Launch, at: datetime, mode: KnowledgeMode) -> CaseView:
         if at < launch.first_detected_at:

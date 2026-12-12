@@ -50,6 +50,7 @@ def test_every_route_is_a_get():
         "/api/solana/quality",
         "/api/solana/rug",
         "/api/solana/monitoring",
+        "/api/solana/collection-plan",
         "/api/solana/budget",
     }
     assert all(route.methods == {"GET"} for route in routes)
@@ -219,6 +220,14 @@ async def test_intelligence_routes_are_per_run_read_only_and_validated(api):
     monitoring = (await api.get("/api/solana/monitoring")).json()
     assert monitoring["runs"][0]["replay"]["kind"] == "SIMULATION"
     assert monitoring["active_monitoring"].startswith("NONE")
+    plan = (await api.get("/api/solana/collection-plan")).json()
+    assert plan["status"] == "PREPARED_DISABLED" and plan["authorized"] is False
+    assert plan["simulation"] == []  # fixture launches are never simulated
+    assert plan["limits"]["helius"]["max_reserved_credits"] <= 20_000
+    assert (await api.get("/api/solana/collection-plan", params={"run": "nope"})).status_code in (
+        404,
+        422,
+    )
 
 
 async def test_launches_are_listed_per_run_with_time_sources_and_search(api):

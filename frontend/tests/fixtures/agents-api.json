@@ -449,31 +449,31 @@
         "capabilities": [
           {
             "id": "commander.intake-gates",
-            "model": "NONE",
+            "title": "Reine Aufnahme-Gates (Chain, Fixture, Alter)",
             "module": "src.orchestration.commander.intake",
             "scope": "SHARED",
-            "title": "Reine Aufnahme-Gates (Chain, Fixture, Alter)"
+            "model": "NONE"
           },
           {
             "id": "commander.context",
-            "model": "NONE",
+            "title": "Kontext-Montage ohne I/O (Runtime und Offline identisch)",
             "module": "src.orchestration.commander.context",
             "scope": "SHARED",
-            "title": "Kontext-Montage ohne I/O (Runtime und Offline identisch)"
+            "model": "NONE"
           },
           {
             "id": "commander.decide",
-            "model": "NONE",
+            "title": "Koordinationsentscheidung (Pause, Halt, Warten, Risiko)",
             "module": "src.orchestration.commander.decision",
             "scope": "SHARED",
-            "title": "Koordinationsentscheidung (Pause, Halt, Warten, Risiko)"
+            "model": "NONE"
           },
           {
             "id": "commander.offline-replay",
-            "model": "NONE",
+            "title": "Offline-Fallprozess über aufgezeichnete Solana-Daten",
             "module": "src.offline.pipeline",
             "scope": "SOLANA_OFFLINE",
-            "title": "Offline-Fallprozess \u00fcber aufgezeichnete Solana-Daten"
+            "model": "NONE"
           }
         ],
         "depends_on": [
@@ -527,12 +527,12 @@
             "state": "IMPLEMENTED"
           },
           "interface_test_doubles": {
-            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "note": "Nur Schnittstellenprüfung; kein Nachweis von Modellurteil.",
             "paths": [],
             "state": "NONE"
           },
           "offline_validation": {
-            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivität).",
             "decisions": 6,
             "evidence": {
               "decisions": {
@@ -558,7 +558,7 @@
             "state": "PRESENT"
           }
         },
-        "summary": "\u00d6ffnet Trade-Cases \u00fcber deterministische Aufnahme-Gates, liest den Case \u00fcber eine gemeinsame Kontext-Montage und entscheidet koordinierend; kann weder Evidenz noch Risiko \u00fcberstimmen.",
+        "summary": "Öffnet Trade-Cases über deterministische Aufnahme-Gates, liest den Case über eine gemeinsame Kontext-Montage und entscheidet koordinierend; kann weder Evidenz noch Risiko überstimmen.",
         "tests": ["tests/commander", "tests/offline"],
         "workflow": null
       },
@@ -567,24 +567,38 @@
         "capabilities": [
           {
             "id": "sentinel.engine",
-            "model": "NONE",
+            "title": "Risiko-Engine (Kill-Switch, Modus, Frische, Holder, Liquidität, FDV, Slippage, Portfolio)",
             "module": "src.risk.engine",
             "scope": "SHARED",
-            "title": "Risiko-Engine (Kill-Switch, Modus, Frische, Holder, Liquidit\u00e4t, FDV, Slippage, Portfolio)"
+            "model": "NONE"
           },
           {
             "id": "sentinel.authorization",
-            "model": "NONE",
+            "title": "Autorisierung APPROVED / LIMITED / REJECTED",
             "module": "src.risk.authorization",
             "scope": "SHARED",
-            "title": "Autorisierung APPROVED / LIMITED / REJECTED"
+            "model": "NONE"
           },
           {
             "id": "sentinel.admission",
-            "model": "NONE",
+            "title": "Admission: Engine-Aufruf oder fail-closed Ablehnung mit Engine-Codes",
             "module": "src.risk.admission",
             "scope": "SHARED",
-            "title": "Admission: Engine-Aufruf oder fail-closed Ablehnung mit Engine-Codes"
+            "model": "NONE"
+          },
+          {
+            "id": "sentinel.analytical-request",
+            "title": "Vollständige analytische Risikoanfrage je Fall (nie ausführbar, kein TradeIntent)",
+            "module": "src.offline.analytical_request",
+            "scope": "SOLANA_OFFLINE",
+            "model": "NONE"
+          },
+          {
+            "id": "sentinel.exit-block-diagnosis",
+            "title": "Issue #114: SELL-Block-Klassen und Eskalation (nur Diagnose, Policy unverändert)",
+            "module": "src.risk.exitblock",
+            "scope": "SHARED",
+            "model": "NONE"
           }
         ],
         "depends_on": ["ATLAS", "VECTOR", "PULSE", "ANCHOR", "LEDGER"],
@@ -592,7 +606,7 @@
         "evidence_type": null,
         "feeds": ["COMMANDER"],
         "gaps": [
-          "Issue #114 offen: SELL bei unbekannter Holder-Dom\u00e4ne (nur gekennzeichnet, unver\u00e4ndert)"
+          "Issue #114 offen: SELL bei unbekannter Holder-Domäne (nur gekennzeichnet, unverändert)"
         ],
         "interface_test_doubles": [],
         "kind": "SAFETY_SERVICE",
@@ -611,7 +625,7 @@
           "real_data": "Hat nie einen echten Kauf freigegeben; im Replay jede Entscheidung abgelehnt.",
           "requires": "kein Modell"
         },
-        "produces": ["risk_decisions", "Admission mit Begr\u00fcndungscodes"],
+        "produces": ["risk_decisions", "Admission mit Begründungscodes"],
         "role": "Unbedingte harte Risikogrenzen",
         "solana": [
           {
@@ -619,7 +633,7 @@
             "kind": "BOUNDARY",
             "link_label": "Offline-Entscheidungen ansehen",
             "source": "backend/src/risk/admission.py",
-            "text": "F\u00fcr Solana existiert kein USD-Marktsnapshot und keine Quote: die Admission lehnt mit MARKET_SNAPSHOT_UNAVAILABLE ab. Solana-Scores sind nie eine SENTINEL-Eingabe."
+            "text": "Für Solana existiert kein USD-Marktsnapshot und keine Quote: die Admission lehnt mit MARKET_SNAPSHOT_UNAVAILABLE ab. Solana-Scores sind nie eine SENTINEL-Eingabe."
           }
         ],
         "state": {
@@ -639,12 +653,12 @@
             "state": "IMPLEMENTED"
           },
           "interface_test_doubles": {
-            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "note": "Nur Schnittstellenprüfung; kein Nachweis von Modellurteil.",
             "paths": [],
             "state": "NONE"
           },
           "offline_validation": {
-            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivität).",
             "decisions": 6,
             "evidence": {
               "reasons": {
@@ -680,7 +694,7 @@
             "state": "PRESENT"
           }
         },
-        "summary": "Deterministische Risiko-Engine ohne LLM. Jede Anfrage passiert sie; ist eine Anfrage unvollst\u00e4ndig, lehnt die Admission mit den Codes der Engine ab, statt sie zu umgehen.",
+        "summary": "Deterministische Risiko-Engine ohne LLM. Jede Anfrage passiert sie; ist eine Anfrage unvollständig, lehnt die Admission mit den Codes der Engine ab, statt sie zu umgehen.",
         "tests": [
           "tests/test_risk.py",
           "tests/test_risk_authorization.py",
@@ -693,24 +707,38 @@
         "capabilities": [
           {
             "id": "orbit.worker",
-            "model": "REQUIRED",
+            "title": "Modellgestützter Worker mit semantischer Validierung",
             "module": "src.agents.orbit.handler",
             "scope": "EVM_RUNTIME",
-            "title": "Modellgest\u00fctzter Worker mit semantischer Validierung"
+            "model": "REQUIRED"
           },
           {
             "id": "orbit.scout",
-            "model": "REQUIRED",
+            "title": "Watch-Reviews im Early-Discovery-Scout",
             "module": "src.scout.service",
             "scope": "EVM_RUNTIME",
-            "title": "Watch-Reviews im Early-Discovery-Scout"
+            "model": "REQUIRED"
           },
           {
             "id": "orbit.solana-offline",
-            "model": "NOT_RUN_OFFLINE",
+            "title": "Kandidatenbewertung aus Score und Claim, punktgenau",
             "module": "src.agents.orbit.offline",
             "scope": "SOLANA_OFFLINE",
-            "title": "Kandidatenbewertung aus Score und Claim, punktgenau"
+            "model": "NOT_RUN_OFFLINE"
+          },
+          {
+            "id": "orbit.trade-flow",
+            "title": "Handelsfluss punktgenau: Trades (bestätigt/Provider) oder Netto-Zufluss aus Kurvenreserven",
+            "module": "src.offline.evidence",
+            "scope": "SOLANA_OFFLINE",
+            "model": "NONE"
+          },
+          {
+            "id": "orbit.model-interface",
+            "title": "Modell-Schnittstelle: strukturierte Ein-/Ausgabe, Evidenzbezug, Identität, Kosten- und Zeitgrenzen (nur Aufzeichnung/Testdouble)",
+            "module": "src.offline.modeladapter",
+            "scope": "SOLANA_OFFLINE",
+            "model": "NOT_RUN_OFFLINE"
           }
         ],
         "depends_on": [],
@@ -720,7 +748,8 @@
         "gaps": [
           "Evaluationskampagne v2 nicht gelaufen",
           "Modellbudget nicht freigegeben",
-          "Solana-Score ohne Trades unvollst\u00e4ndig (SPEED/WHALES/PULSE unbekannt)"
+          "Solana-Score ohne Trades unvollständig (SPEED/WHALES/PULSE unbekannt)",
+          "Keine Trades erfasst: Fluss nur aus Kurvenreserven abgeleitet (Schema v4 vorbereitet, nicht angewendet)"
         ],
         "interface_test_doubles": [
           "tests/orbit (aufgezeichnete/Fake-Modellantworten)"
@@ -729,7 +758,7 @@
         "name": "ORBIT",
         "needs": [
           "Erstellungs-Claim",
-          "Finalit\u00e4t",
+          "Finalität",
           "Observer-Score mit Coverage"
         ],
         "operation": {
@@ -768,12 +797,12 @@
             "state": "IMPLEMENTED"
           },
           "interface_test_doubles": {
-            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "note": "Nur Schnittstellenprüfung; kein Nachweis von Modellurteil.",
             "paths": ["tests/orbit (aufgezeichnete/Fake-Modellantworten)"],
             "state": "INTERFACE_TEST_DOUBLE"
           },
           "offline_validation": {
-            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivität).",
             "decisions": 6,
             "evidence": {
               "gaps": {
@@ -799,7 +828,7 @@
             "state": "PRESENT"
           }
         },
-        "summary": "Liefert DISCOVERY-Evidenz, nie Kauf, Gr\u00f6\u00dfe oder Route. Offline klassifiziert ORBIT anhand des aufgezeichneten Observer-Scores und der Erstellungsbelege, ohne Modell.",
+        "summary": "Liefert DISCOVERY-Evidenz, nie Kauf, Größe oder Route. Offline klassifiziert ORBIT anhand des aufgezeichneten Observer-Scores und der Erstellungsbelege, ohne Modell.",
         "tests": ["tests/orbit", "tests/offline"],
         "workflow": {
           "evidence_type": "DISCOVERY_EVIDENCE",
@@ -813,38 +842,52 @@
         "capabilities": [
           {
             "id": "atlas.policy",
-            "model": "NONE",
+            "title": "Policy atlas-policy-v2",
             "module": "src.agents.atlas.policy",
             "scope": "EVM_RUNTIME",
-            "title": "Policy atlas-policy-v2"
+            "model": "NONE"
           },
           {
             "id": "atlas.worker",
-            "model": "OPTIONAL_COMMENTARY",
+            "title": "EVM-Worker mit Holder- und Creator-Quellen",
             "module": "src.agents.atlas.handler",
             "scope": "EVM_RUNTIME",
-            "title": "EVM-Worker mit Holder- und Creator-Quellen"
+            "model": "OPTIONAL_COMMENTARY"
           },
           {
             "id": "atlas.v4-census",
-            "model": "NONE",
+            "title": "Uniswap-V4-Pool-Zensus und Positionskontrolle",
             "module": "src.agents.atlas.v4.census",
             "scope": "EVM_RUNTIME",
-            "title": "Uniswap-V4-Pool-Zensus und Positionskontrolle"
+            "model": "NONE"
           },
           {
             "id": "atlas.funding-graph",
-            "model": "NONE",
+            "title": "Creator-Funding-Graph (EVM)",
             "module": "src.agents.atlas.funding.graph",
             "scope": "EVM_RUNTIME",
-            "title": "Creator-Funding-Graph (EVM)"
+            "model": "NONE"
           },
           {
             "id": "atlas.solana-offline",
-            "model": "NONE",
+            "title": "Solana-Integrität: Vertrag, Holder, Creator-Signale",
             "module": "src.agents.atlas.offline",
             "scope": "SOLANA_OFFLINE",
-            "title": "Solana-Integrit\u00e4t: Vertrag, Holder, Creator-Signale"
+            "model": "NONE"
+          },
+          {
+            "id": "atlas.holder-series",
+            "title": "Holder-Konzentration bei Erkennung und Verlauf (größte Konten)",
+            "module": "src.offline.evidence",
+            "scope": "SOLANA_OFFLINE",
+            "model": "NONE"
+          },
+          {
+            "id": "atlas.creator-links",
+            "title": "Direkte und indirekte Funder (belegt), Hypothesen getrennt, Abdeckung ausgewiesen",
+            "module": "src.offline.evidence",
+            "scope": "SOLANA_OFFLINE",
+            "model": "NONE"
           }
         ],
         "depends_on": [],
@@ -852,8 +895,8 @@
         "evidence_type": "ONCHAIN_EVIDENCE",
         "feeds": ["FUSE", "SENTINEL", "COMMANDER"],
         "gaps": [
-          "Holder-Lesung erst nach ~5 min: bei +60 s immer INSUFFICIENT",
-          "Creator-Historien nur HISTORY_PARTIAL; keine vollst\u00e4ndige Wallet-Analyse",
+          "Holder-Lesung erst nach ~5 min: bei +60 s immer INSUFFICIENT; Folgelesungen ab 20 s vorgeschlagen (deaktiviert)",
+          "Creator-Historien nur HISTORY_PARTIAL; keine vollständige Wallet-Analyse",
           "V2/V3-LP-Kontrolle offen (#102)"
         ],
         "interface_test_doubles": ["tests/atlas (Fake-Kommentar-Modell)"],
@@ -870,7 +913,7 @@
             "ATLAS_V4_POOL_CONTROL_ENABLED=false",
             "ATLAS_FUNDING_GRAPH_ENABLED=false"
           ],
-          "real_data": "Offline-Replay auf LIVE02/LIVE03 und Wallet Intelligence; Holder-Lesungen nur f\u00fcr wenige Launches.",
+          "real_data": "Offline-Replay auf LIVE02/LIVE03 und Wallet Intelligence; Holder-Lesungen nur für wenige Launches.",
           "requires": "Modell optional"
         },
         "produces": ["ONCHAIN_EVIDENCE"],
@@ -888,7 +931,7 @@
             "kind": "BUDGET_SHARE",
             "link_label": "System & Budget ansehen",
             "source": "docs/solana-wallet-graph.md",
-            "text": "Das Solana-Provider-Budget h\u00e4lt f\u00fcr ATLAS einen Tagesanteil von 1.000 Credits vor; offline wird nichts verbraucht."
+            "text": "Das Solana-Provider-Budget hält für ATLAS einen Tagesanteil von 1.000 Credits vor; offline wird nichts verbraucht."
           }
         ],
         "state": {
@@ -911,12 +954,12 @@
             "state": "IMPLEMENTED"
           },
           "interface_test_doubles": {
-            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "note": "Nur Schnittstellenprüfung; kein Nachweis von Modellurteil.",
             "paths": ["tests/atlas (Fake-Kommentar-Modell)"],
             "state": "INTERFACE_TEST_DOUBLE"
           },
           "offline_validation": {
-            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivität).",
             "decisions": 6,
             "evidence": {
               "gaps": {
@@ -959,24 +1002,38 @@
         "capabilities": [
           {
             "id": "signal.quality",
-            "model": "NONE",
+            "title": "Qualitäts- und Manipulationsschicht",
             "module": "src.agents.signal.quality",
             "scope": "EVM_RUNTIME",
-            "title": "Qualit\u00e4ts- und Manipulationsschicht"
+            "model": "NONE"
           },
           {
             "id": "signal.neynar",
-            "model": "REQUIRED",
+            "title": "Neynar/Farcaster-Adapter",
             "module": "src.agents.signal.sources.neynar",
             "scope": "EVM_RUNTIME",
-            "title": "Neynar/Farcaster-Adapter"
+            "model": "REQUIRED"
           },
           {
             "id": "signal.solana-offline",
-            "model": "NOT_RUN_OFFLINE",
+            "title": "Explizite Fehlanzeige sozialer und Fluss-Evidenz",
             "module": "src.agents.signal.offline",
             "scope": "SOLANA_OFFLINE",
-            "title": "Explizite Fehlanzeige sozialer und Fluss-Evidenz"
+            "model": "NOT_RUN_OFFLINE"
+          },
+          {
+            "id": "signal.onchain-flow",
+            "title": "On-Chain-Fluss aus Trades oder Kurvenreserven (keine Stimmung)",
+            "module": "src.offline.evidence",
+            "scope": "SOLANA_OFFLINE",
+            "model": "NONE"
+          },
+          {
+            "id": "signal.model-interface",
+            "title": "Modell-Schnittstelle: strukturierte Ein-/Ausgabe, Evidenzbezug, Identität, Kosten- und Zeitgrenzen (nur Aufzeichnung/Testdouble)",
+            "module": "src.offline.modeladapter",
+            "scope": "SOLANA_OFFLINE",
+            "model": "NOT_RUN_OFFLINE"
           }
         ],
         "depends_on": [],
@@ -999,10 +1056,10 @@
             "SIGNAL_SOCIAL_PROVIDER=disabled"
           ],
           "real_data": "Offline: keine sozialen Daten erhoben, keine Trades beobachtet.",
-          "requires": "LLM und Neynar-Schl\u00fcssel erforderlich"
+          "requires": "LLM und Neynar-Schlüssel erforderlich"
         },
         "produces": ["SENTIMENT_EVIDENCE"],
-        "role": "Stimmung, soziale Aktivit\u00e4t, Hype gegen\u00fcber Nachfrage",
+        "role": "Stimmung, soziale Aktivität, Hype gegenüber Nachfrage",
         "solana": [],
         "state": {
           "activation": {
@@ -1021,14 +1078,14 @@
             "state": "IMPLEMENTED"
           },
           "interface_test_doubles": {
-            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "note": "Nur Schnittstellenprüfung; kein Nachweis von Modellurteil.",
             "paths": [
               "src/agents/signal/fake.py (Fake-Quelle, nur Schnittstellentests)"
             ],
             "state": "INTERFACE_TEST_DOUBLE"
           },
           "offline_validation": {
-            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivität).",
             "decisions": 6,
             "evidence": {
               "gaps": {
@@ -1056,7 +1113,7 @@
             "state": "PRESENT"
           }
         },
-        "summary": "Sechs getrennte Achsen statt eines Scores. Offline gibt es weder soziale Daten noch beobachtete Trades; SIGNAL meldet beides ausdr\u00fccklich als fehlend.",
+        "summary": "Sechs getrennte Achsen statt eines Scores. Offline gibt es weder soziale Daten noch beobachtete Trades; SIGNAL meldet beides ausdrücklich als fehlend.",
         "tests": ["tests/signal", "tests/offline"],
         "workflow": {
           "evidence_type": "SENTIMENT_EVIDENCE",
@@ -1070,31 +1127,49 @@
         "capabilities": [
           {
             "id": "vector.worker",
-            "model": "REQUIRED",
+            "title": "Setup-Worker mit Prompt, Validierung und Policy",
             "module": "src.agents.vector.handler",
             "scope": "EVM_RUNTIME",
-            "title": "Setup-Worker mit Prompt, Validierung und Policy"
+            "model": "REQUIRED"
           },
           {
             "id": "vector.sufficiency",
-            "model": "NONE",
+            "title": "Deterministisches Datenlage-Gate vor dem Modell",
             "module": "src.agents.vector.sufficiency",
             "scope": "SHARED",
-            "title": "Deterministisches Datenlage-Gate vor dem Modell"
+            "model": "NONE"
           },
           {
             "id": "vector.solana-offline",
-            "model": "NOT_RUN_OFFLINE",
+            "title": "Gate-Prüfung auf Solana-Kurvenlesungen",
             "module": "src.agents.vector.offline",
             "scope": "SOLANA_OFFLINE",
-            "title": "Gate-Pr\u00fcfung auf Solana-Kurvenlesungen"
+            "model": "NOT_RUN_OFFLINE"
+          },
+          {
+            "id": "vector.price-path",
+            "title": "Preispfad aus Kurvenlesungen: Veränderung, Drawdown, Beschleunigung",
+            "module": "src.offline.evidence",
+            "scope": "SOLANA_OFFLINE",
+            "model": "NONE"
+          },
+          {
+            "id": "vector.model-interface",
+            "title": "Modell-Schnittstelle: strukturierte Ein-/Ausgabe, Evidenzbezug, Identität, Kosten- und Zeitgrenzen (nur Aufzeichnung/Testdouble)",
+            "module": "src.offline.modeladapter",
+            "scope": "SOLANA_OFFLINE",
+            "model": "NOT_RUN_OFFLINE"
           }
         ],
         "depends_on": ["ORBIT"],
         "engine": "MODEL",
         "evidence_type": "TRADE_SETUP_EVIDENCE",
         "feeds": ["PULSE", "ANCHOR", "SENTINEL", "FUSE"],
-        "gaps": ["Keine USD-Preisbasis f\u00fcr Solana", "Nur Long-Setups"],
+        "gaps": [
+          "Keine USD-Preisbasis für Solana",
+          "Nur Long-Setups",
+          "Preispfad aus 1–5 Kurvenlesungen: keine Stundenbalken"
+        ],
         "interface_test_doubles": ["tests/vector (Fake-Modellantworten)"],
         "kind": "SPECIALIST",
         "name": "VECTOR",
@@ -1106,7 +1181,7 @@
             "VECTOR_WORKER_ENABLED=false",
             "VECTOR_HISTORY_PROVIDER=disabled"
           ],
-          "real_data": "Offline: Gate auf allen F\u00e4llen geschlossen (Preisbasis SOL, Historie Minuten statt Stunden).",
+          "real_data": "Offline: Gate auf allen Fällen geschlossen (Preisbasis SOL, Historie Minuten statt Stunden).",
           "requires": "LLM erforderlich"
         },
         "produces": ["TRADE_SETUP_EVIDENCE"],
@@ -1129,12 +1204,12 @@
             "state": "IMPLEMENTED"
           },
           "interface_test_doubles": {
-            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "note": "Nur Schnittstellenprüfung; kein Nachweis von Modellurteil.",
             "paths": ["tests/vector (Fake-Modellantworten)"],
             "state": "INTERFACE_TEST_DOUBLE"
           },
           "offline_validation": {
-            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivität).",
             "decisions": 6,
             "evidence": {
               "gaps": {
@@ -1162,7 +1237,7 @@
             "state": "PRESENT"
           }
         },
-        "summary": "Schl\u00e4gt Setups nur nach bestandenem Datenlage-Gate vor. Offline pr\u00fcft VECTOR das Gate auf den Kurvenlesungen: zu kurz und falsche Preisbasis, daher kein Setup.",
+        "summary": "Schlägt Setups nur nach bestandenem Datenlage-Gate vor. Offline prüft VECTOR das Gate auf den Kurvenlesungen: zu kurz und falsche Preisbasis, daher kein Setup.",
         "tests": ["tests/vector", "tests/offline"],
         "workflow": {
           "evidence_type": "TRADE_SETUP_EVIDENCE",
@@ -1176,17 +1251,17 @@
         "capabilities": [
           {
             "id": "pulse.evaluator",
-            "model": "NONE",
+            "title": "PRICE_GTE, PRICE_LTE und Bereich über ein Fenster",
             "module": "src.agents.pulse.evaluator",
             "scope": "SHARED",
-            "title": "PRICE_GTE, PRICE_LTE und Bereich \u00fcber ein Fenster"
+            "model": "NONE"
           },
           {
             "id": "pulse.solana-offline",
-            "model": "NONE",
+            "title": "Fenster- und Frischeprüfung auf Kurvenlesungen",
             "module": "src.agents.pulse.offline",
             "scope": "SOLANA_OFFLINE",
-            "title": "Fenster- und Frischepr\u00fcfung auf Kurvenlesungen"
+            "model": "NONE"
           }
         ],
         "depends_on": ["VECTOR"],
@@ -1219,12 +1294,12 @@
             "state": "IMPLEMENTED"
           },
           "interface_test_doubles": {
-            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "note": "Nur Schnittstellenprüfung; kein Nachweis von Modellurteil.",
             "paths": [],
             "state": "NONE"
           },
           "offline_validation": {
-            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivität).",
             "decisions": 6,
             "evidence": {
               "gaps": {
@@ -1251,7 +1326,7 @@
             "state": "PRESENT"
           }
         },
-        "summary": "Deterministischer Trigger-Monitor \u00fcber Beobachtungsfenster. Offline pr\u00fcft PULSE Frische und Fenster auf den aufgezeichneten Spuren und feuert ohne Setup nie.",
+        "summary": "Deterministischer Trigger-Monitor über Beobachtungsfenster. Offline prüft PULSE Frische und Fenster auf den aufgezeichneten Spuren und feuert ohne Setup nie.",
         "tests": ["tests/pulse", "tests/offline"],
         "workflow": {
           "evidence_type": "TRIGGER_EVIDENCE",
@@ -1265,17 +1340,24 @@
         "capabilities": [
           {
             "id": "anchor.assessment",
-            "model": "NONE",
+            "title": "Quote-Leiter und Kapazität BOUNDED/AT_LEAST/NONE/UNKNOWN",
             "module": "src.agents.anchor.assessment",
             "scope": "EVM_RUNTIME",
-            "title": "Quote-Leiter und Kapazit\u00e4t BOUNDED/AT_LEAST/NONE/UNKNOWN"
+            "model": "NONE"
           },
           {
             "id": "anchor.solana-offline",
-            "model": "NONE",
+            "title": "Kurvenreserve als Fakt, keine simulierte Quote",
             "module": "src.agents.anchor.offline",
             "scope": "SOLANA_OFFLINE",
-            "title": "Kurvenreserve als Fakt, keine simulierte Quote"
+            "model": "NONE"
+          },
+          {
+            "id": "anchor.size-check",
+            "title": "Analytische Größenprüfung auf der Kurve (Modell, keine Quote, keine Größe)",
+            "module": "src.offline.evidence",
+            "scope": "SOLANA_OFFLINE",
+            "model": "NONE"
           }
         ],
         "depends_on": ["VECTOR", "PULSE"],
@@ -1289,7 +1371,7 @@
         "interface_test_doubles": [],
         "kind": "SPECIALIST",
         "name": "ANCHOR",
-        "needs": ["ausf\u00fchrbare Quotes", "Trigger"],
+        "needs": ["ausführbare Quotes", "Trigger"],
         "operation": {
           "flags": [
             "ANCHOR_WORKER_ENABLED=false",
@@ -1299,7 +1381,7 @@
           "requires": "kein Modell"
         },
         "produces": ["LIQUIDITY_EXECUTION_EVIDENCE"],
-        "role": "Liquidit\u00e4t, Routen, Preiswirkung, Slippage",
+        "role": "Liquidität, Routen, Preiswirkung, Slippage",
         "solana": [],
         "state": {
           "activation": {
@@ -1317,12 +1399,12 @@
             "state": "IMPLEMENTED"
           },
           "interface_test_doubles": {
-            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "note": "Nur Schnittstellenprüfung; kein Nachweis von Modellurteil.",
             "paths": [],
             "state": "NONE"
           },
           "offline_validation": {
-            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivität).",
             "decisions": 6,
             "evidence": {
               "gaps": {
@@ -1351,7 +1433,7 @@
             "state": "PRESENT"
           }
         },
-        "summary": "Ausf\u00fchrungsliquidit\u00e4t aus Quotes. F\u00fcr Solana gibt es keine Quote-Quelle: ANCHOR meldet die gemessene Kurvenreserve als Fakt und Quote, Slippage und Gr\u00f6\u00dfe als unbekannt.",
+        "summary": "Ausführungsliquidität aus Quotes. Für Solana gibt es keine Quote-Quelle: ANCHOR meldet die gemessene Kurvenreserve als Fakt und Quote, Slippage und Größe als unbekannt.",
         "tests": ["tests/anchor", "tests/offline"],
         "workflow": {
           "evidence_type": "LIQUIDITY_EXECUTION_EVIDENCE",
@@ -1365,17 +1447,24 @@
         "capabilities": [
           {
             "id": "fuse.synthesis",
-            "model": "NONE",
+            "title": "Deterministischer Synthesizer",
             "module": "src.agents.fuse.synthesis",
             "scope": "SHARED",
-            "title": "Deterministischer Synthesizer"
+            "model": "NONE"
           },
           {
             "id": "fuse.context",
-            "model": "NONE",
+            "title": "Quellen- und Lückenaufbau ohne I/O",
             "module": "src.agents.fuse.context",
             "scope": "SHARED",
-            "title": "Quellen- und L\u00fcckenaufbau ohne I/O"
+            "model": "NONE"
+          },
+          {
+            "id": "fuse.consistency",
+            "title": "Agentenübergreifende Konsistenz und Look-ahead-Sperre",
+            "module": "src.offline.consistency",
+            "scope": "SOLANA_OFFLINE",
+            "model": "NONE"
           }
         ],
         "depends_on": ["ORBIT", "ATLAS", "SIGNAL", "VECTOR"],
@@ -1393,7 +1482,7 @@
           "requires": "kein Modell"
         },
         "produces": ["SYNTHESIS_EVIDENCE"],
-        "role": "Validierte Evidenz zusammenf\u00fchren",
+        "role": "Validierte Evidenz zusammenführen",
         "solana": [],
         "state": {
           "activation": {
@@ -1408,12 +1497,12 @@
             "state": "IMPLEMENTED"
           },
           "interface_test_doubles": {
-            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "note": "Nur Schnittstellenprüfung; kein Nachweis von Modellurteil.",
             "paths": [],
             "state": "NONE"
           },
           "offline_validation": {
-            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivität).",
             "decisions": 6,
             "evidence": {
               "gaps": {
@@ -1442,7 +1531,7 @@
             "state": "PRESENT"
           }
         },
-        "summary": "Beratende Synthese: L\u00fccken, Blocker und Vorsichtsfaktoren mit Herkunft, Frische und Grenzen, ohne Score oder Gewichte. Offline l\u00e4uft der echte Synthesizer.",
+        "summary": "Beratende Synthese: Lücken, Blocker und Vorsichtsfaktoren mit Herkunft, Frische und Grenzen, ohne Score oder Gewichte. Offline läuft der echte Synthesizer.",
         "tests": ["tests/fuse", "tests/offline"],
         "workflow": {
           "evidence_type": "SYNTHESIS_EVIDENCE",
@@ -1456,24 +1545,24 @@
         "capabilities": [
           {
             "id": "ledger.accounting",
-            "model": "NONE",
+            "title": "apply_fill, gewichteter Einstand",
             "module": "src.ledger.accounting",
             "scope": "EVM_RUNTIME",
-            "title": "apply_fill, gewichteter Einstand"
+            "model": "NONE"
           },
           {
             "id": "ledger.portfolio",
-            "model": "NONE",
+            "title": "Portfoliofakten für SENTINEL",
             "module": "src.ledger.portfolio",
             "scope": "EVM_RUNTIME",
-            "title": "Portfoliofakten f\u00fcr SENTINEL"
+            "model": "NONE"
           },
           {
             "id": "ledger.decisions",
-            "model": "NONE",
+            "title": "Hashverkettetes Entscheidungsprotokoll mit Prüfung",
             "module": "src.ledger.decisions",
             "scope": "SHARED",
-            "title": "Hashverkettetes Entscheidungsprotokoll mit Pr\u00fcfung"
+            "model": "NONE"
           }
         ],
         "depends_on": ["COMMANDER", "SENTINEL"],
@@ -1514,12 +1603,12 @@
             "state": "IMPLEMENTED"
           },
           "interface_test_doubles": {
-            "note": "Nur Schnittstellenpr\u00fcfung; kein Nachweis von Modellurteil.",
+            "note": "Nur Schnittstellenprüfung; kein Nachweis von Modellurteil.",
             "paths": [],
             "state": "NONE"
           },
           "offline_validation": {
-            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivit\u00e4t).",
+            "basis": "Verifizierter Offline-Replay auf aufgezeichneten Beobachtungen (keine Live-Aktivität).",
             "decisions": 6,
             "evidence": {
               "decisions": 6,
@@ -1541,13 +1630,13 @@
             "state": "PRESENT"
           }
         },
-        "summary": "Deterministische Buchhaltung, ma\u00dfgeblich f\u00fcr Positionen. Neu: ein hashverkettetes, nur anh\u00e4ngendes Protokoll der Offline-Entscheidungen, ohne Fills oder Ergebnisse.",
+        "summary": "Deterministische Buchhaltung, maßgeblich für Positionen. Neu: ein hashverkettetes, nur anhängendes Protokoll der Offline-Entscheidungen, ohne Fills oder Ergebnisse.",
         "tests": ["tests/test_ledger.py", "tests/offline"],
         "workflow": null
       }
     ],
     "auxiliary": {
-      "EARLY": "deterministischer Setup-Erzeuger f\u00fcr junge Pools (trade-case-early-v1), ersetzt dort VECTOR; keine der zehn Rollen"
+      "EARLY": "deterministischer Setup-Erzeuger für junge Pools (trade-case-early-v1), ersetzt dort VECTOR; keine der zehn Rollen"
     },
     "live_activity": {
       "note": "Das Cockpit startet und beobachtet keine Agenten; alle Befunde stammen aus Offline-Replays.",

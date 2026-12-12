@@ -5,16 +5,22 @@ source exists, so this capability does not simulate one: it reports the bonding
 curve's measured real quote reserves (SOL, from our own read) as a liquidity
 fact, and states quote, slippage, fees and position size as UNKNOWN. In the
 workflow ANCHOR runs only after a trigger, which no case reaches.
+
+Since v2 it adds an analytical size check (`src.offline.evidence.size_check`):
+what a constant-product curve with the read's virtual reserves would give for
+fixed reference sizes. A model, labelled so: no quote, no proposed size, fees
+and slippage beyond the curve stay UNKNOWN, and the verdict stays QUOTE_UNKNOWN.
 """
 
 from decimal import Decimal, InvalidOperation
 from typing import Final
 
 from src.agents.anchor.policy import ANCHOR_EXECUTION_V1
+from src.offline import evidence as depth
 from src.offline.findings import AgentFinding, ref
 from src.offline.pointintime import CaseView
 
-CAPABILITY: Final = "anchor.liquidity-offline-v1"
+CAPABILITY: Final = "anchor.liquidity-offline-v2"
 LAMPORTS_PER_SOL: Final = Decimal(1_000_000_000)
 
 
@@ -51,5 +57,6 @@ def assess(view: CaseView, *, triggered: bool) -> AgentFinding:
             if newest is None
             else round(view.age(newest).total_seconds(), 3),
             "position_size": None,
+            "analytical_size_check": depth.size_check(view),
         },
     )

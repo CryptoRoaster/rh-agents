@@ -187,6 +187,18 @@ AGENTS: Final[tuple[AgentDefinition, ...]] = (
                 "src.risk.admission",
                 "SHARED",
             ),
+            _cap(
+                "sentinel.analytical-request",
+                "Vollständige analytische Risikoanfrage je Fall (nie ausführbar, kein TradeIntent)",
+                "src.offline.analytical_request",
+                "SOLANA_OFFLINE",
+            ),
+            _cap(
+                "sentinel.exit-block-diagnosis",
+                "Issue #114: SELL-Block-Klassen und Eskalation (nur Diagnose, Policy unverändert)",
+                "src.risk.exitblock",
+                "SHARED",
+            ),
         ),
         tests=("tests/test_risk.py", "tests/test_risk_authorization.py", "tests/offline"),
         operation=Operation(
@@ -243,6 +255,19 @@ AGENTS: Final[tuple[AgentDefinition, ...]] = (
                 "SOLANA_OFFLINE",
                 "NOT_RUN_OFFLINE",
             ),
+            _cap(
+                "orbit.trade-flow",
+                "Handelsfluss punktgenau: Trades (bestätigt/Provider) oder Netto-Zufluss aus Kurvenreserven",
+                "src.offline.evidence",
+                "SOLANA_OFFLINE",
+            ),
+            _cap(
+                "orbit.model-interface",
+                "Modell-Schnittstelle: strukturierte Ein-/Ausgabe, Evidenzbezug, Identität, Kosten- und Zeitgrenzen (nur Aufzeichnung/Testdouble)",
+                "src.offline.modeladapter",
+                "SOLANA_OFFLINE",
+                "NOT_RUN_OFFLINE",
+            ),
         ),
         tests=("tests/orbit", "tests/offline"),
         interface_test_doubles=("tests/orbit (aufgezeichnete/Fake-Modellantworten)",),
@@ -255,6 +280,7 @@ AGENTS: Final[tuple[AgentDefinition, ...]] = (
             "Evaluationskampagne v2 nicht gelaufen",
             "Modellbudget nicht freigegeben",
             "Solana-Score ohne Trades unvollständig (SPEED/WHALES/PULSE unbekannt)",
+            "Keine Trades erfasst: Fluss nur aus Kurvenreserven abgeleitet (Schema v4 vorbereitet, nicht angewendet)",
         ),
         solana=(
             SolanaRelation(
@@ -310,6 +336,18 @@ AGENTS: Final[tuple[AgentDefinition, ...]] = (
                 "src.agents.atlas.offline",
                 "SOLANA_OFFLINE",
             ),
+            _cap(
+                "atlas.holder-series",
+                "Holder-Konzentration bei Erkennung und Verlauf (größte Konten)",
+                "src.offline.evidence",
+                "SOLANA_OFFLINE",
+            ),
+            _cap(
+                "atlas.creator-links",
+                "Direkte und indirekte Funder (belegt), Hypothesen getrennt, Abdeckung ausgewiesen",
+                "src.offline.evidence",
+                "SOLANA_OFFLINE",
+            ),
         ),
         tests=("tests/atlas", "tests/offline"),
         interface_test_doubles=("tests/atlas (Fake-Kommentar-Modell)",),
@@ -323,7 +361,7 @@ AGENTS: Final[tuple[AgentDefinition, ...]] = (
             real_data="Offline-Replay auf LIVE02/LIVE03 und Wallet Intelligence; Holder-Lesungen nur für wenige Launches.",
         ),
         gaps=(
-            "Holder-Lesung erst nach ~5 min: bei +60 s immer INSUFFICIENT",
+            "Holder-Lesung erst nach ~5 min: bei +60 s immer INSUFFICIENT; Folgelesungen ab 20 s vorgeschlagen (deaktiviert)",
             "Creator-Historien nur HISTORY_PARTIAL; keine vollständige Wallet-Analyse",
             "V2/V3-LP-Kontrolle offen (#102)",
         ),
@@ -376,6 +414,19 @@ AGENTS: Final[tuple[AgentDefinition, ...]] = (
                 "SOLANA_OFFLINE",
                 "NOT_RUN_OFFLINE",
             ),
+            _cap(
+                "signal.onchain-flow",
+                "On-Chain-Fluss aus Trades oder Kurvenreserven (keine Stimmung)",
+                "src.offline.evidence",
+                "SOLANA_OFFLINE",
+            ),
+            _cap(
+                "signal.model-interface",
+                "Modell-Schnittstelle: strukturierte Ein-/Ausgabe, Evidenzbezug, Identität, Kosten- und Zeitgrenzen (nur Aufzeichnung/Testdouble)",
+                "src.offline.modeladapter",
+                "SOLANA_OFFLINE",
+                "NOT_RUN_OFFLINE",
+            ),
         ),
         tests=("tests/signal", "tests/offline"),
         interface_test_doubles=(
@@ -424,6 +475,19 @@ AGENTS: Final[tuple[AgentDefinition, ...]] = (
                 "SOLANA_OFFLINE",
                 "NOT_RUN_OFFLINE",
             ),
+            _cap(
+                "vector.price-path",
+                "Preispfad aus Kurvenlesungen: Veränderung, Drawdown, Beschleunigung",
+                "src.offline.evidence",
+                "SOLANA_OFFLINE",
+            ),
+            _cap(
+                "vector.model-interface",
+                "Modell-Schnittstelle: strukturierte Ein-/Ausgabe, Evidenzbezug, Identität, Kosten- und Zeitgrenzen (nur Aufzeichnung/Testdouble)",
+                "src.offline.modeladapter",
+                "SOLANA_OFFLINE",
+                "NOT_RUN_OFFLINE",
+            ),
         ),
         tests=("tests/vector", "tests/offline"),
         interface_test_doubles=("tests/vector (Fake-Modellantworten)",),
@@ -432,7 +496,11 @@ AGENTS: Final[tuple[AgentDefinition, ...]] = (
             requires="LLM erforderlich",
             real_data="Offline: Gate auf allen Fällen geschlossen (Preisbasis SOL, Historie Minuten statt Stunden).",
         ),
-        gaps=("Keine USD-Preisbasis für Solana", "Nur Long-Setups"),
+        gaps=(
+            "Keine USD-Preisbasis für Solana",
+            "Nur Long-Setups",
+            "Preispfad aus 1–5 Kurvenlesungen: keine Stundenbalken",
+        ),
         architecture="Model-backed worker behind a deterministic sufficiency gate, disabled by default",
     ),
     AgentDefinition(
@@ -498,6 +566,12 @@ AGENTS: Final[tuple[AgentDefinition, ...]] = (
                 "src.agents.anchor.offline",
                 "SOLANA_OFFLINE",
             ),
+            _cap(
+                "anchor.size-check",
+                "Analytische Größenprüfung auf der Kurve (Modell, keine Quote, keine Größe)",
+                "src.offline.evidence",
+                "SOLANA_OFFLINE",
+            ),
         ),
         tests=("tests/anchor", "tests/offline"),
         operation=Operation(
@@ -534,6 +608,12 @@ AGENTS: Final[tuple[AgentDefinition, ...]] = (
                 "Quellen- und Lückenaufbau ohne I/O",
                 "src.agents.fuse.context",
                 "SHARED",
+            ),
+            _cap(
+                "fuse.consistency",
+                "Agentenübergreifende Konsistenz und Look-ahead-Sperre",
+                "src.offline.consistency",
+                "SOLANA_OFFLINE",
             ),
         ),
         tests=("tests/fuse", "tests/offline"),

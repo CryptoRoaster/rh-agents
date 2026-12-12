@@ -2,6 +2,7 @@
 
 import json
 import stat
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +88,40 @@ def test_outcomes_need_a_sealed_protocol_and_count_only_windows_still_ahead(tmp_
     assert rows[(360, 300)]["elapsed_before_decision"] == 1  # due before the decision
     assert rows[(360, 300)]["price_change_samples"] == 0
     assert "not a realisable trading result" in described["label"]
+
+
+def test_comparable_and_unassessed_windows_are_reported_apart(tmp_path: Path) -> None:
+    # Three launches, the same 300 s window: one checked comparable, one never
+    # assessed, one checked and found not comparable.
+    launches = [b.launch(name) for name in ("a", "b", "c")]
+    bundle = b.bundle(
+        launches,
+        outcomes=[
+            b.outcome(launches[0]["launch_id"], 300, change="0.20", quality={"comparable": True}),
+            b.outcome(launches[1]["launch_id"], 300, change="-0.70"),
+            b.outcome(launches[2]["launch_id"], 300, change="5.00", quality={"comparable": False}),
+        ],
+    )
+    result = run(bundle)
+    described = evaluation.evaluate(bundle, result.records, sealed_head=result.log.head)
+    assert described["evaluation_version"] == 2
+    assert "NOT_COMPARABLE excluded" in described["price_basis"]
+    row = next(
+        item
+        for item in described["rows"]
+        if item["offset_seconds"] == 60 and item["window_seconds"] == 300
+    )
+    assert row["quality"] == {"COMPARABLE": 1, "NOT_COMPARABLE": 1, "UNASSESSED": 1}
+    split = row["by_quality"]
+    assert split["COMPARABLE"]["samples"] == 1 and split["COMPARABLE"]["median"] == "0.20"
+    assert split["COMPARABLE"]["drops_at_or_below_watch"] == 0
+    assert split["UNASSESSED"]["samples"] == 1 and split["UNASSESSED"]["median"] == "-0.70"
+    assert split["UNASSESSED"]["drops_at_or_below_watch"] == 1
+    assert set(split) == {"COMPARABLE", "UNASSESSED"}  # NOT_COMPARABLE is never described
+    # The pooled figures are exactly the two groups together, nothing else.
+    assert row["price_change_samples"] == 2
+    assert row["drops_at_or_below_watch"] == 1
+    assert row["price_change_median"] == str((Decimal("0.20") + Decimal("-0.70")) / 2)
 
 
 def test_the_api_serves_registry_runs_cases_and_decisions_read_only(

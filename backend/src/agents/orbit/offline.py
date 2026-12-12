@@ -7,15 +7,22 @@ version at `scored_at`) and the provider's creation claim, both as known at the
 decision instant, and maps them to ORBIT's classification vocabulary by fixed
 rules (`RULES`). Every reason names its source. A candidate without a score
 known by the instant is INSUFFICIENT_DATA, never "not interesting".
+
+Since v2 the assessment also carries the candidate's trade flow as known at
+the instant (`src.offline.evidence`): confirmed or stream-stated trades when
+captured, otherwise the DERIVED net SOL flow into the curve between our own
+reads. Flow is context with reason codes; it never changes the verdict rules,
+so missing trades cannot make a candidate look better or worse.
 """
 
 from decimal import Decimal, InvalidOperation
 from typing import Final
 
+from src.offline import evidence as depth
 from src.offline.findings import AgentFinding, ref
 from src.offline.pointintime import CaseView
 
-CAPABILITY: Final = "orbit.solana-candidate-offline-v1"
+CAPABILITY: Final = "orbit.solana-candidate-offline-v2"
 RULES: Final = {
     "INTERESTING": "observer priority HIGH or MEDIUM",
     "NOT_INTERESTING": "observer priority LOW",
@@ -37,6 +44,44 @@ def _strength(coverage: Decimal | None) -> str:
     return "MODERATE" if coverage < Decimal("0.75") else "STRONG"
 
 
+def _flow(view: CaseView) -> tuple[list[str], list[str], dict[str, object]]:
+    """Trade-flow reasons, gaps and detail at the instant."""
+    creator = None if view.creator is None else view.creator.address
+    flow = depth.trade_flow(view, creator=creator)
+    path = depth.curve_path(view)
+    reasons: list[str] = []
+    gaps: list[str] = list(flow.get("gaps", []))
+    if flow.get("available"):
+        buys = _decimal(flow["buy_quote_raw"]) or Decimal(0)
+        sells = _decimal(flow["sell_quote_raw"]) or Decimal(0)
+        if buys or sells:
+            reasons.append("TRADE_FLOW_NET_BUYING" if buys >= sells else "TRADE_FLOW_NET_SELLING")
+        if not flow["complete"]:
+            gaps.append("TRADE_FLOW_INCOMPLETE")
+        if flow.get("creator_sells"):
+            reasons.append("TRADE_FLOW_CREATOR_SOLD")
+    inflow = path.get("net_quote_inflow_sol")
+    if inflow is not None:
+        value = _decimal(inflow) or Decimal(0)
+        reasons.append(
+            "CURVE_NET_INFLOW" if value > 0 else "CURVE_NET_OUTFLOW" if value < 0 else "CURVE_FLAT"
+        )
+    else:
+        gaps.append("CURVE_FLOW_NEEDS_TWO_READS")
+    return (
+        reasons,
+        gaps,
+        {
+            "trade_flow": flow,
+            "curve_flow": {
+                "net_quote_inflow_sol": inflow,
+                "basis": path.get("net_inflow_basis"),
+                "points": path.get("points"),
+            },
+        },
+    )
+
+
 def assess(view: CaseView) -> AgentFinding:
     claim = view.latest("NEW_TOKEN_CLAIM")
     score = view.latest("DISCOVERY_SCORE")
@@ -52,20 +97,24 @@ def assess(view: CaseView) -> AgentFinding:
         gaps.append("CREATION_FINALITY_NOT_CHECKED")
     elif finality.status != "FINALIZED":
         gaps.append(f"CREATION_FINALITY_{finality.status}")
+    flow_reasons, flow_gaps, flow_detail = _flow(view)
     if score is None:
         gaps.append("DISCOVERY_SCORE_NOT_YET_KNOWN")
         return AgentFinding(
             role="ORBIT",
             capability=CAPABILITY,
             verdict="INSUFFICIENT_DATA",
-            data_gaps=tuple(gaps),
+            reason_codes=tuple(flow_reasons),
+            data_gaps=tuple(gaps + flow_gaps),
             evidence=tuple(evidence),
             in_workflow_path=True,
             model="NOT_RUN_OFFLINE",
+            detail=flow_detail,
         )
     priority = str(score.facts.get("priority") or "UNSCORED")
     coverage = _decimal(score.facts.get("coverage"))
     reasons.append(f"OBSERVER_PRIORITY_{priority}")
+    reasons.extend(flow_reasons)
     for dimension, reason in sorted((score.facts.get("unknown_reasons") or {}).items()):
         gaps.append(f"SCORE_{dimension}_{reason}")
     if priority in {"HIGH", "MEDIUM"} and claim is not None and not view.launch.is_fixture:
@@ -79,7 +128,7 @@ def assess(view: CaseView) -> AgentFinding:
         capability=CAPABILITY,
         verdict=verdict,
         reason_codes=tuple(reasons),
-        data_gaps=tuple(gaps[:24]),
+        data_gaps=tuple((flow_gaps + gaps)[:24]),
         evidence=tuple(evidence),
         in_workflow_path=True,
         model="NOT_RUN_OFFLINE",
@@ -89,5 +138,6 @@ def assess(view: CaseView) -> AgentFinding:
             "score_total": score.facts.get("total"),
             "score_coverage": None if coverage is None else str(coverage),
             "score_age_seconds": round(view.age(score).total_seconds(), 3),
+            **flow_detail,
         },
     )

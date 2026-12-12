@@ -258,12 +258,13 @@ class ExitBudget:
 class _Window:
     """A monotonic deadline of its own, never later than the one it was cut from."""
 
-    def __init__(self, seconds: float) -> None:
-        self._expires = time.monotonic() + max(0.0, seconds)
+    def __init__(self, seconds: float, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self.clock = clock
+        self._expires = clock() + max(0.0, seconds)
 
     @property
     def remaining(self) -> float:
-        return self._expires - time.monotonic()
+        return self._expires - self.clock()
 
     @property
     def expired(self) -> bool:
@@ -305,7 +306,10 @@ async def plan_exits(
     seconds = (pool if pool > 0 else max(0.0, deadline.remaining)) / max(1, len(stages))
     plans: list[list[ExitCandidate]] = []
     for stage, result in stages:
-        share = _Window(min(seconds, deadline.remaining))
+        # The share is measured on the run's own clock (`Deadline.clock`).
+        share = _Window(
+            min(seconds, deadline.remaining), clock=getattr(deadline, "clock", time.monotonic)
+        )
         found: list[ExitCandidate] = []
         plans.append(found)
         if share.expired:

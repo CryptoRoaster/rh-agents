@@ -126,9 +126,23 @@ Then:
 1. the protocol head is sealed;
 2. only then `src/offline/evaluation.py` describes what happened afterwards, per
    offset, disposition and window (300/900/1800 s), counting only windows due
-   after the decision. Median, quartiles and drops ≤ −50 % of comparable
-   windows; quality `COMPARABLE` / `NOT_COMPARABLE` / `UNASSESSED`. It is a
-   description, not a hit rate or a return.
+   after the decision. Each window carries a quality: `COMPARABLE` (checked
+   and comparable), `NOT_COMPARABLE` (checked and not comparable) or
+   `UNASSESSED` (no stored quality entry, never checked). Median, quartiles and
+   drops ≤ −50 % are taken over every measured window that is **not**
+   `NOT_COMPARABLE`, so over `COMPARABLE` and `UNASSESSED` windows together.
+   It is a description, not a hit rate or a return.
+
+   **Correction.** Before evaluation version 2 this section said "of comparable
+   windows". That was wrong: the code has always pooled `COMPARABLE` with
+   `UNASSESSED` and excluded only `NOT_COMPARABLE`, and so did the recorded
+   runs of 2026-12-11 (§7). An `UNASSESSED` window was never checked and is no
+   evidence of comparability. Since evaluation version 2
+   (`evaluation_version: 2`) every row also reports the two groups separately
+   under `by_quality.COMPARABLE` and `by_quality.UNASSESSED` (samples, median,
+   quartiles, drops), and the cockpit shows them in separate columns. The
+   pooled `price_change_*` fields keep their version-1 meaning so older runs
+   stay comparable; `tests/offline/test_store_api.py` pins the split.
 
 `src/offline/store.py` writes the run (directory 0700, files 0600, refused
 inside the repository): `decisions.jsonl`, `summary.json`, `evaluation.json`,
@@ -178,3 +192,11 @@ market snapshot exists.
   reads; the process can only block or defer on them.
 - Runtime state of workers is not observable; the cockpit says so.
 - The open watchdog finding still blocks any future live collection.
+
+**Follow-up.** `docs/agent-evidence-depth.md` builds the collection and
+analysis basis for these gaps (trade flow, holder series, creator and funding
+links, rug-v2, budgeted planner, model interface, offline pipeline v2) and
+`docs/solana-observer-watchdog.md` §3a closes the watchdog finding. Model
+judgements remain unvalidated; the recordings still lack trades until a new
+collection is authorised.
+

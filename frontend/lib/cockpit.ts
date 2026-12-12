@@ -294,6 +294,65 @@ export interface Replay {
   note?: string;
 }
 
+// The prepared, disabled next collection (simulated on recorded runs).
+export interface PlannerSimulation {
+  label: string;
+  basis: "SIMULATED";
+  policy: string;
+  launches: number;
+  launches_recorded: number;
+  tasks: number;
+  requests: number;
+  reserved_credits: number;
+  expected_credits_known_methods: number;
+  expected_unknown_calls: number;
+  peak_rps: number;
+  peak_concurrency: number;
+  peak_rate_window_credits: number;
+  limits_held: boolean;
+  stopped: string | null;
+  coverage: Record<string, number>;
+  agent_coverage: Record<string, Record<string, number>>;
+  states: Record<string, number>;
+  note: string;
+}
+
+export interface CollectionPlan {
+  selection: Selection;
+  plan: string;
+  enabled: boolean;
+  authorized: boolean;
+  approval_key: null;
+  status: "PREPARED_DISABLED";
+  goals_detail: Record<string, string>;
+  scope: Record<string, string | number | string[]>;
+  cost_model: {
+    method: string;
+    reserved_credits: number;
+    expected_credits: number | null;
+    expected_basis: string;
+  }[];
+  limits: {
+    helius: Record<string, number>;
+    pumpportal: Record<string, number | string[]>;
+  };
+  abort_conditions: string[];
+  required_migrations: {
+    database: string;
+    version: number;
+    description: string;
+  }[];
+  procedure: Record<"backup" | "activation" | "deactivation", string[]>;
+  offline_evaluation: string[];
+  open_decisions: {
+    id: string;
+    question: string;
+    options: string[];
+    risk: string;
+  }[];
+  simulation: PlannerSimulation[];
+}
+
 export interface RunCoverage {
   run: RunInfo;
   stop_reason: string | null;

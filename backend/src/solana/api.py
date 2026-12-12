@@ -226,6 +226,10 @@ def create_app(
     async def monitoring(request: Request, run: RunQuery = None) -> dict[str, Any]:
         return await scoped(intelligence(request).monitoring(run))
 
+    @app.get("/api/solana/collection-plan")
+    async def collection_plan(request: Request, run: RunQuery = None) -> dict[str, Any]:
+        return await scoped(intelligence(request).collection_plan(run))
+
     @app.get("/api/solana/budget")
     async def budget(request: Request, run: RunQuery = None) -> dict[str, Any]:
         return await scoped(intelligence(request).budget(run))

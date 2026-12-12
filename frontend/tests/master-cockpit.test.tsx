@@ -84,12 +84,15 @@ const API = FIXTURE as unknown as {
   decision: DecisionEntry;
 };
 
-function serveAgents(registry: AgentsResponse = API.registry) {
+function serveAgents(
+  registry: AgentsResponse = API.registry,
+  run: RunDetail = API.run,
+) {
   const fetch = vi.fn(async (input: string | URL) => {
     const url = String(input);
     let body: unknown = null;
     if (url === "/api/agents") body = registry;
-    else if (/^\/api\/agents\/offline\/runs\/[^/]+$/.test(url)) body = API.run;
+    else if (/^\/api\/agents\/offline\/runs\/[^/]+$/.test(url)) body = run;
     else if (url.includes("/cases")) body = API.cases;
     else if (url.includes("/decisions/")) body = API.decision;
     return body === null
@@ -387,5 +390,68 @@ describe("Solana Intelligence im Dashboard", () => {
     const panel = container.querySelector("#solana") as HTMLElement;
     expect(panel.querySelector("dl")).toBeNull();
     expect(panel.textContent).toMatch(/keine Ersatzwerte/);
+  });
+});
+
+describe("Evidenztiefe im Offline-Bereich", () => {
+  it("sagt bei älteren Läufen, dass Evidenztiefe und Trennung fehlen", async () => {
+    serveAgents();
+    const { container } = render(<AgentStatusPage />);
+    await screen.findByRole("heading", {
+      name: "Offline-Entscheidungsprozess",
+    });
+    const offline = container.querySelector("#offline") as HTMLElement;
+    expect(offline.textContent).toMatch(
+      /nicht erfasst \(Lauf vor Pipeline-Version 2\)/,
+    );
+    expect(offline.textContent).toMatch(/nicht getrennt/);
+  });
+
+  it("zeigt Evidenztiefe, Risikoanfrage und getrennte Qualitäten", async () => {
+    // Labelled UI fixture: a synthetic v2 run, not operational data.
+    const run = structuredClone(API.run);
+    run.summary = {
+      ...run.summary!,
+      evidence_depth: {
+        trade_flow: { NOT_CAPTURED: 2 },
+        curve_points: { "1": 1, "3": 1 },
+      },
+      risk_request_missing: { holder_metrics: 2, fees: 2 },
+      risk_request_completeness: { "0.5833": 2 },
+      consistency_conflicts: {},
+      consistency_agreements: { ORBIT_ATLAS_BOTH_CAUTIOUS: 1 },
+    };
+    run.evaluation!.evaluation_version = 2;
+    run.evaluation!.rows = run.evaluation!.rows.map((row) => ({
+      ...row,
+      by_quality: {
+        COMPARABLE: {
+          samples: 3,
+          median: "0.10",
+          quartiles: null,
+          drops_at_or_below_watch: 0,
+        },
+        UNASSESSED: {
+          samples: 1,
+          median: "-0.60",
+          quartiles: null,
+          drops_at_or_below_watch: 1,
+        },
+      },
+    }));
+    serveAgents(API.registry, run);
+    const { container } = render(<AgentStatusPage />);
+    await screen.findByRole("heading", {
+      name: "Offline-Entscheidungsprozess",
+    });
+    const offline = container.querySelector("#offline") as HTMLElement;
+    expect(offline.textContent).toMatch(/Evidenztiefe je Entscheidung/);
+    expect(offline.textContent).toMatch(/nie\s+ausführbar/);
+    expect(offline.textContent).toMatch(/HandelsflussNOT_CAPTURED2/);
+    expect(offline.textContent).toMatch(/holder_metrics2/);
+    expect(offline.textContent).toMatch(/FUSE: WidersprücheKeine Einträge\./);
+    expect(offline.textContent).not.toMatch(/nicht getrennt/);
+    expect(offline.textContent).toMatch(/3 \/ 0\.10/);
+    expect(offline.textContent).toMatch(/1 \/ -0\.60/);
   });
 });

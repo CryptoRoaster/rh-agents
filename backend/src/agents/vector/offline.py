@@ -7,16 +7,21 @@ recorded Solana evidence is a handful of bonding-curve reads priced in SOL
 own verdict applies: the history is too short and in the wrong price basis.
 The capability computes that deterministically from the admissible curve reads
 and, like the live handler, produces no setup and no evidence when insufficient.
+
+Since v2 it also analyses the price path it does have (`src.offline.evidence`):
+change, drawdown, per-minute steps and acceleration over our own curve reads,
+in their recorded basis. That is analysis, not a setup: the gate still decides.
 """
 
 from decimal import Decimal, InvalidOperation
 from typing import Final
 
 from src.agents.vector.policy import VECTOR_SETUP_V1
+from src.offline import evidence as depth
 from src.offline.findings import AgentFinding, ref
 from src.offline.pointintime import CaseView
 
-CAPABILITY: Final = "vector.setup-sufficiency-offline-v1"
+CAPABILITY: Final = "vector.setup-sufficiency-offline-v2"
 REQUIRED_BASIS: Final = "USD_PER_BASE_UNIT"
 RECORDED_BASIS: Final = "LAMPORTS_PER_RAW_TOKEN"
 # The live gate's minimum: closed one-hour bars, not individual reads. A launch
@@ -44,11 +49,17 @@ def assess(view: CaseView) -> AgentFinding:
         gaps.append("MARKET_HISTORY_TOO_SHORT")
     if not view.all("TRADE"):
         gaps.append("NO_TRADES_OBSERVED")
+    path = depth.curve_path(view)
+    gaps.extend(path.get("gaps", []))
+    reasons = []
+    if path.get("acceleration"):
+        reasons.append(f"PRICE_PATH_{path['acceleration']}")
     return AgentFinding(
         role="VECTOR",
         capability=CAPABILITY,
         verdict="INSUFFICIENT_MARKET_HISTORY",
-        data_gaps=tuple(gaps),
+        reason_codes=tuple(reasons),
+        data_gaps=tuple(dict.fromkeys(gaps)),
         evidence=tuple(ref(item) for item in reads[-4:]),
         in_workflow_path=True,
         model="NOT_RUN_OFFLINE",
@@ -60,5 +71,6 @@ def assess(view: CaseView) -> AgentFinding:
             "recorded_basis": RECORDED_BASIS,
             "required_basis": REQUIRED_BASIS,
             "setup_proposed": False,
+            "price_path": path,
         },
     )

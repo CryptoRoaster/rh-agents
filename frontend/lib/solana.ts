@@ -1013,6 +1013,7 @@ const ALLOWED = [
   /^quality$/,
   /^rug$/,
   /^monitoring$/,
+  /^collection-plan$/,
   /^budget$/,
 ];
 const QUERY: Record<string, RegExp> = {

@@ -19,7 +19,7 @@ console frame (sidebar, light theme) as tabs; see `docs/master-cockpit.md`.
 | Token Discovery | `/solana/token` | `GET /api/solana/quality`, `/launches`, `/launches/{id}`, `/outcomes` |
 | Wallet Intelligence | `/solana/wallets` | `GET /api/solana/wallets/*` (wallet memory, not per run) |
 | Rug Intelligence | `/solana/rug` | `GET /api/solana/rug` |
-| Monitoring | `/solana/monitoring` | `GET /api/solana/monitoring` |
+| Monitoring | `/solana/monitoring` | `GET /api/solana/monitoring`, `GET /api/solana/collection-plan` (prepared, disabled next collection; simulated) |
 | System & Budget | `/solana/system` | `GET /api/solana/budget` |
 
 All routes are GET. `run` accepts `all` or a run UUID (else 422); an unknown run

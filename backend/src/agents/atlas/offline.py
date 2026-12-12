@@ -23,6 +23,14 @@ system had measured by the decision instant, and nothing is inferred beyond it:
 
 An UNKNOWN domain makes the payload INSUFFICIENT, which the workflow treats as an
 unusable safety-critical input: the case blocks rather than proceeding.
+
+Since v2 ATLAS also reports, point-in-time (`src.offline.evidence`): the holder
+series (concentration at detection, change, direction), the creator's direct
+and indirect funders (EVIDENCED edges) and what they suggest (HYPOTHESIS, e.g.
+a shared funder), with the history coverage stated (UNKNOWN / PARTIAL /
+COMPLETE, never a full history it does not have), and rug-v2 watch codes from
+trade flow and holders. These are cautions and detail only: no domain verdict
+rule changed, so no case can pass or fail on the new evidence alone.
 """
 
 from datetime import timedelta
@@ -31,16 +39,20 @@ from typing import Final, Literal
 
 from src.agents.atlas.models import AtlasDomain
 from src.agents.atlas.policy import ATLAS_POLICY_V2
+from src.offline import evidence as depth
 from src.offline.findings import AgentFinding, ref
 from src.offline.pointintime import CaseView
 
-CAPABILITY: Final = "atlas.solana-integrity-offline-v1"
+CAPABILITY: Final = "atlas.solana-integrity-offline-v2"
 SNAPSHOT_VALIDITY: Final = ATLAS_POLICY_V2.snapshot_validity
 # rug-v1 watch thresholds (src/solana/intelligence/rug.py), restated here because
 # this side may not import src.solana; tests/offline pin them against drift.
 CREATOR_LAUNCHES_WATCH: Final = 3
 INITIAL_BUY_SHARE_WATCH: Final = Decimal("0.20")
 SHARED_FUNDER_CREATORS_WATCH: Final = 2
+# rug-v2 (src/solana/evidence/rugdepth.py), restated and pinned the same way.
+TOP10_RISE_WATCH: Final = Decimal("0.10")
+CREATOR_SELL_REVIEW: Final = 1
 COMPLETE_HISTORY: Final = frozenset({"COMPLETE", "HISTORY_COMPLETE"})
 ORIGIN_REQUIRED: Final = AtlasDomain.ORIGIN in ATLAS_POLICY_V2.required_domains
 
@@ -140,6 +152,15 @@ def assess(view: CaseView) -> AgentFinding:
     if dev == "UNKNOWN" and not ORIGIN_REQUIRED:
         dev = "PASS"  # not required by policy: no measured violation, as live
 
+    series = depth.holder_series(view)
+    links = depth.creator_links(view)
+    flow = depth.trade_flow(view, creator=None if view.creator is None else view.creator.address)
+    change = _decimal(series.get("top10_change"))
+    if change is not None and change >= TOP10_RISE_WATCH:
+        cautions.append("HOLDER_CONCENTRATION_RISING_WATCH")
+    if flow.get("available") and int(flow.get("creator_sells") or 0) >= CREATOR_SELL_REVIEW:
+        cautions.append("CREATOR_SOLD_EARLY_REVIEW")
+
     domains = (holders, dev, contract)
     verdict = (
         "BLOCKED" if "FAIL" in domains else "INSUFFICIENT_DATA" if "UNKNOWN" in domains else "CLEAR"
@@ -167,5 +188,7 @@ def assess(view: CaseView) -> AgentFinding:
             "origin_required": ORIGIN_REQUIRED,
             "observed_from": None if not observed else min(observed).isoformat(),
             "observed_to": None if not observed else max(observed).isoformat(),
+            "holder_series": series,
+            "creator_links": links,
         },
     )
