@@ -1,5 +1,15 @@
 # Next collection: evidence depth (prepared, disabled)
 
+> **Superseded for LIVE04.** The operator decided `TRADE_SOURCE = A_HELIUS`,
+> `SCHEMA_V4 = NEW_DATABASE`, `ISSUE_114 = KEEP_PENDING`
+> (order RH-SOLANA-LIVE-OBSERVATION-04). The executable runner is
+> `backend/src/solana/live/depth.py` under approval
+> `RH_SOLANA_LIVE_OBSERVATION_04`; its limits, checks and stop conditions are
+> in `docs/solana-live04-runner.md`. Where this proposal differs, the runner
+> document applies (e.g. the first HTTP 429 ends the run; schema v4 is
+> registered, fresh databases only). The plan below stays as the record of
+> what was proposed.
+
 Plan `evidence-depth-collection-v1` in `backend/src/solana/evidence/collection.py`.
 **Disabled and not authorised:** `ENABLED = False`, `APPROVAL_KEY = None`, and
 `start()` raises `CollectionDisabled`. No approval was created, nothing was

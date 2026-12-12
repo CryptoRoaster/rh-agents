@@ -14,12 +14,17 @@ Schema versions are applied in order by `migrate` and recorded in
 `solana_schema_version`. Version 1 is the first schema ever deployed (Stage 01
 created its tables only in throwaway test schemas). A database whose version
 is newer than this code knows is refused, never downgraded.
+
+Version 4 (point-in-time trade capture and the evidence-depth collection,
+`src.solana.evidence.schema_v4`) is **fresh-only**: it is applied to a
+database that holds no launch and no observer run, never to one with recorded
+runs. The LIVE01–LIVE03 databases therefore stay at their version for good;
+the read-only cockpit reads versions 1..4.
 """
 
 import os
 import re
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final
 
@@ -34,9 +39,13 @@ from src.solana.discovery.sql import (
     V1_TABLES,
     V2_TABLES,
     V3_TABLES,
+    launches,
     metadata,
+    observer_runs,
     schema_versions,
 )
+from src.solana.evidence import schema_v4
+from src.solana.migration import Migration
 
 DATABASE_URL_ENV: Final = "SOLANA_DISCOVERY_DATABASE_URL"
 _IDENTIFIER: Final = re.compile(r"[a-z_][a-z0-9_]{0,62}")
@@ -50,11 +59,8 @@ class SchemaTooNew(RuntimeError):
     """The database was migrated by newer code: refused, never downgraded."""
 
 
-@dataclass(frozen=True)
-class Migration:
-    version: int
-    description: str
-    apply: Callable[[Connection], None]
+class MigrationRefused(RuntimeError):
+    """A fresh-only version would be applied to a database with observations."""
 
 
 def _v1(sync: Connection) -> None:
@@ -91,6 +97,7 @@ MIGRATIONS: Final = (
         "provider schema findings (additive)",
         _v3,
     ),
+    schema_v4.MIGRATION,
 )
 # The oldest version the read-only cockpit can still show (schema v1 = LIVE01).
 OLDEST_READABLE: Final = 1
@@ -152,6 +159,23 @@ async def schema_version(connection: AsyncConnection) -> int | None:
     return await connection.run_sync(read)
 
 
+async def holds_observations(connection: AsyncConnection) -> bool:
+    """Whether the database already holds a launch or an observer run."""
+
+    def read(sync: Connection) -> bool:
+        target = _target(sync)
+        inspector = inspect(sync)
+        for table in (launches, observer_runs):
+            if (
+                inspector.has_table(table.name, schema=target)
+                and sync.execute(select(func.count()).select_from(table)).scalar_one()
+            ):
+                return True
+        return False
+
+    return await connection.run_sync(read)
+
+
 async def migrate(
     connection: AsyncConnection,
     migrations: tuple[Migration, ...] = MIGRATIONS,
@@ -175,6 +199,12 @@ async def migrate(
     if current > len(migrations):
         raise SchemaTooNew(f"Database schema version {current} > known {len(migrations)}")
     for item in migrations[current:]:
+        if item.fresh_only and await holds_observations(connection):
+            raise MigrationRefused(
+                f"Schema version {item.version} is applied only to a database without "
+                "observations; a database with recorded runs keeps its version "
+                f"({current}) and is never migrated to it"
+            )
         await connection.run_sync(item.apply)
         await connection.execute(
             schema_versions.insert().values(
@@ -190,10 +220,12 @@ __all__ = [
     "OLDEST_READABLE",
     "IsolationError",
     "Migration",
+    "MigrationRefused",
     "SchemaTooNew",
     "assert_isolated",
     "create_engine",
     "database_url",
+    "holds_observations",
     "migrate",
     "schema_version",
 ]

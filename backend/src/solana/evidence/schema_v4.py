@@ -1,4 +1,4 @@
-"""Discovery schema version 4, PREPARED and NOT APPLIED: point-in-time trade capture.
+"""Discovery schema version 4: point-in-time trade capture and the depth collection.
 
 `solana_trades` (version 1) stores no receipt time, so a trade cannot be
 replayed point-in-time and the evidence export leaves trades out. Version 4
@@ -14,13 +14,22 @@ adds, strictly additively (no existing table, column or row changes):
   is complete.
 - `solana_trade_windows`: derived window metrics with their rules version and
   the instant they were computed for.
+- `solana_depth_followed`: the launches a depth collection followed, with the
+  selection rule and when each was chosen.
+- `solana_depth_tasks`: every planned depth task (need, due time, deadline)
+  and what became of it (done, partial, not run for budget, shed for
+  back-pressure, missed, provider error, window closed), with the requests
+  and reserved credits it took: persistent, traceable coverage.
+- `solana_wallet_funding`: creator and funder histories up to depth 2, as
+  measured from signature pages and decoded transactions, with their coverage
+  (complete or truncated history); never a label.
+- `solana_depth_approval_claims`: the one claim of a run-bound approval
+  (key unique), bound to code version, database identity, provider hosts,
+  limits and duration.
 
-`MIGRATION` is deliberately **not** in `src.solana.persistence.MIGRATIONS`:
-the runtime stays at version 3, refuses a database at version 4
-(`SchemaTooNew`), and nothing in the runtime imports this module. Applying it
-to an operative database needs an operator decision, a backup and an
-activation step (`docs/solana-evidence-depth-collection-proposal.md`). Tests
-apply it to isolated databases only.
+Version 4 is **fresh-only** (`Migration.fresh_only`): `migrate` applies it
+only to a database without any launch or observer run. The LIVE01–LIVE03
+databases are never migrated to it; the cockpit reads 1..4.
 """
 
 from datetime import UTC, datetime
@@ -45,12 +54,13 @@ from sqlalchemy import (
 from sqlalchemy.engine import Connection
 
 from src.solana.discovery.sql import SCHEMA, Json, Raw
-from src.solana.persistence import Migration
+from src.solana.migration import Migration
 
 VERSION: Final = 4
 DESCRIPTION: Final = (
-    "Point-in-time trade capture: trade observations with receipt time and basis, "
-    "source coverage and gaps, derived trade windows (additive; prepared, not applied)"
+    "Point-in-time trade capture and depth collection: trade observations with receipt "
+    "time and basis, source coverage and gaps, derived trade windows, followed launches, "
+    "depth tasks, wallet funding, approval claims (additive; fresh databases only)"
 )
 
 # A separate catalogue: importing this module never adds tables to the runtime's
@@ -132,14 +142,122 @@ trade_windows = Table(
     ),
 )
 
-V4_TABLES: Final = (trade_observations, trade_coverage, trade_windows)
+depth_followed = Table(
+    "solana_depth_followed",
+    prepared,
+    Column("id", Uuid, primary_key=True),
+    Column("run_id", Uuid, nullable=False),
+    Column("launch_id", Uuid, ForeignKey(f"{SCHEMA}.solana_launches.id"), nullable=False),
+    Column("rank", Integer, nullable=False),
+    Column("rule", String(40), nullable=False),
+    Column("detected_at", DateTime(timezone=True), nullable=False),
+    Column("selected_at", DateTime(timezone=True), nullable=False),
+    Column("follow_until", DateTime(timezone=True), nullable=False),
+    CheckConstraint("rank >= 1", name="ck_depth_followed_rank"),
+    UniqueConstraint("run_id", "launch_id", name="uq_depth_followed_launch"),
+    UniqueConstraint("run_id", "rank", name="uq_depth_followed_rank"),
+)
+
+DEPTH_TASK_STATES: Final = (
+    "PLANNED",
+    "DONE",
+    "PARTIAL",
+    "SKIPPED_NO_CHANGE",
+    "NOT_RUN_BUDGET",
+    "NOT_RUN_RATE",
+    "SHED_BACKPRESSURE",
+    "MISSED_DEADLINE",
+    "PROVIDER_ERROR",
+    "WINDOW_CLOSED",
+    "NOT_APPLICABLE",
+)
+depth_tasks = Table(
+    "solana_depth_tasks",
+    prepared,
+    Column("id", Uuid, primary_key=True),
+    Column("run_id", Uuid, nullable=False),
+    Column("launch_id", Uuid, ForeignKey(f"{SCHEMA}.solana_launches.id"), nullable=False),
+    Column("need", String(24), nullable=False),
+    Column("subject", String(44)),
+    Column("depth", Integer),
+    Column("due_at", DateTime(timezone=True), nullable=False),
+    Column("deadline", DateTime(timezone=True), nullable=False),
+    Column("state", String(20), nullable=False),
+    Column("reason", String(80)),
+    Column("started_at", DateTime(timezone=True)),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("requests", Integer, nullable=False),
+    Column("reserved_credits", Integer, nullable=False),
+    Column("detail", Json, nullable=False),
+    CheckConstraint(
+        "state IN (" + ",".join(f"'{state}'" for state in DEPTH_TASK_STATES) + ")",
+        name="ck_depth_task_state",
+    ),
+    CheckConstraint("requests >= 0 AND reserved_credits >= 0", name="ck_depth_task_costs"),
+    Index("ix_depth_tasks_run_launch", "run_id", "launch_id", "due_at"),
+)
+
+wallet_funding = Table(
+    "solana_wallet_funding",
+    prepared,
+    Column("id", Uuid, primary_key=True),
+    Column("run_id", Uuid, nullable=False),
+    Column("launch_id", Uuid, ForeignKey(f"{SCHEMA}.solana_launches.id"), nullable=False),
+    Column("wallet", String(44), nullable=False),
+    Column("depth", Integer, nullable=False),
+    Column("role", String(16), nullable=False),
+    Column("history_signatures", Integer),
+    Column("history_failed", Integer),
+    Column("history_complete", Boolean, nullable=False),
+    Column("oldest_signature", String(88)),
+    Column("oldest_block_time", DateTime(timezone=True)),
+    Column("newest_block_time", DateTime(timezone=True)),
+    Column("funder", String(44)),
+    Column("funding_signature", String(88)),
+    Column("funding_slot", BigInteger),
+    Column("funding_block_time", DateTime(timezone=True)),
+    Column("funding_lamports", Raw),
+    Column("relation", String(32)),
+    Column("coverage", String(32), nullable=False),
+    Column("basis", String(16), nullable=False),
+    Column("recorded_at", DateTime(timezone=True), nullable=False),
+    Column("detail", Json, nullable=False),
+    CheckConstraint("depth BETWEEN 0 AND 2", name="ck_wallet_funding_depth"),
+    CheckConstraint("basis IN ('MEASURED')", name="ck_wallet_funding_basis"),
+    CheckConstraint("role IN ('CREATOR','FUNDER')", name="ck_wallet_funding_role"),
+    Index("ix_wallet_funding_run_wallet", "run_id", "wallet"),
+)
+
+approval_claims = Table(
+    "solana_depth_approval_claims",
+    prepared,
+    Column("approval_key", String(80), primary_key=True),
+    Column("run_id", Uuid, nullable=False, unique=True),
+    Column("claimed_at", DateTime(timezone=True), nullable=False),
+    Column("code_version", String(64), nullable=False),
+    Column("database_identity", Json, nullable=False),
+    Column("provider_hosts", String(200), nullable=False),
+    Column("limits_digest", String(64), nullable=False),
+    Column("limits", Json, nullable=False),
+    Column("duration_seconds", Integer, nullable=False),
+)
+
+V4_TABLES: Final = (
+    trade_observations,
+    trade_coverage,
+    trade_windows,
+    depth_followed,
+    depth_tasks,
+    wallet_funding,
+    approval_claims,
+)
 
 
 def _v4(sync: Connection) -> None:
     prepared.create_all(sync, tables=list(V4_TABLES))
 
 
-MIGRATION: Final = Migration(VERSION, DESCRIPTION, _v4)
+MIGRATION: Final = Migration(VERSION, DESCRIPTION, _v4, fresh_only=True)
 
 
 def observations(sync: Connection, launch_id: Any) -> list[dict[str, Any]]:
@@ -189,13 +307,18 @@ def observations(sync: Connection, launch_id: Any) -> list[dict[str, Any]]:
 
 
 __all__ = [
+    "DEPTH_TASK_STATES",
     "DESCRIPTION",
     "MIGRATION",
     "V4_TABLES",
     "VERSION",
+    "approval_claims",
+    "depth_followed",
+    "depth_tasks",
     "observations",
     "prepared",
     "trade_coverage",
     "trade_observations",
     "trade_windows",
+    "wallet_funding",
 ]

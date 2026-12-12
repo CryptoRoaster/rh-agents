@@ -1,4 +1,4 @@
-"""Discovery schema v4 (prepared): additive, isolated, and refused by the v3 runtime.
+"""Discovery schema v4: additive, fresh-only, and refused by the previous (v3) runtime.
 
 Runs on PostgreSQL in a throwaway schema when TEST_DATABASE_URL is set, else
 on a temporary SQLite file. No operative database is touched.
@@ -53,30 +53,26 @@ async def engine(tmp_path: Path) -> AsyncIterator[AsyncEngine]:
             await admin.dispose()
 
 
-def test_the_runtime_stays_at_version_3_and_never_imports_v4():
-    assert [item.version for item in persistence.MIGRATIONS] == [1, 2, 3]
-    assert all(item is not schema_v4.MIGRATION for item in persistence.MIGRATIONS)
+def test_the_runtime_is_at_version_4_and_v4_is_fresh_only():
+    assert [item.version for item in persistence.MIGRATIONS] == [1, 2, 3, 4]
+    assert persistence.MIGRATIONS[3] is schema_v4.MIGRATION
+    assert schema_v4.MIGRATION.fresh_only
+    assert not any(item.fresh_only for item in persistence.MIGRATIONS[:3])
     names = {table.name for table in schema_v4.V4_TABLES}
+    # Its own catalogue: v4 tables never join the v1..v3 metadata.
     assert not names & set(table.name for table in metadata.tables.values())
-    runtime = Path(persistence.__file__).parents[1]
-    for path in runtime.rglob("*.py"):
-        if "evidence" in path.parts:
-            continue
-        assert "schema_v4" not in path.read_text(), path
 
 
 async def _migrate_v4(engine: AsyncEngine) -> int:
     async with engine.begin() as connection:
-        return await persistence.migrate(
-            connection,
-            (*persistence.MIGRATIONS, schema_v4.MIGRATION),
-            before=_no_isolation_check,
-        )
+        return await persistence.migrate(connection, before=_no_isolation_check)
 
 
 async def test_v4_is_additive_on_an_isolated_database(engine: AsyncEngine) -> None:
     async with engine.begin() as connection:
-        await persistence.migrate(connection, before=_no_isolation_check)
+        await persistence.migrate(
+            connection, persistence.MIGRATIONS[:3], before=_no_isolation_check
+        )
         before = await connection.run_sync(
             lambda sync: {
                 name: [col["name"] for col in inspect(sync).get_columns(name, schema=_schema(sync))]
@@ -105,12 +101,45 @@ def _schema(sync: Any) -> str | None:
 
 async def test_the_v3_runtime_refuses_a_v4_database(engine: AsyncEngine) -> None:
     await _migrate_v4(engine)
+    previous = persistence.MIGRATIONS[:3]  # what the b3ea688 runtime knows
     async with engine.begin() as connection:
         with pytest.raises(persistence.SchemaTooNew):
-            await persistence.migrate(connection, before=_no_isolation_check)
+            await persistence.migrate(connection, previous, before=_no_isolation_check)
         version = await persistence.schema_version(connection)
-    assert version is not None
-    assert not persistence.OLDEST_READABLE <= version <= len(persistence.MIGRATIONS)
+    assert version == 4
+    assert not persistence.OLDEST_READABLE <= version <= len(previous)
+    assert persistence.OLDEST_READABLE <= version <= len(persistence.MIGRATIONS)
+
+
+async def test_v4_is_refused_on_a_database_with_observations(engine: AsyncEngine) -> None:
+    async with engine.begin() as connection:
+        await persistence.migrate(
+            connection, persistence.MIGRATIONS[:3], before=_no_isolation_check
+        )
+        await connection.execute(
+            insert(launches).values(
+                id=uuid4(),
+                network="mainnet-beta",
+                source="PUMP_FUN",
+                curve_kind="PUMP_BONDING_CURVE",
+                curve_account="CurveRecorded",
+                first_detected_at=T0,
+                first_signature="sig-recorded",
+                phase="BONDING",
+                is_fixture=False,
+                missing_at_detection=[],
+                **_launch_defaults(),
+            )
+        )
+    with pytest.raises(persistence.MigrationRefused):
+        async with engine.begin() as connection:
+            await persistence.migrate(connection, before=_no_isolation_check)
+    async with engine.begin() as connection:
+        assert await persistence.schema_version(connection) == 3
+        tables = await connection.run_sync(
+            lambda sync: set(inspect(sync).get_table_names(schema=_schema(sync)))
+        )
+    assert not tables & {table.name for table in schema_v4.V4_TABLES}
 
 
 async def test_trade_observations_keep_receipt_time_basis_and_constraints(

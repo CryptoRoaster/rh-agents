@@ -1,0 +1,1359 @@
+"""The evidence-depth collection: a bounded number of launches, followed closely.
+
+Plan `evidence-depth-collection-v1` (`src.solana.evidence.collection`), made
+executable inside the combined observer (`src.solana.live.combined`). Every
+provider request goes through the observer's own `RpcClient`, so every
+transport guard holds for it exactly as for the baseline enrichment: the run
+ledger reserves credits before each attempt (retries included), the method
+allow-list, ≤ N attempts per rolling second, ≤ 2 concurrent requests, the
+credit rate window, the provider window (no request after it) and the run
+budget. Nothing here sends anything on its own.
+
+**Selection** (`paced-first-come-v1`): launches first detected in this run,
+during the discovery window, in detection order; at most `max_followed`, and
+never more than `burst + ceil(max_followed × elapsed / discovery)` so far, so
+the followed set spreads over the whole discovery window instead of filling in
+its first minutes. No score, price or quality decides: the set is not chosen
+for outcomes. A launch not taken is counted, never followed later.
+
+**Tasks per followed launch** (priority from `planner.NEED_PRIORITY`, then
+deadline):
+
+- `EARLY_OBSERVATION` (+5 s): mint and curve, decoded and applied as the
+  baseline does (creator, supply, reserves).
+- `HOLDER_CAPTURE` at 20/60/180/420/900 s: the largest token accounts and
+  their owners; owners and amounts are kept with the holder facts.
+- `TRADE_ACTIVITY` at 60/180/420/900/1800 s: one signature page of the curve
+  since the last window (`until`), then at most `max_transactions`
+  `getTransaction` reads, paced by the budget; pump.fun `TradeEvent`s decoded
+  from them are stored as MEASURED trade observations with their receipt
+  time. A window is complete only when the page was not full and every
+  successful signature was fetched and decoded; otherwise its counts are lower
+  bounds (`GAP_SAMPLED`, `GAP_PAGE_TRUNCATED`). A later window whose curve
+  reserves did not change since the previous one is skipped without a
+  request (`SKIPPED_NO_CHANGE`): its trades stay UNKNOWN, never zero.
+- `WALLET_DEEPENING`: the creator's signature history (one page); only a
+  page that is not full is a complete history, and only then is its oldest
+  transaction read for the first funding (decoded SOL transfer into the
+  wallet). A funder found is expanded the same way, up to depth 2
+  (`creators.HARD_MAX_DEPTH`). A truncated history stops the expansion
+  (`HISTORY_TRUNCATED`); nothing is inferred past it.
+- the curve of every followed launch is read in one batch every
+  `curve_seconds` (`DEPTH_CURVE` snapshots): the price and reserve path.
+
+**Budget pacing.** Before a task runs, its worst-case reservation must fit in
+what the run budget still has after a fixed reserve and after the minimum
+every already planned task (and every launch still to be followed) needs; a
+trade window gets only its share of the rest. A task that cannot fit is
+recorded `NOT_RUN_BUDGET`; one the rate window cannot admit before its
+deadline `NOT_RUN_RATE`. The queue holds at most `max_queue` tasks; beyond
+that the least urgent are shed (`SHED_BACKPRESSURE`). Every task — run or not
+— is a row in `solana_depth_tasks`, so coverage is traceable.
+
+Kept apart everywhere: provider claims (PumpPortal, `solana_provider_claims`),
+MEASURED trade observations and funding edges (decoded here from confirmed
+transactions), and DERIVED window metrics (`solana_trade_windows`).
+
+Nothing here trades, signs, scores for a decision or calls a model.
+"""
+
+import asyncio
+import math
+from collections import Counter
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any, Final
+from uuid import UUID, uuid4
+
+from sqlalchemy import insert, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from src.solana.accounts import AccountLayoutError, decode_token_account
+from src.solana.address import Base58Error, b58decode, b58encode
+from src.solana.discovery.sql import _record, account_snapshots, launches
+from src.solana.discovery.store import LaunchRecord
+from src.solana.evidence import creators, holders, planner, schema_v4, tradeflow
+from src.solana.layouts import (
+    PUMP_TRADE,
+    LayoutError,
+    anchor_event_discriminator,
+    decode_struct,
+)
+from src.solana.live.costs import HELIUS_RESERVED_CREDITS, MAX_MULTIPLE_ACCOUNTS
+from src.solana.live.enrichment import (
+    READ_COMMITMENT,
+    Enricher,
+    _account_bytes,
+    _context_slot,
+    _values,
+    holder_facts,
+)
+from src.solana.live.rpc import ProviderWindowClosed, RpcClient, RpcError
+from src.solana.programs import PUMP_FUN_PROGRAM
+from src.solana.transactions import PayloadError, extract_events, from_get_transaction
+from src.solana.wallets.decoder import DecodeError, wallet_edges
+from src.solana.wallets.decoder import decode as decode_wallet_transaction
+
+RUNNER_VERSION: Final = "depth-runner-v1"
+SELECTION_RULE: Final = "paced-first-come-v1"
+TRADE_SOURCE: Final = "HELIUS_GET_TRANSACTION"
+TRADE_DISCRIMINATOR: Final = anchor_event_discriminator("TradeEvent")
+# The documented prefix of pump.fun's TradeEvent (mint, sol_amount,
+# token_amount, is_buy, user, timestamp, virtual_sol_reserves,
+# virtual_token_reserves): used only when the full pinned layout does not
+# match the body, and counted as such (`PREFIX_DECODED`).
+TRADE_PREFIX_BYTES: Final = 32 + 8 + 8 + 1 + 32 + 8 + 8 + 8
+DEFAULT_QUOTE: Final = "11111111111111111111111111111111"
+EARLY_DELAY: Final = timedelta(seconds=5)
+EARLY_USEFUL: Final = timedelta(seconds=30)
+HOLDER_USEFUL: Final = timedelta(seconds=45)
+TRADE_USEFUL: Final = timedelta(seconds=120)
+# Calls a task makes at most (its worst-case reservation, with `max_transactions`).
+WALLET_CALLS: Final = {"getSignaturesForAddress": 1, "getTransaction": 2}
+
+
+class DepthRefused(ValueError):
+    """A depth configuration outside the plan's hard limits."""
+
+
+@dataclass(frozen=True)
+class DepthConfig:
+    max_followed: int = 60
+    discovery_seconds: float = 2_700.0
+    follow_seconds: float = 1_800.0
+    holder_offsets: tuple[int, ...] = holders.EARLY_SCHEDULE
+    trade_offsets: tuple[int, ...] = (60, 180, 420, 900, 1_800)
+    curve_seconds: float = 30.0
+    max_transactions: int = 10
+    max_queue: int = 400
+    signature_page: int = 1_000
+    creator_depth: int = creators.HARD_MAX_DEPTH
+    funding_transactions: int = 2
+    burst: int = 5
+    tick_seconds: float = 2.0
+    # Never planned by the depth collection: the baseline enrichment's share.
+    reserve_credits: int = 800
+    reserve_requests: int = 150
+    # Requests one tick may start at most (the loop yields between ticks).
+    requests_per_tick: int = 40
+
+    def __post_init__(self) -> None:
+        if not 0 < self.max_followed <= 60:
+            raise DepthRefused("at most 60 followed launches")
+        if not 0 < self.max_transactions <= 10:
+            raise DepthRefused("at most 10 transactions per trade window")
+        if not 0 < self.max_queue <= 400:
+            raise DepthRefused("a queue of at most 400 tasks")
+        if not 0 <= self.creator_depth <= creators.HARD_MAX_DEPTH:
+            raise DepthRefused("creator expansion is at most depth 2")
+        if not 0 < self.follow_seconds <= 1_800 or not 0 < self.discovery_seconds <= 2_700:
+            raise DepthRefused("discovery ≤ 45 min, follow-up ≤ 30 min per launch")
+        if any(
+            offset > self.follow_seconds for offset in (*self.holder_offsets, *self.trade_offsets)
+        ):
+            raise DepthRefused("every read lies within the follow-up of its launch")
+        if not 0 < self.signature_page <= 1_000 or not 0 < self.funding_transactions <= 3:
+            raise DepthRefused("signature page ≤ 1000, funding reads ≤ 3")
+
+    def document(self) -> dict[str, Any]:
+        return {
+            "runner": RUNNER_VERSION,
+            "selection_rule": SELECTION_RULE,
+            "max_followed": self.max_followed,
+            "discovery_seconds": self.discovery_seconds,
+            "follow_seconds": self.follow_seconds,
+            "holder_offsets": list(self.holder_offsets),
+            "trade_offsets": list(self.trade_offsets),
+            "curve_seconds": self.curve_seconds,
+            "max_transactions": self.max_transactions,
+            "max_queue": self.max_queue,
+            "signature_page": self.signature_page,
+            "creator_depth": self.creator_depth,
+            "funding_transactions": self.funding_transactions,
+            "reserve_credits": self.reserve_credits,
+            "reserve_requests": self.reserve_requests,
+        }
+
+
+def reserved_cost(calls: dict[str, int]) -> int:
+    return sum(HELIUS_RESERVED_CREDITS[method] * count for method, count in calls.items())
+
+
+@dataclass
+class DepthTask:
+    id: UUID
+    launch_id: UUID
+    need: planner.Need
+    due_at: datetime
+    deadline: datetime
+    subject: str | None = None
+    depth: int | None = None
+    offset: int | None = None
+
+    @property
+    def priority(self) -> tuple[int, datetime, datetime, str]:
+        return (planner.NEED_PRIORITY[self.need], self.deadline, self.due_at, str(self.id))
+
+    def worst_case(self, config: DepthConfig) -> dict[str, int]:
+        if self.need == "EARLY_OBSERVATION":
+            return {"getMultipleAccounts": 1}
+        if self.need == "HOLDER_CAPTURE":
+            return {"getTokenLargestAccounts": 1, "getMultipleAccounts": 1}
+        if self.need == "TRADE_ACTIVITY":
+            return {"getSignaturesForAddress": 1, "getTransaction": config.max_transactions}
+        if self.need == "WALLET_DEEPENING":
+            return {
+                "getSignaturesForAddress": 1,
+                "getTransaction": config.funding_transactions,
+            }
+        return {"getMultipleAccounts": 1}
+
+    def minimum(self) -> dict[str, int]:
+        """What the task needs to run at all (a trade window: its signature page)."""
+        if self.need == "TRADE_ACTIVITY":
+            return {"getSignaturesForAddress": 1}
+        if self.need == "WALLET_DEEPENING":
+            return dict(WALLET_CALLS)
+        return self.worst_case(DepthConfig())
+
+
+@dataclass
+class Followed:
+    launch_id: UUID
+    rank: int
+    mint: str
+    curve: str
+    detected_at: datetime
+    follow_until: datetime
+    creator: str | None = None
+    creator_planned: bool = False
+    newest_signature: str | None = None
+    fetched: set[str] = field(default_factory=set)
+    last_trade_end: datetime | None = None
+    reserves_at_last_trade: tuple[int, int] | None = None
+
+
+@dataclass
+class DepthReport:
+    seen: int = 0
+    followed: int = 0
+    not_followed: Counter[str] = field(default_factory=Counter)
+    tasks: dict[str, Counter[str]] = field(default_factory=dict)
+    requests: Counter[str] = field(default_factory=Counter)
+    reserved_credits: int = 0
+    trades_stored: int = 0
+    trade_decode: Counter[str] = field(default_factory=Counter)
+    windows: Counter[str] = field(default_factory=Counter)
+    holder_reads: int = 0
+    curve_batches: int = 0
+    funding: Counter[str] = field(default_factory=Counter)
+    shed: int = 0
+    errors: Counter[str] = field(default_factory=Counter)
+    last_tick_at: str | None = None
+
+    def mark(self, need: str, state: str) -> None:
+        self.tasks.setdefault(need, Counter())[state] += 1
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "runner": RUNNER_VERSION,
+            "seen": self.seen,
+            "followed": self.followed,
+            "not_followed": dict(sorted(self.not_followed.items())),
+            "tasks": {need: dict(sorted(c.items())) for need, c in sorted(self.tasks.items())},
+            "requests": dict(sorted(self.requests.items())),
+            "reserved_credits": self.reserved_credits,
+            "trades_stored": self.trades_stored,
+            "trade_decode": dict(sorted(self.trade_decode.items())),
+            "windows": dict(sorted(self.windows.items())),
+            "holder_reads": self.holder_reads,
+            "curve_batches": self.curve_batches,
+            "funding": dict(sorted(self.funding.items())),
+            "shed": self.shed,
+            "errors": dict(sorted(self.errors.items())),
+            "last_tick_at": self.last_tick_at,
+        }
+
+
+# -- decoding (pure) ------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SignatureInfo:
+    signature: str
+    slot: int
+    failed: bool
+    block_time: datetime | None
+
+
+def signature_page(answer: Any, *, limit: int) -> list[SignatureInfo]:
+    """A `getSignaturesForAddress` answer, newest first; ValueError when malformed."""
+    if not isinstance(answer, list) or len(answer) > limit:
+        raise ValueError("signature page is not a bounded list")
+    out = []
+    for item in answer:
+        if not isinstance(item, dict):
+            raise ValueError("signature entry is not an object")
+        signature, slot = item.get("signature"), item.get("slot")
+        if not isinstance(signature, str) or not 64 <= len(signature) <= 88:
+            raise ValueError("signature entry without a signature")
+        if not isinstance(slot, int) or isinstance(slot, bool) or slot < 0:
+            raise ValueError("signature entry without a slot")
+        when = item.get("blockTime")
+        block_time = (
+            datetime.fromtimestamp(when, UTC)
+            if isinstance(when, int) and not isinstance(when, bool) and 0 < when < 2**32
+            else None
+        )
+        out.append(SignatureInfo(signature, slot, item.get("err") is not None, block_time))
+    return out
+
+
+def spread(
+    items: Sequence[SignatureInfo], count: int, *, oldest_first: bool
+) -> list[SignatureInfo]:
+    """`count` signatures of a newest-first page: the oldest ones, or spread evenly."""
+    chronological = list(reversed(items))
+    if count <= 0 or not chronological:
+        return []
+    if count >= len(chronological):
+        return chronological
+    if oldest_first:
+        return chronological[:count]
+    if count == 1:
+        return [chronological[-1]]
+    last = len(chronological) - 1
+    picks = sorted({round(index * last / (count - 1)) for index in range(count)})
+    return [chronological[index] for index in picks]
+
+
+def _u64(body: bytes, at: int) -> int:
+    return int.from_bytes(body[at : at + 8], "little")
+
+
+def _prefix_trade(body: bytes) -> dict[str, Any]:
+    if len(body) < TRADE_PREFIX_BYTES:
+        raise LayoutError("trade event shorter than its documented prefix")
+    if body[48] not in (0, 1):
+        raise LayoutError("is_buy is not a boolean")
+    return {
+        "mint": b58encode(body[0:32]),
+        "sol_amount": _u64(body, 32),
+        "token_amount": _u64(body, 40),
+        "is_buy": body[48] == 1,
+        "user": b58encode(body[49:81]),
+        "timestamp": int.from_bytes(body[81:89], "little", signed=True),
+        "virtual_sol_reserves": _u64(body, 89),
+        "virtual_token_reserves": _u64(body, 97),
+    }
+
+
+def trades_from_transaction(
+    result: Any, *, mint: str, received_at: datetime, is_fixture: bool
+) -> tuple[list[tradeflow.TradeEvent], Counter[str]]:
+    """The pump.fun trades of `mint` in a `getTransaction` (json) answer, MEASURED."""
+    notes: Counter[str] = Counter()
+    try:
+        envelope = from_get_transaction(result, received_at=received_at, is_fixture=is_fixture)
+    except (PayloadError, TypeError, ValueError, OverflowError):
+        notes["TRANSACTION_MALFORMED"] += 1
+        return [], notes
+    if envelope.failed:
+        notes["FAILED_TRANSACTION"] += 1
+        return [], notes
+    extraction = extract_events(envelope)
+    notes.update(f"LOG_{flag}" for flag in extraction.flags)
+    seen: set[str] = set()
+    out: list[tradeflow.TradeEvent] = []
+    for raw in extraction.events:
+        if raw.program_id != PUMP_FUN_PROGRAM or raw.payload[:8] != TRADE_DISCRIMINATOR:
+            continue
+        if raw.digest in seen:
+            notes["CARRIER_ECHO"] += 1
+            continue
+        seen.add(raw.digest)
+        body = raw.payload[8:]
+        try:
+            fields = decode_struct(PUMP_TRADE, body)
+            full = True
+        except LayoutError:
+            try:
+                fields = _prefix_trade(body)
+            except LayoutError:
+                notes["DECODE_ERROR"] += 1
+                continue
+            full = False
+            notes["PREFIX_DECODED"] += 1
+        if fields["mint"] != mint:
+            notes["OTHER_MINT"] += 1
+            continue
+        quote_raw = int(fields["sol_amount"])
+        virtual_quote = int(fields["virtual_sol_reserves"])
+        if full and fields.get("quote_mint") not in (None, DEFAULT_QUOTE):
+            quote_raw = int(fields["quote_amount"])
+            virtual_quote = int(fields["virtual_quote_reserves"])
+            notes["CUSTOM_QUOTE"] += 1
+        stamp = int(fields["timestamp"])
+        occurred = (
+            datetime.fromtimestamp(stamp, UTC) if 1_600_000_000 < stamp < 4_000_000_000 else None
+        )
+        basis_of_time: str | None = "EVENT_TIMESTAMP"
+        if occurred is None:
+            occurred = envelope.block_time
+            basis_of_time = None if occurred is None else "BLOCK_TIME"
+        out.append(
+            tradeflow.TradeEvent(
+                launch_key=mint,
+                signature=envelope.signature,
+                event_index=len(out),
+                slot=envelope.slot,
+                side="BUY" if fields["is_buy"] else "SELL",
+                trader=str(fields["user"]),
+                base_raw=int(fields["token_amount"]),
+                quote_raw=quote_raw,
+                occurred_at=occurred,
+                received_at=received_at,
+                source=TRADE_SOURCE,
+                basis="MEASURED",
+                commitment=READ_COMMITMENT,
+                payload_sha256=raw.digest,
+                virtual_quote_reserves=virtual_quote,
+                virtual_token_reserves=int(fields["virtual_token_reserves"]),
+                occurred_at_basis=basis_of_time,
+            )
+        )
+    notes["TRADES"] += len(out)
+    return out, notes
+
+
+def funding_from_transaction(
+    result: Any, *, wallet: str, received_at: datetime, is_fixture: bool
+) -> dict[str, Any] | None:
+    """The SOL inflow into `wallet` that a transaction proves, or None."""
+    try:
+        decoded = decode_wallet_transaction(
+            result, finality="CONFIRMED", received_at=received_at, is_fixture=is_fixture
+        )
+    except (DecodeError, TypeError, ValueError, KeyError):
+        return None
+    edges, _ = wallet_edges(decoded)
+    for edge in edges:
+        if (
+            edge.target == wallet
+            and edge.asset is None
+            and edge.relation
+            in (
+                "FUNDING_PROVEN",
+                "SOL_TRANSFER",
+            )
+        ):
+            return {
+                "funder": edge.source,
+                "signature": decoded.signature,
+                "slot": decoded.slot,
+                "block_time": decoded.block_time,
+                "lamports": edge.amount_raw,
+                "relation": edge.relation,
+            }
+    return None
+
+
+def _is_address(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        return len(b58decode(value)) == 32
+    except (Base58Error, ValueError):
+        return False
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+# -- the collector ---------------------------------------------------------------------
+
+
+class DepthCollector:
+    def __init__(
+        self,
+        config: DepthConfig,
+        *,
+        sessions: async_sessionmaker[AsyncSession],
+        rpc: RpcClient,
+        enricher: Enricher,
+        run_id: UUID,
+        is_fixture: bool,
+        scope_since: datetime,
+        window_end: datetime,
+        credits_left: Callable[[], int],
+        requests_left: Callable[[], int],
+        rate_room: Callable[[], int | None],
+        lock: asyncio.Lock,
+        wall: Callable[[], datetime] = lambda: datetime.now(UTC),
+        rate_reserve: int = 10,
+    ) -> None:
+        self.config = config
+        self.sessions, self.rpc, self.enricher = sessions, rpc, enricher
+        self.run_id, self.is_fixture = run_id, is_fixture
+        self.scope_since = scope_since
+        self.discovery_end = scope_since + timedelta(seconds=config.discovery_seconds)
+        self.window_end = window_end
+        self._credits_left, self._requests_left, self._rate_room = (
+            credits_left,
+            requests_left,
+            rate_room,
+        )
+        self._lock = lock
+        self._wall = wall
+        self._rate_reserve = rate_reserve
+        self.followed: dict[UUID, Followed] = {}
+        self.queue: list[DepthTask] = []
+        self.report = DepthReport()
+        self._considered: set[UUID] = set()
+        self._expanded: set[str] = set()
+        self._last_curve_batch: datetime | None = None
+        self._task_costs: dict[UUID, tuple[int, int]] = {}
+
+    # -- selection ----------------------------------------------------------------
+
+    def allowance(self, now: datetime) -> int:
+        elapsed = max(0.0, (now - self.scope_since).total_seconds())
+        share = min(1.0, elapsed / self.config.discovery_seconds)
+        return min(
+            self.config.max_followed,
+            self.config.burst + math.ceil(self.config.max_followed * share),
+        )
+
+    async def select(self, now: datetime) -> list[Followed]:
+        async with self.sessions() as session:
+            rows = (
+                await session.execute(
+                    select(launches)
+                    .where(launches.c.first_detected_at >= self.scope_since)
+                    .order_by(launches.c.first_detected_at, launches.c.id)
+                )
+            ).all()
+        chosen: list[Followed] = []
+        for row in rows:
+            record = _record(row)
+            if record.id in self._considered:
+                continue
+            self._considered.add(record.id)
+            self.report.seen += 1
+            detected = _aware(record.first_detected_at)
+            if detected >= self.discovery_end:
+                self.report.not_followed["AFTER_DISCOVERY_WINDOW"] += 1
+                continue
+            if record.is_fixture != self.is_fixture:
+                self.report.not_followed["MIXED_FIXTURE"] += 1
+                continue
+            if record.mint is None or not _is_address(record.mint):
+                self.report.not_followed["NO_MINT"] += 1
+                continue
+            if len(self.followed) >= self.config.max_followed:
+                self.report.not_followed["MAX_FOLLOWED"] += 1
+                continue
+            if len(self.followed) >= self.allowance(now):
+                self.report.not_followed["PACED"] += 1
+                continue
+            follow_until = min(
+                detected + timedelta(seconds=self.config.follow_seconds), self.window_end
+            )
+            item = Followed(
+                launch_id=record.id,
+                rank=len(self.followed) + 1,
+                mint=record.mint,
+                curve=record.curve_account,
+                detected_at=detected,
+                follow_until=follow_until,
+                creator=record.creator,
+            )
+            self.followed[record.id] = item
+            chosen.append(item)
+            self.report.followed += 1
+            async with self.sessions.begin() as session:
+                await session.execute(
+                    insert(schema_v4.depth_followed).values(
+                        id=uuid4(),
+                        run_id=self.run_id,
+                        launch_id=record.id,
+                        rank=item.rank,
+                        rule=SELECTION_RULE,
+                        detected_at=detected,
+                        selected_at=now,
+                        follow_until=follow_until,
+                    )
+                )
+            await self._plan_launch(item)
+        return chosen
+
+    async def _plan_launch(self, item: Followed) -> None:
+        tasks = [
+            self._task(item, "EARLY_OBSERVATION", item.detected_at + EARLY_DELAY, EARLY_USEFUL)
+        ]
+        for offset in self.config.holder_offsets:
+            tasks.append(
+                self._task(
+                    item,
+                    "HOLDER_CAPTURE",
+                    item.detected_at + timedelta(seconds=offset),
+                    HOLDER_USEFUL,
+                    offset=offset,
+                )
+            )
+        for offset in self.config.trade_offsets:
+            tasks.append(
+                self._task(
+                    item,
+                    "TRADE_ACTIVITY",
+                    item.detected_at + timedelta(seconds=offset),
+                    TRADE_USEFUL,
+                    offset=offset,
+                )
+            )
+        if item.creator is not None:
+            tasks.append(self._wallet_task(item, item.creator, 0))
+        for task in tasks:
+            await self._enqueue(task)
+
+    def _task(
+        self,
+        item: Followed,
+        need: planner.Need,
+        due: datetime,
+        useful: timedelta,
+        *,
+        offset: int | None = None,
+    ) -> DepthTask:
+        return DepthTask(
+            id=uuid4(),
+            launch_id=item.launch_id,
+            need=need,
+            due_at=due,
+            deadline=min(due + useful, item.follow_until),
+            offset=offset,
+        )
+
+    def _wallet_task(self, item: Followed, wallet: str, depth: int) -> DepthTask:
+        if depth == 0:
+            item.creator_planned = True
+        now = self._wall()
+        due = max(now, item.detected_at + timedelta(seconds=60))
+        return DepthTask(
+            id=uuid4(),
+            launch_id=item.launch_id,
+            need="WALLET_DEEPENING",
+            due_at=due,
+            deadline=max(due, item.follow_until),
+            subject=wallet,
+            depth=depth,
+        )
+
+    async def _enqueue(self, task: DepthTask) -> None:
+        async with self.sessions.begin() as session:
+            await session.execute(
+                insert(schema_v4.depth_tasks).values(
+                    id=task.id,
+                    run_id=self.run_id,
+                    launch_id=task.launch_id,
+                    need=task.need,
+                    subject=task.subject,
+                    depth=task.depth,
+                    due_at=task.due_at,
+                    deadline=task.deadline,
+                    state="PLANNED",
+                    reason=None,
+                    requests=0,
+                    reserved_credits=0,
+                    detail={"offset": task.offset},
+                )
+            )
+        self.queue.append(task)
+        self.report.mark(task.need, "PLANNED")
+        if len(self.queue) > self.config.max_queue:
+            self.queue.sort(key=lambda item: item.priority)
+            shed = self.queue[self.config.max_queue :]
+            del self.queue[self.config.max_queue :]
+            for item in shed:
+                self.report.shed += 1
+                await self._finish(item, "SHED_BACKPRESSURE", "QUEUE_FULL", {})
+
+    async def _finish(
+        self, task: DepthTask, state: str, reason: str | None, detail: dict[str, Any]
+    ) -> None:
+        requests, credits = self._task_costs.pop(task.id, (0, 0))
+        now = self._wall()
+        async with self.sessions.begin() as session:
+            await session.execute(
+                update(schema_v4.depth_tasks)
+                .where(schema_v4.depth_tasks.c.id == task.id)
+                .values(
+                    state=state,
+                    # The column holds 80 characters; a longer reason (an
+                    # error text) is cut, the full text stays in `detail`.
+                    reason=None if reason is None else reason[:80],
+                    finished_at=now,
+                    requests=requests,
+                    reserved_credits=credits,
+                    detail={"offset": task.offset, **detail}
+                    | ({"reason": reason} if reason is not None and len(reason) > 80 else {}),
+                )
+            )
+        self.report.mark(task.need, state)
+
+    # -- budget ----------------------------------------------------------------------
+
+    def committed(self, excluding: DepthTask | None = None) -> tuple[int, int]:
+        """Credits and requests the queued tasks (and launches still to follow) need at least."""
+        credits = requests = 0
+        for task in self.queue:
+            if task is excluding:
+                continue
+            calls = task.minimum()
+            credits += reserved_cost(calls)
+            requests += sum(calls.values())
+        slots = self.config.max_followed - len(self.followed)
+        if slots > 0 and self._wall() < self.discovery_end:
+            per_launch = (
+                1
+                + 2 * len(self.config.holder_offsets)
+                + HELIUS_RESERVED_CREDITS["getSignaturesForAddress"]
+                * len(self.config.trade_offsets)
+                + reserved_cost(WALLET_CALLS)
+            )
+            credits += slots * per_launch
+            requests += slots * (
+                1 + 2 * len(self.config.holder_offsets) + len(self.config.trade_offsets) + 3
+            )
+        return credits, requests
+
+    def available(self, task: DepthTask) -> tuple[int, int]:
+        credits, requests = self.committed(excluding=task)
+        return (
+            self._credits_left() - self.config.reserve_credits - credits,
+            self._requests_left() - self.config.reserve_requests - requests,
+        )
+
+    def transactions_allowed(self, task: DepthTask) -> int:
+        """This trade window's share of what the budget leaves for transactions."""
+        credits, requests = self.available(task)
+        page = HELIUS_RESERVED_CREDITS["getSignaturesForAddress"]
+        credits -= page
+        requests -= 1
+        windows = 1 + sum(1 for item in self.queue if item.need == "TRADE_ACTIVITY")
+        per_tx = HELIUS_RESERVED_CREDITS["getTransaction"]
+        share = max(0, credits) // (per_tx * windows)
+        return max(0, min(self.config.max_transactions, share, max(0, requests)))
+
+    async def _call(self, task: DepthTask | None, method: str, call: Awaitable[Any]) -> Any:
+        self.report.requests[method] += 1
+        self.report.reserved_credits += HELIUS_RESERVED_CREDITS[method]
+        if task is not None:
+            requests, credits = self._task_costs.get(task.id, (0, 0))
+            self._task_costs[task.id] = (
+                requests + 1,
+                credits + HELIUS_RESERVED_CREDITS[method],
+            )
+        return await call
+
+    def _rate_admits(self, calls: dict[str, int]) -> bool:
+        room = self._rate_room()
+        if room is None:
+            return True
+        # The first request must fit now; later ones wait for the next tick if not.
+        first = max(HELIUS_RESERVED_CREDITS[method] for method in calls)
+        return room >= first + self._rate_reserve
+
+    # -- one tick ------------------------------------------------------------------------
+
+    async def step(self) -> None:
+        """Select, then run what is due, most urgent first, within this tick's bound.
+
+        RpcError (fatal) and BudgetExhausted propagate: the observer stops the run.
+        ProviderWindowClosed propagates too: nothing more is sent."""
+        now = self._wall()
+        self.report.last_tick_at = now.isoformat()
+        if now < self.discovery_end:
+            await self.select(now)
+        await self._plan_creators()
+        await self._curve_batch(now)
+        started = 0
+        self.queue.sort(key=lambda item: item.priority)
+        for task in list(self.queue):
+            now = self._wall()
+            if task.due_at > now:
+                continue
+            if started >= self.config.requests_per_tick:
+                break
+            if now > task.deadline:
+                self.queue.remove(task)
+                await self._finish(task, "MISSED_DEADLINE", "DUE_AND_NOT_STARTED_IN_TIME", {})
+                continue
+            calls = task.worst_case(self.config)
+            if task.need == "TRADE_ACTIVITY":
+                calls = {"getSignaturesForAddress": 1}
+            credits, requests = self.available(task)
+            if reserved_cost(calls) > credits or sum(calls.values()) > requests:
+                self.queue.remove(task)
+                await self._finish(task, "NOT_RUN_BUDGET", "RUN_BUDGET_PACING", {})
+                continue
+            if not self._rate_admits(calls):
+                continue  # the rate window may admit it next tick, before its deadline
+            self.queue.remove(task)
+            started += await self._run(task)
+
+    async def _plan_creators(self) -> None:
+        """A creator becomes known from a decoded curve (here or in the baseline pass)."""
+        waiting = [item for item in self.followed.values() if not item.creator_planned]
+        if not waiting:
+            return
+        missing = [item.launch_id for item in waiting if item.creator is None]
+        if missing:
+            async with self.sessions() as session:
+                rows = await session.execute(
+                    select(launches.c.id, launches.c.creator).where(launches.c.id.in_(missing))
+                )
+                for launch_id, creator in rows:
+                    if creator:
+                        self.followed[launch_id].creator = creator
+        for item in waiting:
+            if item.creator is not None and not item.creator_planned:
+                await self._enqueue(self._wallet_task(item, item.creator, 0))
+
+    async def _run(self, task: DepthTask) -> int:
+        try:
+            async with self._lock:
+                if task.need == "EARLY_OBSERVATION":
+                    state, reason, detail = await self._early(task)
+                elif task.need == "HOLDER_CAPTURE":
+                    state, reason, detail = await self._holders(task)
+                elif task.need == "TRADE_ACTIVITY":
+                    state, reason, detail = await self._trades(task)
+                else:
+                    state, reason, detail = await self._wallet(task)
+        except ProviderWindowClosed:
+            await self._finish(task, "WINDOW_CLOSED", "PROVIDER_WINDOW_CLOSED", {})
+            raise
+        except RpcError as error:
+            if error.fatal:
+                await self._finish(task, "PROVIDER_ERROR", error.code[:80], {})
+                raise
+            self.report.errors[error.code[:40]] += 1
+            state, reason, detail = "PROVIDER_ERROR", error.code[:80], {}
+        requests = self._task_costs.get(task.id, (0, 0))[0]
+        await self._finish(task, state, reason, detail)
+        return requests
+
+    # -- reads ---------------------------------------------------------------------------
+
+    async def _launch(self, launch_id: UUID) -> LaunchRecord | None:
+        async with self.sessions() as session:
+            row = (
+                await session.execute(select(launches).where(launches.c.id == launch_id))
+            ).first()
+        return None if row is None else _record(row)
+
+    async def _early(self, task: DepthTask) -> tuple[str, str | None, dict[str, Any]]:
+        record = await self._launch(task.launch_id)
+        if record is None or record.mint is None:
+            return "NOT_APPLICABLE", "LAUNCH_WITHOUT_MINT", {}
+        report = await self._call(
+            task, "getMultipleAccounts", self.enricher.read_accounts([record])
+        )
+        refreshed = await self._launch(task.launch_id)
+        item = self.followed[task.launch_id]
+        if refreshed is not None and refreshed.creator and item.creator is None:
+            item.creator = refreshed.creator
+        if item.creator is not None and not item.creator_planned:
+            await self._enqueue(self._wallet_task(item, item.creator, 0))
+        return (
+            "DONE" if not report.errors else "PROVIDER_ERROR",
+            report.errors[0][:80] if report.errors else None,
+            {"statuses": report.statuses},
+        )
+
+    async def _curve_batch(self, now: datetime) -> None:
+        if (
+            self._last_curve_batch is not None
+            and (now - self._last_curve_batch).total_seconds() < self.config.curve_seconds
+        ):
+            return
+        active = [
+            item
+            for item in self.followed.values()
+            if item.detected_at + EARLY_DELAY <= now <= item.follow_until
+        ]
+        if not active:
+            return
+        credits, requests = self._credits_left(), self._requests_left()
+        if credits - self.config.reserve_credits < 1 or requests - self.config.reserve_requests < 1:
+            self.report.errors["CURVE_BATCH_BUDGET"] += 1
+            return
+        if not self._rate_admits({"getMultipleAccounts": 1}):
+            return
+        self._last_curve_batch = now
+        records = [record for item in active if (record := await self._launch(item.launch_id))]
+        async with self._lock:
+            for start in range(0, len(records), MAX_MULTIPLE_ACCOUNTS):
+                batch = records[start : start + MAX_MULTIPLE_ACCOUNTS]
+                report = await self._call(
+                    None,
+                    "getMultipleAccounts",
+                    self.enricher.read_curves(batch, purpose="DEPTH_CURVE"),
+                )
+                self.report.curve_batches += 1
+                for error in report.errors:
+                    self.report.errors[error[:40]] += 1
+
+    async def _holders(self, task: DepthTask) -> tuple[str, str | None, dict[str, Any]]:
+        record = await self._launch(task.launch_id)
+        if record is None or record.mint is None:
+            return "NOT_APPLICABLE", "LAUNCH_WITHOUT_MINT", {}
+        answer = await self._call(
+            task,
+            "getTokenLargestAccounts",
+            self.rpc.get_token_largest_accounts(record.mint, commitment=READ_COMMITMENT),
+        )
+        slot = _context_slot(answer)
+        values = answer.get("value") if isinstance(answer, dict) else None
+        accounts: list[tuple[str, int]] = []
+        if isinstance(values, list) and len(values) <= 20:
+            for value in values:
+                address = value.get("address") if isinstance(value, dict) else None
+                amount = value.get("amount") if isinstance(value, dict) else None
+                if not _is_address(address) or not isinstance(amount, str) or not amount.isdigit():
+                    accounts = []
+                    values = None
+                    break
+                accounts.append((str(address), int(amount)))
+        if not isinstance(values, list) or len(values) > 20:
+            await self._snapshot(record, "HOLDERS", "MALFORMED_RESPONSE", slot, {})
+            return "PROVIDER_ERROR", "HOLDERS_MALFORMED", {}
+        owners: list[str | None] = [None] * len(accounts)
+        if accounts:
+            owners_answer = await self._call(
+                task,
+                "getMultipleAccounts",
+                self.rpc.get_multiple_accounts(
+                    [address for address, _ in accounts], commitment=READ_COMMITMENT
+                ),
+            )
+            try:
+                for index, value in enumerate(_values(owners_answer, len(accounts))):
+                    raw = _account_bytes(value)
+                    if raw is not None:
+                        owners[index] = decode_token_account(*raw).owner
+            except (AccountLayoutError, ValueError):
+                self.report.errors["HOLDER_OWNERS_MALFORMED"] += 1
+        facts = holder_facts(record, accounts, owners) | {
+            "schedule_offset_seconds": task.offset,
+            "detected_at": self.followed[task.launch_id].detected_at.isoformat(),
+            "owners": [
+                {"owner": owner, "amount_raw": str(amount)}
+                for (_, amount), owner in zip(accounts, owners, strict=True)
+            ],
+            "basis": "MEASURED",
+        }
+        await self._snapshot(record, "HOLDERS", "DECODED", slot, facts)
+        self.report.holder_reads += 1
+        unknown = sum(1 for owner in owners if owner is None)
+        return (
+            "DONE" if not unknown else "PARTIAL",
+            None if not unknown else "OWNERS_UNKNOWN",
+            {"accounts": len(accounts), "owners_unknown": unknown},
+        )
+
+    async def _snapshot(
+        self,
+        record: LaunchRecord,
+        kind: str,
+        status: str,
+        slot: int | None,
+        facts: dict[str, Any],
+    ) -> None:
+        async with self.sessions.begin() as session:
+            await session.execute(
+                account_snapshots.insert().values(
+                    id=uuid4(),
+                    launch_id=record.id,
+                    kind=kind,
+                    purpose="DEPTH_HOLDERS",
+                    status=status,
+                    slot=slot,
+                    read_at=self._wall(),
+                    provider="HELIUS_FREE",
+                    sampled=False,
+                    facts=facts,
+                )
+            )
+
+    async def _latest_reserves(
+        self, launch_id: UUID, since: datetime | None
+    ) -> tuple[int, int] | None:
+        """The virtual reserves of the latest decoded curve read (at or after `since`)."""
+        query = (
+            select(account_snapshots.c.facts, account_snapshots.c.read_at)
+            .where(account_snapshots.c.launch_id == launch_id)
+            .where(account_snapshots.c.kind == "CURVE")
+            .where(account_snapshots.c.status == "DECODED")
+            .order_by(account_snapshots.c.read_at.desc())
+            .limit(1)
+        )
+        async with self.sessions() as session:
+            row = (await session.execute(query)).first()
+        if row is None or (since is not None and _aware(row.read_at) < since):
+            return None
+        facts = row.facts or {}
+        try:
+            return (
+                int(facts["virtual_quote_reserves"]),
+                int(facts["virtual_token_reserves"]),
+            )
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    async def _trades(self, task: DepthTask) -> tuple[str, str | None, dict[str, Any]]:
+        item = self.followed[task.launch_id]
+        now = self._wall()
+        start = item.last_trade_end or item.detected_at - timedelta(seconds=60)
+        reserves = await self._latest_reserves(item.launch_id, item.last_trade_end)
+        if (
+            item.last_trade_end is not None
+            and reserves is not None
+            and item.reserves_at_last_trade is not None
+            and reserves == item.reserves_at_last_trade
+        ):
+            await self._window(
+                item,
+                start,
+                now,
+                complete=False,
+                metrics={
+                    "rules": tradeflow.RULES_VERSION,
+                    "basis": "DERIVED",
+                    "trades": None,
+                    "curve_unchanged": True,
+                    "note": "curve reserves unchanged since the previous window: no request; "
+                    "trades UNKNOWN (not zero)",
+                },
+            )
+            self.report.windows["SKIPPED_NO_CHANGE"] += 1
+            return "SKIPPED_NO_CHANGE", "CURVE_RESERVES_UNCHANGED", {}
+        answer = await self._call(
+            task,
+            "getSignaturesForAddress",
+            self.rpc.get_signatures_for_address(
+                item.curve,
+                until=item.newest_signature,
+                limit=self.config.signature_page,
+                commitment=READ_COMMITMENT,
+            ),
+        )
+        try:
+            page = signature_page(answer, limit=self.config.signature_page)
+        except ValueError:
+            self.report.errors["SIGNATURES_MALFORMED"] += 1
+            return "PROVIDER_ERROR", "SIGNATURES_MALFORMED", {}
+        truncated = len(page) >= self.config.signature_page
+        if page:
+            item.newest_signature = page[0].signature
+        ok = [entry for entry in page if not entry.failed and entry.signature not in item.fetched]
+        allowed = self.transactions_allowed(task)
+        chosen = spread(ok, allowed, oldest_first=item.last_trade_end is None)
+        events: list[tradeflow.TradeEvent] = []
+        notes: Counter[str] = Counter()
+        not_found = 0
+        for entry in chosen:
+            if not self._rate_admits({"getTransaction": 1}):
+                notes["RATE_DEFERRED"] += 1
+                break
+            result = await self._call(
+                task,
+                "getTransaction",
+                self.rpc.get_transaction(entry.signature, commitment=READ_COMMITMENT),
+            )
+            item.fetched.add(entry.signature)
+            if result is None:
+                not_found += 1
+                continue
+            found, decoded_notes = trades_from_transaction(
+                result, mint=item.mint, received_at=self._wall(), is_fixture=self.is_fixture
+            )
+            notes.update(decoded_notes)
+            events.extend(found)
+        stored = await self._store_trades(item.launch_id, events)
+        fetched = sum(1 for entry in chosen if entry.signature in item.fetched)
+        complete = (
+            not truncated
+            and fetched == len(ok)
+            and not_found == 0
+            and notes["DECODE_ERROR"] == 0
+            and notes["TRANSACTION_MALFORMED"] == 0
+        )
+        end = self._wall()
+        gaps = []
+        if truncated:
+            gaps.append(tradeflow.CoverageGap(start, end, "PAGE_TRUNCATED"))
+        if not complete and not truncated:
+            gaps.append(tradeflow.CoverageGap(start, end, "SAMPLED"))
+        flow = tradeflow.normalize(
+            await self._trade_events(item.launch_id), covered_from=start, covered_to=end, gaps=gaps
+        )
+        record = await self._launch(item.launch_id)
+        metrics = tradeflow.window_metrics(
+            flow, start, end, known_at=end, creator=None if record is None else record.creator
+        )
+        metrics |= {
+            "signatures": {
+                "basis": "MEASURED",
+                "seen": len(page),
+                "failed": sum(1 for entry in page if entry.failed),
+                "successful_new": len(ok),
+                "page_limit": self.config.signature_page,
+                "page_truncated": truncated,
+                "note": "signatures touching the curve account (trades and any other "
+                "instruction); a full page means earlier ones may be missing",
+            },
+            "transactions": {
+                "allowed_by_budget": allowed,
+                "fetched": fetched,
+                "not_found": not_found,
+                "decode": dict(sorted(notes.items())),
+                "coverage_ratio": None if not ok else str(Decimal(fetched) / Decimal(len(ok))),
+            },
+            "window_offset_seconds": task.offset,
+        }
+        await self._window(item, start, end, complete=complete, metrics=metrics)
+        item.last_trade_end = end
+        item.reserves_at_last_trade = await self._latest_reserves(item.launch_id, None)
+        self.report.trades_stored += stored
+        self.report.trade_decode.update(notes)
+        self.report.windows["COMPLETE" if complete else "INCOMPLETE"] += 1
+        state = "DONE" if complete else "PARTIAL"
+        reason = None
+        if not complete:
+            reason = (
+                "PAGE_TRUNCATED" if truncated else ("SAMPLED" if fetched < len(ok) else "DECODE")
+            )
+        return state, reason, {"signatures": len(page), "fetched": fetched, "trades": stored}
+
+    async def _store_trades(self, launch_id: UUID, events: list[tradeflow.TradeEvent]) -> int:
+        if not events:
+            return 0
+        async with self.sessions.begin() as session:
+            for event in events:
+                await session.execute(
+                    insert(schema_v4.trade_observations).values(
+                        id=uuid4(),
+                        launch_id=launch_id,
+                        run_id=self.run_id,
+                        signature=event.signature,
+                        event_index=event.event_index,
+                        slot=event.slot,
+                        side=event.side,
+                        trader=event.trader,
+                        base_raw=event.base_raw,
+                        quote_raw=event.quote_raw,
+                        virtual_quote_reserves=event.virtual_quote_reserves,
+                        virtual_token_reserves=event.virtual_token_reserves,
+                        occurred_at=event.occurred_at,
+                        occurred_at_basis=event.occurred_at_basis,
+                        received_at=event.received_at,
+                        source=event.source,
+                        basis=event.basis,
+                        commitment=event.commitment,
+                        payload_sha256=event.payload_sha256,
+                        is_fixture=self.is_fixture,
+                    )
+                )
+        return len(events)
+
+    async def _trade_events(self, launch_id: UUID) -> list[tradeflow.TradeEvent]:
+        table = schema_v4.trade_observations
+        async with self.sessions() as session:
+            rows = (
+                await session.execute(
+                    select(table)
+                    .where(table.c.launch_id == launch_id)
+                    .where(table.c.run_id == self.run_id)
+                )
+            ).mappings()
+            out = []
+            for row in rows:
+                out.append(
+                    tradeflow.TradeEvent(
+                        launch_key=str(launch_id),
+                        signature=row["signature"],
+                        event_index=row["event_index"],
+                        slot=row["slot"],
+                        side=row["side"],
+                        trader=row["trader"],
+                        base_raw=int(row["base_raw"]),
+                        quote_raw=None if row["quote_raw"] is None else int(row["quote_raw"]),
+                        occurred_at=None
+                        if row["occurred_at"] is None
+                        else _aware(row["occurred_at"]),
+                        received_at=_aware(row["received_at"]),
+                        source=row["source"],
+                        basis=row["basis"],
+                        commitment=row["commitment"],
+                        payload_sha256=row["payload_sha256"],
+                        virtual_quote_reserves=None
+                        if row["virtual_quote_reserves"] is None
+                        else int(row["virtual_quote_reserves"]),
+                        virtual_token_reserves=None
+                        if row["virtual_token_reserves"] is None
+                        else int(row["virtual_token_reserves"]),
+                        occurred_at_basis=row["occurred_at_basis"],
+                    )
+                )
+        return out
+
+    async def _window(
+        self,
+        item: Followed,
+        start: datetime,
+        end: datetime,
+        *,
+        complete: bool,
+        metrics: dict[str, Any],
+    ) -> None:
+        async with self.sessions.begin() as session:
+            await session.execute(
+                insert(schema_v4.trade_windows).values(
+                    id=uuid4(),
+                    launch_id=item.launch_id,
+                    window_start=start,
+                    window_end=end,
+                    known_at=end,
+                    rules_version=tradeflow.RULES_VERSION,
+                    complete=complete,
+                    metrics=metrics,
+                    computed_at=self._wall(),
+                )
+            )
+
+    async def _wallet(self, task: DepthTask) -> tuple[str, str | None, dict[str, Any]]:
+        wallet = task.subject
+        depth = task.depth or 0
+        if wallet is None or not _is_address(wallet):
+            return "NOT_APPLICABLE", "NO_WALLET", {}
+        if wallet in self._expanded:
+            self.report.funding["ALREADY_EXPANDED"] += 1
+            return "NOT_APPLICABLE", "ALREADY_EXPANDED_IN_THIS_RUN", {"wallet": wallet}
+        self._expanded.add(wallet)
+        answer = await self._call(
+            task,
+            "getSignaturesForAddress",
+            self.rpc.get_signatures_for_address(
+                wallet, until=None, limit=self.config.signature_page, commitment=READ_COMMITMENT
+            ),
+        )
+        try:
+            page = signature_page(answer, limit=self.config.signature_page)
+        except ValueError:
+            self.report.errors["SIGNATURES_MALFORMED"] += 1
+            return "PROVIDER_ERROR", "SIGNATURES_MALFORMED", {}
+        complete = len(page) < self.config.signature_page
+        row: dict[str, Any] = {
+            "history_signatures": len(page),
+            "history_failed": sum(1 for entry in page if entry.failed),
+            "history_complete": complete,
+            "oldest_signature": page[-1].signature if page else None,
+            "oldest_block_time": page[-1].block_time if page else None,
+            "newest_block_time": page[0].block_time if page else None,
+        }
+        funding: dict[str, Any] | None = None
+        coverage = "HISTORY_TRUNCATED"
+        read: list[str] = []
+        if complete and page:
+            coverage = "NO_FUNDING_IN_OLDEST"
+            for entry in list(reversed(page))[: self.config.funding_transactions]:
+                if entry.failed:
+                    continue
+                result = await self._call(
+                    task,
+                    "getTransaction",
+                    self.rpc.get_transaction(entry.signature, commitment=READ_COMMITMENT),
+                )
+                read.append(entry.signature)
+                if result is None:
+                    continue
+                funding = funding_from_transaction(
+                    result, wallet=wallet, received_at=self._wall(), is_fixture=self.is_fixture
+                )
+                if funding is not None:
+                    coverage = "FUNDING_FOUND"
+                    break
+        elif complete:
+            coverage = "NO_HISTORY"
+        self.report.funding[coverage] += 1
+        async with self.sessions.begin() as session:
+            await session.execute(
+                insert(schema_v4.wallet_funding).values(
+                    id=uuid4(),
+                    run_id=self.run_id,
+                    launch_id=task.launch_id,
+                    wallet=wallet,
+                    depth=depth,
+                    role="CREATOR" if depth == 0 else "FUNDER",
+                    funder=None if funding is None else funding["funder"],
+                    funding_signature=None if funding is None else funding["signature"],
+                    funding_slot=None if funding is None else funding["slot"],
+                    funding_block_time=None if funding is None else funding["block_time"],
+                    funding_lamports=None if funding is None else funding["lamports"],
+                    relation=None if funding is None else funding["relation"],
+                    coverage=coverage,
+                    basis="MEASURED",
+                    recorded_at=self._wall(),
+                    detail={
+                        "transactions_read": read,
+                        "page_limit": self.config.signature_page,
+                        "note": "a full page is a truncated history: its oldest entry is not "
+                        "the first transaction, so no funding is searched",
+                    },
+                    **row,
+                )
+            )
+        if (
+            funding is not None
+            and depth < self.config.creator_depth
+            and funding["funder"] not in self._expanded
+        ):
+            item = self.followed[task.launch_id]
+            await self._enqueue(self._wallet_task(item, funding["funder"], depth + 1))
+        state = "DONE" if coverage in ("FUNDING_FOUND", "NO_HISTORY") else "PARTIAL"
+        return state, None if state == "DONE" else coverage, {"wallet": wallet, "depth": depth}
+
+    # -- the end -------------------------------------------------------------------------
+
+    async def finalize(self) -> None:
+        """Database only: every task still queued is recorded as never run."""
+        now = self._wall()
+        for task in sorted(self.queue, key=lambda item: item.priority):
+            if task.due_at >= self.window_end or now < task.due_at:
+                await self._finish(task, "WINDOW_CLOSED", "DUE_AFTER_PROVIDER_WINDOW", {})
+            else:
+                await self._finish(task, "MISSED_DEADLINE", "NOT_STARTED_BEFORE_STOP", {})
+        self.queue.clear()
+
+
+__all__ = [
+    "RUNNER_VERSION",
+    "SELECTION_RULE",
+    "TRADE_DISCRIMINATOR",
+    "DepthCollector",
+    "DepthConfig",
+    "DepthRefused",
+    "DepthReport",
+    "DepthTask",
+    "Followed",
+    "SignatureInfo",
+    "funding_from_transaction",
+    "signature_page",
+    "spread",
+    "trades_from_transaction",
+]

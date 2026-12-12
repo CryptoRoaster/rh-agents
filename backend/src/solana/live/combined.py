@@ -30,7 +30,13 @@ enforced in code before a request is sent, never by watching:
   stops the run (`BUDGET_EXHAUSTED:HELIUS_CREDIT_RATE_EXCEEDED`);
 - `single_run`: the approval allows one run in its database, ever;
 - `run_scope`: only launches first detected in this run are read, scored,
-  measured or assessed; an earlier run's rows stay exactly as they are.
+  measured or assessed; an earlier run's rows stay exactly as they are;
+- `stop_on_rate_limited`: the first HTTP 429 ends the run (no retry series);
+- `depth` (`src.solana.live.depth`): the evidence-depth collection runs as a
+  third loop on the same `RpcClient` (every guard above holds for it), and
+  PumpPortal discovery ends after `depth.discovery_seconds` while the provider
+  window goes on for the follow-ups. Baseline passes and depth tasks take
+  turns on one lock, so the rate window is planned by one of them at a time.
 
 The window also ends on the wall clock: a machine that slept (monotonic time
 stands still on macOS) never stretches it.
@@ -68,6 +74,7 @@ from src.solana.live.budget import Budget, BudgetExhausted, BudgetLimits
 from src.solana.live.claims import ClaimSink
 from src.solana.live.costs import PLANS, PeriodLimits, Provider, ProviderPlan, helius_credits
 from src.solana.live.deadlines import RunDeadlines
+from src.solana.live.depth import DepthCollector, DepthConfig
 from src.solana.live.enrichment import Enricher, EnrichmentCaps
 from src.solana.live.ledger import ProviderLedger, Spend
 from src.solana.live.passes import Passes
@@ -145,6 +152,8 @@ class CombinedConfig:
     helius_credit_rate: tuple[int, float] | None = None
     single_run: bool = False
     run_scope: bool = False
+    stop_on_rate_limited: bool = False
+    depth: DepthConfig | None = None
 
     def __post_init__(self) -> None:
         if not 0 < self.duration_seconds <= 24 * 3600:
@@ -157,6 +166,13 @@ class CombinedConfig:
             raise CombinedRefused("a credit rate cap is positive")
         if self.allowed_methods is not None and not self.allowed_methods:
             raise CombinedRefused("an allow-list names at least one method")
+        if self.depth is not None:
+            if not self.run_scope:
+                raise CombinedRefused("a depth collection follows only its own run's launches")
+            if self.depth.discovery_seconds > self.duration_seconds:
+                raise CombinedRefused("discovery ends within the provider window")
+            if self.run_limits.get(Provider.HELIUS_FREE, PeriodLimits()).credits is None:
+                raise CombinedRefused("a depth collection needs a Helius run credit cap")
 
     @property
     def is_fixture(self) -> bool:
@@ -185,6 +201,7 @@ class CombinedObserver:
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         on_deadlines: Callable[[RunDeadlines], None] | None = None,
+        run_id: UUID | None = None,
     ) -> None:
         self.config = config
         self._on_deadlines = on_deadlines
@@ -214,7 +231,7 @@ class CombinedObserver:
             "enrichment": [],
             "passes": [],
         }
-        self.run_id = uuid4()
+        self.run_id = run_id or uuid4()
         self.discovery_budget: Budget | None = None
         self.helius_budget: Budget | None = None
         self.subscriber: PumpPortalSubscriber | None = None
@@ -225,6 +242,14 @@ class CombinedObserver:
         self.scope_since: datetime | None = None
         # Reserved Helius credits of the trailing rate window: (monotonic, credits).
         self._credits_window: deque[tuple[float, int]] = deque()
+        # Every Helius attempt this run charged to the ledger (credits, attempts).
+        self.helius_reserved = 0
+        self.helius_attempts = 0
+        # Baseline passes and depth tasks take turns on the provider.
+        self.helius_lock = asyncio.Lock()
+        self.depth: DepthCollector | None = None
+        self._discovery_end: float | None = None
+        self._discovery_wall_end: datetime | None = None
         self.diagnostics_errors: dict[str, int] = {}
         self.timeline: dict[str, Any] = {
             "approved_seconds": config.duration_seconds,
@@ -243,6 +268,8 @@ class CombinedObserver:
             "helius_refused_unexpected_method": 0,
             "helius_refused_credit_rate": 0,
             "last_pumpportal_frame_at": None,
+            "discovery_end_at": None,
+            "discovery_closed_at": None,
             "socket_closed_at": None,
             "drain_started_at": None,
             "tasks_drained_at": None,
@@ -269,6 +296,22 @@ class CombinedObserver:
         if self._wall_end is not None and self._wall() >= self._wall_end:
             return True
         return self._window_end is not None and self._monotonic() >= self._window_end
+
+    def discovery_closed(self) -> bool:
+        """PumpPortal stops after its own (shorter) window; follow-ups go on."""
+        if self.window_closed():
+            return True
+        if self._discovery_wall_end is not None and self._wall() >= self._discovery_wall_end:
+            return True
+        return self._discovery_end is not None and self._monotonic() >= self._discovery_end
+
+    def credits_left(self) -> int:
+        cap = self.config.run_limits.get(Provider.HELIUS_FREE, PeriodLimits()).credits
+        return 0 if cap is None else cap - self.helius_reserved
+
+    def requests_left(self) -> int:
+        cap = self.config.run_limits.get(Provider.HELIUS_FREE, PeriodLimits()).requests
+        return 10**9 if cap is None else cap - self.helius_attempts
 
     def _fail(self, error: BaseException) -> None:
         if isinstance(error, BudgetExhausted):
@@ -312,6 +355,8 @@ class CombinedObserver:
             if rate is not None and entry in self._credits_window:
                 self._credits_window.remove(entry)  # refused by the ledger: nothing reserved
             raise
+        self.helius_reserved += credits
+        self.helius_attempts += 1
         if self.window_closed():
             self.timeline["helius_charged_not_sent"] += 1
             return
@@ -353,6 +398,10 @@ class CombinedObserver:
         return max(0, cap - used)
 
     async def _helius_pass(self) -> None:
+        async with self.helius_lock:
+            await self._helius_pass_locked()
+
+    async def _helius_pass_locked(self) -> None:
         # Re-checked every pass: a new UTC day (or month) resumes Helius work;
         # an exhausted run guard or run budget never does.
         assert self.helius_budget is not None
@@ -465,6 +514,30 @@ class CombinedObserver:
         await self._pause(self._remaining())
         self._stop("DURATION_REACHED")
 
+    async def _depth_loop(self) -> None:
+        assert self.depth is not None and self.config.depth is not None
+        while not self._halt.is_set():
+            remaining = self._remaining()
+            if remaining <= 0:
+                break
+            await self._pause(min(self.config.depth.tick_seconds, remaining))
+            if self._halt.is_set():
+                break
+            if await self.ledger.exhausted(Provider.HELIUS_FREE) is not None:
+                self._helius_exhausted("HELIUS_LEDGER_EXHAUSTED")
+                break
+            try:
+                await self.depth.step()
+            except BudgetExhausted as error:
+                self._helius_exhausted(error.code)
+                if not self.config.stop_on_helius_exhausted:
+                    break
+            except ProviderWindowClosed:
+                break
+            except RpcError as error:
+                self._fail(error)
+                break
+
     async def _maintain(self) -> None:
         last_pass = self._monotonic()
         while not self._halt.is_set():
@@ -507,6 +580,15 @@ class CombinedObserver:
             "provider_schema": self.subscriber.schema.summary(),
             "diagnostic_samples": self.subscriber.samples.summary()
             | {"flush_errors": dict(self.diagnostics_errors)},
+            "depth": None
+            if self.depth is None
+            else {
+                "config": self.config.depth.document() if self.config.depth else None,
+                "report": self.depth.report.as_dict(),
+                "queued": len(self.depth.queue),
+            },
+            "helius_reserved_this_run": self.helius_reserved,
+            "helius_attempts_this_run": self.helius_attempts,
             "coverage_note": (
                 "PumpPortal has no sequence numbers or replay: launches during a gap "
                 "are not recovered and completeness is not claimed."
@@ -525,6 +607,7 @@ class CombinedObserver:
             else {"credits": rate[0], "seconds": rate[1]},
             "helius_credits_in_rate_window": sum(item for _, item in self._credits_window),
             "single_run": self.config.single_run,
+            "stop_on_rate_limited": self.config.stop_on_rate_limited,
             "scope_since": self.scope_since.isoformat() if self.scope_since else None,
         }
 
@@ -556,6 +639,12 @@ class CombinedObserver:
             approved_seconds=self.config.duration_seconds,
             local_drain_limit_seconds=LOCAL_DRAIN_LIMIT_SECONDS,
         )
+        if self.config.depth is not None:
+            self._discovery_end = self._monotonic() + self.config.depth.discovery_seconds
+            self._discovery_wall_end = began + timedelta(
+                seconds=self.config.depth.discovery_seconds
+            )
+            self.timeline["discovery_end_at"] = self._discovery_wall_end.isoformat()
         self.timeline["started_at"] = began.isoformat()
         self.timeline["window_end_at"] = deadlines.observation_end_at.isoformat()
         for name in (
@@ -611,9 +700,28 @@ class CombinedObserver:
             closed=self.window_closed,
             max_attempts_per_second=self.config.helius_attempts_per_second,
             strict=self.config.stop_on_helius_exhausted,
+            stop_on_rate_limited=self.config.stop_on_rate_limited,
         )
         self.enricher = Enricher(self.sessions, self._rpc, caps=self.config.caps, wall=self._wall)
         self.enricher.scope_since = self.scope_since
+        if self.config.depth is not None:
+            assert self.scope_since is not None and self._wall_end is not None
+            self.depth = DepthCollector(
+                self.config.depth,
+                sessions=self.sessions,
+                rpc=self._rpc,
+                enricher=self.enricher,
+                run_id=self.run_id,
+                is_fixture=self.config.is_fixture,
+                scope_since=self.scope_since,
+                window_end=self._wall_end,
+                credits_left=self.credits_left,
+                requests_left=self.requests_left,
+                rate_room=self._rate_room,
+                lock=self.helius_lock,
+                wall=self._wall,
+                rate_reserve=RATE_RESERVE_CREDITS,
+            )
         self.subscriber = PumpPortalSubscriber(
             self._ws[0],
             self._ws[1],
@@ -625,7 +733,7 @@ class CombinedObserver:
             wall=self._wall,
             monotonic=self._monotonic,
             sleep=self._sleep,
-            closed=self.window_closed,
+            closed=self.discovery_closed if self.config.depth is not None else self.window_closed,
         )
         subscriber = asyncio.create_task(
             self.subscriber.run(self._halt, self._on_claim, self._on_gap)
@@ -635,8 +743,36 @@ class CombinedObserver:
         external = asyncio.create_task(stop.wait())
         halted = asyncio.create_task(self._halt.wait())
         tasks: set[asyncio.Task[Any]] = {subscriber, maintenance, deadline, external, halted}
+        depth_task = None
+        if self.depth is not None:
+            depth_task = asyncio.create_task(self._depth_loop())
+            tasks.add(depth_task)
         try:
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            waiting = set(tasks)
+            while True:
+                done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+                # Discovery ending on its own (depth runs) is not a stop: the
+                # follow-ups go on until the provider window ends.
+                if (
+                    self.depth is not None
+                    and done == {subscriber}
+                    and not subscriber.cancelled()
+                    and subscriber.exception() is None
+                    and not self._halt.is_set()
+                    and self.discovery_closed()
+                ):
+                    self.timeline["discovery_closed_at"] = self._wall().isoformat()
+                    waiting.discard(subscriber)
+                    continue
+                # The depth loop ends early only on a stop it caused itself.
+                if depth_task is not None and done == {depth_task} and not self._halt.is_set():
+                    failure = depth_task.exception() if not depth_task.cancelled() else None
+                    if failure is not None:
+                        self._fail(failure)
+                    else:
+                        waiting.discard(depth_task)
+                        continue
+                break
             if external in done:
                 self._stop("STOP_REQUESTED")
             for task in (subscriber, maintenance):
@@ -645,21 +781,26 @@ class CombinedObserver:
                     self._fail(failure)
             self._stop("STOPPED")
             self.timeline["drain_started_at"] = self._wall().isoformat()
-            await asyncio.wait({subscriber, maintenance}, timeout=DRAIN_SECONDS)
+            draining = {subscriber, maintenance} | ({depth_task} if depth_task else set())
+            await asyncio.wait(draining, timeout=DRAIN_SECONDS)
             self.timeline["tasks_drained_at"] = self._wall().isoformat()
         finally:
             for task in tasks:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            for task in (subscriber, maintenance):
-                if task.done() and not task.cancelled() and task.exception() is not None:
-                    self._fail(task.exception())  # type: ignore[arg-type]
+            for task in (subscriber, maintenance, *((depth_task,) if depth_task else ())):
+                if task.done() and not task.cancelled():
+                    failure = task.exception()
+                    if failure is not None:
+                        self._fail(failure)
         self._stop("STOPPED")
         final_started = self._monotonic()
         try:
             async with asyncio.timeout(DRAIN_SECONDS):  # database only, and bounded
                 await self._passes(with_rpc=False)
+                if self.depth is not None:
+                    await self.depth.finalize()
         except Exception as error:  # noqa: BLE001 - recorded, the stop still completes
             self.reports["passes"].append({"final_pass_error": type(error).__name__})
         self.timeline["final_pass_seconds"] = round(self._monotonic() - final_started, 3)

@@ -4,7 +4,8 @@
     uv run python -m src.solana.live.run fixture --duration 600 --speed 1
     uv run python -m src.solana.live.run live --duration 1800     # needs approval 01
     uv run python -m src.solana.live.run discovery-fixture --duration 120 --speed 1
-    uv run python -m src.solana.live.run discovery-live --duration 3600  # needs approval 03
+    uv run python -m src.solana.live.run discovery-live --duration 4560  # needs approval 04
+    uv run python -m src.solana.live.run depth-fixture --duration 260
     uv run python -m src.solana.live.run stop
     uv run python -m src.solana.live.run status
     uv run python -m src.solana.live.run budgets
@@ -50,6 +51,22 @@ database already recorded a run under the key. That run took place on
 2026-12-11, and LIVE03 is consumed: no approval is open for `discovery-live`
 now, and a new run needs a new order with its own key.
 
+`RH_SOLANA_LIVE_OBSERVATION_04` (LIVE04) is the evidence-depth collection
+(`src.solana.live.depth`): one run of at most 4560 s on the fresh database
+`solana_discovery_live04` (schema 4, holding no observation before), with
+PumpPortal discovery for 2700 s and follow-ups of at most 1800 s per launch,
+at most 60 followed launches, a run budget of 18 000 reserved Helius credits
+and 6 000 requests (every attempt counted), at most 2 000 reserved credits in
+any 300 s, 5 attempts per second, 2 at a time, five read methods (the four
+enrichment methods and `getSignaturesForAddress`), and the first HTTP 429
+ends the run. Before anything is sent it also requires: the code it runs is
+the commit the operator names (`SOLANA_LIVE_CODE_SHA`, equal to `git HEAD`,
+no tracked change), no other provider consumer runs on this machine, and a
+claim of the approval that exists nowhere yet — a marker file on this machine
+(created exclusively) and a row in the database's
+`solana_depth_approval_claims` (unique key), both naming the run id, code
+version, database identity, provider hosts, limits digest and duration.
+
 Approval keys are never reused; each approval has its own run budget on top
 of the Helius/PumpPortal day and month budgets in `src.solana.live.costs`.
 
@@ -66,6 +83,7 @@ appears (`stop` creates it) or when any budget limit is reached.
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import pwd
@@ -78,14 +96,18 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
-from typing import Final
+from typing import Any, Final
 from urllib.parse import urlsplit
+from uuid import UUID, uuid4
 
+from sqlalchemy import insert, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError, IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from src.solana.live.budget import BudgetLimits
+from src.solana.live.codeversion import CodeVersionRefused
+from src.solana.live.codeversion import code_version as _code_version
 from src.solana.live.combined import (
     CombinedConfig,
     CombinedMode,
@@ -94,6 +116,8 @@ from src.solana.live.combined import (
 )
 from src.solana.live.costs import PeriodLimits, Provider
 from src.solana.live.deadlines import RunDeadlines
+from src.solana.live.depth import DepthConfig
+from src.solana.live.depth_fixture import DepthHeliusFixturePort
 from src.solana.live.fixture import FixtureHttpPort, FixtureWsPort, build_scenario
 from src.solana.live.ledger import ledger_rows
 from src.solana.live.observer import Observer, ObserverConfig, ObserverMode
@@ -112,9 +136,11 @@ from src.solana.live.watchdog import (
 from src.solana.persistence import (
     MIGRATIONS,
     IsolationError,
+    MigrationRefused,
     assert_isolated,
     create_engine,
     database_url,
+    holds_observations,
     migrate,
     schema_version,
 )
@@ -126,7 +152,9 @@ WS_URL_ENV: Final = "SOLANA_RPC_WS_URL"
 STOP_DIR: Final = Path(tempfile.gettempdir()) / f"rh-solana-observer-{os.getuid()}"
 MAX_LIVE_DURATION: Final = 1_800
 DISCOVERY_APPROVED_ORDER: Final = "RH_SOLANA_LIVE_OBSERVATION_02"
-MAX_DISCOVERY_LIVE_DURATION: Final = 3_600
+# The longest provider window any discovery approval may have (LIVE04: 45 min
+# discovery, 30 min follow-up, 1 min margin).
+MAX_DISCOVERY_LIVE_DURATION: Final = 4_560
 # Approval 02's own caps for its whole lifetime (all its runs together).
 LIVE02_RUN_LIMITS: Final = {
     Provider.HELIUS_FREE: PeriodLimits(credits=5_000, requests=4_000),
@@ -135,6 +163,7 @@ LIVE02_RUN_LIMITS: Final = {
     ),
 }
 LIVE03_APPROVAL: Final = "RH_SOLANA_LIVE_OBSERVATION_03"
+LIVE04_APPROVAL: Final = "RH_SOLANA_LIVE_OBSERVATION_04"
 
 
 @dataclass(frozen=True)
@@ -151,6 +180,20 @@ class DiscoveryApproval:
     # The database must already hold a stopped run under this key: it names
     # the one database the approval was given for, not merely its name.
     predecessor_key: str | None = None
+    # The evidence-depth collection this run carries (None: discovery only).
+    depth: DepthConfig | None = None
+    # The database's exact schema version, and whether it must hold no
+    # observation at all before the run (a fresh database).
+    schema_version: int | None = None
+    fresh_database: bool = False
+    # The first HTTP 429 ends the run (no retry series).
+    stop_on_rate_limited: bool = False
+    # No other provider consumer may run on this machine.
+    exclusive: bool = False
+    # The run claims the approval in its database too, bound to the code
+    # version (`SOLANA_LIVE_CODE_SHA` = git HEAD), database identity, provider
+    # hosts, limits and duration.
+    bind_claim: bool = False
 
 
 LIVE03: Final = DiscoveryApproval(
@@ -172,6 +215,37 @@ LIVE03: Final = DiscoveryApproval(
     helius_credit_rate=(100, 300.0),  # more than 20 credits a minute over 5 minutes
     predecessor_key="RH_SOLANA_LIVE_OBSERVATION_02",  # LIVE03 continues LIVE02's database
 )
+LIVE04: Final = DiscoveryApproval(
+    key=LIVE04_APPROVAL,
+    database="solana_discovery_live04",
+    max_duration_seconds=4_560,
+    run_limits=MappingProxyType(
+        {
+            Provider.HELIUS_FREE: PeriodLimits(credits=18_000, requests=6_000),
+            Provider.PUMPPORTAL_FREE: PeriodLimits(
+                credits=0, ws_messages=10_000, ws_bytes=20_000_000, reconnects=20
+            ),
+        }
+    ),
+    allowed_methods=frozenset(
+        {
+            "getMultipleAccounts",
+            "getSignatureStatuses",
+            "getTokenLargestAccounts",
+            "getTransaction",
+            "getSignaturesForAddress",
+        }
+    ),
+    helius_attempts_per_second=5,
+    helius_credit_rate=(2_000, 300.0),
+    predecessor_key=None,
+    depth=DepthConfig(),
+    schema_version=4,
+    fresh_database=True,
+    stop_on_rate_limited=True,
+    exclusive=True,
+    bind_claim=True,
+)
 # Only these URL parameters may accompany an approved run's database: one
 # such as `database=` or `dbname=` would connect elsewhere than the URL names.
 APPROVED_URL_PARAMETERS: Final = frozenset({"host", "port"})
@@ -182,6 +256,19 @@ FIXTURE_RUN_LIMITS: Final = {
     Provider.HELIUS_FREE: PeriodLimits(credits=2_000),
     Provider.PUMPPORTAL_FREE: PeriodLimits(credits=0, ws_messages=5_000),
 }
+# The depth collection on the synthetic stream, its windows scaled to minutes.
+FIXTURE_DEPTH: Final = DepthConfig(
+    max_followed=6,
+    discovery_seconds=40,
+    follow_seconds=200,
+    holder_offsets=(20, 60),
+    trade_offsets=(30, 90, 180),
+    curve_seconds=10,
+    signature_page=20,
+    tick_seconds=1,
+    reserve_credits=50,
+    reserve_requests=10,
+)
 
 
 class Refused(RuntimeError):
@@ -208,9 +295,12 @@ def provider_url(environ: Mapping[str, str], name: str, scheme: str) -> str:
 # Approval 02 (LIVE02) and approval 03 (LIVE03, 2026-12-11) likewise: each
 # had its one run.
 CONSUMED_APPROVALS: Final = frozenset({APPROVED_ORDER, DISCOVERY_APPROVED_ORDER, LIVE03_APPROVAL})
-# Approvals `discovery-live` accepts now: none. LIVE03 stays defined above as
-# the record of what its run was allowed to do.
-DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType({})
+# Approvals `discovery-live` accepts now: LIVE04, for its one run (order
+# RH-SOLANA-LIVE-OBSERVATION-04). LIVE03 stays defined above as the record of
+# what its run was allowed to do.
+DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType(
+    {LIVE04_APPROVAL: LIVE04}
+)
 
 
 def approve_live(environ: Mapping[str, str]) -> tuple[str, str]:
@@ -394,6 +484,18 @@ async def check_bound_database(
             raise Refused(
                 f"{approval.key} is bound to the database {approval.database}, connected to {name}"
             )
+        if approval.schema_version is not None:
+            version = await schema_version(await session.connection())
+            if version != approval.schema_version:
+                raise Refused(
+                    f"{approval.key} runs on schema {approval.schema_version} only "
+                    f"(the database is at {version})"
+                )
+        if approval.fresh_database and await holds_observations(await session.connection()):
+            raise Refused(
+                f"{approval.key} runs only on a fresh database: {approval.database} "
+                "already holds observations"
+            )
         if approval.predecessor_key is not None:
             earlier = (
                 await session.execute(
@@ -410,7 +512,7 @@ async def check_bound_database(
                 )
 
 
-def claim_approval(home: Path, key: str) -> Path:
+def claim_approval(home: Path, key: str, record: Mapping[str, Any] | None = None) -> Path:
     """Mark the approval used on this machine, once (O_EXCL), or refuse."""
     directory = home / APPROVAL_MARKERS
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -425,8 +527,115 @@ def claim_approval(home: Path, key: str) -> Path:
             f"{key} was already used on this machine ({path}): an approval allows one run"
         ) from None
     with os.fdopen(descriptor, "w") as marker:
-        marker.write(f"{key} {datetime.now(UTC).isoformat()}\n")
+        if record is None:
+            marker.write(f"{key} {datetime.now(UTC).isoformat()}\n")
+        else:
+            marker.write(json.dumps(dict(record), sort_keys=True, default=str) + "\n")
     return path
+
+
+def code_version(environ: Mapping[str, str]) -> str:
+    try:
+        return _code_version(environ)
+    except CodeVersionRefused as error:
+        raise Refused(str(error)) from None
+
+
+def limits_document(approval: DiscoveryApproval) -> dict[str, Any]:
+    return {
+        "key": approval.key,
+        "database": approval.database,
+        "max_duration_seconds": approval.max_duration_seconds,
+        "run_limits": {
+            provider.value: {
+                name: getattr(limits, name)
+                for name in ("credits", "requests", "ws_messages", "ws_bytes", "reconnects")
+            }
+            for provider, limits in sorted(approval.run_limits.items())
+        },
+        "allowed_methods": sorted(approval.allowed_methods),
+        "helius_attempts_per_second": approval.helius_attempts_per_second,
+        "helius_credit_rate": list(approval.helius_credit_rate),
+        "depth": None if approval.depth is None else approval.depth.document(),
+        "schema_version": approval.schema_version,
+        "fresh_database": approval.fresh_database,
+        "stop_on_rate_limited": approval.stop_on_rate_limited,
+    }
+
+
+def limits_digest(approval: DiscoveryApproval) -> str:
+    canonical = json.dumps(limits_document(approval), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+async def database_identity(sessions: async_sessionmaker) -> dict[str, Any]:  # type: ignore[type-arg]
+    """What names this database beyond its name (PostgreSQL); the file name on SQLite."""
+    async with sessions() as session:
+        if session.get_bind().dialect.name != "postgresql":
+            return {"database": Path(session.get_bind().url.database or "").stem}
+        row = (
+            await session.execute(
+                text(
+                    "select current_database(), "
+                    "(select oid from pg_database where datname = current_database()), "
+                    "current_setting('server_version_num'), current_setting('port')"
+                )
+            )
+        ).one()
+        identity: dict[str, Any] = {
+            "database": row[0],
+            "oid": int(row[1]),
+            "server_version_num": row[2],
+            "port": row[3],
+        }
+    async with sessions() as session:
+        try:
+            system = (
+                await session.execute(text("select system_identifier from pg_control_system()"))
+            ).scalar_one()
+            identity["system_identifier"] = str(system)
+        except Exception:  # noqa: BLE001 - a role without the right: recorded as unknown
+            identity["system_identifier"] = None
+    return identity
+
+
+def check_exclusive(own_pid: int, *, listing: str | None = None) -> None:
+    """No other provider consumer (observer, launcher, wallet pilot) on this machine."""
+    from src.solana.wallets.live import process_consumers
+
+    others = process_consumers(own_pid, listing)
+    if others is None:
+        raise Refused("the process list cannot be read: exclusivity is not proven")
+    if others:
+        kinds = ", ".join(sorted({item["kind"] for item in others}))
+        raise Refused(f"another provider consumer runs on this machine ({kinds})")
+
+
+async def claim_in_database(
+    sessions: async_sessionmaker,  # type: ignore[type-arg]
+    approval: DiscoveryApproval,
+    record: Mapping[str, Any],
+) -> None:
+    """The approval's one claim in its database (the key is unique there)."""
+    from src.solana.evidence.schema_v4 import approval_claims
+
+    try:
+        async with sessions.begin() as session:
+            await session.execute(
+                insert(approval_claims).values(
+                    approval_key=approval.key,
+                    run_id=UUID(str(record["run_id"])),
+                    claimed_at=datetime.fromisoformat(str(record["claimed_at"])),
+                    code_version=str(record["code_version"]),
+                    database_identity=dict(record["database_identity"]),
+                    provider_hosts=str(record["provider_hosts"]),
+                    limits_digest=str(record["limits_digest"]),
+                    limits=dict(record["limits"]),
+                    duration_seconds=int(record["duration_seconds"]),
+                )
+            )
+    except IntegrityError:
+        raise Refused(f"{approval.key} is already claimed in this database") from None
 
 
 def check_discovery_duration(duration: float, limit: float = MAX_DISCOVERY_LIVE_DURATION) -> None:
@@ -495,6 +704,16 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     if args.command == "discovery-live":  # likewise refused before anything is touched
         _, approval = approve_discovery(environ)
         check_discovery_duration(args.duration, approval.max_duration_seconds)
+        if approval.bind_claim:
+            code_version(environ)
+        if args.identity_file is not None:
+            check_identity_file(args.identity_file)
+    if args.command == "depth-fixture":
+        if not FIXTURE_DEPTH.discovery_seconds <= args.duration <= MAX_DISCOVERY_LIVE_DURATION:
+            raise Refused(
+                f"depth-fixture lasts {FIXTURE_DEPTH.discovery_seconds:g}"
+                f"–{MAX_DISCOVERY_LIVE_DURATION} s"
+            )
         if args.identity_file is not None:
             check_identity_file(args.identity_file)
     if args.command == "quality-replay":  # its own URL: never the observer's database
@@ -505,6 +724,8 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
         try:
             async with engine.begin() as connection:
                 version = await migrate(connection)
+        except MigrationRefused as error:
+            raise Refused(str(error)) from None
         finally:
             await engine.dispose()
         print(json.dumps({"schema_version": version}))
@@ -543,13 +764,65 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
                 provider_hosts="fixture://pumpportal+fixture://helius",
             )
         )
+    if args.command == "depth-fixture":
+        discovery = build_discovery_scenario(started, speed=1.0)
+        pumpportal = PumpPortalFixturePort(discovery)
+        return await _observe_combined(
+            CombinedObserver(
+                CombinedConfig(
+                    mode=CombinedMode.FIXTURE,
+                    approval_key=f"FIXTURE-DEPTH-{started:%Y%m%dT%H%M%S}",
+                    duration_seconds=args.duration,
+                    run_limits=dict(FIXTURE_RUN_LIMITS),
+                    pass_seconds=10,
+                    min_reconnect_seconds=1,
+                    run_scope=True,
+                    allowed_methods=LIVE04.allowed_methods,
+                    helius_attempts_per_second=5,
+                    helius_credit_rate=(2_000, 300.0),
+                    stop_on_rate_limited=True,
+                    depth=FIXTURE_DEPTH,
+                ),
+                sessions=sessions,
+                ws_port=pumpportal,
+                ws_url=PUMPPORTAL_URL,
+                http_port=DepthHeliusFixturePort(discovery, pumpportal),
+                http_url="fixture://in-process",
+                provider_hosts="fixture://pumpportal+fixture://helius",
+                # The watchdog's acceptance on this platform runs against a
+                # fixture observer: same identity file, no provider.
+                on_deadlines=None
+                if args.identity_file is None
+                else identity_hook(args.identity_file, f"FIXTURE-DEPTH-{started:%Y%m%dT%H%M%S}"),
+            )
+        )
     if args.command == "discovery-live":
         helius_url, approval = approve_discovery(environ)
         check_discovery_duration(args.duration, approval.max_duration_seconds)
+        code = code_version(environ) if approval.bind_claim else None
         await check_bound_database(sessions, approval)
+        if approval.exclusive:
+            check_exclusive(os.getpid())
+        run_id = uuid4()
+        hosts = f"{provider_host(PUMPPORTAL_URL)}+{provider_host(helius_url)}"
+        record: dict[str, Any] | None = None
+        if approval.bind_claim:
+            record = {
+                "approval_key": approval.key,
+                "run_id": str(run_id),
+                "claimed_at": datetime.now(UTC).isoformat(),
+                "code_version": code,
+                "database_identity": await database_identity(sessions),
+                "provider_hosts": hosts,
+                "limits_digest": limits_digest(approval),
+                "limits": limits_document(approval),
+                "duration_seconds": int(args.duration),
+            }
         # The account's own home (from the password database), not $HOME: a
         # changed environment never finds a fresh marker directory.
-        claim_approval(Path(pwd.getpwuid(os.getuid()).pw_dir), approval.key)
+        claim_approval(Path(pwd.getpwuid(os.getuid()).pw_dir), approval.key, record)
+        if record is not None:
+            await claim_in_database(sessions, approval, record)
         from src.solana.live import net  # the only network import, after the approval
 
         helius = net.HttpxPort()
@@ -568,16 +841,19 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
                         helius_credit_rate=approval.helius_credit_rate,
                         single_run=True,
                         run_scope=True,
+                        stop_on_rate_limited=approval.stop_on_rate_limited,
+                        depth=approval.depth,
                     ),
                     sessions=sessions,
                     ws_port=net.WebsocketsPort(),
                     ws_url=PUMPPORTAL_URL,
                     http_port=helius,
                     http_url=helius_url,
-                    provider_hosts=f"{provider_host(PUMPPORTAL_URL)}+{provider_host(helius_url)}",
+                    provider_hosts=hosts,
                     on_deadlines=None
                     if args.identity_file is None
                     else identity_hook(args.identity_file, approval.key),
+                    run_id=run_id,
                 )
             )
         finally:
@@ -640,8 +916,18 @@ def parser() -> argparse.ArgumentParser:
     )
     discovery_fixture.add_argument("--duration", type=float, default=120)
     discovery_fixture.add_argument("--speed", type=float, default=1.0)
+    depth_fixture = commands.add_parser(
+        "depth-fixture", help="the depth collection on the synthetic PumpPortal + Helius stream"
+    )
+    depth_fixture.add_argument("--duration", type=float, default=260)
+    depth_fixture.add_argument(
+        "--identity-file",
+        type=Path,
+        default=None,
+        help="write this run's identity for the watchdog (a new file, mode 0600)",
+    )
     discovery_live = commands.add_parser(
-        "discovery-live", help="free PumpPortal discovery + selective Helius (approval 03)"
+        "discovery-live", help="free PumpPortal discovery + selective Helius (approval 04)"
     )
     discovery_live.add_argument("--duration", type=float, default=MAX_DISCOVERY_LIVE_DURATION)
     discovery_live.add_argument(
