@@ -22,6 +22,7 @@ import {
   signalTitle,
   type ApprovalView,
   type BudgetReport,
+  type CollectionPlan,
   type MonitoringReport,
   type Overview,
   type QualityReport,
@@ -873,6 +874,92 @@ function budget(selection: Selection): BudgetReport {
   };
 }
 
+// Labelled UI fixture: a synthetic planner simulation, not a provider bill.
+function collectionPlan(selection: Selection, simulate = true): CollectionPlan {
+  const coverage = {
+    EARLY_OBSERVATION: 1,
+    DUE_WINDOW: 0.9222,
+    HOLDER_CAPTURE: 1,
+    TRADE_ACTIVITY: 0.5833,
+    WALLET_DEEPENING: 1,
+  };
+  const simulation = (scenario: string, stopped: string | null) => ({
+    label: `SIMULATED:SYNTH-RUN-B:${scenario}`,
+    basis: "SIMULATED" as const,
+    policy: "evidence-planner-v1",
+    launches: stopped ? 40 : 20,
+    launches_recorded: 40,
+    tasks: 260,
+    requests: 780,
+    reserved_credits: stopped ? 18000 : 5300,
+    expected_credits_known_methods: 700,
+    expected_unknown_calls: 55,
+    peak_rps: 5,
+    peak_concurrency: 2,
+    peak_rate_window_credits: 2000,
+    limits_held: true,
+    stopped,
+    coverage,
+    agent_coverage: {},
+    states: { DONE: 230 },
+    note: "nothing was sent; figures are a simulation, never a provider bill",
+  });
+  return {
+    selection,
+    plan: "evidence-depth-collection-v1",
+    enabled: false,
+    authorized: false,
+    approval_key: null,
+    status: "PREPARED_DISABLED",
+    goals_detail: {},
+    scope: { followed_launches: 60, observation_minutes: 45 },
+    cost_model: [
+      {
+        method: "getTransaction",
+        reserved_credits: 10,
+        expected_credits: 1,
+        expected_basis: "PROVIDER_CONFIRMED",
+      },
+      {
+        method: "getSignaturesForAddress",
+        reserved_credits: 10,
+        expected_credits: null,
+        expected_basis: "DOCUMENTATION_CONFLICT",
+      },
+    ],
+    limits: {
+      helius: {
+        max_reserved_credits: 18000,
+        day_cap_reserved_credits: 20000,
+        credit_rate_per_300s: 2000,
+        max_rps: 5,
+        max_concurrency: 2,
+      },
+      pumpportal: { max_messages: 10000, paid_methods_used: [] },
+    },
+    abort_conditions: ["HTTP 429 from Helius three times within 60 s"],
+    required_migrations: [
+      { database: "discovery", version: 4, description: "trade observations" },
+    ],
+    procedure: { backup: ["b"], activation: ["a"], deactivation: ["d"] },
+    offline_evaluation: ["replay"],
+    open_decisions: [
+      {
+        id: "TRADE_SOURCE",
+        question: "Which trade source for TRADE_ACTIVITY?",
+        options: ["A", "B"],
+        risk: "A misses trades beyond the cap",
+      },
+    ],
+    simulation: simulate
+      ? [
+          simulation("PROPOSED", null),
+          simulation("PRESSURE_ALL_LAUNCHES", "STOPPED_BUDGET"),
+        ]
+      : [],
+  };
+}
+
 // --- fetch double ---------------------------------------------------------------------
 
 type Handler = (query: URLSearchParams) => unknown;
@@ -887,6 +974,7 @@ function api(overrides: Routes = {}): Routes {
     quality: ((q) => quality(run(q))) as Handler,
     rug: ((q) => rug(run(q))) as Handler,
     monitoring: ((q) => monitoring(run(q))) as Handler,
+    "collection-plan": ((q) => collectionPlan(run(q))) as Handler,
     budget: ((q) => budget(run(q))) as Handler,
     launches: ((q) => page(run(q))) as Handler,
     outcomes: OUTCOMES,
@@ -1113,6 +1201,7 @@ describe("Lauf-Wähler", () => {
         "/api/solana/outcomes",
         "/api/solana/rug",
         "/api/solana/monitoring",
+        "/api/solana/collection-plan",
         "/api/solana/budget",
       ]),
     );
@@ -1558,6 +1647,41 @@ describe("Rug Intelligence", () => {
 // --- monitoring ----------------------------------------------------------------------
 
 describe("Monitoring", () => {
+  it("zeigt die nächste Erhebung als deaktiviert und die Zahlen als Simulation", async () => {
+    const { fetch } = show(<MonitoringArea />, { lauf: RUN_B });
+    const plan = await screen.findByRole("region", {
+      name: "Nächste Datenerhebung (vorbereitet)",
+    });
+    expect(plan.textContent).toMatch(/Deaktiviert, nicht genehmigt\./);
+    expect(plan.textContent).toMatch(/keine Provider-Abrechnung/);
+    expect(plan.textContent).toMatch(/18\.000 \(Tagesgrenze 20\.000\)/);
+    const table = within(plan).getByRole("table", {
+      name: "Simulierte Abdeckung und Grenzen je Szenario",
+    });
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toMatch(/SYNTH-RUN-B:PROPOSED/);
+    expect(rows[0].textContent).toMatch(/Grenzen gehalten/);
+    expect(rows[0].textContent).toMatch(/58,3 %/);
+    expect(rows[1].textContent).toMatch(/20 von 40|40 von 40/);
+    expect(within(plan).queryByRole("button", { name: /start/i })).toBeNull();
+    readOnly(fetch);
+  });
+
+  it("sagt ohne echte Launches, dass keine Simulation vorliegt", async () => {
+    show(<MonitoringArea />, {
+      lauf: RUN_A,
+      routes: api({
+        "collection-plan": ((q: URLSearchParams) =>
+          collectionPlan(selectionFor(q.get("run")), false)) as Handler,
+      }),
+    });
+    const plan = await screen.findByRole("region", {
+      name: "Nächste Datenerhebung (vorbereitet)",
+    });
+    expect(plan.textContent).toMatch(/Keine Simulation/);
+  });
+
   it("sagt Kein aktives Monitoring und kennzeichnet den Replay als Simulation", async () => {
     show(<MonitoringArea />, { lauf: RUN_B });
     const run = await screen.findByRole("region", {

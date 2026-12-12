@@ -8,7 +8,14 @@ the decision instant is excluded rather than counted as a "result".
 
 The figures are the observer's curve price changes, labelled by the observer
 itself as "not a realisable trading result". Windows without a stored quality
-entry are reported as UNASSESSED, never as comparable. Nothing here is a hit
+entry are reported as UNASSESSED, never as comparable.
+
+Which windows feed the figures (evaluation version 2): every MEASURED window
+whose quality is not NOT_COMPARABLE, so COMPARABLE and UNASSESSED together —
+version 1 did the same but described the result as "comparable windows".
+Since version 2 each row also carries the two groups separately
+(`by_quality.COMPARABLE`, `by_quality.UNASSESSED`): an UNASSESSED window was
+never checked for comparability and is not evidence of it. Nothing here is a hit
 rate, a return or a profitability claim: there was no trade, so there is none.
 """
 
@@ -21,6 +28,9 @@ from typing import Any, Final
 from src.offline.contract import Bundle, Outcome
 
 WINDOWS: Final = (300, 900, 1800)
+EVALUATION_VERSION: Final = 2
+# The qualities whose price changes are described; NOT_COMPARABLE never is.
+DESCRIBED: Final = ("COMPARABLE", "UNASSESSED")
 DROP_WATCH: Final = Decimal("-0.50")  # rug-v1 price-drop watch threshold
 LABEL: Final = (
     "Descriptive only: observed bonding-curve price change after each decision, "
@@ -47,6 +57,23 @@ def _quality(outcome: Outcome) -> str:
     return "COMPARABLE" if outcome.quality.get("comparable") is True else "NOT_COMPARABLE"
 
 
+def _describe(changes: list[Decimal]) -> dict[str, Any]:
+    """Samples, median, quartiles and drops of already sorted changes."""
+    out: dict[str, Any] = {
+        "samples": len(changes),
+        "median": None,
+        "quartiles": None,
+        "drops_at_or_below_watch": None,
+    }
+    if changes:
+        out["median"] = str(median(changes))
+        if len(changes) >= 4:
+            q = quantiles(changes, n=4)
+            out["quartiles"] = [str(q[0]), str(q[2])]
+        out["drops_at_or_below_watch"] = sum(1 for item in changes if item <= DROP_WATCH)
+    return out
+
+
 def evaluate(
     bundle: Bundle, records: list[dict[str, Any]], *, sealed_head: str | None
 ) -> dict[str, Any]:
@@ -67,7 +94,7 @@ def evaluate(
                     "elapsed_before_decision": 0,
                     "status": defaultdict(int),
                     "quality": defaultdict(int),
-                    "changes": [],
+                    "changes": {quality: [] for quality in DESCRIBED},
                 },
             )
             group["decisions"] += 1
@@ -84,13 +111,14 @@ def evaluate(
             quality = _quality(outcome)
             group["quality"][quality] += 1
             change = _change(outcome)
-            if change is not None and quality != "NOT_COMPARABLE":
-                group["changes"].append(change)
+            if change is not None and quality in DESCRIBED:
+                group["changes"][quality].append(change)
     rows = []
     for (offset, disposition, window), group in sorted(
         groups.items(), key=lambda kv: (float(kv[0][0]), kv[0][1], kv[0][2])
     ):
-        changes: list[Decimal] = sorted(group.pop("changes"))
+        split: dict[str, list[Decimal]] = group.pop("changes")
+        changes: list[Decimal] = sorted(item for quality in DESCRIBED for item in split[quality])
         row = {
             "offset_seconds": int(offset),
             "disposition": disposition,
@@ -103,20 +131,21 @@ def evaluate(
             "price_change_median": None,
             "price_change_quartiles": None,
             "drops_at_or_below_watch": None,
+            "by_quality": {quality: _describe(sorted(split[quality])) for quality in DESCRIBED},
         }
-        if changes:
-            row["price_change_median"] = str(median(changes))
-            if len(changes) >= 4:
-                q = quantiles(changes, n=4)
-                row["price_change_quartiles"] = [str(q[0]), str(q[2])]
-            row["drops_at_or_below_watch"] = sum(1 for item in changes if item <= DROP_WATCH)
+        row.update(
+            {f"price_change_{k}": v for k, v in _describe(changes).items() if k != "samples"}
+        )
+        row["drops_at_or_below_watch"] = row.pop("price_change_drops_at_or_below_watch")
         rows.append(row)
     return {
         "label": LABEL,
+        "evaluation_version": EVALUATION_VERSION,
         "sealed_decisions_head": sealed_head,
         "windows_seconds": list(WINDOWS),
         "price_basis": (
-            "observer curve price (SOL per token); comparable or unassessed windows only"
+            "observer curve price (SOL per token); price_change_* pool COMPARABLE and "
+            "UNASSESSED windows, by_quality reports each alone; NOT_COMPARABLE excluded"
         ),
         "drop_watch_threshold": str(DROP_WATCH),
         "rows": rows,

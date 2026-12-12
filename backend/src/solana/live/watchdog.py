@@ -17,6 +17,17 @@ contains the marker. A mismatch (a reused pid, another program) or an unreadable
 signal, ever. It sends SIGTERM once at/after `watchdog_term_at`, SIGKILL
 at/after `watchdog_kill_at`, nothing before and nothing to any other pid.
 
+Since identity v2 (`procid`) the check also covers what `lstart` cannot: the
+kernel's start record to the microsecond (`process_start_precise`), so a pid
+reused within the same second by a program with the same marker is refused;
+and every signal goes through a `SignalGuard` armed on the pid *before* it is
+verified (Linux pidfd, macOS kqueue exit/exec watch), so an exit or exec
+between the check and the signal means no signal. Without such a guard the
+watchdog refuses rather than `kill` a bare pid. Each identity carries a random
+`run_nonce` and is claimed once (`<identity>.claim`, created exclusively): a
+second watchdog, or a replay of an old file, is refused; so is an identity
+whose kill deadline passed long ago.
+
 Exit codes: 0 the observer is gone; 2 refused (identity file invalid, process
 missing at start, identity mismatch, process table unreadable, signal not
 permitted), no signal sent from then on; 3 the observer is still there
@@ -40,12 +51,15 @@ from pathlib import Path
 from typing import Any, Final
 
 from src.solana.live.deadlines import RunDeadlines
+from src.solana.live.procid import GuardUnavailable, SignalGuard, platform_guard, precise_start
 
 COMMAND_MARKER: Final = "src.solana.live.run"
 # Fixed absolute paths, never looked up in PATH (like the wallet pilot's scan).
 PS_BINARIES: Final = ("/bin/ps", "/usr/bin/ps")
-IDENTITY_SCHEMA: Final = "rh-solana-observer-identity/1"
+IDENTITY_SCHEMA: Final = "rh-solana-observer-identity/2"
 KILL_CONFIRM_SECONDS: Final = 30.0
+# An identity whose kill deadline is this far in the past is a leftover.
+STALE_AFTER_KILL_SECONDS: Final = 3_600.0
 EXIT_GONE: Final = 0
 EXIT_REFUSED: Final = 2
 EXIT_STILL_RUNNING: Final = 3
@@ -68,6 +82,9 @@ class ProcessRow:
     state: str
     started: str  # `lstart`, whitespace normalised
     command: str
+    # The kernel's start record to the microsecond (`procid.precise_start`);
+    # None when it could not be read.
+    precise: str | None = None
 
     @property
     def zombie(self) -> bool:
@@ -115,6 +132,7 @@ def read_process(pid: int) -> ProcessRow | None:
         state=parts[1],
         started=" ".join(parts[2:7]),
         command=parts[7] if len(parts) == 8 else "",
+        precise=precise_start(pid),
     )
 
 
@@ -131,6 +149,8 @@ class Identity:
     command_marker: str
     approval_key: str
     deadlines: RunDeadlines
+    process_start_precise: str
+    run_nonce: str
 
 
 def check_identity_target(path: Path, *, read: ProcessReader = read_process) -> None:
@@ -153,6 +173,11 @@ def _own_row(pid: int, read: ProcessReader) -> ProcessRow:
         raise IdentityError(
             f"this process's command does not contain {COMMAND_MARKER}: "
             "a watchdog could never verify it"
+        )
+    if not row.precise:
+        raise IdentityError(
+            "the kernel start record of this process is unreadable: "
+            "a watchdog could not tell it from a pid reused within the same second"
         )
     return row
 
@@ -179,6 +204,8 @@ def write_identity(
         "approval_key": approval_key,
         "deadlines": deadlines.as_json(),
         "written_at": now().isoformat(),
+        "process_start_precise": row.precise,
+        "run_nonce": os.urandom(16).hex(),
     }
     path = Path(path)
     if path.exists() or path.is_symlink():
@@ -236,7 +263,31 @@ def load_identity(path: Path) -> Identity:
         deadlines = RunDeadlines.from_json(data.get("deadlines"))
     except ValueError as error:
         raise IdentityError(f"deadlines: {error}") from None
-    return Identity(pid, " ".join(start.split()), marker, key, deadlines)
+    precise, nonce = data.get("process_start_precise"), data.get("run_nonce")
+    if not isinstance(precise, str) or not precise or len(precise) > 128:
+        raise IdentityError("process_start_precise is missing")
+    if (
+        not isinstance(nonce, str)
+        or len(nonce) != 32
+        or not all(c in "0123456789abcdef" for c in nonce)
+    ):
+        raise IdentityError("run_nonce must be 32 lowercase hex characters")
+    return Identity(pid, " ".join(start.split()), marker, key, deadlines, precise, nonce)
+
+
+def claim(path: Path, identity: Identity, own_pid: int) -> Path:
+    """Claim the identity for this watchdog, once: a second claim is refused."""
+    target = path.with_name(path.name + ".claim")
+    try:
+        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raise IdentityError("identity already claimed by a watchdog") from None
+    except OSError as error:
+        raise IdentityError(f"cannot claim {path}: {type(error).__name__}") from None
+    with os.fdopen(descriptor, "w") as handle:
+        json.dump({"run_nonce": identity.run_nonce, "watchdog_pid": own_pid}, handle)
+        handle.write("\n")
+    return target
 
 
 # -- the watchdog ------------------------------------------------------------------------
@@ -256,7 +307,8 @@ class Watchdog:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         sleep: Callable[[float], None] = time.sleep,
         read: ProcessReader = read_process,
-        kill: Callable[[int, int], None] = os.kill,
+        kill: Callable[[int, int], None] | None = None,
+        guard: Callable[[int], SignalGuard] | None = None,
         log: Callable[[dict[str, Any]], None] = _print_line,
         kill_confirm_seconds: float = KILL_CONFIRM_SECONDS,
         own_pid: int | None = None,
@@ -265,7 +317,13 @@ class Watchdog:
             raise ValueError("poll_seconds must be positive")
         self.identity_file = Path(identity_file)
         self.poll_seconds = poll_seconds
-        self._clock, self._sleep, self._read, self._kill = clock, sleep, read, kill
+        self._clock, self._sleep, self._read = clock, sleep, read
+        # Production signals only through a kernel-bound guard. `kill` is the
+        # seam for a fake process table: its guard sees no exit or exec.
+        if guard is None and kill is not None:
+            guard = lambda pid: _CallGuard(pid, kill)  # noqa: E731
+        self._guard_factory = guard or platform_guard
+        self._guard: SignalGuard | None = None
         self._log = log
         self.kill_confirm_seconds = kill_confirm_seconds
         self.own_pid = os.getpid() if own_pid is None else own_pid
@@ -284,12 +342,22 @@ class Watchdog:
             return "gone"
         if row.started != identity.process_start:
             return "start_mismatch"
+        if row.precise != identity.process_start_precise:
+            return "precise_start_mismatch"
         if identity.command_marker not in row.command:
             return "command_mismatch"
         return "ok"
 
     def _signal(self, identity: Identity, number: signal.Signals) -> int | None:
         """Re-verify, then signal; an exit code when the watchdog is done."""
+        assert self._guard is not None
+        seen = self._guard.changed()
+        if seen == "exited":
+            self._emit("observer_gone", pid=identity.pid)
+            return EXIT_GONE
+        if seen is not None:
+            self._emit("refused", reason="process_image_changed", pid=identity.pid)
+            return EXIT_REFUSED
         verdict = self._check(identity)
         if verdict == "gone":
             self._emit("observer_gone", pid=identity.pid)
@@ -298,7 +366,7 @@ class Watchdog:
             self._emit("refused", reason=verdict, pid=identity.pid, signal=number.name)
             return EXIT_REFUSED
         try:
-            self._kill(identity.pid, number)
+            self._guard.send(number)
         except ProcessLookupError:
             self._emit("observer_gone", pid=identity.pid)
             return EXIT_GONE
@@ -318,10 +386,35 @@ class Watchdog:
         if identity.pid == self.own_pid:
             self._emit("refused", reason="own_pid", pid=identity.pid)
             return EXIT_REFUSED
+        stale_at = identity.deadlines.watchdog_kill_at.timestamp() + STALE_AFTER_KILL_SECONDS
+        if self._clock().timestamp() > stale_at:
+            self._emit("refused", reason="identity_expired", pid=identity.pid)
+            return EXIT_REFUSED
+        # Armed before the identity is verified, so it is bound to the process
+        # that is then verified, never to a successor.
+        try:
+            self._guard = self._guard_factory(identity.pid)
+        except ProcessLookupError:
+            self._emit("refused", reason="process_missing", pid=identity.pid)
+            return EXIT_REFUSED
+        except (GuardUnavailable, OSError) as error:
+            self._emit("refused", reason="no_process_guard", detail=type(error).__name__)
+            return EXIT_REFUSED
+        try:
+            return self._watch(identity)
+        finally:
+            self._guard.close()
+
+    def _watch(self, identity: Identity) -> int:
         verdict = self._check(identity)
         if verdict != "ok":
             reason = "process_missing" if verdict == "gone" else verdict
             self._emit("refused", reason=reason, pid=identity.pid)
+            return EXIT_REFUSED
+        try:
+            claim(self.identity_file, identity, self.own_pid)
+        except IdentityError as error:
+            self._emit("refused", reason="identity_claim", detail=str(error))
             return EXIT_REFUSED
         deadlines = identity.deadlines
         self._emit(
@@ -332,7 +425,11 @@ class Watchdog:
         )
         term_sent: datetime | None = None
         kill_sent: datetime | None = None
+        assert self._guard is not None
         while True:
+            if self._guard.changed() == "exited":
+                self._emit("observer_gone", pid=identity.pid)
+                return EXIT_GONE
             verdict = self._check(identity)
             if verdict == "gone":
                 self._emit("observer_gone", pid=identity.pid)
@@ -364,6 +461,22 @@ class Watchdog:
             self._sleep(wait)
 
 
+class _CallGuard:
+    """A guard over a plain callable: only for a fake process table in tests."""
+
+    def __init__(self, pid: int, kill: Callable[[int, int], None]) -> None:
+        self._pid, self._kill = pid, kill
+
+    def changed(self) -> str | None:
+        return None
+
+    def send(self, number: int) -> None:
+        self._kill(self._pid, number)
+
+    def close(self) -> None:
+        return None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m src.solana.live.watchdog")
     parser.add_argument("--identity-file", type=Path, required=True)
@@ -386,6 +499,7 @@ __all__ = [
     "ProcessTableError",
     "Watchdog",
     "check_identity_target",
+    "claim",
     "load_identity",
     "read_process",
     "write_identity",

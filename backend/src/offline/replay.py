@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from src.offline import evaluation, pipeline, store
+from src.offline import evaluation, pipeline, pointintime, store
 from src.offline.boundary import network_locked
 from src.offline.contract import BundleRefused, load
 from src.offline.pointintime import KnowledgeMode
@@ -84,12 +84,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--mode", choices=[item.value for item in KnowledgeMode], default="STRICT")
     parser.add_argument("--kill-switch", action="store_true")
     parser.add_argument("--code-version", default="unknown")
+    parser.add_argument(
+        "--offsets",
+        default="60,360",
+        help="decision offsets after first detection, seconds, comma-separated (>= 60)",
+    )
     args = parser.parse_args(argv)
     try:
         out = store.root(args.out)
-        config = pipeline.ReplayConfig(mode=KnowledgeMode(args.mode), kill_switch=args.kill_switch)
+        offsets = tuple(int(item) for item in str(args.offsets).split(","))
+        config = pipeline.ReplayConfig(
+            mode=KnowledgeMode(args.mode),
+            kill_switch=args.kill_switch,
+            evaluations=pointintime.offsets(offsets),
+        )
         outcome = execute(Path(args.bundle), out, config, code_version=args.code_version)
-    except (BundleRefused, store.StoreRefused, evaluation.NotSealed) as error:
+    except (BundleRefused, store.StoreRefused, evaluation.NotSealed, ValueError) as error:
         print(f"REPLAY_REFUSED: {error}", file=sys.stderr)
         return 2
     print(json.dumps(outcome))

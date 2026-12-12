@@ -113,6 +113,12 @@ export interface RunSummary {
   agent_usable?: Counts;
   agent_evaluated?: Counts;
   executions_forwarded: number;
+  /** Since pipeline v2 (evidence depth); absent in older runs. */
+  consistency_conflicts?: Counts;
+  consistency_agreements?: Counts;
+  risk_request_completeness?: Counts;
+  risk_request_missing?: Counts;
+  evidence_depth?: Record<string, Counts>;
 }
 
 export interface EvaluationRow {
@@ -126,6 +132,15 @@ export interface EvaluationRow {
   price_change_samples: number;
   price_change_median: string | null;
   price_change_quartiles: [string, string] | null;
+  drops_at_or_below_watch: number | null;
+  /** Since evaluation version 2: each described quality on its own. */
+  by_quality?: Partial<Record<"COMPARABLE" | "UNASSESSED", QualityFigures>>;
+}
+
+export interface QualityFigures {
+  samples: number;
+  median: string | null;
+  quartiles: [string, string] | null;
   drops_at_or_below_watch: number | null;
 }
 
@@ -173,6 +188,8 @@ export interface RunDetail {
   summary?: RunSummary;
   evaluation?: {
     label: string;
+    evaluation_version?: number;
+    price_basis?: string;
     windows_seconds: number[];
     drop_watch_threshold: string;
     rows: EvaluationRow[];

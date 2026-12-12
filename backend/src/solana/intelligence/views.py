@@ -16,6 +16,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.discovery.store import LaunchRecord
+from src.solana.evidence import collection
 from src.solana.intelligence import budget as budget_module
 from src.solana.intelligence import monitoring, rug
 from src.solana.intelligence.dataset import Dataset, load
@@ -246,6 +247,24 @@ class IntelligenceViews:
             "runs": reports,
             "active_monitoring": "NONE: the cockpit starts no process and calls no provider.",
         }
+
+    async def collection_plan(self, run: str | None) -> dict[str, Any]:
+        """The prepared, disabled next collection, simulated on the recorded runs.
+
+        Nothing here starts, approves or reserves anything: the figures are a
+        planner simulation on recorded detection times, never a provider bill.
+        Fixture launches are left out.
+        """
+        found = await self.context(run)
+        simulation: list[dict[str, Any]] = []
+        for item in found.scoped_runs():
+            launches = [
+                (str(r.id), r.first_detected_at, None, r.creator is not None)
+                for r in found.launches(item)
+                if not r.is_fixture
+            ]
+            simulation.extend(collection.simulate_launches(item.label, launches))
+        return {"selection": found.selection.as_json(), **collection.proposal(simulation)}
 
     # --- system & budget ------------------------------------------------------------
 

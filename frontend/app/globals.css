@@ -2921,6 +2921,7 @@ main {
   gap: 14px;
 }
 .offline-counts h3,
+.offline-subhead,
 .case-explorer h3 {
   font-size: 12px;
   font-weight: 700;

@@ -48,6 +48,8 @@ BACKEND = Path(__file__).resolve().parents[2]
 KEY = "FIXTURE-WATCHDOG"
 PID = 4242
 LSTART = "Fri Dec 11 11:15:17 2026"
+# The kernel start record of the fake observer (`procid.precise_start` in production).
+PRECISE = "test:1797000917.250000"
 
 
 def deadlines(start: datetime = START, **overrides: float) -> RunDeadlines:
@@ -149,7 +151,7 @@ class FakeTable:
     def __init__(self, clock: "FakeClock", *, ignore_term: bool = False) -> None:
         self.clock = clock
         self.rows: dict[int, ProcessRow] = {
-            PID: ProcessRow(PID, "S", LSTART, f"python -m {COMMAND_MARKER} discovery-live")
+            PID: ProcessRow(PID, "S", LSTART, f"python -m {COMMAND_MARKER} discovery-live", PRECISE)
         }
         self.ignore_term = ignore_term
         self.events: list[tuple[Any, ...]] = []
@@ -349,7 +351,7 @@ def test_still_running_after_kill_is_reported(tmp_path):
     ("row", "reason"),
     [
         (ProcessRow(PID, "S", "Sat Dec 12 01:00:00 2026", f"python -m {COMMAND_MARKER}"), "start"),
-        (ProcessRow(PID, "S", LSTART, "/usr/bin/caffeinate -i"), "command"),
+        (ProcessRow(PID, "S", LSTART, "/usr/bin/caffeinate -i", PRECISE), "command"),
         (None, "process_missing"),
         (ProcessRow(PID, "Z", LSTART, f"python -m {COMMAND_MARKER}"), "process_missing"),
     ],
@@ -430,7 +432,7 @@ def test_a_pid_reused_between_the_poll_and_the_signal_is_spared(tmp_path):
         if clock.now >= plan.watchdog_term_at:
             reads_at_term.append(pid)
             if len(reads_at_term) == 2:
-                table.rows[pid] = ProcessRow(pid, "S", LSTART, "/usr/bin/caffeinate -i")
+                table.rows[pid] = ProcessRow(pid, "S", LSTART, "/usr/bin/caffeinate -i", PRECISE)
         return original(pid)
 
     table.read = read  # type: ignore[method-assign]
@@ -702,7 +704,7 @@ async def test_the_identity_hook_writes_the_runs_own_deadlines(live_sessions, tm
     path = tmp_path / "identity.json"
 
     def own(pid: int) -> ProcessRow:
-        return ProcessRow(pid, "S", LSTART, f"python -m {COMMAND_MARKER} discovery-live")
+        return ProcessRow(pid, "S", LSTART, f"python -m {COMMAND_MARKER} discovery-live", PRECISE)
 
     run._on_deadlines = identity_hook(path, KEY, read=own)
     await asyncio.wait_for(run.run(asyncio.Event()), 30)
@@ -749,7 +751,7 @@ def test_the_identity_target_is_checked_before_the_approval_is_claimed(tmp_path)
     from src.solana.live.run import Refused, check_identity_file
 
     def own(pid: int) -> ProcessRow:
-        return ProcessRow(pid, "S", LSTART, f"python -m {COMMAND_MARKER} discovery-live")
+        return ProcessRow(pid, "S", LSTART, f"python -m {COMMAND_MARKER} discovery-live", PRECISE)
 
     check_identity_file(tmp_path / "new.json", read=own)  # fine: nothing is written
     assert list(tmp_path.iterdir()) == []

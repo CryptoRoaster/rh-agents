@@ -8,7 +8,9 @@ import {
   when,
   windowLabel,
   withRun,
+  type CollectionPlan,
   type MonitoringReport,
+  type PlannerSimulation,
   type Replay,
   type RunCoverage,
 } from "@/lib/cockpit";
@@ -88,9 +90,163 @@ export function MonitoringArea() {
               />
             ))
           )}
+          <CollectionPlanPanel run={run} />
         </>
       )}
     </Read>
+  );
+}
+
+const NEEDS: [string, string][] = [
+  ["EARLY_OBSERVATION", "Frühe Beobachtung"],
+  ["DUE_WINDOW", "Fällige Messfenster"],
+  ["HOLDER_CAPTURE", "Halter-Lesungen"],
+  ["TRADE_ACTIVITY", "Handelsfluss"],
+  ["WALLET_DEEPENING", "Wallet-Vertiefung"],
+];
+
+function share(value: number | undefined): string {
+  if (value === undefined) return "–";
+  return percent(value, 1);
+}
+
+// The next collection, prepared and disabled. The figures are a planner
+// simulation on recorded detection times; nothing is started or reserved.
+function CollectionPlanPanel({ run }: { run: string | null }) {
+  const plan = useRead<CollectionPlan>(withRun("collection-plan", run));
+  return (
+    <Read polled={plan} what="Erhebungsplan">
+      {(data) => (
+        <Panel title="Nächste Datenerhebung (vorbereitet)" id="collection-plan">
+          <div className="ck-banner" data-tone="warn" role="note">
+            <strong>Deaktiviert, nicht genehmigt.</strong>
+            Plan {data.plan}: keine Genehmigung vorhanden, nichts gestartet,
+            nichts reserviert. Die Zahlen unten sind eine Simulation auf
+            aufgezeichneten Erkennungszeiten, keine Provider-Abrechnung.
+          </div>
+          <Facts
+            items={[
+              [
+                "Status",
+                <Tag key="s" evidence="excluded">
+                  {label(data.status)}
+                </Tag>,
+              ],
+              [
+                "Umfang",
+                `${num(Number(data.scope.followed_launches))} Launches, ${num(Number(data.scope.observation_minutes))} Minuten`,
+              ],
+              [
+                "Reservierte Credits höchstens",
+                `${num(data.limits.helius.max_reserved_credits)} (Tagesgrenze ${num(data.limits.helius.day_cap_reserved_credits)})`,
+              ],
+              [
+                "Grenzen Helius",
+                `${num(data.limits.helius.max_rps)} Anfragen/s, ${num(data.limits.helius.max_concurrency)} gleichzeitig, ${num(data.limits.helius.credit_rate_per_300s)} Credits je 5 Minuten`,
+              ],
+              [
+                "Benötigte Migration",
+                data.required_migrations
+                  .map((item) => `${item.database} v${item.version}`)
+                  .join(", ") || "keine",
+              ],
+            ]}
+          />
+          {data.simulation.length === 0 ? (
+            <Empty>
+              Keine Simulation: der gewählte Lauf hat keine aufgezeichneten
+              echten Launches.
+            </Empty>
+          ) : (
+            <SimulationTable runs={data.simulation} />
+          )}
+          <Details summary="Offene Entscheidungen des Operators">
+            {data.open_decisions.map((item) => (
+              <div key={item.id} className="ck-note">
+                <strong>{item.question}</strong>
+                <ul>
+                  {item.options.map((option) => (
+                    <li key={option}>{option}</li>
+                  ))}
+                </ul>
+                Risiko: {item.risk}
+              </div>
+            ))}
+          </Details>
+          <Details summary="Kostenmodell, Abbruchbedingungen und Ablauf">
+            <Table
+              caption="Kostenmodell je Methode"
+              head={[
+                { text: "Methode" },
+                { text: "Reserviert", numeric: true },
+                { text: "Erwartet", numeric: true },
+                { text: "Grundlage" },
+              ]}
+            >
+              {data.cost_model.map((row) => (
+                <tr key={row.method}>
+                  <td>{row.method}</td>
+                  <td className="ck-num">{num(row.reserved_credits)}</td>
+                  <td className="ck-num">{num(row.expected_credits)}</td>
+                  <td>{label(row.expected_basis)}</td>
+                </tr>
+              ))}
+            </Table>
+            <ul className="ck-note">
+              {data.abort_conditions.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+            <Facts
+              items={[
+                ["Sicherung", data.procedure.backup.join("; ")],
+                ["Aktivierung", data.procedure.activation.join("; ")],
+                ["Deaktivierung", data.procedure.deactivation.join("; ")],
+                ["Offline-Auswertung", data.offline_evaluation.join("; ")],
+              ]}
+            />
+          </Details>
+        </Panel>
+      )}
+    </Read>
+  );
+}
+
+function SimulationTable({ runs }: { runs: PlannerSimulation[] }) {
+  return (
+    <Table
+      caption="Simulierte Abdeckung und Grenzen je Szenario"
+      head={[
+        { text: "Szenario" },
+        { text: "Launches", numeric: true },
+        { text: "Reserviert", numeric: true },
+        { text: "Anfragen", numeric: true },
+        ...NEEDS.map(([, text]) => ({ text, numeric: true })),
+        { text: "Stopp" },
+      ]}
+    >
+      {runs.map((item) => (
+        <tr key={item.label}>
+          <td>
+            {item.label.replace(/^SIMULATED:/, "")}{" "}
+            <Tag evidence={item.limits_held ? "derived" : "missing"}>
+              {item.limits_held ? "Grenzen gehalten" : "Grenze verletzt"}
+            </Tag>
+          </td>
+          <td className="ck-num">
+            {num(item.launches)} von {num(item.launches_recorded)}
+          </td>
+          <td className="ck-num">{num(item.reserved_credits)}</td>
+          <td className="ck-num">{num(item.requests)}</td>
+          {NEEDS.map(([need]) => (
+            <td key={need} className="ck-num">
+              {share(item.coverage[need])}
+            </td>
+          ))}
+          <td>{item.stopped ? label(item.stopped) : "–"}</td>
+        </tr>
+      ))}
+    </Table>
   );
 }
 

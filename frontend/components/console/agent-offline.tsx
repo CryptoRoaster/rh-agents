@@ -8,7 +8,9 @@ import {
   type CasesResponse,
   type Counts,
   type DecisionEntry,
+  type QualityFigures,
   type RunDetail,
+  type RunSummary,
 } from "@/lib/agents-api";
 
 // The offline decision process, as one verified replay run recorded it. Every
@@ -22,6 +24,12 @@ const STAGES = [
   ["SENTINEL", "Admission für jeden Fall; Kill-Switch zuerst"],
   ["LEDGER", "hashverkettetes Entscheidungsprotokoll"],
 ] as const;
+
+// One quality group of a row; absent in runs from before evaluation version 2.
+function figures(group: QualityFigures | undefined): string {
+  if (!group) return "nicht getrennt";
+  return `${group.samples} / ${group.median ?? "—"}`;
+}
 
 function CountList({
   counts,
@@ -161,12 +169,18 @@ export function OfflineSection({ run }: { run: RunDetail | null }) {
           counts={summary?.live_policy_intake}
         />
       </div>
+      <EvidenceDepth summary={summary} />
       {evaluation ? (
         <details className="offline-evaluation">
           <summary>
             Spätere Entwicklung (nach Versiegelung, nur beschreibend)
           </summary>
           <p>{evaluation.label}</p>
+          <p className="offline-basis">
+            {evaluation.evaluation_version && evaluation.evaluation_version >= 2
+              ? "Geprüft vergleichbare (COMPARABLE) und nie geprüfte (UNASSESSED) Fenster getrennt; NOT_COMPARABLE ausgeschlossen."
+              : "Ältere Auswertung: Stichproben fassen COMPARABLE und UNASSESSED zusammen; NOT_COMPARABLE ausgeschlossen. Keine getrennte Angabe vorhanden."}
+          </p>
           <div className="table-scroll">
             <table aria-label="Beschreibende Auswertung">
               <thead>
@@ -176,8 +190,9 @@ export function OfflineSection({ run }: { run: RunDetail | null }) {
                   <th scope="col">Fenster</th>
                   <th scope="col">Fälle</th>
                   <th scope="col">vor Entscheidung fällig</th>
-                  <th scope="col">Stichproben</th>
-                  <th scope="col">Median</th>
+                  <th scope="col">Vergleichbar n / Median</th>
+                  <th scope="col">Ungeprüft n / Median</th>
+                  <th scope="col">Zusammen n / Median</th>
                   <th scope="col">≤ {evaluation.drop_watch_threshold}</th>
                   <th scope="col">DQ</th>
                 </tr>
@@ -194,8 +209,12 @@ export function OfflineSection({ run }: { run: RunDetail | null }) {
                     <td>{row.window_seconds} s</td>
                     <td>{row.decisions}</td>
                     <td>{row.elapsed_before_decision}</td>
-                    <td>{row.price_change_samples}</td>
-                    <td>{row.price_change_median ?? "—"}</td>
+                    <td>{figures(row.by_quality?.COMPARABLE)}</td>
+                    <td>{figures(row.by_quality?.UNASSESSED)}</td>
+                    <td>
+                      {row.price_change_samples} /{" "}
+                      {row.price_change_median ?? "—"}
+                    </td>
                     <td>{row.drops_at_or_below_watch ?? "—"}</td>
                     <td>
                       {Object.entries(row.quality)
@@ -211,6 +230,64 @@ export function OfflineSection({ run }: { run: RunDetail | null }) {
       ) : null}
       <CaseExplorer runId={manifest.run_id} dispositions={dispositions} />
     </section>
+  );
+}
+
+const DEPTH_LABEL: Record<string, string> = {
+  curve_points: "Kurvenlesungen bis zum Zeitpunkt",
+  trade_flow: "Handelsfluss",
+  curve_net_flow: "Netto-Zufluss aus Reserven",
+  holder_reads: "Halter-Lesungen",
+  holder_at_detection: "Halter bei Erkennung",
+  size_check: "Analytische Größenprüfung",
+  creator_history_coverage: "Creator-Historie",
+  indirect_funders: "Indirekte Finanzierer",
+};
+
+// Which evidence each decision had at its instant (pipeline v2). Counts only:
+// presence of evidence, never its direction, and nothing here is a verdict.
+function EvidenceDepth({ summary }: { summary: RunSummary | undefined }) {
+  if (!summary?.evidence_depth)
+    return (
+      <p className="offline-basis">
+        Evidenztiefe, Konsistenz und analytische Risikoanfrage wurden für diesen
+        Lauf nicht erfasst (Lauf vor Pipeline-Version 2).
+      </p>
+    );
+  return (
+    <>
+      <h3 className="offline-subhead">Evidenztiefe je Entscheidung</h3>
+      <p className="offline-basis">
+        Je Entscheidung, was zum Entscheidungszeitpunkt bekannt war. Die
+        analytische Risikoanfrage ist vollständig beschrieben, aber nie
+        ausführbar: kein TradeIntent, keine Order.
+      </p>
+      <div className="offline-grid">
+        {Object.entries(summary.evidence_depth).map(([key, counts]) => (
+          <CountList
+            key={key}
+            label={DEPTH_LABEL[key] ?? key}
+            counts={counts}
+          />
+        ))}
+        <CountList
+          label="Risikoanfrage: fehlende Felder"
+          counts={summary.risk_request_missing}
+        />
+        <CountList
+          label="Risikoanfrage: Vollständigkeit"
+          counts={summary.risk_request_completeness}
+        />
+        <CountList
+          label="FUSE: Widersprüche"
+          counts={summary.consistency_conflicts}
+        />
+        <CountList
+          label="FUSE: Übereinstimmungen"
+          counts={summary.consistency_agreements}
+        />
+      </div>
+    </>
   );
 }
 

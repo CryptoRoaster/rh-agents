@@ -50,7 +50,7 @@ make every restart a new order.
 
 import asyncio
 import time
-from collections.abc import Awaitable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 from uuid import UUID, uuid4
@@ -161,14 +161,20 @@ class Deadline:
 
     A wall clock can move backwards, and a run whose end depended on one could
     be extended or cut short by an adjustment nobody made for that reason.
+
+    `clock` is the monotonic source (`time.monotonic` in production). Every
+    deadline cut from this one, here and in the exit drive, reads the same
+    clock, so a test can drive a whole run's budget on a clock it controls
+    instead of on how fast the machine it runs on happens to be.
     """
 
-    def __init__(self, seconds: float) -> None:
-        self._expires = time.monotonic() + seconds
+    def __init__(self, seconds: float, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self.clock = clock
+        self._expires = clock() + seconds
 
     @property
     def remaining(self) -> float:
-        return self._expires - time.monotonic()
+        return self._expires - self.clock()
 
     @property
     def expired(self) -> bool:
@@ -180,7 +186,7 @@ class Deadline:
 
     def capped(self, seconds: float) -> "Deadline":
         """A deadline for one stage: never later than this one, nor than `seconds` from now."""
-        return Deadline(max(0.0, min(seconds, self.remaining)))
+        return Deadline(max(0.0, min(seconds, self.remaining)), clock=self.clock)
 
 
 @dataclass

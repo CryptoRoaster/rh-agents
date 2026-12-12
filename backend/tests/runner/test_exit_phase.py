@@ -37,6 +37,26 @@ POSTGRES = pytest.mark.skipif(
 )
 
 
+class VirtualClock:
+    """A monotonic clock only the test moves: the run's time is the chain reads' time.
+
+    Given to the run's `Deadline` (and so to every deadline cut from it), it
+    makes a budget test independent of how fast the machine is: database work
+    costs no budget, a slow chain read costs exactly its stated delay. A budget
+    of 4 s with reads of 1 s then always leaves room for the same attempts.
+    """
+
+    def __init__(self) -> None:
+        self.now = 1_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        await asyncio.sleep(0)
+
+
 @dataclass
 class Reads:
     """The fixture chain read, wrapped: optionally slow, failing or hanging; counted."""
@@ -47,13 +67,19 @@ class Reads:
     # How many of the first calls never answer.
     hang: int = 0
     calls: int = 0
+    # When set, a delay advances this clock instead of sleeping in real time.
+    clock: VirtualClock | None = None
+    # Real time each read also takes: a slow machine, invisible to the run's clock.
+    lag: float = 0.0
 
     async def read(self, trade_case_id, market, request_key):
         self.calls += 1
         if self.calls <= self.hang:
             await asyncio.Event().wait()
+        if self.lag:
+            await asyncio.sleep(self.lag)
         if self.delay:
-            await asyncio.sleep(self.delay)
+            await (self.clock.sleep if self.clock else asyncio.sleep)(self.delay)
         if self.fail:
             raise ExitReadUnavailable("ONCHAIN_RPC_TIMEOUT")
         return await self.inner.read(trade_case_id, market, request_key)
@@ -129,12 +155,15 @@ async def test_a_slow_normal_sweep_no_longer_keeps_the_early_policy_from_being_a
     held = await portfolio(sessions, now, early=1, normal=4)
     at = now + timedelta(minutes=10)
     limits(monkeypatch, attempt_seconds=2.5, settle_seconds=0.3)
+    clock = VirtualClock()
     # Every normal sale reads the chain slowly (1.5 s); four of them outlast the
     # run, so a sweep-after-sweep order would never reach the early position.
-    stack = stack_with(sessions, at, falling(held), normal_reads=Reads(None, delay=1.5))
+    stack = stack_with(
+        sessions, at, falling(held), normal_reads=Reads(None, delay=1.5, clock=clock)
+    )
 
     summary = await BoundedPaperRun(
-        stack, mode=RunMode.EXITS_ONLY, deadline=Deadline(6.0)
+        stack, mode=RunMode.EXITS_ONLY, deadline=Deadline(6.0, clock=clock)
     ).execute()
 
     assert summary.early_exits is not None, summary
@@ -142,24 +171,36 @@ async def test_a_slow_normal_sweep_no_longer_keeps_the_early_policy_from_being_a
     assert summary.exits is not None and summary.exits.executed >= 1, summary.exits
 
 
-async def test_a_run_that_runs_out_of_time_keeps_what_it_already_counted(risk_db, now, monkeypatch):
+@pytest.mark.parametrize("lag", [0.0, 0.25], ids=["fast-machine", "slow-machine"])
+async def test_a_run_that_runs_out_of_time_keeps_what_it_already_counted(
+    risk_db, now, monkeypatch, lag
+):
     _, sessions = risk_db
     held = await portfolio(sessions, now, normal=4)
     at = now + timedelta(minutes=10)
     limits(monkeypatch, attempt_seconds=2.5, settle_seconds=0.3)
-    stack = stack_with(sessions, at, falling(held), normal_reads=Reads(None, delay=1.0))
+    clock = VirtualClock()
+    stack = stack_with(
+        sessions,
+        at,
+        falling(held),
+        normal_reads=Reads(None, delay=1.0, clock=clock, lag=lag),
+    )
 
     summary = await BoundedPaperRun(
-        stack, mode=RunMode.EXITS_ONLY, deadline=Deadline(4.0)
+        stack, mode=RunMode.EXITS_ONLY, deadline=Deadline(4.0, clock=clock)
     ).execute()
 
     report = summary.exits
     assert report is not None, summary
     booked = len(await exit_rows(sessions))
-    assert report.executed == booked >= 1, report
+    # 4 s of run time, 1 s per chain read, 2.8 s needed to start an attempt:
+    # exactly two sales fit, on any machine; the other two are deferred.
+    assert report.executed == booked == 2, report
+    assert report.deferred == 2, report
     # Every triggered position is accounted for: sold, refused, unknown or deferred.
     assert report.triggered == 4
-    assert report.executed + report.unknown + report.deferred + len(report.refusals) >= 4
+    assert report.executed + report.unknown + report.deferred + len(report.refusals) == 4
     assert summary.stop is RunStop.TIME_BUDGET_REACHED
 
 
