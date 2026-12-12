@@ -64,23 +64,15 @@ URLS = {
             ["discovery-live"],
             "consumed",
         ),
-        # LIVE04 is open for its one run, bound to its fresh database, its
-        # duration and the approved commit: anything else is refused unsent.
-        (
-            DB | URLS | {"SOLANA_LIVE_OBSERVATION_APPROVAL": "RH_SOLANA_LIVE_OBSERVATION_04"},
-            ["discovery-live"],
-            "bound to the database solana_discovery_live04",
-        ),
-        (
-            LIVE04_DB | URLS | LIVE04_KEY,
-            ["discovery-live", "--duration", "4561"],
-            "at most 4560",
-        ),
-        (LIVE04_DB | URLS | LIVE04_KEY, ["discovery-live"], "SOLANA_LIVE_CODE_SHA"),
+        # LIVE04 is consumed (2026-12-12): its own database, duration, code
+        # version and URLs no longer open it, and neither does anything else.
+        (DB | URLS | LIVE04_KEY, ["discovery-live"], "consumed"),
+        (LIVE04_DB | URLS | LIVE04_KEY, ["discovery-live", "--duration", "60"], "consumed"),
+        (LIVE04_DB | URLS | LIVE04_KEY, ["discovery-live"], "consumed"),
         (
             LIVE04_DB | URLS | LIVE04_KEY | {"SOLANA_LIVE_CODE_SHA": "0" * 40},
             ["discovery-live"],
-            "not at the approved",
+            "consumed",
         ),
         (
             DB | URLS | {"SOLANA_LIVE_OBSERVATION_APPROVAL": "RH_SOLANA_LIVE_OBSERVATION_05"},
@@ -182,9 +174,9 @@ def test_a_future_discovery_approval_still_needs_https_and_the_duration_cap():
 
 
 def test_live03_is_consumed_and_its_limits_stay_on_record():
-    # Only LIVE04 is open; LIVE03 keeps the order RH-SOLANA-LIVE-OBSERVATION-03
+    # No approval is open; LIVE03 keeps the order RH-SOLANA-LIVE-OBSERVATION-03
     # word for word, as the record of what its one run was allowed to do.
-    assert set(DISCOVERY_APPROVALS) == {"RH_SOLANA_LIVE_OBSERVATION_04"}
+    assert dict(DISCOVERY_APPROVALS) == {}
     assert LIVE03_APPROVAL in CONSUMED_APPROVALS
     assert LIVE03.database == "solana_discovery_live02"
     assert LIVE03.max_duration_seconds == 3600
@@ -248,7 +240,12 @@ def test_discovery_live_hands_every_guard_of_its_approval_to_the_observer():
 
 
 def test_every_used_live_approval_is_consumed_and_never_accepted_again():
-    used = {APPROVED_ORDER, DISCOVERY_APPROVED_ORDER, LIVE03_APPROVAL}
+    used = {
+        APPROVED_ORDER,
+        DISCOVERY_APPROVED_ORDER,
+        LIVE03_APPROVAL,
+        "RH_SOLANA_LIVE_OBSERVATION_04",
+    }
     assert used == CONSUMED_APPROVALS
     for key in sorted(used):
         with pytest.raises(Refused, match="consumed"):

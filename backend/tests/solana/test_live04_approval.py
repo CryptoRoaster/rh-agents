@@ -28,6 +28,7 @@ from src.solana.live.run import (
     LIVE04,
     LIVE04_APPROVAL,
     Refused,
+    approve_discovery,
     check_bound_database,
     check_exclusive,
     claim_approval,
@@ -39,9 +40,22 @@ from src.solana.live.run import (
 from src.solana.persistence import MIGRATIONS
 
 
-def test_live04_holds_exactly_the_ordered_limits():
-    assert DISCOVERY_APPROVALS[LIVE04_APPROVAL] is LIVE04
-    assert LIVE04_APPROVAL not in CONSUMED_APPROVALS
+def test_live04_is_consumed_and_keeps_exactly_the_ordered_limits():
+    # Its one run took place (2026-12-12): consumed, never accepted again, and
+    # its definition stays the record of what the run was allowed to do.
+    assert LIVE04_APPROVAL not in DISCOVERY_APPROVALS
+    assert LIVE04_APPROVAL in CONSUMED_APPROVALS
+    environ = {
+        "SOLANA_LIVE_OBSERVATION_APPROVAL": LIVE04_APPROVAL,
+        "SOLANA_DISCOVERY_DATABASE_URL": (
+            "postgresql+asyncpg://u@/solana_discovery_live04?host=/nonexistent"
+        ),
+        "SOLANA_RPC_HTTP_URL": "https://rpc.example.invalid/?api-key=secret",
+    }
+    with pytest.raises(Refused, match="consumed"):
+        approve_discovery(environ)
+    with pytest.raises(Refused, match="consumed"):  # even handed its own definition
+        approve_discovery(environ, {LIVE04.key: LIVE04})
     assert LIVE04.database == "solana_discovery_live04"
     assert LIVE04.max_duration_seconds == 4_560  # provider window ≤ 4560 s
     assert dict(LIVE04.run_limits) == {

@@ -85,12 +85,13 @@ from src.solana.providerbudget.sql import (
     reservations,
 )
 
-# The approvals LIVE01, LIVE02 and LIVE03 ran under: consumed for good, refused by code.
+# The approvals LIVE01 to LIVE04 ran under: consumed for good, refused by code.
 CONSUMED_APPROVALS: Final = frozenset(
     {
         "RH_SOLANA_LIVE_OBSERVATION_01",
         "RH_SOLANA_LIVE_OBSERVATION_02",
         "RH_SOLANA_LIVE_OBSERVATION_03",
+        "RH_SOLANA_LIVE_OBSERVATION_04",
     }
 )
 # Refused by code in every ledger as well: those, and the approval the wallet
@@ -274,12 +275,13 @@ class _Refused(Exception):
         self.code, self.row = code, row
 
 
-# The approvals LIVE01, LIVE02 and LIVE03 consumed, recorded as such in every
-# new ledger (an existing ledger is never rewritten: there the code refuses them).
+# The approvals LIVE01 to LIVE04 consumed, recorded as such in every new
+# ledger (an existing ledger is never rewritten: there the code refuses them).
 _HISTORICAL: Final = (
     ("RH_SOLANA_LIVE_OBSERVATION_01", "LIVE_OBSERVATION", 0, 0),
     ("RH_SOLANA_LIVE_OBSERVATION_02", "DISCOVERY_LIVE_OBSERVATION", 4_000, 5_000),
     ("RH_SOLANA_LIVE_OBSERVATION_03", "DISCOVERY_LIVE_OBSERVATION", 1_500, 1_500),
+    ("RH_SOLANA_LIVE_OBSERVATION_04", "DISCOVERY_LIVE_OBSERVATION", 6_000, 18_000),
 )
 
 
