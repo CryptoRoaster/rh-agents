@@ -998,6 +998,7 @@ const ALLOWED = [
   /^status$/,
   /^launches$/,
   new RegExp(`^launches/${UUID}$`),
+  new RegExp(`^launches/${UUID}/depth$`),
   /^outcomes$/,
   /^wallets$/,
   /^wallets\/summary$/,
@@ -1015,6 +1016,8 @@ const ALLOWED = [
   /^monitoring$/,
   /^collection-plan$/,
   /^budget$/,
+  // The depth collection of one run (schema 4, LIVE04).
+  /^depth$/,
 ];
 const QUERY: Record<string, RegExp> = {
   sort: /^(age|score)$/,

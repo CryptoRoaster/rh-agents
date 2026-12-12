@@ -23,6 +23,7 @@ import {
   type OutcomeRanking,
 } from "@/lib/solana";
 import { useCockpit, useRead } from "../shell";
+import { LaunchDepthSection, RunDepthPanel } from "./depth";
 import {
   Details,
   Empty,
@@ -334,6 +335,7 @@ export function TokenArea() {
         </Panel>
       </div>
       <Outcomes run={run} onSelect={setSelected} />
+      <RunDepthPanel />
     </>
   );
 }
@@ -674,6 +676,7 @@ function TokenDetail({ id }: { id: string }) {
             <p className="ck-note">
               Beobachtete Kurvenpreise, kein realisierbares Handelsergebnis.
             </p>
+            <LaunchDepthSection id={id} />
             <Details summary="Technische Details: Score, Flags, Evidenz">
               <Facts
                 items={[

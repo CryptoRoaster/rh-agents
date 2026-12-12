@@ -18,6 +18,16 @@ reads themselves are exported with their own read time instead. Outcome
 windows are exported in a separate section that a replay may read only after
 its decisions are sealed.
 
+A discovery database at schema 4 (the LIVE04 depth runner) adds its own
+point-in-time evidence: decoded trades (`TRADE`, event time = the event's own
+timestamp or block time, known at = our receipt), the trade windows it read
+(`TRADE_COVERAGE`: a contiguous run of complete windows, known when the last
+of them was read; `TRADE_COVERAGE_GAP`: a sampled, truncated or unread
+window, never zero trades) and its creator/funder histories
+(`solana_wallet_funding`) as the wallet section, marked as such. A v4
+database together with a wallet memory is refused: two funding sources are
+never mixed silently.
+
 Read only: every transaction is READ ONLY, both databases pass the isolation
 checks, and both must be marked copies (a name containing "copy" or
 "replay"), so this command cannot be pointed at an operative database. The
@@ -54,6 +64,7 @@ from src.solana.discovery.sql import (
     signature_finality,
 )
 from src.solana.discovery.store import LaunchRecord
+from src.solana.evidence import schema_v4
 from src.solana.intelligence.runs import RunWindow, attribute, aware, windows
 from src.solana.live.state import ObserverState
 from src.solana.persistence import (
@@ -79,6 +90,10 @@ from src.solana.wallets.sql import analysis_checkpoints, edges, wallet_roles
 FORMAT: Final = "rh-solana-evidence-v1"
 CLAIMS_SCHEMA: Final = 2
 QUALITY_SCHEMA: Final = 3
+DEPTH_SCHEMA: Final = 4
+# The wallet section built from a v4 discovery database (depth runner), not
+# from the wallet memory: its edges and checkpoints carry this quality.
+DEPTH_FUNDING_QUALITY: Final = "DEPTH_RUN_MEASURED"
 # Only evidenced value edges count as funding (src.solana.intelligence.funding).
 FUNDING_RELATIONS: Final = ("FUNDING_PROVEN", "SOL_TRANSFER")
 CREATOR_ROLES: Final = ("CURVE_CREATOR", "EVENT_CREATOR", "CREATE_SIGNER_CLAIMED")
@@ -119,6 +134,10 @@ class Rows:
     edges: list[dict[str, Any]] = field(default_factory=list)
     roles: list[dict[str, Any]] = field(default_factory=list)
     checkpoints: list[dict[str, Any]] = field(default_factory=list)
+    # Schema 4 (depth runner): trades, trade windows, creator/funder histories.
+    trades: list[dict[str, Any]] = field(default_factory=list)
+    trade_windows: list[dict[str, Any]] = field(default_factory=list)
+    funding: list[dict[str, Any]] = field(default_factory=list)
 
 
 async def read_discovery(sessions: async_sessionmaker[AsyncSession], version: int) -> Rows:
@@ -216,6 +235,153 @@ async def read_discovery(sessions: async_sessionmaker[AsyncSession], version: in
                     )
                 )
             ]
+        if version >= DEPTH_SCHEMA:
+            trades = schema_v4.trade_observations
+            found.trades = [
+                dict(row._mapping)
+                for row in await session.execute(
+                    select(
+                        trades.c.launch_id,
+                        trades.c.signature,
+                        trades.c.event_index,
+                        trades.c.slot,
+                        trades.c.side,
+                        trades.c.trader,
+                        trades.c.base_raw,
+                        trades.c.quote_raw,
+                        trades.c.virtual_quote_reserves,
+                        trades.c.virtual_token_reserves,
+                        trades.c.occurred_at,
+                        trades.c.occurred_at_basis,
+                        trades.c.received_at,
+                        trades.c.source,
+                        trades.c.basis,
+                        trades.c.commitment,
+                        trades.c.payload_sha256,
+                        trades.c.is_fixture,
+                    )
+                )
+            ]
+            tw = schema_v4.trade_windows
+            found.trade_windows = [
+                dict(row._mapping)
+                for row in await session.execute(
+                    select(
+                        tw.c.launch_id,
+                        tw.c.window_start,
+                        tw.c.window_end,
+                        tw.c.known_at,
+                        tw.c.rules_version,
+                        tw.c.complete,
+                        tw.c.metrics,
+                    )
+                )
+            ]
+            wf = schema_v4.wallet_funding
+            found.funding = [
+                dict(row._mapping)
+                for row in await session.execute(
+                    select(
+                        wf.c.launch_id,
+                        wf.c.wallet,
+                        wf.c.depth,
+                        wf.c.role,
+                        wf.c.history_complete,
+                        wf.c.funder,
+                        wf.c.funding_block_time,
+                        wf.c.funding_lamports,
+                        wf.c.relation,
+                        wf.c.coverage,
+                        wf.c.recorded_at,
+                    )
+                )
+            ]
+    return found
+
+
+def _window_reason(window: Mapping[str, Any]) -> str:
+    metrics = window["metrics"] or {}
+    if metrics.get("curve_unchanged"):
+        return "CURVE_UNCHANGED_NOT_READ"
+    signatures = metrics.get("signatures") or {}
+    if signatures.get("page_truncated"):
+        return "PAGE_TRUNCATED"
+    reasons = metrics.get("incomplete_reasons") or []
+    if reasons:
+        return str(reasons[0]).removeprefix("GAP_")
+    return "INCOMPLETE"
+
+
+def trade_observations(rows: "Rows") -> dict[UUID, list[dict[str, Any]]]:
+    """TRADE, TRADE_COVERAGE and TRADE_COVERAGE_GAP observations per launch (schema 4).
+
+    A coverage observation spans a contiguous run of complete windows (each
+    window starts where the previous one ended), from the run's first start to
+    the window just read, and is known when that window was read. A window
+    that is not complete breaks the run and becomes a gap with its reason.
+    """
+    found: dict[UUID, list[dict[str, Any]]] = {}
+    for trade in rows.trades:
+        found.setdefault(trade["launch_id"], []).append(
+            _observation(
+                "TRADE",
+                event_time=trade["occurred_at"],
+                known_at=trade["received_at"],
+                basis=trade["basis"],
+                source=f"solana_trade_observations:{trade['source']}",
+                status=trade["commitment"],
+                facts={
+                    "signature": trade["signature"],
+                    "event_index": trade["event_index"],
+                    "slot": trade["slot"],
+                    "side": trade["side"],
+                    "trader": trade["trader"],
+                    "base_raw": trade["base_raw"],
+                    "quote_raw": trade["quote_raw"],
+                    "virtual_quote_reserves": trade["virtual_quote_reserves"],
+                    "virtual_token_reserves": trade["virtual_token_reserves"],
+                    "occurred_at_basis": trade["occurred_at_basis"],
+                    "payload_sha256": trade["payload_sha256"],
+                    "is_fixture": trade["is_fixture"],
+                },
+            )
+        )
+    by_launch: dict[UUID, list[dict[str, Any]]] = {}
+    for window in rows.trade_windows:
+        by_launch.setdefault(window["launch_id"], []).append(window)
+    for launch_id, items in by_launch.items():
+        chain_start: datetime | None = None
+        previous_end: datetime | None = None
+        for window in sorted(items, key=lambda item: (item["window_end"], item["window_start"])):
+            start, end = aware(window["window_start"]), aware(window["window_end"])
+            if window["complete"]:
+                if chain_start is None or previous_end is None or start != previous_end:
+                    chain_start = start
+                found.setdefault(launch_id, []).append(
+                    _observation(
+                        "TRADE_COVERAGE",
+                        event_time=None,
+                        known_at=window["known_at"],
+                        basis="DERIVED",
+                        source=f"solana_trade_windows:{window['rules_version']}",
+                        status="COVERED",
+                        facts={"start": chain_start, "end": end, "window_start": start},
+                    )
+                )
+                previous_end = end
+            else:
+                found.setdefault(launch_id, []).append(
+                    _observation(
+                        "TRADE_COVERAGE_GAP",
+                        event_time=None,
+                        known_at=window["known_at"],
+                        basis="DERIVED",
+                        source=f"solana_trade_windows:{window['rules_version']}",
+                        status=_window_reason(window),
+                        facts={"start": start, "end": end},
+                    )
+                )
+                chain_start = previous_end = None
     return found
 
 
@@ -296,6 +462,13 @@ SNAPSHOT_KINDS: Final = {
 }
 
 
+def rows_fixture(rows: Rows, launch_id: Any) -> bool:
+    for record in rows.launches:
+        if record.id == launch_id:
+            return record.is_fixture
+    return True  # an unknown launch is never presented as real
+
+
 def build(rows: Rows, *, exported_at: datetime) -> dict[str, Any]:
     """The bundle, with a digest over its content (the export time excluded)."""
     observations: dict[UUID, list[dict[str, Any]]] = {item.id: [] for item in rows.launches}
@@ -369,6 +542,10 @@ def build(rows: Rows, *, exported_at: datetime) -> dict[str, Any]:
                 },
             )
         )
+    for launch_id, extra in trade_observations(rows).items():
+        target = observations.get(launch_id)
+        if target is not None:
+            target.extend(extra)
     for items in observations.values():
         items.sort(
             key=lambda item: (item["known_at"], item["kind"], json.dumps(item, sort_keys=True))
@@ -426,7 +603,66 @@ def build(rows: Rows, *, exported_at: datetime) -> dict[str, Any]:
             }
         )
 
-    wallet: dict[str, Any] = {"available": rows.wallet_schema is not None}
+    if rows.wallet_schema is not None and rows.funding:
+        raise ExportRefused(
+            "A schema-4 discovery database carries its own funding histories: "
+            "export it without the wallet memory (two funding sources are never mixed)"
+        )
+    wallet: dict[str, Any] = {"available": rows.wallet_schema is not None or bool(rows.funding)}
+    if rows.funding:
+        wallet["funding_edges"] = sorted(
+            (
+                _text(
+                    {
+                        "source": item["funder"],
+                        "target": item["wallet"],
+                        "relation": item["relation"] or "FUNDING_PROVEN",
+                        "amount_raw": item["funding_lamports"],
+                        "occurred_at": item["funding_block_time"],
+                        "known_at": item["recorded_at"],
+                        "finality": "confirmed",
+                        "evidence_quality": DEPTH_FUNDING_QUALITY,
+                        "is_fixture": rows_fixture(rows, item["launch_id"]),
+                    }
+                )
+                for item in rows.funding
+                if item["funder"] is not None
+            ),
+            key=lambda item: json.dumps(item, sort_keys=True),
+        )
+        mints = {record.id: record.mint for record in rows.launches}
+        wallet["creator_roles"] = sorted(
+            (
+                _text(
+                    {
+                        "address": item["wallet"],
+                        "role": "CURVE_CREATOR",
+                        "launch_mint": mints.get(item["launch_id"]),
+                        "observed_at": item["recorded_at"],
+                        "known_at": item["recorded_at"],
+                        "verification": DEPTH_FUNDING_QUALITY,
+                    }
+                )
+                for item in rows.funding
+                if item["depth"] == 0
+            ),
+            key=lambda item: json.dumps(item, sort_keys=True),
+        )
+        wallet["checkpoints"] = sorted(
+            (
+                _text(
+                    {
+                        "address": item["wallet"],
+                        "coverage": item["coverage"],
+                        "known_at": item["recorded_at"],
+                        "reached_start": item["history_complete"],
+                        "is_fixture": rows_fixture(rows, item["launch_id"]),
+                    }
+                )
+                for item in rows.funding
+            ),
+            key=lambda item: json.dumps(item, sort_keys=True),
+        )
     if rows.wallet_schema is not None:
         wallet["schema_version"] = rows.wallet_schema
         wallet["funding_edges"] = sorted(
@@ -490,6 +726,14 @@ def build(rows: Rows, *, exported_at: datetime) -> dict[str, Any]:
                 "latest evidence): overwritten after detection",
                 "solana_launch_quality: assessed after the reads it summarises",
                 "solana_trades: not exported (no point-in-time receipt time)",
+                *(
+                    [
+                        "wallet section from solana_wallet_funding (depth runner, "
+                        f"{DEPTH_FUNDING_QUALITY}), not from the wallet memory"
+                    ]
+                    if rows.funding
+                    else []
+                ),
                 "solana_launches creator, quote_mint, decimals, supply, token_program, "
                 "created_at: filled in after detection (missing_at_detection); the "
                 "observations carry them with their own read time",

@@ -472,3 +472,50 @@ def test_funding_is_a_decoded_sol_transfer_into_the_wallet():
         funding_from_transaction({}, wallet=wallet, received_at=datetime.now(UTC), is_fixture=True)
         is None
     )
+
+
+class NewerVersionPort(DepthHeliusFixturePort):
+    """Every third trade transaction exists only in a newer version (-32015)."""
+
+    def __init__(self, *args: Any) -> None:
+        super().__init__(*args)
+        self.refused = 0
+        self._seen = 0
+
+    async def post(self, url: str, body: bytes, *, timeout_seconds: float) -> HttpReply:
+        request = json.loads(body)
+        if request["method"] == "getTransaction":
+            answer = await super().post(url, body, timeout_seconds=timeout_seconds)
+            parsed = json.loads(answer.body)
+            logs = ((parsed.get("result") or {}).get("meta") or {}).get("logMessages") or []
+            if any(line.startswith("Program data: ") for line in logs):
+                self._seen += 1
+                if self._seen % 3 == 0:
+                    self.refused += 1
+                    error = {"code": -32015, "message": "SYNTHETIC: version not supported"}
+                    reply = {"jsonrpc": "2.0", "id": request["id"], "error": error}
+                    return HttpReply(200, json.dumps(reply).encode(), {})
+            return answer
+        return await super().post(url, body, timeout_seconds=timeout_seconds)
+
+
+async def test_a_newer_transaction_version_is_a_gap_and_keeps_the_rest(live_sessions):
+    clock = SimulatedClock()
+    run, http = depth_run(live_sessions, clock, port=NewerVersionPort)
+    result = await asyncio.wait_for(run.run(asyncio.Event()), 120)
+    assert result.stop_reason == "DURATION_REACHED"
+    assert http.refused >= 1
+    report = result.stats["depth"]["report"]
+    assert report["trade_decode"].get("UNSUPPORTED_TRANSACTION_VERSION", 0) == http.refused
+    assert report["trades_stored"] > 0  # the other transactions of those windows were kept
+    tasks = await rows(live_sessions, schema_v4.depth_tasks)
+    assert not any(task["reason"] == "RPC_-32015" for task in tasks)  # no window lost whole
+    windows = await rows(live_sessions, schema_v4.trade_windows)
+    hit = [
+        window
+        for window in windows
+        if (window["metrics"].get("transactions") or {})
+        .get("decode", {})
+        .get("UNSUPPORTED_TRANSACTION_VERSION")
+    ]
+    assert hit and not any(window["complete"] for window in hit)

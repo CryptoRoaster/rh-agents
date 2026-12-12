@@ -965,6 +965,90 @@ function collectionPlan(selection: Selection, simulate = true): CollectionPlan {
 type Handler = (query: URLSearchParams) => unknown;
 type Routes = Record<string, unknown>;
 
+// Labelled UI fixture: a synthetic schema-4 depth collection for RUN_B.
+const DEPTH_NONE = {
+  available: false,
+  schema_version: 3,
+  reason:
+    "NO_DEPTH_COLLECTION: this database is below schema 4 (LIVE02/LIVE03 recorded no trades, holder series or funding histories)",
+};
+const DEPTH_RUN = {
+  available: true,
+  schema_version: 4,
+  database: "synthetic_depth_db",
+  run_id: RUN_B,
+  run_label: "SYNTH-RUN-B",
+  followed: [
+    {
+      launch_id: LAUNCH,
+      rank: 1,
+      mint: MINT,
+      symbol: "SYN",
+      name: "Synthetic",
+      detected_at: NOW,
+      follow_until: NOW,
+      buys: 7,
+      sells: 3,
+      windows: { COMPLETE: 2, INCOMPLETE: 1 },
+      holder_reads: 4,
+      creator_funding: "FUNDING_FOUND",
+      funding_depth: 1,
+    },
+  ],
+  tasks: {
+    TRADE_ACTIVITY: { DONE: 2, PROVIDER_ERROR: 1 },
+    HOLDER_CAPTURE: { DONE: 4 },
+  },
+  task_reasons: { "TRADE_ACTIVITY:PROVIDER_ERROR:RPC_-32015": 1 },
+  task_cost: { requests: 30, reserved_credits: 120 },
+  trades: { buys: 7, sells: 3 },
+  windows: { COMPLETE: 2, INCOMPLETE: 1 },
+  funding: { FUNDING_FOUND: 2 },
+  claim: null,
+  run_budget: [],
+  note: "Reserved credits are a conservative reservation, not a bill.",
+};
+const DEPTH_LAUNCH = {
+  available: true,
+  schema_version: 4,
+  rank: 1,
+  detected_at: NOW,
+  follow_until: NOW,
+  trades: [],
+  trades_shown_limit: 300,
+  trades_truncated_in_view: false,
+  windows: [
+    {
+      start: NOW,
+      end: NOW,
+      complete: false,
+      trades: 2,
+      buys: 2,
+      sells: 0,
+      unique_buyers: 2,
+      price_change: "0.1",
+      incomplete_reasons: ["TRANSACTION_REFUSED"],
+      curve_unchanged: false,
+    },
+  ],
+  holders: [
+    {
+      read_at: NOW,
+      status: "DECODED",
+      offset_seconds: 60,
+      accounts_seen: 20,
+      top1_share_excl_curve: "0.25",
+      top10_share_excl_curve: "0.6",
+      curve_held_share: "0.7",
+      creator_among_top: null,
+    },
+  ],
+  curve: [],
+  funding: [],
+  tasks: [],
+  note: "synthetic",
+};
+
 function api(overrides: Routes = {}): Routes {
   const run = (query: URLSearchParams) => selectionFor(query.get("run"));
   const routes: Record<string, Handler | unknown> = {
@@ -979,6 +1063,9 @@ function api(overrides: Routes = {}): Routes {
     launches: ((q) => page(run(q))) as Handler,
     outcomes: OUTCOMES,
     [`launches/${LAUNCH}`]: DETAIL,
+    depth: ((q) =>
+      q.get("run") === RUN_B ? DEPTH_RUN : DEPTH_NONE) as Handler,
+    [`launches/${LAUNCH}/depth`]: DEPTH_LAUNCH,
   };
   return { ...routes, ...overrides };
 }
@@ -1203,6 +1290,7 @@ describe("Lauf-Wähler", () => {
         "/api/solana/monitoring",
         "/api/solana/collection-plan",
         "/api/solana/budget",
+        "/api/solana/depth",
       ]),
     );
     for (const url of areaReads)
@@ -1933,6 +2021,61 @@ describe("usePoll", () => {
     await act(async () => pending.get("/api/solana/rug?run=new")!("NEU"));
     await waitFor(() =>
       expect(screen.getByTestId("probe").textContent).toBe("NEU"),
+    );
+  });
+});
+
+describe("Tiefenerhebung (Schema 4)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("zeigt die Tiefenerhebung nur für einen Lauf, der eine hat", async () => {
+    show(<TokenArea />, { lauf: RUN_B });
+    const panel = await screen.findByRole("region", { name: "Tiefenerhebung" });
+    await within(panel).findByRole("table", { name: "Verfolgte Launches" });
+    expect(panel.textContent).toContain("2 von 3");
+    expect(panel.textContent).toContain("Providerfehler");
+    expect(panel.textContent).toMatch(/Reservierung, keine Rechnung/);
+    cleanup();
+    show(<TokenArea />, { lauf: RUN_A });
+    const older = await screen.findByRole("region", { name: "Tiefenerhebung" });
+    await within(older).findByText(/keine Tiefenerhebung/);
+  });
+
+  it("fragt für alle Läufe keine Tiefenerhebung ab", async () => {
+    const { urls } = show(<TokenArea />, { lauf: "all" });
+    const panel = await screen.findByRole("region", { name: "Tiefenerhebung" });
+    expect(panel.textContent).toMatch(/genau einem Lauf/);
+    expect(urls().some((url) => url.pathname === "/api/solana/depth")).toBe(
+      false,
+    );
+  });
+
+  it("markiert unvollständige Fenster und unbekannte Werte im Token-Detail", async () => {
+    show(<TokenArea />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Details zu <b>SYNA</b>" }),
+    );
+    const detail = screen.getByRole("region", { name: "Token-Detail" });
+    const windows = await within(detail).findByRole("table", {
+      name: "Handelsfenster des Launches",
+    });
+    expect(windows.textContent).toMatch(/Unvollständig: TRANSACTION_REFUSED/);
+    const holders = within(detail).getByRole("table", {
+      name: /Halterkonzentration/,
+    });
+    expect(holders.textContent).toContain("25 %");
+    expect(holders.textContent).toContain("unbekannt");
+    expect(detail.textContent).toMatch(/Keine Funding-Historie erhoben/);
+  });
+
+  it("benennt Läufe mit Tiefenerhebung in der Laufauswahl", () => {
+    const entry = { ...CATALOG.runs[0], schema_version: 4 } as RunCatalogEntry;
+    expect(runOptionLabel(entry)).toMatch(/Tiefenerhebung$/);
+    expect(runOptionLabel(CATALOG.runs[0] as RunCatalogEntry)).not.toMatch(
+      /Tiefenerhebung/,
     );
   });
 });

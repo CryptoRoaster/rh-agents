@@ -99,6 +99,9 @@ from src.solana.wallets.decoder import decode as decode_wallet_transaction
 RUNNER_VERSION: Final = "depth-runner-v1"
 SELECTION_RULE: Final = "paced-first-come-v1"
 TRADE_SOURCE: Final = "HELIUS_GET_TRANSACTION"
+# JSON-RPC -32015 to getTransaction: the transaction exists in a version newer
+# than the declared `maxSupportedTransactionVersion` (as `RpcClient` codes it).
+UNSUPPORTED_VERSION_CODE: Final = "RPC_-32015"
 TRADE_DISCRIMINATOR: Final = anchor_event_discriminator("TradeEvent")
 # The documented prefix of pump.fun's TradeEvent (mint, sol_amount,
 # token_amount, is_buy, user, timestamp, virtual_sol_reserves,
@@ -1070,11 +1073,28 @@ class DepthCollector:
             if not self._rate_admits({"getTransaction": 1}):
                 notes["RATE_DEFERRED"] += 1
                 break
-            result = await self._call(
-                task,
-                "getTransaction",
-                self.rpc.get_transaction(entry.signature, commitment=READ_COMMITMENT),
-            )
+            try:
+                result = await self._call(
+                    task,
+                    "getTransaction",
+                    self.rpc.get_transaction(entry.signature, commitment=READ_COMMITMENT),
+                )
+            except RpcError as error:
+                if error.fatal:
+                    # What this window already decoded is kept before the run stops.
+                    await self._store_trades(item.launch_id, events)
+                    raise
+                # One transaction the provider will not serve in the declared
+                # version (-32015: a newer transaction version) or another
+                # non-fatal refusal: that transaction is a gap of this window,
+                # never asked again; the rest of the window goes on.
+                item.fetched.add(entry.signature)
+                notes[
+                    "UNSUPPORTED_TRANSACTION_VERSION"
+                    if error.code == UNSUPPORTED_VERSION_CODE
+                    else "TRANSACTION_REFUSED"
+                ] += 1
+                continue
             item.fetched.add(entry.signature)
             if result is None:
                 not_found += 1
@@ -1092,6 +1112,8 @@ class DepthCollector:
             and not_found == 0
             and notes["DECODE_ERROR"] == 0
             and notes["TRANSACTION_MALFORMED"] == 0
+            and notes["UNSUPPORTED_TRANSACTION_VERSION"] == 0
+            and notes["TRANSACTION_REFUSED"] == 0
         )
         end = self._wall()
         gaps = []
@@ -1269,16 +1291,26 @@ class DepthCollector:
         funding: dict[str, Any] | None = None
         coverage = "HISTORY_TRUNCATED"
         read: list[str] = []
+        refused: list[str] = []
         if complete and page:
             coverage = "NO_FUNDING_IN_OLDEST"
             for entry in list(reversed(page))[: self.config.funding_transactions]:
                 if entry.failed:
                     continue
-                result = await self._call(
-                    task,
-                    "getTransaction",
-                    self.rpc.get_transaction(entry.signature, commitment=READ_COMMITMENT),
-                )
+                try:
+                    result = await self._call(
+                        task,
+                        "getTransaction",
+                        self.rpc.get_transaction(entry.signature, commitment=READ_COMMITMENT),
+                    )
+                except RpcError as error:
+                    if error.fatal:
+                        raise
+                    # Unreadable (e.g. a newer transaction version): the
+                    # funding search over the oldest transactions is incomplete.
+                    refused.append(error.code[:40])
+                    coverage = "FUNDING_UNREADABLE"
+                    continue
                 read.append(entry.signature)
                 if result is None:
                     continue
@@ -1288,6 +1320,8 @@ class DepthCollector:
                 if funding is not None:
                     coverage = "FUNDING_FOUND"
                     break
+            if funding is None and refused:
+                coverage = "FUNDING_UNREADABLE"
         elif complete:
             coverage = "NO_HISTORY"
         self.report.funding[coverage] += 1
@@ -1311,6 +1345,7 @@ class DepthCollector:
                     recorded_at=self._wall(),
                     detail={
                         "transactions_read": read,
+                        "transactions_refused": refused,
                         "page_limit": self.config.signature_page,
                         "note": "a full page is a truncated history: its oldest entry is not "
                         "the first transaction, so no funding is searched",
