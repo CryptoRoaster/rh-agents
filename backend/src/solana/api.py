@@ -41,7 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from src.solana.intelligence.depth import launch_depth, run_depth
 from src.solana.intelligence.runs import ALL_RUNS, RunWindow, UnknownRun, attribute, windows
 from src.solana.intelligence.views import IntelligenceViews
-from src.solana.live.views import Views
+from src.solana.live.views import Views, connection
 from src.solana.outcomes import DEFAULT_WINDOWS_SECONDS
 from src.solana.persistence import (
     MIGRATIONS,
@@ -415,7 +415,49 @@ def create_app(
 
     @app.get("/api/solana/status")
     async def status(request: Request) -> dict[str, Any]:
-        return await views(request).status(now=clock())
+        now = clock()
+        found = await views(request).status(now=now)
+        all_sources = sources(request).items
+        if len(all_sources) == 1:
+            return found
+        # Every configured database, each with its own newest run and that run's
+        # connection: a stopped run is history, never a running observer.
+        databases: list[dict[str, Any]] = []
+        connected: list[str] = []
+        for index, source in enumerate(all_sources):
+            newest = next(iter(await source.views.state.runs(limit=1)), None)
+            databases.append(
+                {
+                    "name": source.name,
+                    "role": "PRIMARY" if index == 0 else "EXTRA",
+                    "schema_version": source.views.schema_version,
+                    "newest_run": None
+                    if newest is None
+                    else {
+                        "run_id": str(newest.run_id),
+                        "mode": newest.mode,
+                        "started_at": newest.started_at.isoformat(),
+                        "stopped_at": None
+                        if newest.stopped_at is None
+                        else newest.stopped_at.isoformat(),
+                        "stop_reason": newest.stop_reason,
+                    },
+                    "connection": connection(newest, now),
+                }
+            )
+            if connection(newest, now)["connected"]:
+                connected.append(source.name)
+        return {
+            **found,
+            "status_scope": f"run, budget and counts above are the primary database "
+            f"{all_sources[0].name}'s; every database is listed under databases",
+            "databases": databases,
+            "observer_now": {
+                "state": "CONNECTED" if connected else "NO_ACTIVE_OBSERVER",
+                "databases": connected,
+                "basis": "heartbeat and stop of each database's newest run",
+            },
+        }
 
     @app.get("/api/solana/launches")
     async def launches(

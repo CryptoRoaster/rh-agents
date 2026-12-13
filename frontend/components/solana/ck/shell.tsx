@@ -25,7 +25,7 @@ import {
   runOptionLabel,
   type RunCatalog,
 } from "@/lib/cockpit";
-import type { SolanaStatus } from "@/lib/solana";
+import type { SolanaStatus, StatusDatabase } from "@/lib/solana";
 import { Sidebar } from "@/components/console/sidebar";
 import { usePoll, type Polled } from "../use-poll";
 
@@ -209,7 +209,12 @@ function DataMode({ status }: { status: Polled<SolanaStatus> }) {
         </span>
       </div>
     );
-  const { connection } = status.data;
+  const { connection, databases, observer_now: observerNow } = status.data;
+  // With several databases the primary's newest run is not the whole picture:
+  // live only when a database's own newest run is connected right now.
+  const live = observerNow
+    ? observerNow.state === "CONNECTED"
+    : connection.display_mode === "LIVE_OBSERVE";
   if (connection.display_mode === "FIXTURE")
     return (
       <div
@@ -224,14 +229,16 @@ function DataMode({ status }: { status: Polled<SolanaStatus> }) {
         </span>
       </div>
     );
-  if (connection.display_mode === "LIVE_OBSERVE")
+  if (live)
     return (
       <div className="ck-banner" role="status" aria-label="Datenmodus: live">
         <strong>Live-Beobachtung läuft.</strong>
         <span>
-          Ein Observer liest gerade einen echten Provider. Das Cockpit selbst
-          liest nur die Datenbank.
+          Ein Observer liest gerade einen echten Provider
+          {observerNow ? ` (${observerNow.databases.join(", ")})` : ""}. Das
+          Cockpit selbst liest nur die Datenbank.
         </span>
+        <DatabaseList databases={databases} />
       </div>
     );
   return (
@@ -245,6 +252,33 @@ function DataMode({ status }: { status: Polled<SolanaStatus> }) {
         {connectionReason(connection.reason)} Die Daten sind aufgezeichnet und
         ändern sich nicht, solange kein genehmigter Lauf aktiv ist.
       </span>
+      <DatabaseList databases={databases} />
     </div>
+  );
+}
+
+// Each database the cockpit reads, its role and its newest run's state. A run
+// that has ended is shown as ended: its recorded status is history.
+function DatabaseList({ databases }: { databases?: StatusDatabase[] }) {
+  if (!databases || databases.length < 2) return null;
+  return (
+    <ul className="ck-dbs" aria-label="Beobachtungsdatenbanken">
+      {databases.map((item) => (
+        <li key={item.name}>
+          <strong>{item.name}</strong> ·{" "}
+          {item.role === "PRIMARY" ? "Primär" : "Zusätzlich"} · Schema{" "}
+          {item.schema_version} ·{" "}
+          {item.newest_run === null
+            ? "kein Lauf"
+            : item.connection.connected
+              ? "Lauf aktiv"
+              : `letzter Lauf beendet${
+                  item.newest_run.stopped_at
+                    ? ` ${new Date(item.newest_run.stopped_at).toLocaleString("de-DE")}`
+                    : ""
+                }${item.newest_run.stop_reason ? ` (${item.newest_run.stop_reason})` : ""}`}
+        </li>
+      ))}
+    </ul>
   );
 }

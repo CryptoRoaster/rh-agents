@@ -238,6 +238,17 @@
   border-left-color: var(--ck-missing);
   background: var(--ck-missing-bg);
 }
+.ck-dbs {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--ck-muted, inherit);
+  overflow-wrap: anywhere;
+}
 
 /* --- panels ------------------------------------------------------------------ */
 
