@@ -10,6 +10,13 @@ import { Sidebar } from "@/components/console/sidebar";
 import { AgentOverview } from "@/components/console/agent-card";
 import { AgentNetwork } from "@/components/console/agent-network";
 import { AgentStatusPage } from "@/components/console/agent-status";
+
+const nav = vi.hoisted(() => ({ query: "", replace: vi.fn() }));
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/agents",
+  useRouter: () => ({ replace: nav.replace }),
+  useSearchParams: () => new URLSearchParams(nav.query),
+}));
 import { SolanaPanel } from "@/components/console/solana-panel";
 import { consoleAgents } from "@/lib/console-data";
 import type {
@@ -91,7 +98,8 @@ function serveAgents(
   const fetch = vi.fn(async (input: string | URL) => {
     const url = String(input);
     let body: unknown = null;
-    if (url === "/api/agents") body = registry;
+    if (url === "/api/agents" || url.startsWith("/api/agents?run="))
+      body = registry;
     else if (/^\/api\/agents\/offline\/runs\/[^/]+$/.test(url)) body = run;
     else if (url.includes("/cases")) body = API.cases;
     else if (url.includes("/decisions/")) body = API.decision;
@@ -453,5 +461,124 @@ describe("Evidenztiefe im Offline-Bereich", () => {
     expect(offline.textContent).not.toMatch(/nicht getrennt/);
     expect(offline.textContent).toMatch(/3 \/ 0\.10/);
     expect(offline.textContent).toMatch(/1 \/ -0\.60/);
+  });
+});
+
+describe("Referenzlauf der Agenten", () => {
+  const live04 = "20261213T100000Z-STRICT-aaaaaaaa";
+  const replay = "20261213T110000Z-STRICT-bbbbbbbb";
+  const onchain = "20261213T100005Z-ONCHAIN_RECONSTRUCTED-cccccccc";
+  // Labelled UI fixture: synthetic run ids and counts, no real run.
+  function choices(): AgentsResponse {
+    const registry = structuredClone(API.registry);
+    registry.offline_evidence = {
+      ...registry.offline_evidence,
+      reference_run: live04,
+      reference_selected_by: "RULE",
+      reference_rule: "newest data first",
+      runs: [
+        {
+          run_id: replay,
+          created_at: "2026-12-13T11:00:00+00:00",
+          code_version: "1234567890abcdef",
+          pipeline: "offline-pipeline-v3",
+          knowledge_mode: "STRICT",
+          kill_switch: false,
+          data: ["LIVE02", "LIVE03"],
+          discovery_schema: 3,
+          exported_at: "2026-12-11T19:45:00+00:00",
+          decisions: 4116,
+          verified: true,
+          eligible_as_reference: true,
+        },
+        {
+          run_id: live04,
+          created_at: "2026-12-13T10:00:00+00:00",
+          code_version: "1234567890abcdef",
+          pipeline: "offline-pipeline-v3",
+          knowledge_mode: "STRICT",
+          kill_switch: false,
+          data: ["LIVE04"],
+          discovery_schema: 4,
+          exported_at: "2026-12-13T07:41:00+00:00",
+          decisions: 2928,
+          verified: true,
+          eligible_as_reference: true,
+        },
+        {
+          run_id: onchain,
+          created_at: "2026-12-13T10:00:05+00:00",
+          code_version: "1234567890abcdef",
+          pipeline: "offline-pipeline-v3",
+          knowledge_mode: "ONCHAIN_RECONSTRUCTED",
+          kill_switch: false,
+          data: ["LIVE04"],
+          discovery_schema: 4,
+          exported_at: "2026-12-13T07:41:00+00:00",
+          decisions: 2928,
+          verified: true,
+          eligible_as_reference: false,
+        },
+      ],
+    };
+    return registry;
+  }
+
+  afterEach(() => {
+    nav.query = "";
+    nav.replace.mockReset();
+  });
+
+  it("zeigt LIVE04 nach Regel, listet alle Läufe und wählt über die URL", async () => {
+    serveAgents(choices());
+    render(<AgentStatusPage />);
+    const picker = await screen.findByRole("region", { name: "Referenzlauf" });
+    const select = within(picker).getByRole("combobox", {
+      name: "Offline-Lauf",
+    }) as HTMLSelectElement;
+    expect(select.value).toBe(live04);
+    const options = within(select).getAllByRole("option");
+    expect(options.map((item) => item.textContent)).toEqual([
+      expect.stringMatching(/^LIVE02 \+ LIVE03 – STRICT – Pipeline v3/),
+      expect.stringMatching(
+        /^LIVE04 – STRICT – Pipeline v3 – Code 1234567 – 2928/,
+      ),
+      expect.stringMatching(/^LIVE04 – On-Chain-Rekonstruktion/),
+    ]);
+    expect(picker.textContent).toMatch(/nach Regel: neueste Daten zuerst/);
+    fireEvent.change(select, { target: { value: onchain } });
+    expect(nav.replace).toHaveBeenCalledWith(`/agents?run=${onchain}`);
+  });
+
+  it("fragt einen in der URL genannten Lauf ausdrücklich an und kennzeichnet Nicht-Referenzen", async () => {
+    nav.query = `run=${onchain}`;
+    const registry = choices();
+    registry.offline_evidence.reference_run = onchain;
+    registry.offline_evidence.reference_selected_by = "REQUESTED";
+    const fetch = serveAgents(registry);
+    render(<AgentStatusPage />);
+    const picker = await screen.findByRole("region", { name: "Referenzlauf" });
+    expect(fetch.mock.calls.map((call) => String(call[0]))).toContain(
+      `/api/agents?run=${onchain}`,
+    );
+    expect(picker.textContent).toMatch(/hier ausgewählt/);
+    expect(picker.textContent).toMatch(/keine Validierungsbasis/);
+    fireEvent.click(
+      within(picker).getByRole("button", { name: "Regel anwenden" }),
+    );
+    expect(nav.replace).toHaveBeenCalledWith("/agents");
+  });
+
+  it("ignoriert eine ungültige Lauf-Angabe in der URL", async () => {
+    nav.query = "run=../../etc";
+    const fetch = serveAgents(choices());
+    render(<AgentStatusPage />);
+    await screen.findByRole("region", { name: "Referenzlauf" });
+    expect(fetch.mock.calls.map((call) => String(call[0]))).toContain(
+      "/api/agents",
+    );
+    expect(
+      fetch.mock.calls.some((call) => String(call[0]).includes("etc")),
+    ).toBe(false);
   });
 });

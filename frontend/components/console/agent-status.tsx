@@ -1,13 +1,16 @@
 "use client";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowUpRight, Info } from "lucide-react";
 import {
   ENGINE_LABEL,
   MODEL_LABEL,
   SCOPE_LABEL,
   VALIDATION_LABEL,
+  runChoiceLabel,
   topEntries,
   type AgentEntry,
+  type AgentsResponse,
   type RunDetail,
 } from "@/lib/agents-api";
 import { consoleAgents } from "@/lib/console-data";
@@ -15,7 +18,7 @@ import { AgentNetwork } from "./agent-network";
 import { OfflineSection } from "./agent-offline";
 import { Sidebar } from "./sidebar";
 import { AgentBadge, StatusBadge } from "./ui";
-import { useAgents } from "./use-agents";
+import { AGENT_RUN_PARAM, useAgents } from "./use-agents";
 
 const RELATION_LABEL = {
   OFFLINE_CAPABILITY: "Offline-Fähigkeit",
@@ -27,7 +30,8 @@ const RELATION_LABEL = {
 // The ten roles as the backend registry describes them, with the offline
 // evidence of the reference replay run. Nothing here is live telemetry.
 export function AgentStatusPage() {
-  const loaded = useAgents();
+  const params = useSearchParams();
+  const loaded = useAgents(params?.get(AGENT_RUN_PARAM) ?? null);
   return (
     <div className="workspace">
       <a className="skip-link" href="#agents-main">
@@ -71,6 +75,7 @@ export function AgentStatusPage() {
               agents={loaded.registry.agents}
               run={loaded.run}
               auxiliary={loaded.registry.auxiliary}
+              evidence={loaded.registry.offline_evidence}
             />
           )}
         </main>
@@ -83,10 +88,12 @@ function Loaded({
   agents,
   run,
   auxiliary,
+  evidence,
 }: {
   agents: AgentEntry[];
   run: RunDetail | null;
   auxiliary: Record<string, string>;
+  evidence: AgentsResponse["offline_evidence"];
 }) {
   const implemented = agents.filter(
     (item) => item.state.implementation.state === "IMPLEMENTED",
@@ -132,6 +139,7 @@ function Loaded({
       <div className="agents-network-wrap">
         <AgentNetwork />
       </div>
+      <ReferencePicker evidence={evidence} />
       <OfflineSection run={run} />
       <nav className="agents-index" aria-label="Agenten">
         {agents.map((item) => (
@@ -301,6 +309,64 @@ function AgentSection({ entry }: { entry: AgentEntry }) {
           </ul>
         )}
       </div>
+    </section>
+  );
+}
+
+const SELECTED_BY = {
+  REQUESTED: "hier ausgewählt",
+  CONFIGURED: "vom Betrieb festgelegt",
+  RULE: "nach Regel: neueste Daten zuerst, dann neuester Replay",
+  NONE: "kein Lauf",
+} as const;
+
+// Which verified offline run the page shows. The choice lives in the URL
+// (`?run=`), so a historical run stays reachable and shareable; without it
+// the backend's rule decides, and a later replay of older data never pushes
+// a run on newer data out of the reference.
+function ReferencePicker({
+  evidence,
+}: {
+  evidence: AgentsResponse["offline_evidence"];
+}) {
+  const router = useRouter();
+  const runs = evidence.runs ?? [];
+  if (!runs.length) return null;
+  const current = runs.find((item) => item.run_id === evidence.reference_run);
+  return (
+    <section
+      className="panel reference-picker"
+      aria-labelledby="reference-title"
+    >
+      <h2 id="reference-title">Referenzlauf</h2>
+      <label className="reference-field">
+        Offline-Lauf
+        <select
+          value={evidence.reference_run ?? ""}
+          onChange={(event) =>
+            router.replace(
+              event.target.value
+                ? `/agents?${AGENT_RUN_PARAM}=${event.target.value}`
+                : "/agents",
+            )
+          }
+        >
+          {runs.map((item) => (
+            <option key={item.run_id} value={item.run_id}>
+              {runChoiceLabel(item)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="reference-note">
+        Gewählt: {SELECTED_BY[evidence.reference_selected_by ?? "NONE"]}.
+        {current && !current.eligible_as_reference
+          ? " Dieser Lauf ist keine Validierungsbasis (Rekonstruktion oder Kill-Switch); er ist zum Nachlesen ausgewählt."
+          : ""}{" "}
+        <button type="button" onClick={() => router.replace("/agents")}>
+          Regel anwenden
+        </button>
+      </p>
     </section>
   );
 }

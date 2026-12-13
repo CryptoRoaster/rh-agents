@@ -13,6 +13,7 @@ from src.api import agents as agents_api
 from src.api.agents_app import create_app
 from src.offline import evaluation, replay, store
 from src.offline.pipeline import ReplayConfig, run
+from src.offline.pointintime import KnowledgeMode
 from tests.offline import builder as b
 
 
@@ -161,7 +162,9 @@ def test_the_api_serves_registry_runs_cases_and_decisions_read_only(
 def test_without_evidence_nothing_is_called_validated(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(agents_api.EVIDENCE_ENV, raising=False)
     data = TestClient(create_app()).get("/api/agents").json()
-    assert data["offline_evidence"] == {"configured": False, "reference_run": None}
+    evidence = data["offline_evidence"]
+    assert evidence["configured"] is False and evidence["reference_run"] is None
+    assert evidence["reference_selected_by"] == "NONE" and evidence["runs"] == []
     for agent in data["agents"]:
         assert agent["state"]["offline_validation"]["state"] == "NOT_VALIDATED"
         assert agent["state"]["implementation"]["state"] == "IMPLEMENTED"
@@ -179,3 +182,66 @@ def test_an_unverifiable_run_is_reported_and_its_cases_withheld(
     detail = client.get(f"/api/agents/offline/runs/{outcome['run_id']}").json()
     assert detail["integrity"]["verified"] is False and "summary" not in detail
     assert client.get(f"/api/agents/offline/runs/{outcome['run_id']}/cases").status_code == 409
+
+
+def _replay_data(
+    tmp_path: Path, name: str, *, schema: int, exported: float, **config: Any
+) -> dict[str, Any]:
+    """A replay of a bundle with its own discovery schema and export time."""
+    from src.offline.contract import content_digest
+
+    raw = b.raw([b.launch(name)])
+    content = {k: v for k, v in raw.items() if k not in {"exported_at", "content_sha256"}}
+    content["source"] = {**content["source"], "discovery_schema": schema}
+    data = {**content, "exported_at": b.at(exported), "content_sha256": content_digest(content)}
+    path = tmp_path / f"{name}.json"
+    path.write_text(json.dumps(data))
+    return replay.execute(path, tmp_path / "runs", ReplayConfig(**config), code_version="test")
+
+
+def test_a_later_replay_of_older_data_never_displaces_the_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    newer = _replay_data(tmp_path, "live04", schema=4, exported=90_000)
+    time.sleep(1.1)  # run ids carry the second: the older data is replayed later
+    older = _replay_data(tmp_path, "live0203", schema=3, exported=10_000)
+    onchain = _replay_data(
+        tmp_path, "live04b", schema=4, exported=90_000, mode=KnowledgeMode.ONCHAIN_RECONSTRUCTED
+    )
+    agents_api._integrity.cache_clear()
+    monkeypatch.setenv(agents_api.EVIDENCE_ENV, str(tmp_path / "runs"))
+    monkeypatch.delenv(agents_api.REFERENCE_ENV, raising=False)
+    client = TestClient(create_app())
+    evidence = client.get("/api/agents").json()["offline_evidence"]
+    assert evidence["reference_run"] == newer["run_id"]
+    assert evidence["reference_selected_by"] == "RULE"
+    listed = {item["run_id"]: item for item in evidence["runs"]}
+    assert set(listed) == {newer["run_id"], older["run_id"], onchain["run_id"]}
+    assert listed[onchain["run_id"]]["eligible_as_reference"] is False
+    assert listed[newer["run_id"]]["discovery_schema"] == 4
+    assert listed[newer["run_id"]]["pipeline"] == "offline-pipeline-v3"
+
+    # A reader may pick any verified run, also a reconstruction, on purpose.
+    picked = client.get("/api/agents", params={"run": older["run_id"]}).json()
+    assert picked["offline_evidence"]["reference_run"] == older["run_id"]
+    assert picked["offline_evidence"]["reference_selected_by"] == "REQUESTED"
+    one = client.get("/api/agents/orbit", params={"run": onchain["run_id"]}).json()
+    assert one["reference_selected_by"] == "REQUESTED"
+    assert one["state"]["offline_validation"]["knowledge_mode"] == "ONCHAIN_RECONSTRUCTED"
+    assert client.get("/api/agents", params={"run": "nope"}).status_code == 404
+    assert (
+        client.get("/api/agents", params={"run": "20990101T000000Z-STRICT-00000000"}).status_code
+        == 404
+    )
+
+    # An operator pin wins over the rule, but only for an eligible run.
+    monkeypatch.setenv(agents_api.REFERENCE_ENV, older["run_id"])
+    pinned = client.get("/api/agents").json()["offline_evidence"]
+    assert (pinned["reference_run"], pinned["reference_selected_by"]) == (
+        older["run_id"],
+        "CONFIGURED",
+    )
+    monkeypatch.setenv(agents_api.REFERENCE_ENV, onchain["run_id"])
+    assert client.get("/api/agents").json()["offline_evidence"]["reference_run"] == newer["run_id"]

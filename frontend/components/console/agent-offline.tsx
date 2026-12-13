@@ -120,6 +120,13 @@ export function OfflineSection({ run }: { run: RunDetail | null }) {
             <dd>{manifest.execution.forwarded}</dd>
           </div>
           <div>
+            <dt>Code / Pipeline</dt>
+            <dd>
+              <code>{manifest.code_version.slice(0, 12)}</code> /{" "}
+              {manifest.config.pipeline}
+            </dd>
+          </div>
+          <div>
             <dt>Netzwerk / Modellaufrufe</dt>
             <dd>
               {manifest.network === "LOCKED" ? "gesperrt" : manifest.network} /{" "}
@@ -242,6 +249,8 @@ const DEPTH_LABEL: Record<string, string> = {
   size_check: "Analytische Größenprüfung",
   creator_history_coverage: "Creator-Historie",
   indirect_funders: "Indirekte Finanzierer",
+  flow_coverage: "Trade-Abdeckung",
+  market_states: "Kurvenzustände (Preisbasis SOL)",
 };
 
 // Which evidence each decision had at its instant (pipeline v2). Counts only:
@@ -286,6 +295,30 @@ function EvidenceDepth({ summary }: { summary: RunSummary | undefined }) {
           label="FUSE: Übereinstimmungen"
           counts={summary.consistency_agreements}
         />
+        {summary.conflict_causes ? (
+          <CountList
+            label="FUSE: Ursache der Widersprüche"
+            counts={summary.conflict_causes}
+          />
+        ) : null}
+        {summary.flow_readings ? (
+          <CountList
+            label="ORBIT: Flow-Lesart"
+            counts={summary.flow_readings}
+          />
+        ) : null}
+        {summary.orbit_verdict_basis ? (
+          <CountList
+            label="ORBIT: Urteilsgrundlage"
+            counts={summary.orbit_verdict_basis}
+          />
+        ) : null}
+        {summary.pulse_reasons ? (
+          <CountList
+            label="PULSE: Trigger-Stand (analytisch)"
+            counts={summary.pulse_reasons}
+          />
+        ) : null}
       </div>
     </>
   );

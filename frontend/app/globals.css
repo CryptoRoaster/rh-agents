@@ -2686,6 +2686,46 @@ main {
 .agents-summary p {
   color: var(--text-secondary);
 }
+.reference-picker {
+  padding: var(--panel-padding);
+  display: grid;
+  gap: 8px;
+}
+.reference-picker h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.reference-field {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.reference-field select {
+  max-width: 100%;
+  min-height: 36px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface, #fff);
+  color: var(--text);
+  font-size: 13px;
+}
+.reference-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.reference-note button {
+  margin-left: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
 .agents-network-wrap .network-panel {
   max-width: 720px;
 }

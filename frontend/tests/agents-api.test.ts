@@ -26,6 +26,19 @@ describe("Agenten-Proxy", () => {
       expect(agentsTarget(path, empty, BASE)).toBeNull();
   });
 
+  it("reicht eine Referenzlauf-Wahl nur als gültige Lauf-Kennung weiter", () => {
+    const pick = agentsTarget([], new URLSearchParams({ run: RUN }), BASE)!;
+    expect(pick.searchParams.get("run")).toBe(RUN);
+    for (const bad of ["../etc", `${RUN}x`, "LIVE04", ""])
+      expect(
+        agentsTarget(
+          [],
+          new URLSearchParams({ run: bad }),
+          BASE,
+        )!.searchParams.has("run"),
+      ).toBe(false);
+  });
+
   it("übernimmt nur bekannte, gültige Abfrageparameter", () => {
     const url = agentsTarget(
       ["offline", "runs", RUN, "cases"],
