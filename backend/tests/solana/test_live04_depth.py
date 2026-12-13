@@ -36,7 +36,7 @@ from src.solana.live.pumpportal import PUMPPORTAL_URL
 from src.solana.live.pumpportal_fixture import PumpPortalFixturePort, build_scenario
 from src.solana.live.rpc import HttpReply
 from src.solana.wallets.simulated import synthetic_signature, transfer_transaction
-from tests.solana.live_support import SimulatedClock
+from tests.solana.live_support import START, SimulatedClock
 from tests.solana.test_observer_restart import run_rows
 
 KEY = "FIXTURE-LIVE04-DEPTH"
@@ -519,3 +519,34 @@ async def test_a_newer_transaction_version_is_a_gap_and_keeps_the_rest(live_sess
         .get("UNSUPPORTED_TRANSACTION_VERSION")
     ]
     assert hit and not any(window["complete"] for window in hit)
+
+
+def test_a_task_due_at_the_end_of_the_follow_up_keeps_time_to_start():
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from src.solana.live.depth import FINAL_START_SLACK, DepthCollector, Followed
+
+    detected = START
+    item = Followed(
+        launch_id=uuid4(),
+        rank=1,
+        mint="m",
+        curve="c",
+        detected_at=detected,
+        follow_until=detected + timedelta(seconds=1_800),
+    )
+    collector = DepthCollector.__new__(DepthCollector)
+    last = collector._task(
+        item,
+        "TRADE_ACTIVITY",
+        detected + timedelta(seconds=1_800),
+        timedelta(seconds=120),
+        offset=1_800,
+    )
+    assert last.deadline == item.follow_until  # never past the 30-minute follow-up
+    assert last.deadline - last.due_at == FINAL_START_SLACK
+    early = collector._task(
+        item, "TRADE_ACTIVITY", detected + timedelta(seconds=60), timedelta(seconds=120), offset=60
+    )
+    assert early.due_at == detected + timedelta(seconds=60)  # earlier tasks unchanged

@@ -113,6 +113,10 @@ EARLY_DELAY: Final = timedelta(seconds=5)
 EARLY_USEFUL: Final = timedelta(seconds=30)
 HOLDER_USEFUL: Final = timedelta(seconds=45)
 TRADE_USEFUL: Final = timedelta(seconds=120)
+# A task due at (or just before) the end of a launch's follow-up starts this
+# much earlier, so a tick that comes a moment late still finds it in time
+# (LIVE04: every 1 800 s trade window was planned due = deadline and missed).
+FINAL_START_SLACK: Final = timedelta(seconds=30)
 # Calls a task makes at most (its worst-case reservation, with `max_transactions`).
 WALLET_CALLS: Final = {"getSignaturesForAddress": 1, "getTransaction": 2}
 
@@ -631,6 +635,8 @@ class DepthCollector:
         *,
         offset: int | None = None,
     ) -> DepthTask:
+        # Never after the follow-up ends; at least FINAL_START_SLACK to start in.
+        due = min(due, item.follow_until - FINAL_START_SLACK)
         return DepthTask(
             id=uuid4(),
             launch_id=item.launch_id,
