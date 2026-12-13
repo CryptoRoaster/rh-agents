@@ -36,7 +36,7 @@ proven unsent is released.
 ## Targets
 
 Only values that already exist in the LIVE04 evidence: trade signatures
-(`solana_trades.signature`) for `getTransaction`, curve accounts
+(`solana_trade_observations.signature`: decoded trades, read before at version ≤ 0) for `getTransaction`, curve accounts
 (`solana_launches.curve_account`) for `getSignaturesForAddress`. They are
 chosen in a seeded hash order — reproducible, never at random, never
 discovered. Parameters are the production ones (`getTransaction`:
