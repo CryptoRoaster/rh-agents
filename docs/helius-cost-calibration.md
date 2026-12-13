@@ -58,12 +58,14 @@ reserves again; reservations are never rewritten.
 1. **Before** (operator): Helius plan, dashboard usage, remaining day and
    month budget, prior reservations; the key is used by nothing else (no
    observer, no wallet pilot, no other process). Missing → no start.
-2. `plan` (read-only on the LIVE04 database), `issue`, `providerbudget.cli
-   activate`. From activation on the 60-minute window runs.
+2. `plan` (read-only on the LIVE04 database), `issue`, `activate` (this
+   module's command; the wallet-pilot CLI refuses calibration ids). From
+   activation on the 60-minute window runs.
 3. Two dashboard readings at least 3 minutes apart that agree:
    `reading --phase BEFORE_getTransaction` (twice).
-4. Start the watchdog on the identity file, then
-   `block --method getTransaction`.
+4. `block --method getTransaction --stated-utc T --clock-source S --operator O`
+   (the block attests the host clock: Helius answers do not always carry an
+   HTTP `Date`), then attach the watchdog to the identity file it writes.
 5. At least 10 minutes after the block's last request: two agreeing readings
    (`AFTER_getTransaction`), ≥ 3 minutes apart. `report` shows the
    attribution. Only if it is `ATTRIBUTED` may the next block start
@@ -94,5 +96,5 @@ touched, and no cap rises.
 
 ## Results
 
-See `helius-cost-calibration-result.md` once the measurement has run. Until
-then the cost model is unchanged.
+See `helius-cost-calibration-result.md`: approval 01 stopped after its first
+request; the cost model is unchanged.

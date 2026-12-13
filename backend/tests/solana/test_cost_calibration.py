@@ -26,6 +26,7 @@ from src.solana.live.costs import HELIUS_RESERVED_CREDITS
 from src.solana.live.deadlines import RunDeadlines
 from src.solana.live.rpc import HttpReply
 from src.solana.providerbudget.ledger import (
+    RETIRED_APPROVALS,
     ApprovalState,
     BillingPeriodSpec,
     LedgerPlan,
@@ -80,7 +81,7 @@ def _plan(per_method: int = 3, **changes: Any) -> dict[str, Any]:
 
 
 class FakeHelius:
-    """SYNTHETIC JSON-RPC answers; faults queued per method (429, 500, -32015, null)."""
+    """SYNTHETIC JSON-RPC answers; faults queued per method (429, 500, -32015, null, nodate)."""
 
     def __init__(
         self, clock: Callable[[], datetime], faults: dict[str, list[str | None]] | None = None
@@ -121,6 +122,9 @@ class FakeHelius:
         else:
             answer = {"jsonrpc": "2.0", "id": request["id"], "result": []}
         data = json.dumps(answer).encode()
+        if fault == "nodate":  # SYNTHETIC: an answer without an HTTP Date, as Helius sent one
+            plain = {"content-type": "application/json"}
+            return HttpReply(200, data, plain, (("content-type", "application/json"),))
         return HttpReply(200, data, headers, (("date", date), ("content-type", "application/json")))
 
 
@@ -286,8 +290,13 @@ def test_the_plan_file_is_owner_only_never_in_the_repository_never_overwritten(t
 
 
 def test_the_approval_ids_are_pinned_and_the_retired_ones_refused():
-    assert cal.approval_id_for("RH_SOLANA_COST_CALIBRATION_01", simulated=False)
-    for bad in ("RH_SOLANA_LIVE_OBSERVATION_05", "FIXTURE_X", "RH_SOLANA_LIVE_OBSERVATION_04"):
+    assert cal.approval_id_for("RH_SOLANA_COST_CALIBRATION_02", simulated=False)
+    for bad in (
+        "RH_SOLANA_LIVE_OBSERVATION_05",
+        "FIXTURE_X",
+        "RH_SOLANA_LIVE_OBSERVATION_04",
+        "RH_SOLANA_COST_CALIBRATION_01",  # stopped after its first request, retired
+    ):
         with pytest.raises(cal.CalibrationRefused):
             cal.approval_id_for(bad, simulated=False)
     with pytest.raises(cal.CalibrationRefused):
@@ -902,3 +911,70 @@ async def test_an_unexpected_failure_in_a_block_locks_the_approval(
             clock=clock,
         )
     assert (await budget.approval(APPROVAL))["state"] == ApprovalState.REVOKED
+
+
+async def _block_with(
+    budget: SharedBudget,
+    plan: dict[str, Any],
+    inner: FakeHelius,
+    clock: Any,
+    tmp_path: Path,
+    statement: Any = None,
+) -> dict[str, Any]:
+    await _readings(
+        budget,
+        "BEFORE_getTransaction",
+        [(100, clock() - timedelta(minutes=10)), (100, clock() - timedelta(minutes=5))],
+    )
+    return await cal.run_live_block(
+        _Ctx(budget),  # type: ignore[arg-type]
+        plan,
+        approval_id=APPROVAL,
+        method="getTransaction",
+        simulated=True,
+        environ=_environ(tmp_path),
+        identity_file=None,
+        inner=inner,
+        exclusivity_check=lambda: True,
+        lock_factory=_no_lock,
+        clock=clock,
+        clock_statement=statement,
+    )
+
+
+async def test_an_answer_without_a_date_stops_an_unattested_block(
+    ledger_db,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """What ended RH_SOLANA_COST_CALIBRATION_01: one answer, no Date, no attestation."""
+    clock, budget, plan, inner = await _ready(ledger_db, faults={"getTransaction": ["nodate"]})
+    result = await _block_with(budget, plan, inner, clock, tmp_path)
+    assert result["block"]["stop_reason"] == "PROVIDER_DATE_MISSING"
+    assert result["block"]["sent"] == 1
+    assert (await budget.approval(APPROVAL))["state"] == ApprovalState.REVOKED
+
+
+async def test_an_attested_host_clock_carries_an_answer_without_a_date(
+    ledger_db,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    from src.solana.wallets.live import ClockStatement
+
+    clock, budget, plan, inner = await _ready(ledger_db, faults={"getTransaction": ["nodate"]})
+    statement = ClockStatement(stated=clock(), source="SYNTHETIC test clock", operator="test")
+    result = await _block_with(budget, plan, inner, clock, tmp_path, statement)
+    assert result["block"]["stop_reason"] is None
+    assert result["block"]["answered"] == result["block"]["planned"]
+    assert (await budget.approval(APPROVAL))["state"] == ApprovalState.ACTIVE
+
+
+def test_the_first_calibration_approval_is_retired() -> None:
+    assert "RH_SOLANA_COST_CALIBRATION_01" in RETIRED_APPROVALS
+    plan = _plan()
+    with pytest.raises(cal.CalibrationRefused, match="APPROVAL_RETIRED"):
+        cal.check_approval(
+            {"approval_id": "RH_SOLANA_COST_CALIBRATION_01", "state": ApprovalState.ISSUED},
+            plan,
+            code_sha=SHA,
+            expect_state="ISSUED",
+        )

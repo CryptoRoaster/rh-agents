@@ -125,14 +125,19 @@ def cost_calibration_status() -> dict[str, object]:
     Until a method's cost is VERIFIED by its own block, its reservation stays."""
     return {
         "rules": "helius-cost-calibration-v1",
-        "status": "PREPARED_NOT_RUN",
+        "status": "STOPPED_AFTER_FIRST_REQUEST",
+        "approval": "RH_SOLANA_COST_CALIBRATION_01",
+        "approval_state": "REVOKED",
+        "requests_sent": 1,
+        "stop_reason": "PROVIDER_DATE_MISSING",
         "methods": {
             "getTransaction": "NOT_VERIFIED",
-            "getSignaturesForAddress": "NOT_VERIFIED",
+            "getSignaturesForAddress": "NOT_RUN",
         },
         "reservations_changed": False,
-        "note": "aggregate readings (LIVE02-LIVE04) are no per-method proof; "
-        "reservations stay at 10 until a method's cost is verified alone",
+        "note": "the block stopped on its first answer (no HTTP Date, no attested host "
+        "clock); a single request proves no per-method cost, reservations stay at 10; "
+        "a new measurement needs a new approval",
     }
 
 

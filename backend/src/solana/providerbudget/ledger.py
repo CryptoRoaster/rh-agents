@@ -97,7 +97,13 @@ CONSUMED_APPROVALS: Final = frozenset(
 # Refused by code in every ledger as well: those, and the approval the wallet
 # graph pilot RH_SOLANA_WALLET_GRAPH_LIVE_01 ran under (consumed in its own
 # ledger; a fresh ledger does not know it and could otherwise issue it again).
-RETIRED_APPROVALS: Final = CONSUMED_APPROVALS | frozenset({"RH_SOLANA_WALLET_GRAPH_LIVE_01"})
+RETIRED_APPROVALS: Final = CONSUMED_APPROVALS | frozenset(
+    {
+        "RH_SOLANA_WALLET_GRAPH_LIVE_01",
+        # Locked after its first request (PROVIDER_DATE_MISSING); never resumed.
+        "RH_SOLANA_COST_CALIBRATION_01",
+    }
+)
 HELIUS_FREE: Final = "HELIUS_FREE"
 HELIUS_FREE_PLAN_CREDITS: Final = 1_000_000
 # Wall clock against the process's monotonic clock: a larger drift is a clock

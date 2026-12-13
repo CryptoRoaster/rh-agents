@@ -406,11 +406,19 @@ def check_approval(
     *,
     code_sha: str,
     claim: str | None = None,
+    expect_state: str = "ACTIVE",
 ) -> dict[str, Any]:
-    """The ledger's approval is exactly the one bound to this code, run and plan."""
+    """The ledger's approval is exactly the one bound to this code, run and plan.
+
+    `expect_state="ISSUED"` is the check before activation: the same binding,
+    no activation window yet."""
     if info is None:
         raise CalibrationRefused("APPROVAL_UNKNOWN")
-    if info["state"] != ApprovalState.ACTIVE:
+    if expect_state not in ("ACTIVE", "ISSUED"):
+        raise ValueError("expect_state is ACTIVE or ISSUED")
+    if info.get("approval_id") in RETIRED_APPROVALS:
+        raise CalibrationRefused("APPROVAL_RETIRED")
+    if info["state"] != ApprovalState(expect_state):
         raise CalibrationRefused(f"APPROVAL_{info['state']}")
     if info["scope"] != SCOPE:
         raise CalibrationRefused("APPROVAL_SCOPE")
@@ -430,6 +438,8 @@ def check_approval(
         raise CalibrationRefused("APPROVAL_LIMITS")
     if info.get("provenance") != binding(plan, code_sha):
         raise CalibrationRefused("APPROVAL_BINDING_MISMATCH")
+    if expect_state == "ISSUED":
+        return dict(info)
     activated, end = info.get("activated_at"), info.get("effective_end")
     if activated is None or end is None:
         raise CalibrationRefused("APPROVAL_NOT_ACTIVATED")
@@ -1104,8 +1114,14 @@ async def run_live_block(
     exclusivity_check: Callable[[], bool] | None = None,
     lock_factory: Callable[[Any, str], Any] | None = None,
     clock: Callable[[], datetime] | None = None,
+    clock_statement: Any = None,
 ) -> dict[str, Any]:
-    """Everything before the first request, then the block, then the lock if it halted."""
+    """Everything before the first request, then the block, then the lock if it halted.
+
+    A real block attests the host clock first (`host_clock_evidence`, as the
+    wallet pilot does): Helius answers do not always carry an HTTP `Date`, and
+    without an attestation the first such answer stops the block
+    (`PROVIDER_DATE_MISSING`, what ended RH_SOLANA_COST_CALIBRATION_01)."""
     from src.solana.live.codeversion import code_version
     from src.solana.wallets.helius import (
         GuardedTransport,
@@ -1113,7 +1129,7 @@ async def run_live_block(
         HeliusProviderPort,
         load_key,
     )
-    from src.solana.wallets.live import advisory_lock
+    from src.solana.wallets.live import Refused, advisory_lock, host_clock_evidence
 
     if not simulated and (
         inner is not None
@@ -1139,6 +1155,12 @@ async def run_live_block(
     state = _state_dir(environ)
     if (state / STOP_FILE).exists():
         raise CalibrationRefused("STOP_FILE_PRESENT")
+    try:
+        attestation = await host_clock_evidence(
+            budget, required=not simulated, statement=clock_statement
+        )
+    except Refused as refused:
+        raise CalibrationRefused(str(refused).split(":", 1)[0]) from None
     take_lock = lock_factory or advisory_lock
     async with take_lock(context.engine, "LEDGER"):
         allowed = await block_allowed(
@@ -1180,7 +1202,13 @@ async def run_live_block(
             from src.solana.live import net  # the network, only past every check above
 
             inner = net.HttpxPort()
-        transport = GuardedTransport(inner, endpoint, clock=wall)
+        transport = GuardedTransport(
+            inner,
+            endpoint,
+            clock=wall,
+            host_clock_attested=attestation is not None,
+            attested_until=None if attestation is None else attestation["attested_until"],
+        )
         port = HeliusProviderPort(
             transport,
             endpoint,
@@ -1255,6 +1283,14 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     block.add_argument("--transport", choices=["helius"], default="helius")
     block.add_argument("--confirm-live-provider-calls", default=None)
     block.add_argument("--identity-file", required=True, type=Path)
+    block.add_argument("--stated-utc", required=True, help="time read from an independent source")
+    block.add_argument("--clock-source", required=True)
+    block.add_argument("--operator", required=True)
+    activate = commands.add_parser("activate")
+    activate.add_argument("--plan", required=True, type=Path)
+    activate.add_argument("--approval-id", required=True)
+    activate.add_argument("--confirm-approval-id", required=True)
+    activate.add_argument("--operator", required=True)
     locked = commands.add_parser("lock")
     locked.add_argument("--approval-id", required=True)
     locked.add_argument("--reason", required=True)
@@ -1304,6 +1340,19 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             )
             await budget.issue(spec)
             _print({"issued": approval_id, "binding": dict(spec.provenance)})
+            return 0
+        if args.command == "activate":
+            if args.confirm_approval_id != approval_id:
+                raise CalibrationRefused("APPROVAL_ID_NOT_CONFIRMED")
+            check_approval(
+                await approval_record(budget, approval_id),
+                plan,
+                code_sha=_code_sha(environ),
+                claim=None,
+                expect_state="ISSUED",
+            )
+            end = await budget.activate(approval_id, actor=args.operator[:60])
+            _print({"approval_id": approval_id, "state": "ACTIVE", "effective_end": end})
             return 0
         if args.command == "reading":
             period = await _period_id(budget)
@@ -1358,6 +1407,8 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             or environ.get(LIVE_CONFIRM_ENV, "") != approval_id
         ):
             raise CalibrationRefused("LIVE_CALLS_NOT_CONFIRMED")
+        from src.solana.wallets.live import ClockStatement
+
         result = await run_live_block(
             context,
             plan,
@@ -1366,6 +1417,11 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             simulated=False,
             environ=environ,
             identity_file=args.identity_file,
+            clock_statement=ClockStatement(
+                stated=_utc(args.stated_utc),
+                source=args.clock_source[:80],
+                operator=args.operator[:60],
+            ),
         )
         _print(result)
         return STOPPED if result["block"]["stop_reason"] else 0
