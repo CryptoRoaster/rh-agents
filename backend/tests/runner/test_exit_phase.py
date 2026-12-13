@@ -37,6 +37,9 @@ POSTGRES = pytest.mark.skipif(
 )
 
 
+REAL_WAIT_SECONDS = 30.0
+
+
 class VirtualClock:
     """A monotonic clock only the test moves: the run's time is the chain reads' time.
 
@@ -55,6 +58,16 @@ class VirtualClock:
     async def sleep(self, seconds: float) -> None:
         self.now += seconds
         await asyncio.sleep(0)
+
+    def real_timeout(self, seconds: float) -> float:
+        """The real bound of a wait the run measures on this clock.
+
+        Virtual time does not pass during database work, so a budget of a few
+        virtual seconds must not become a real timeout of the same length: on a
+        loaded machine that would cut off the very writes the test counts.
+        A generous real bound still ends a wait that truly hangs.
+        """
+        return REAL_WAIT_SECONDS
 
 
 @dataclass
@@ -171,7 +184,12 @@ async def test_a_slow_normal_sweep_no_longer_keeps_the_early_policy_from_being_a
     assert summary.exits is not None and summary.exits.executed >= 1, summary.exits
 
 
-@pytest.mark.parametrize("lag", [0.0, 0.25], ids=["fast-machine", "slow-machine"])
+# The last case is a machine so loaded that one chain read takes longer in real
+# time than an attempt's whole virtual budget (2.5 s): the run's counts must not
+# change, because the budget is measured on the run's clock, not the machine's.
+@pytest.mark.parametrize(
+    "lag", [0.0, 0.25, 2.6], ids=["fast-machine", "slow-machine", "overloaded-machine"]
+)
 async def test_a_run_that_runs_out_of_time_keeps_what_it_already_counted(
     risk_db, now, monkeypatch, lag
 ):
@@ -384,3 +402,17 @@ async def test_racing_exit_runs_book_one_sale_and_count_it_once(risk_db, now):
     assert await count(sessions, TradeCaseExitRow) == 1
     reports = [item.exits for item in results if item.exits is not None]
     assert sum(item.executed for item in reports) == 1, reports
+
+
+# ------------------------------------------------------- clocks for real waits
+
+
+def test_a_real_wait_is_bounded_by_the_clock_it_is_measured_on():
+    """A virtual budget never becomes a real timeout; the monotonic one does."""
+    import time
+
+    from src.orchestration.exitpolicy.drive import real_seconds
+
+    assert real_seconds(time.monotonic, 2.5) == 2.5
+    assert real_seconds(time.monotonic, -1.0) == 0.001
+    assert real_seconds(VirtualClock(), 0.2) == REAL_WAIT_SECONDS

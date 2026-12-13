@@ -384,6 +384,17 @@ function setup(table: Routes = routes(), failing: string[] = []) {
   return { fetch, urls, ...view };
 }
 
+// The four reads the wallet area starts with: summary, analysis, list, queue.
+function initialReads(sent: string[]): boolean {
+  const paths = sent.map((url) => url.split("?")[0]);
+  return [
+    "/api/solana/wallets/summary",
+    "/api/solana/wallets/analysis",
+    "/api/solana/wallets",
+    "/api/solana/wallets/analysis/queue",
+  ].every((path) => paths.includes(path));
+}
+
 async function openWallet() {
   const table = await screen.findByRole("table", { name: "Wallets" });
   fireEvent.click(
@@ -708,6 +719,10 @@ describe("Wallet Intelligence (Cockpit)", () => {
     const input = screen.getByRole("textbox", {
       name: "Adresse direkt öffnen",
     });
+    // The area's four initial reads may still be starting when the table
+    // shows; count only once all of them were sent, so the comparison below
+    // measures the invalid address alone.
+    await vi.waitFor(() => expect(initialReads(urls())).toBe(true));
     const before = fetch.mock.calls.length;
     fireEvent.change(input, { target: { value: "not-an-address/../status" } });
     fireEvent.click(screen.getByRole("button", { name: "Wallet öffnen" }));
