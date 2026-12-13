@@ -1024,7 +1024,8 @@ async def _candidates(url: str) -> tuple[list[str], list[str], dict[str, Any]]:
                 (
                     await connection.execute(
                         text(
-                            "SELECT DISTINCT signature FROM solana_discovery.solana_trade_observations"
+                            "SELECT DISTINCT signature "
+                            "FROM solana_discovery.solana_trade_observations"
                         )
                     )
                 ).scalars()
