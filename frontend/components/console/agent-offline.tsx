@@ -301,6 +301,24 @@ function EvidenceDepth({ summary }: { summary: RunSummary | undefined }) {
             counts={summary.conflict_causes}
           />
         ) : null}
+        {summary.conflict_origins ? (
+          <CountList
+            label="FUSE: Herkunft der Widersprüche"
+            counts={summary.conflict_origins}
+          />
+        ) : null}
+        {summary.curve_model ? (
+          <CountList
+            label="ANCHOR: Kurvenmodell je Entscheidung"
+            counts={summary.curve_model}
+          />
+        ) : null}
+        {summary.curve_variants ? (
+          <CountList
+            label="Kurvenvariante (STANDARD / MAYHEM_MODE)"
+            counts={summary.curve_variants}
+          />
+        ) : null}
         {summary.flow_readings ? (
           <CountList
             label="ORBIT: Flow-Lesart"
@@ -320,6 +338,15 @@ function EvidenceDepth({ summary }: { summary: RunSummary | undefined }) {
           />
         ) : null}
       </div>
+      {summary.curve_model ? (
+        <p className="offline-basis">
+          Modellgrenzen: Auf MAYHEM_MODE-Kurven verschiebt das Programm die
+          virtuellen Reserven nach dem Trade; die Ausführung selbst folgt dem
+          Konstantprodukt. Round Trip und Preis nach dem Trade sind dort nicht
+          modelliert. Modellvalidierung von ORBIT, SIGNAL und VECTOR:
+          vorbereitet, nicht ausgeführt (keine externen Modellaufrufe).
+        </p>
+      ) : null}
     </>
   );
 }

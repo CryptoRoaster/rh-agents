@@ -113,6 +113,29 @@ class BillingEvidence:
 
 HELIUS_WS_CREDITS_PER_100KB: Final = 2
 
+# The cost model's version. A change of any reservation or expectation above
+# is a new version; historical approvals and ledgers keep the figures they
+# were reserved under and are never rewritten.
+COST_MODEL_VERSION: Final = "helius-cost-model-v1"
+
+
+def cost_calibration_status() -> dict[str, object]:
+    """Where the per-method calibration stands (docs/helius-cost-calibration.md).
+
+    Until a method's cost is VERIFIED by its own block, its reservation stays."""
+    return {
+        "rules": "helius-cost-calibration-v1",
+        "status": "PREPARED_NOT_RUN",
+        "methods": {
+            "getTransaction": "NOT_VERIFIED",
+            "getSignaturesForAddress": "NOT_VERIFIED",
+        },
+        "reservations_changed": False,
+        "note": "aggregate readings (LIVE02-LIVE04) are no per-method proof; "
+        "reservations stay at 10 until a method's cost is verified alone",
+    }
+
+
 MAX_MULTIPLE_ACCOUNTS: Final = 100
 MAX_SIGNATURE_STATUSES: Final = 256
 

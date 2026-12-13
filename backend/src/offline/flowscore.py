@@ -38,6 +38,14 @@ The reading:
   no reading at all otherwise. A partial reading is never SUPPORTIVE: unread
   trades could change every positive band.
 
+v2 (curve model v2): on a curve that moves its reserves beyond its trades
+(`is_mayhem_mode`, or a reserve adjustment observed on a trade) the price is
+not explained by the flow, so `price_move` is not scored there
+(`PRICE_MOVE_NOT_FLOW_EXPLAINED_RESERVE_ADJUSTMENT`). Where both net flow and
+price move are scored, their directions are compared (`flow_price`): on the
+constant product a price rise needs net inflow, so a divergence on one
+interval names a measurement or model question, never a reading.
+
 The thresholds are fixed a priori from the shape of the measurement (a share
 of 0.6 is a 3:2 imbalance; five buyers is more than a creator with a few
 wallets of its own typically shows), were not fitted to any outcome, and are
@@ -52,7 +60,7 @@ from src.offline import market
 from src.offline.evidence import trade_events
 from src.offline.pointintime import CaseView
 
-RULES_VERSION: Final = "orbit-flow-rules-v1"
+RULES_VERSION: Final = "orbit-flow-rules-v2"
 BUY_SHARE_POSITIVE: Final = Decimal("0.60")
 BUY_SHARE_NEGATIVE: Final = Decimal("0.40")
 BROAD_BUYERS: Final = 5
@@ -184,8 +192,15 @@ def assess(view: CaseView, *, creator: str | None) -> dict[str, Any]:
             {"earlier_half": early, "later_half": late},
         )
 
+    model = market.curve_model_check(view)
+    adjusting = (
+        model.get("status") == market.MODEL_ADJUSTED
+        or model.get("curve_variant") == market.VARIANT_MAYHEM
+    )
     if int(history.get("states") or 0) < 2:
         components["price_move"] = _unscored("FEWER_THAN_TWO_PRICE_STATES")
+    elif adjusting:
+        components["price_move"] = _unscored("PRICE_MOVE_NOT_FLOW_EXPLAINED_RESERVE_ADJUSTMENT")
     else:
         change = Decimal(str(history["price_change"]))
         components["price_move"] = _scored(
@@ -233,8 +248,21 @@ def assess(view: CaseView, *, creator: str | None) -> dict[str, Any]:
         reading, kind = "NO_ORGANIC_ACTIVITY", "PARTIAL"
     else:
         reading, kind = None, "NONE" if not bands else "PARTIAL"
+    net_band = components["net_flow"].get("band")
+    move_band = components["price_move"].get("band")
+    flow_price = (
+        "NOT_COMPARABLE"
+        if net_band is None or move_band is None
+        else "DIVERGENT"
+        if (move_band == "UP" and net_band == "NEGATIVE")
+        or (move_band == "DOWN" and net_band == "POSITIVE")
+        else "CONSISTENT"
+    )
     result.update(
         {
+            "curve_variant": model.get("curve_variant"),
+            "curve_model": model.get("status"),
+            "flow_price": flow_price,
             "components": components,
             "scored": [name for name in COMPONENTS if components[name]["status"] == "SCORED"],
             "positive_bands": positive,

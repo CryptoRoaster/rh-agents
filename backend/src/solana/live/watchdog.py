@@ -54,6 +54,9 @@ from src.solana.live.deadlines import RunDeadlines
 from src.solana.live.procid import GuardUnavailable, SignalGuard, platform_guard, precise_start
 
 COMMAND_MARKER: Final = "src.solana.live.run"
+# The one-time cost calibration's block process is watched the same way.
+CALIBRATION_MARKER: Final = "src.solana.live.calibration"
+COMMAND_MARKERS: Final = frozenset({COMMAND_MARKER, CALIBRATION_MARKER})
 # Fixed absolute paths, never looked up in PATH (like the wallet pilot's scan).
 PS_BINARIES: Final = ("/bin/ps", "/usr/bin/ps")
 IDENTITY_SCHEMA: Final = "rh-solana-observer-identity/2"
@@ -153,26 +156,29 @@ class Identity:
     run_nonce: str
 
 
-def check_identity_target(path: Path, *, read: ProcessReader = read_process) -> None:
+def check_identity_target(
+    path: Path, *, read: ProcessReader = read_process, marker: str = COMMAND_MARKER
+) -> None:
     """Refuse early what `write_identity` would refuse later."""
     if not path.parent.is_dir():
         raise IdentityError(f"{path.parent} is not a directory")
     if path.exists() or path.is_symlink():
         raise IdentityError(f"{path} exists: an identity file is never overwritten")
-    _own_row(os.getpid(), read)
+    _own_row(os.getpid(), read, marker)
 
 
-def _own_row(pid: int, read: ProcessReader) -> ProcessRow:
+def _own_row(pid: int, read: ProcessReader, marker: str = COMMAND_MARKER) -> ProcessRow:
+    if marker not in COMMAND_MARKERS:
+        raise IdentityError(f"unknown command marker {marker!r}")
     try:
         row = read(pid)
     except ProcessTableError as error:
         raise IdentityError(f"process table unreadable: {error}") from None
     if row is None or row.zombie:
         raise IdentityError(f"pid {pid} is not in the process table")
-    if COMMAND_MARKER not in row.command:
+    if marker not in row.command:
         raise IdentityError(
-            f"this process's command does not contain {COMMAND_MARKER}: "
-            "a watchdog could never verify it"
+            f"this process's command does not contain {marker}: a watchdog could never verify it"
         )
     if not row.precise:
         raise IdentityError(
@@ -190,17 +196,19 @@ def write_identity(
     pid: int | None = None,
     read: ProcessReader = read_process,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    marker: str = COMMAND_MARKER,
 ) -> Path:
-    """Write the observer's own identity, atomically, mode 0600, never over a file."""
+    """Write the observer's (or the calibration's) own identity, atomically,
+    mode 0600, never over a file."""
     if not approval_key:
         raise IdentityError("an identity names its approval key")
     pid = os.getpid() if pid is None else pid
-    row = _own_row(pid, read)
+    row = _own_row(pid, read, marker)
     payload = {
         "schema": IDENTITY_SCHEMA,
         "pid": pid,
         "process_start": row.started,
-        "command_marker": COMMAND_MARKER,
+        "command_marker": marker,
         "approval_key": approval_key,
         "deadlines": deadlines.as_json(),
         "written_at": now().isoformat(),
@@ -255,8 +263,8 @@ def load_identity(path: Path) -> Identity:
     start, marker, key = (data.get(k) for k in ("process_start", "command_marker", "approval_key"))
     if not isinstance(start, str) or not start.strip():
         raise IdentityError("process_start is missing")
-    if marker != COMMAND_MARKER:
-        raise IdentityError(f"command_marker must be {COMMAND_MARKER}")
+    if marker not in COMMAND_MARKERS:
+        raise IdentityError(f"command_marker must be one of {sorted(COMMAND_MARKERS)}")
     if not isinstance(key, str) or not key:
         raise IdentityError("approval_key is missing")
     try:
@@ -488,7 +496,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 __all__ = [
+    "CALIBRATION_MARKER",
     "COMMAND_MARKER",
+    "COMMAND_MARKERS",
     "EXIT_GONE",
     "EXIT_REFUSED",
     "EXIT_STILL_RUNNING",

@@ -402,51 +402,244 @@ def reconcile(view: CaseView) -> dict[str, Any]:
     }
 
 
-def curve_model_check(view: CaseView) -> dict[str, Any]:
-    """Whether observed trades obey the constant-product curve, from their own reserves.
+CURVE_MODEL_RULES: Final = "offline-curve-model-v2"
+# Curve variants, read from our own decoded curve account (`is_mayhem_mode`).
+VARIANT_STANDARD: Final = "STANDARD"
+VARIANT_MAYHEM: Final = "MAYHEM_MODE"
+VARIANT_UNKNOWN: Final = "UNKNOWN"
+# Per-trade results of the curve model check.
+TRADE_CONSISTENT: Final = "EXECUTION_CONSISTENT"
+TRADE_ADJUSTED: Final = "EXECUTION_CONSISTENT_RESERVES_ADJUSTED"
+TRADE_OWN_FIELDS: Final = "OWN_FIELDS_CONSISTENT_PRE_STATE_NOT_OBSERVED"
+TRADE_UNVERIFIED: Final = "UNVERIFIED_PRE_STATE_NOT_OBSERVED"
+TRADE_INCONSISTENT: Final = "EXECUTION_INCONSISTENT"
+# Executed on the model, but the reserves moved beyond the trade on a curve not
+# read as MAYHEM_MODE: no evidenced explanation, so the model does not hold.
+TRADE_UNEXPLAINED: Final = "RESERVES_MOVED_BEYOND_TRADE_UNEXPLAINED"
+# Case results.
+MODEL_NO_TRADES: Final = "NO_TRADES_TO_CHECK"
+MODEL_CONSISTENT: Final = "CONSISTENT"
+MODEL_ADJUSTED: Final = "CONSISTENT_WITH_RESERVE_ADJUSTMENT"
+MODEL_PARTIAL: Final = "PARTIALLY_VERIFIED"
+MODEL_INCONSISTENT: Final = "INCONSISTENT"
+# Statuses under which a trade's execution on the constant product is shown.
+EXECUTION_VALIDATED: Final = frozenset({MODEL_CONSISTENT, MODEL_ADJUSTED})
 
-    A trade reports the post-trade virtual reserves and its amounts, so its
-    pre-trade reserves follow (buy: quote - amount, token + amount; sell the
-    reverse) and the invariant k = quote x token can be compared before and
-    after. Agreement within integer rounding also shows the quote amount moved
-    the reserves in full, i.e. fees are charged outside the reserves.
+
+def curve_variant(view: CaseView) -> dict[str, Any]:
+    """The curve variant from our newest decoded curve read known by the instant."""
+    for item in reversed(view.all("CURVE_READ")):
+        flag = item.facts.get("is_mayhem_mode")
+        if item.status == "DECODED" and isinstance(flag, bool):
+            return {
+                "variant": VARIANT_MAYHEM if flag else VARIANT_STANDARD,
+                "basis": "MEASURED (our curve read: is_mayhem_mode)",
+                "known_at": item.known_at.isoformat(),
+            }
+    return {"variant": VARIANT_UNKNOWN, "basis": None, "known_at": None}
+
+
+def _relative_k_change(before: tuple[Decimal, Decimal], after: tuple[Decimal, Decimal]) -> Decimal:
+    return abs(after[0] * after[1] / (before[0] * before[1]) - 1)
+
+
+def trade_checks(view: CaseView) -> list[dict[str, Any]]:
+    """Each admitted trade against the constant product, on the best pre-state we have.
+
+    The **observed** pre-state is a state known by the instant (an earlier
+    trade's post-trade reserves or one of our curve reads, at or before the
+    trade's slot) whose virtual token reserves equal the trade's post-trade
+    token reserves plus (buy) or minus (sell) its token amount, exactly in raw
+    units. Exact equality of a 10^15-scale integer is what proves the two
+    states adjacent; nothing is matched approximately. On that pre-state the
+    trade's amounts must keep `quote x token` (TOLERANCE, unchanged from v1).
+    Where the reported post-trade reserves then differ from the executed ones,
+    the curve moved its reserves beyond the trade: the difference is reported,
+    its mechanism is not modelled. That is accepted as the curve's behaviour
+    only where our read marks the curve MAYHEM_MODE (where it was observed and
+    then validated on held-out reads); on any other curve it stays unexplained
+    and the model does not hold for the case.
+
+    Without an observed pre-state only the trade's **own** fields remain (v1):
+    post-trade reserves minus the amounts. That test is weaker: a reserve
+    adjustment of the same trade shifts both sides and can pass unseen.
     """
     events, _, _ = trade_events(view)
-    residuals: list[Decimal] = []
+    mayhem = curve_variant(view)["variant"] == VARIANT_MAYHEM
+    states: list[tuple[int, Decimal, Decimal, str]] = []
+    for item in view.all("CURVE_READ"):
+        if item.status != "DECODED" or not isinstance(item.facts.get("slot"), int):
+            continue
+        quote = _decimal(item.facts.get("virtual_quote_reserves"))
+        token = _decimal(item.facts.get("virtual_token_reserves"))
+        if quote and token and quote > 0 and token > 0:
+            states.append((int(item.facts["slot"]), quote, token, "CURVE_READ"))
+    results: list[dict[str, Any]] = []
     for item in events:
         quote = _decimal(item.facts.get("virtual_quote_reserves"))
         token = _decimal(item.facts.get("virtual_token_reserves"))
         q_amount = _decimal(item.facts.get("quote_raw"))
         b_amount = _decimal(item.facts.get("base_raw"))
-        if quote is None or token is None or q_amount is None or b_amount is None:
+        slot = item.facts.get("slot")
+        if (
+            quote is None
+            or token is None
+            or q_amount is None
+            or b_amount is None
+            or quote <= 0
+            or token <= 0
+        ):
             continue
-        if quote <= 0 or token <= 0:
+        buy = item.facts.get("side") == "BUY"
+        sign = 1 if buy else -1
+        own_pre = (quote - sign * q_amount, token + sign * b_amount)
+        row: dict[str, Any] = {
+            "signature": item.facts.get("signature"),
+            "slot": slot,
+            "side": "BUY" if buy else "SELL",
+        }
+        if own_pre[0] <= 0 or own_pre[1] <= 0:
+            row["result"] = TRADE_UNVERIFIED
+            row["own_fields"] = "PRE_STATE_NOT_POSITIVE"
+            results.append(row)
             continue
-        if item.facts.get("side") == "BUY":
-            pre_q, pre_t = quote - q_amount, token + b_amount
+        own = _relative_k_change(own_pre, (quote, token))
+        row["own_fields_relative_k_change"] = f"{own:.3e}"
+        candidates = [
+            s for s in states if s[2] == own_pre[1] and (not isinstance(slot, int) or s[0] <= slot)
+        ]
+        observed = candidates[-1] if candidates else None
+        if observed is None:
+            row["pre_state"] = "NOT_OBSERVED"
+            row["result"] = TRADE_OWN_FIELDS if own <= TOLERANCE else TRADE_UNVERIFIED
         else:
-            pre_q, pre_t = quote + q_amount, token - b_amount
-        if pre_q <= 0 or pre_t <= 0:
-            continue
-        residuals.append(abs(pre_q * pre_t / (quote * token) - 1))
-    if not residuals:
-        return {"rules": RULES_VERSION, "status": "NO_TRADES_TO_CHECK", "trades": 0}
-    worst = max(residuals)
-    # Integer division on chain leaves at most one raw unit per trade; relative to
-    # reserves of 10^9..10^15 that is far below the tolerance.
+            pre = (observed[1], observed[2])
+            executed = (pre[0] + sign * q_amount, pre[1] - sign * b_amount)
+            change = (
+                _relative_k_change(pre, executed)
+                if executed[0] > 0 and executed[1] > 0
+                else Decimal(1)
+            )
+            adjustment_quote = quote - executed[0]
+            adjustment_token = token - executed[1]
+            adjusted = abs(adjustment_quote) > TOLERANCE * executed[0] or adjustment_token != 0
+            row.update(
+                {
+                    "pre_state": observed[3],
+                    "execution_relative_k_change": f"{change:.3e}",
+                    "reserve_adjustment_quote_lamports": str(adjustment_quote),
+                    "reserve_adjustment_token_raw": str(adjustment_token),
+                }
+            )
+            if change > TOLERANCE:
+                row["result"] = TRADE_INCONSISTENT
+            elif not adjusted:
+                row["result"] = TRADE_CONSISTENT
+            else:
+                row["result"] = TRADE_ADJUSTED if mayhem else TRADE_UNEXPLAINED
+                if adjusted and q_amount > 0:
+                    # In the trade's own direction: positive when the curve moved
+                    # its quote reserves further the way the trade moved them.
+                    row["adjustment_per_quote_moved"] = _q(
+                        adjustment_quote / (sign * q_amount), "0.001"
+                    )
+        results.append(row)
+        if isinstance(slot, int):
+            states.append((slot, quote, token, "TRADE"))
+            states.sort(key=lambda s: s[0])
+    return results
+
+
+def curve_model_check(view: CaseView) -> dict[str, Any]:
+    """Whether observed trades executed on the constant product, and what else moved.
+
+    v1 compared each trade's post-trade reserves with themselves minus the
+    amounts. On LIVE04 64 of 184 trades failed that, all of them on curves our
+    reads mark `is_mayhem_mode`. On the *observed* pre-state those trades
+    executed exactly on the constant product; their curves then moved the
+    virtual quote reserves beyond the trade (`trade_checks`). v2 therefore
+    separates three questions: did the trade execute on the model (observed
+    pre-state), did the reserves move beyond it (adjustment), and where no
+    pre-state was observed, only the trade's own fields can be checked.
+    Fees: where execution holds, the quote amount moved the reserves in full,
+    so fees are charged outside the reserves; their amount stays UNKNOWN.
+    """
+    rows = trade_checks(view)
+    variant = curve_variant(view)
+    if not rows:
+        return {
+            "rules": RULES_VERSION,
+            "model_rules": CURVE_MODEL_RULES,
+            "status": MODEL_NO_TRADES,
+            "trades": 0,
+            "curve_variant": variant["variant"],
+        }
+    counts: dict[str, int] = {}
+    for row in rows:
+        counts[row["result"]] = counts.get(row["result"], 0) + 1
+    if counts.get(TRADE_INCONSISTENT) or counts.get(TRADE_UNEXPLAINED):
+        status = MODEL_INCONSISTENT
+    elif counts.get(TRADE_UNVERIFIED):
+        status = MODEL_PARTIAL
+    elif counts.get(TRADE_ADJUSTED):
+        status = MODEL_ADJUSTED
+    else:
+        status = MODEL_CONSISTENT
+    observed = counts.get(TRADE_CONSISTENT, 0) + counts.get(TRADE_ADJUSTED, 0)
+    factors = sorted(
+        Decimal(row["adjustment_per_quote_moved"])
+        for row in rows
+        if row.get("adjustment_per_quote_moved") is not None
+    )
+    own = [
+        Decimal(row["own_fields_relative_k_change"])
+        for row in rows
+        if "own_fields_relative_k_change" in row
+    ]
     return {
         "rules": RULES_VERSION,
-        "status": "CONSISTENT" if worst <= TOLERANCE else "INCONSISTENT",
-        "trades": len(residuals),
-        "max_relative_invariant_change": f"{worst:.3e}",
-        "fees": "outside the reserves (not in the trade's quote amount); amount UNKNOWN"
-        if worst <= TOLERANCE
+        "model_rules": CURVE_MODEL_RULES,
+        "status": status,
+        "trades": len(rows),
+        "by_result": dict(sorted(counts.items())),
+        "pre_state_observed": observed
+        + counts.get(TRADE_INCONSISTENT, 0)
+        + counts.get(TRADE_UNEXPLAINED, 0),
+        "curve_variant": variant["variant"],
+        "reserve_adjustment": None
+        if not factors
+        else {
+            "trades": len(factors),
+            "quote_adjustment_per_quote_moved_min": str(factors[0]),
+            "quote_adjustment_per_quote_moved_max": str(factors[-1]),
+            "mechanism": "NOT_MODELLED (observed, not documented in the pinned IDL)",
+        },
+        "max_relative_invariant_change": None if not own else f"{max(own):.3e}",
+        "fees": "outside the reserves (the quote amount moved them in full); amount UNKNOWN"
+        if status in EXECUTION_VALIDATED
         else "UNKNOWN",
+        "tolerance": str(TOLERANCE),
     }
 
 
 __all__ = [
     "COMPLETE",
+    "CURVE_MODEL_RULES",
+    "EXECUTION_VALIDATED",
+    "MODEL_ADJUSTED",
+    "MODEL_CONSISTENT",
+    "MODEL_INCONSISTENT",
+    "MODEL_NO_TRADES",
+    "MODEL_PARTIAL",
+    "TRADE_ADJUSTED",
+    "TRADE_CONSISTENT",
+    "TRADE_INCONSISTENT",
+    "TRADE_OWN_FIELDS",
+    "TRADE_UNEXPLAINED",
+    "TRADE_UNVERIFIED",
+    "VARIANT_MAYHEM",
+    "VARIANT_STANDARD",
+    "VARIANT_UNKNOWN",
     "FLOW_COMPLETE",
     "FLOW_NET_ONLY",
     "FLOW_NOT_CAPTURED",
@@ -458,9 +651,11 @@ __all__ = [
     "PricePoint",
     "coverage",
     "curve_model_check",
+    "curve_variant",
     "decimals",
     "history",
     "points",
     "reconcile",
     "sol_per_token",
+    "trade_checks",
 ]

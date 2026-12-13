@@ -43,6 +43,15 @@ shared funder never establishes common control or fraud:
 `common_control` is always NOT_ESTABLISHED. ATLAS CLEAR still means only that
 the three domains held at the instant: not a safe token, and not a SENTINEL
 approval.
+
+Since v4 the creator's own trading is read from the measured trades
+(`creator_trading`): what the creator bought and sold, the bought share of the
+supply (MEASURED, where the provider's initial-buy claim was only stated), and
+how soon after detection the creator first sold. Funding and trading are
+joined on evidence only: a funder of the creator (direct or two hops) that
+itself traded the token is an EVIDENCED link (`FUNDER_TRADED`), a caution
+(`CREATOR_FUNDER_TRADED_WATCH`), never a finding of common control. No domain
+verdict rule changed.
 """
 
 from datetime import timedelta
@@ -52,10 +61,11 @@ from typing import Any, Final, Literal
 from src.agents.atlas.models import AtlasDomain
 from src.agents.atlas.policy import ATLAS_POLICY_V2
 from src.offline import evidence as depth
+from src.offline.evidence import trade_events
 from src.offline.findings import AgentFinding, ref
 from src.offline.pointintime import CaseView
 
-CAPABILITY: Final = "atlas.solana-integrity-offline-v3"
+CAPABILITY: Final = "atlas.solana-integrity-offline-v4"
 SNAPSHOT_VALIDITY: Final = ATLAS_POLICY_V2.snapshot_validity
 # rug-v1 watch thresholds (src/solana/intelligence/rug.py), restated here because
 # this side may not import src.solana; tests/offline pin them against drift.
@@ -141,6 +151,61 @@ def relations(view: CaseView) -> dict[str, Any]:
         "common_control": "NOT_ESTABLISHED",
         "note": "a funding edge shows a transfer, not control; a shared funder is a "
         "hypothesis to examine, never a finding of common control or fraud",
+    }
+
+
+def creator_trading(view: CaseView) -> dict[str, Any]:
+    """The creator's measured trades and its funders' trades, as known by the instant."""
+    events, _, _ = trade_events(view)
+    if view.creator is None:
+        return {"available": False, "reason": "CREATOR_NOT_KNOWN_YET"}
+    if not events:
+        return {"available": False, "reason": "NO_TRADES_RECORDED"}
+    creator = view.creator.address
+    own = [item for item in events if item.facts.get("trader") == creator]
+    bought = sum(
+        (_decimal(item.facts.get("base_raw")) or Decimal(0))
+        for item in own
+        if item.facts.get("side") == "BUY"
+    )
+    sold = sum(
+        (_decimal(item.facts.get("base_raw")) or Decimal(0))
+        for item in own
+        if item.facts.get("side") == "SELL"
+    )
+    curve = view.latest("CURVE_READ")
+    supply = None if curve is None else _decimal(curve.facts.get("token_total_supply"))
+    sells = sorted(
+        item.event_time or item.known_at for item in own if item.facts.get("side") == "SELL"
+    )
+    funders = {edge.source for edge in view.funding.incoming} | {
+        funder for funder, _ in view.funding.indirect
+    }
+    traders = {
+        item.facts.get("trader") for item in events if isinstance(item.facts.get("trader"), str)
+    }
+    funder_traded = sorted(funders & traders - {creator})
+    detected = view.launch.first_detected_at
+    return {
+        "available": True,
+        "basis": "MEASURED (decoded trades) and EVIDENCED funding edges",
+        "creator_trades": len(own),
+        "creator_bought_raw": str(bought),
+        "creator_sold_raw": str(sold),
+        "creator_bought_share_of_supply": None
+        if not supply or not bought
+        else str((bought / supply).quantize(Decimal("0.0001"))),
+        "creator_sold_share_of_bought": None
+        if not bought
+        else str((sold / bought).quantize(Decimal("0.0001"))),
+        "first_creator_sell_after_detection_seconds": None
+        if not sells
+        else round((sells[0] - detected).total_seconds(), 3),
+        "funders_known": len(funders),
+        "funders_that_traded": len(funder_traded),
+        "links": [{"code": "FUNDER_TRADED", "status": "EVIDENCED"} for _ in funder_traded],
+        "common_control": "NOT_ESTABLISHED",
+        "scope": "recorded trades only (counts are lower bounds where coverage is partial)",
     }
 
 
@@ -243,6 +308,13 @@ def assess(view: CaseView) -> AgentFinding:
     if timeline["creator_ever_among_top"] and "CREATOR_AMONG_TOP_HOLDERS" not in cautions:
         cautions.append("CREATOR_WAS_AMONG_TOP_HOLDERS")
     related = relations(view)
+    trading = creator_trading(view)
+    if trading.get("available"):
+        bought_share = _decimal(trading.get("creator_bought_share_of_supply"))
+        if bought_share is not None and bought_share >= INITIAL_BUY_SHARE_WATCH:
+            cautions.append("CREATOR_MEASURED_BUY_SHARE_WATCH")
+        if int(trading.get("funders_that_traded") or 0) > 0:
+            cautions.append("CREATOR_FUNDER_TRADED_WATCH")
     if flow.get("available") and int(flow.get("creator_sells") or 0) >= CREATOR_SELL_REVIEW:
         cautions.append("CREATOR_SOLD_EARLY_REVIEW")
 
@@ -277,6 +349,7 @@ def assess(view: CaseView) -> AgentFinding:
             "holder_timeline": timeline,
             "creator_links": links,
             "relations": related,
+            "creator_trading": trading,
             "clear_means": "the three domains held at the instant; not a safe token, "
             "not a SENTINEL approval",
         },

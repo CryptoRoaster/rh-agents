@@ -56,6 +56,7 @@ NETWORK_MODULE = SOLANA / "live" / "net.py"
 # The wallet pilot launcher: the one other module that may start a process,
 # and only `ps` and `lsof` (its exclusivity scan), with fixed argument lists.
 PILOT_LAUNCHER = SOLANA / "wallets" / "live.py"
+CALIBRATION_LAUNCHER = SOLANA / "live" / "calibration.py"
 # The observer watchdog: it may start `ps` only (the observer's identity check).
 WATCHDOG = SOLANA / "live" / "watchdog.py"
 # The code-version proof of a live run: it may start `git` only (read-only).
@@ -104,11 +105,41 @@ def test_only_the_approved_live_command_imports_the_network_module():
                 names += [alias.name for alias in node.names]
                 assert "src.solana.live.net" not in names, path
     # Two approved branches import it: `live` (approval 01) and
-    # `discovery-live` (approval 02), each after its approval check; and the
-    # wallet pilot launcher once, on its real path after every check.
-    assert {path for path, _ in importers} == {SOLANA / "live" / "run.py", PILOT_LAUNCHER}
+    # `discovery-live` (approval 02), each after its approval check; the
+    # wallet pilot launcher once, on its real path after every check; and the
+    # one-time cost calibration's block once, likewise.
+    assert {path for path, _ in importers} == {
+        SOLANA / "live" / "run.py",
+        PILOT_LAUNCHER,
+        CALIBRATION_LAUNCHER,
+    }
     assert sum(1 for path, _ in importers if path == PILOT_LAUNCHER) == 1
-    assert len(importers) == 3
+    assert sum(1 for path, _ in importers if path == CALIBRATION_LAUNCHER) == 1
+    assert len(importers) == 4
+    calibration = CALIBRATION_LAUNCHER.read_text()
+    calibration_tree = ast.parse(calibration)
+    for path, node in importers:
+        if path == CALIBRATION_LAUNCHER:
+            assert ast.dump(node) not in {ast.dump(item) for item in calibration_tree.body}
+    block = calibration[calibration.index("async def run_live_block(") :]
+    block = block[: block.index("\nasync def ")]
+    calibration_checks = (
+        "SIMULATION_HOOKS_ON_A_REAL_RUN",
+        "code_version(environ)",
+        "info = check_approval(",
+        "NOT_EXCLUSIVE",
+        "take_lock(context.engine",
+        "await block_allowed(",
+        "await budget.claim(",
+        "WATCHDOG_IDENTITY_REQUIRED",
+        "endpoint = load_key(",
+        "_quiet_transport_logs()",
+    )
+    import_at = block.index("from src.solana.live import net")
+    assert all(block.index(item) < import_at for item in calibration_checks)
+    command = calibration[calibration.index("async def run(argv") :]
+    assert command.index("LIVE_CALLS_NOT_CONFIRMED") < command.index("await run_live_block(")
+    importers = [item for item in importers if item[0] != CALIBRATION_LAUNCHER]
     pilot = PILOT_LAUNCHER.read_text()
     pilot_tree = ast.parse(pilot)
     for path, node in importers:

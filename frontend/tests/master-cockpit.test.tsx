@@ -461,6 +461,37 @@ describe("Evidenztiefe im Offline-Bereich", () => {
     expect(offline.textContent).not.toMatch(/nicht getrennt/);
     expect(offline.textContent).toMatch(/3 \/ 0\.10/);
     expect(offline.textContent).toMatch(/1 \/ -0\.60/);
+    // A run before pipeline v4 shows no curve model and no model limits.
+    expect(offline.textContent).not.toMatch(/Modellgrenzen/);
+  });
+
+  it("zeigt Kurvenmodell, Kurvenvariante, Herkunft und Modellgrenzen", async () => {
+    // Labelled UI fixture: a synthetic v4 run, not operational data.
+    const run = structuredClone(API.run);
+    run.summary = {
+      ...run.summary!,
+      evidence_depth: { trade_flow: { NOT_CAPTURED: 2 } },
+      risk_request_missing: {},
+      risk_request_completeness: {},
+      consistency_conflicts: { PRICE_ACCELERATING_WITH_OUTFLOW: 1 },
+      consistency_agreements: {},
+      conflict_origins: { MEASUREMENT: 1 },
+      curve_model: { CONSISTENT: 2, CONSISTENT_WITH_RESERVE_ADJUSTMENT: 1 },
+      curve_variants: { STANDARD: 2, MAYHEM_MODE: 1 },
+    };
+    serveAgents(API.registry, run);
+    const { container } = render(<AgentStatusPage />);
+    await screen.findByRole("heading", {
+      name: "Offline-Entscheidungsprozess",
+    });
+    const offline = container.querySelector("#offline") as HTMLElement;
+    expect(offline.textContent).toMatch(/FUSE: Herkunft der Widersprüche/);
+    expect(offline.textContent).toMatch(/MEASUREMENT1/);
+    expect(offline.textContent).toMatch(/ANCHOR: Kurvenmodell je Entscheidung/);
+    expect(offline.textContent).toMatch(/CONSISTENT_WITH_RESERVE_ADJUSTMENT1/);
+    expect(offline.textContent).toMatch(/MAYHEM_MODE1/);
+    expect(offline.textContent).toMatch(/Modellgrenzen/);
+    expect(offline.textContent).toMatch(/vorbereitet, nicht ausgeführt/);
   });
 });
 

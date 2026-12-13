@@ -927,6 +927,17 @@ function collectionPlan(selection: Selection, simulate = true): CollectionPlan {
         expected_basis: "DOCUMENTATION_CONFLICT",
       },
     ],
+    cost_model_version: "helius-cost-model-v1",
+    cost_calibration: {
+      rules: "helius-cost-calibration-v1",
+      status: "PREPARED_NOT_RUN",
+      methods: {
+        getTransaction: "NOT_VERIFIED",
+        getSignaturesForAddress: "NOT_VERIFIED",
+      },
+      reservations_changed: false,
+      note: "synthetic fixture",
+    },
     limits: {
       helius: {
         max_reserved_credits: 18000,
@@ -1820,6 +1831,9 @@ describe("Monitoring", () => {
     expect(rows[0].textContent).toMatch(/58,3 %/);
     expect(rows[1].textContent).toMatch(/20 von 40|40 von 40/);
     expect(within(plan).queryByRole("button", { name: /start/i })).toBeNull();
+    expect(fact(plan, "Kostenmodell")).toBe("helius-cost-model-v1");
+    expect(fact(plan, "Kalibrierung je Methode")).toMatch(/getTransaction/);
+    expect(fact(plan, "Reservierungen geändert")).toBe("nein");
     readOnly(fetch);
   });
 

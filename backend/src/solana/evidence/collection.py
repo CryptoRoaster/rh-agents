@@ -23,9 +23,11 @@ from typing import Any, Final
 
 from src.solana.evidence import holders, planner, schema_v4
 from src.solana.live.costs import (
+    COST_MODEL_VERSION,
     HELIUS_DAILY_CREDITS,
     HELIUS_EXPECTED_CREDITS,
     HELIUS_RESERVED_CREDITS,
+    cost_calibration_status,
 )
 
 PLAN_VERSION: Final = "evidence-depth-collection-v1"
@@ -179,6 +181,8 @@ def proposal(simulation: list[dict[str, Any]] | None = None) -> dict[str, Any]:
             "trade_source": "pending decision TRADE_SOURCE (A recommended)",
         },
         "cost_model": cost_model(),
+        "cost_model_version": COST_MODEL_VERSION,
+        "cost_calibration": cost_calibration_status(),
         "limits": {
             "helius": {
                 "max_reserved_credits": limits.max_reserved_credits,
