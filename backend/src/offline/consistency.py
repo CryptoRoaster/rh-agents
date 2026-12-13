@@ -13,21 +13,52 @@ the record is written to the ledger:
   curve reserves both show inflow).
 - **coverage**: which role had which evidence at all, so a case with thin
   evidence cannot look like a confident one.
+
+Since v2 every trade-flow-versus-curve conflict is analysed on the case's own
+evidence (`src.offline.market.reconcile`) and given a cause:
+
+- WINDOW_MISMATCH: on the interval both cover, trades and reserves agree; the
+  disagreement came from comparing different measurement windows;
+- TIME_OFFSET: fewer than two curve reads fall inside the trade horizon, so
+  the two cannot be put on one interval;
+- PARTIAL_COVERAGE: the aligned interval was not read completely (sampled,
+  truncated or unread time), so the trade side is a lower bound;
+- GENUINE_CONTRADICTION: aligned, completely covered, and still opposite signs;
+- UNRESOLVED: aligned and covered, same sign but amounts that do not add up,
+  or trades in the boundary slots that cannot be ordered against the read.
+
+Price normalisation and virtual reserves are checked and named as not a cause:
+both sides are lamports of quote moved, compared on real reserves. Nothing is
+resolved into a verdict; the raw conflict codes stay as they were.
 """
 
 from datetime import datetime
 from typing import Any, Final
 
+from src.offline import market
 from src.offline.findings import AgentFinding
+from src.offline.pointintime import CaseView
 
-VERSION: Final = "cross-agent-consistency-v1"
+CAUSE: Final = {
+    "CONSISTENT_ON_ALIGNED_INTERVAL": "WINDOW_MISMATCH",
+    "TIME_OFFSET": "TIME_OFFSET",
+    "PARTIAL_COVERAGE": "PARTIAL_COVERAGE",
+    "GENUINE_CONTRADICTION": "GENUINE_CONTRADICTION",
+    "MAGNITUDE_MISMATCH": "UNRESOLVED",
+    "SAME_SLOT_ORDER_UNKNOWN": "UNRESOLVED",
+    "NOT_COMPARABLE": "NOT_COMPARABLE",
+}
+
+VERSION: Final = "cross-agent-consistency-v2"
 
 
 class LookAheadError(RuntimeError):
     """A finding cites evidence known after its decision instant."""
 
 
-def check(found: dict[str, AgentFinding], decided_at: datetime) -> dict[str, Any]:
+def check(
+    found: dict[str, AgentFinding], decided_at: datetime, view: CaseView | None = None
+) -> dict[str, Any]:
     for role, finding in found.items():
         for ref in finding.evidence:
             if ref.known_at > decided_at:
@@ -62,13 +93,24 @@ def check(found: dict[str, AgentFinding], decided_at: datetime) -> dict[str, Any
         }
         for role, finding in sorted(found.items())
     }
+    analysis: list[dict[str, Any]] = []
+    if view is not None and "TRADE_FLOW_VS_CURVE_RESERVES" in conflicts:
+        reconciled = market.reconcile(view)
+        analysis.append(
+            {
+                "conflict": "TRADE_FLOW_VS_CURVE_RESERVES",
+                "cause": CAUSE.get(reconciled["status"], "UNRESOLVED"),
+                "reconciliation": reconciled,
+            }
+        )
     return {
         "version": VERSION,
         "lookahead_violations": 0,
         "conflicts": sorted(set(conflicts)),
+        "conflict_analysis": analysis,
         "agreements": sorted(set(agreements)),
         "coverage": coverage,
     }
 
 
-__all__ = ["VERSION", "LookAheadError", "check"]
+__all__ = ["CAUSE", "VERSION", "LookAheadError", "check"]

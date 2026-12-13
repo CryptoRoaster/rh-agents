@@ -31,11 +31,23 @@ a shared funder), with the history coverage stated (UNKNOWN / PARTIAL /
 COMPLETE, never a full history it does not have), and rug-v2 watch codes from
 trade flow and holders. These are cautions and detail only: no domain verdict
 rule changed, so no case can pass or fail on the new evidence alone.
+
+Since v3 the holder reads are a time series (`holder_timeline`): every
+admissible read with its schedule offset, top-1 and top-10 share, whether the
+creator was among the largest holders, the largest single step between reads
+and which scheduled reads were not known yet. The creator's relations are
+classed (`relations`): EVIDENCED direct and two-hop funding edges, the history
+coverage the wallet analysis actually reached, and HYPOTHESIS for anything
+inferred (a funder shared with other creators). A single funding edge or a
+shared funder never establishes common control or fraud:
+`common_control` is always NOT_ESTABLISHED. ATLAS CLEAR still means only that
+the three domains held at the instant: not a safe token, and not a SENTINEL
+approval.
 """
 
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 from src.agents.atlas.models import AtlasDomain
 from src.agents.atlas.policy import ATLAS_POLICY_V2
@@ -43,7 +55,7 @@ from src.offline import evidence as depth
 from src.offline.findings import AgentFinding, ref
 from src.offline.pointintime import CaseView
 
-CAPABILITY: Final = "atlas.solana-integrity-offline-v2"
+CAPABILITY: Final = "atlas.solana-integrity-offline-v3"
 SNAPSHOT_VALIDITY: Final = ATLAS_POLICY_V2.snapshot_validity
 # rug-v1 watch thresholds (src/solana/intelligence/rug.py), restated here because
 # this side may not import src.solana; tests/offline pin them against drift.
@@ -64,6 +76,72 @@ def _decimal(value: object) -> Decimal | None:
         return Decimal(str(value)) if value is not None else None
     except InvalidOperation:
         return None
+
+
+def holder_timeline(view: CaseView) -> dict[str, Any]:
+    """Every admissible decoded holder read, in order, with the steps between them."""
+    reads = [item for item in view.all("HOLDER_READ") if item.status == "DECODED"]
+    detected = view.launch.first_detected_at
+    rows = []
+    for item in reads:
+        rows.append(
+            {
+                "after_detection_seconds": round((item.known_at - detected).total_seconds(), 3),
+                "schedule_offset_seconds": item.facts.get("schedule_offset_seconds"),
+                "top10_share": item.facts.get("top10_share_excl_curve"),
+                "top1_share": item.facts.get("top1_share_excl_curve"),
+                "creator_among_top": item.facts.get("creator_among_top"),
+                "source": item.source,
+            }
+        )
+    shares = [_decimal(row["top10_share"]) for row in rows]
+    steps = [
+        later - earlier
+        for earlier, later in zip(shares, shares[1:], strict=False)
+        if earlier is not None and later is not None
+    ]
+    known = sorted(
+        {int(o) for o in (row["schedule_offset_seconds"] for row in rows) if isinstance(o, int)}
+    )
+    return {
+        "reads": len(rows),
+        "points": rows[-8:],
+        "scheduled_offsets_known": known,
+        "max_top10": None if not any(shares) else str(max(v for v in shares if v is not None)),
+        "largest_step_rise": None if not steps else str(max(steps)),
+        "largest_step_fall": None if not steps else str(min(steps)),
+        "creator_ever_among_top": any(row["creator_among_top"] is True for row in rows),
+        "coverage": "NONE" if not rows else "SINGLE_READ" if len(rows) == 1 else "SERIES",
+        "scope": "largest token accounts only; smaller holders UNKNOWN",
+    }
+
+
+def relations(view: CaseView) -> dict[str, Any]:
+    """The creator's funding relations by evidence class; nothing inferred is a fact."""
+    funding = view.funding
+    checkpoint = funding.checkpoint
+    history = (
+        "NOT_EXPORTED"
+        if not funding.wallet_memory_available
+        else "NOT_ANALYSED_BY_INSTANT"
+        if checkpoint is None
+        else str(checkpoint.coverage or "COVERAGE_UNKNOWN")
+    )
+    return {
+        "knowledge_mode": view.mode.value,
+        "creator_known": view.creator is not None,
+        "history_coverage": history,
+        "history_reached_start": None if checkpoint is None else checkpoint.reached_start,
+        "evidenced_direct": len(funding.incoming),
+        "evidenced_two_hop": len(funding.indirect),
+        "hypotheses": [
+            {"code": "SHARED_FUNDER", "funder_creators": count, "status": "HYPOTHESIS"}
+            for _, count in funding.shared_funders
+        ],
+        "common_control": "NOT_ESTABLISHED",
+        "note": "a funding edge shows a transfer, not control; a shared funder is a "
+        "hypothesis to examine, never a finding of common control or fraud",
+    }
 
 
 def _fresh(view: CaseView, age: timedelta) -> bool:
@@ -158,6 +236,13 @@ def assess(view: CaseView) -> AgentFinding:
     change = _decimal(series.get("top10_change"))
     if change is not None and change >= TOP10_RISE_WATCH:
         cautions.append("HOLDER_CONCENTRATION_RISING_WATCH")
+    timeline = holder_timeline(view)
+    step = _decimal(timeline.get("largest_step_rise"))
+    if step is not None and step >= TOP10_RISE_WATCH:
+        cautions.append("HOLDER_CONCENTRATION_STEP_RISE_WATCH")
+    if timeline["creator_ever_among_top"] and "CREATOR_AMONG_TOP_HOLDERS" not in cautions:
+        cautions.append("CREATOR_WAS_AMONG_TOP_HOLDERS")
+    related = relations(view)
     if flow.get("available") and int(flow.get("creator_sells") or 0) >= CREATOR_SELL_REVIEW:
         cautions.append("CREATOR_SOLD_EARLY_REVIEW")
 
@@ -189,6 +274,10 @@ def assess(view: CaseView) -> AgentFinding:
             "observed_from": None if not observed else min(observed).isoformat(),
             "observed_to": None if not observed else max(observed).isoformat(),
             "holder_series": series,
+            "holder_timeline": timeline,
             "creator_links": links,
+            "relations": related,
+            "clear_means": "the three domains held at the instant; not a safe token, "
+            "not a SENTINEL approval",
         },
     )

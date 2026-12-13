@@ -146,19 +146,19 @@ def curve_path(view: CaseView) -> dict[str, Any]:
     return result
 
 
-def trade_flow(view: CaseView, *, creator: str | None) -> dict[str, Any]:
-    trades = view.all("TRADE")
-    gaps = view.all("TRADE_COVERAGE_GAP")
-    covered = view.all("TRADE_COVERAGE")
-    if not trades and not gaps and not covered:
-        return {
-            "rules": RULES_VERSION,
-            "available": False,
-            "gaps": ["TRADE_FLOW_NOT_CAPTURED"],
-        }
+def trade_events(
+    view: CaseView,
+) -> tuple[list[Observation], set[tuple[str, int]], int]:
+    """Admitted TRADE observations, one per (signature, event index).
+
+    A confirmed (MEASURED) copy is preferred to a stream claim; copies of the
+    same rank that disagree are excluded as conflicting, never guessed between.
+    Returns the events in chain order, the conflicting keys and the number of
+    duplicate copies dropped.
+    """
     rank = {"PROVIDER_STATED": 0, "MEASURED": 1}
     groups: dict[tuple[str, int], list[Observation]] = {}
-    for item in trades:
+    for item in view.all("TRADE"):
         key = (str(item.facts.get("signature")), int(item.facts.get("event_index") or 0))
         groups.setdefault(key, []).append(item)
     chosen: dict[tuple[str, int], Observation] = {}
@@ -176,6 +176,20 @@ def trade_flow(view: CaseView, *, creator: str | None) -> dict[str, Any]:
         chosen.values(),
         key=lambda item: (item.facts.get("slot") or 0, int(item.facts.get("event_index") or 0)),
     )
+    return events, conflicts, duplicates
+
+
+def trade_flow(view: CaseView, *, creator: str | None) -> dict[str, Any]:
+    trades = view.all("TRADE")
+    gaps = view.all("TRADE_COVERAGE_GAP")
+    covered = view.all("TRADE_COVERAGE")
+    if not trades and not gaps and not covered:
+        return {
+            "rules": RULES_VERSION,
+            "available": False,
+            "gaps": ["TRADE_FLOW_NOT_CAPTURED"],
+        }
+    events, conflicts, duplicates = trade_events(view)
     buys = [item for item in events if item.facts.get("side") == "BUY"]
     sells = [item for item in events if item.facts.get("side") == "SELL"]
 
@@ -390,5 +404,6 @@ __all__ = [
     "holder_series",
     "latest_known",
     "size_check",
+    "trade_events",
     "trade_flow",
 ]

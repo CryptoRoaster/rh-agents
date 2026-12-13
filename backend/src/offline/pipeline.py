@@ -22,6 +22,15 @@ Order, taken from the workflow (`TRADE_CASE_V2`) and the runtime cycle
    between findings are recorded, never resolved into a verdict.
 8. LEDGER — each decision appended to the hash-chained protocol.
 
+Since v3 (`offline-pipeline-v3`): VECTOR may make an analytical setup on a
+SOL-basis market history; PULSE watches a setup made at an *earlier* instant of
+the same case on later states only; ANCHOR gives an analytical impact
+assessment; FUSE's record carries provenance, freshness, coverage and the
+classified contradictions; COMMANDER's record states the analytical path and
+why nothing went further. None of it is filed as workflow evidence, so the
+workflow, COMMANDER's decision and SENTINEL's admission see exactly what they
+saw before: an analytical setup cannot unblock a case.
+
 The process ends there. There is no executor, order, signature, transaction or
 simulated fill anywhere downstream; `execution` is recorded as NOT_FORWARDED and
 `tests/offline/test_boundary.py` keeps it impossible to import one.
@@ -77,7 +86,7 @@ from src.orchestration.workflow.models import (
 from src.orchestration.workflow.policy import TRADE_CASE_V2
 from src.risk.admission import AdmissionRequest, admit
 
-PIPELINE_VERSION: Final = "offline-pipeline-v2"
+PIPELINE_VERSION: Final = "offline-pipeline-v3"
 CHAIN: Final = "solana"
 WORKFLOW: Final = TRADE_CASE_V2
 # The live intake policy, with Solana enabled for this replay only. Everything
@@ -100,7 +109,7 @@ USABLE: Final = {
     "ORBIT": frozenset({"INTERESTING", "NOT_INTERESTING"}),
     "ATLAS": frozenset({"CLEAR", "BLOCKED"}),
     "SIGNAL": frozenset({"POSITIVE", "NEUTRAL", "NEGATIVE"}),
-    "VECTOR": frozenset({"SETUP_PROPOSED"}),
+    "VECTOR": frozenset({"SETUP_PROPOSED", "ANALYTICAL_SETUP", "NO_SETUP"}),
     "PULSE": frozenset({"TRIGGERED"}),
     "ANCHOR": frozenset({"BOUNDED", "AT_LEAST", "NONE"}),
     "FUSE": frozenset({"COHERENT", "CAUTION", "BLOCKED"}),
@@ -361,6 +370,68 @@ def _finding_json(item: AgentFinding) -> dict[str, Any]:
     return item.model_dump(mode="json")
 
 
+FUSE_ANNOTATION: Final = "fuse-offline-provenance-v1"
+
+
+def _fuse_annotation(
+    found: dict[str, AgentFinding], checked: dict[str, Any], at: datetime
+) -> dict[str, Any]:
+    """What FUSE's synthesis rests on, per role: provenance, freshness, coverage, conflicts."""
+    provenance = {}
+    for role, finding in sorted(found.items()):
+        if role == "FUSE":
+            continue
+        newest = max((item.known_at for item in finding.evidence), default=None)
+        provenance[role] = {
+            "capability": finding.capability,
+            "verdict": finding.verdict,
+            "evidence_refs": len(finding.evidence),
+            "sources": sorted({item.source for item in finding.evidence}),
+            "bases": sorted({item.basis for item in finding.evidence}),
+            "newest_evidence_age_seconds": None
+            if newest is None
+            else round((at - newest).total_seconds(), 3),
+            "data_gaps": len(finding.data_gaps),
+            "model": finding.model,
+        }
+    vector = found.get("VECTOR")
+    return {
+        "offline_annotation": FUSE_ANNOTATION,
+        "provenance": provenance,
+        "flow_coverage": None
+        if vector is None
+        else (vector.detail.get("flow_coverage") or {}).get("status"),
+        "conflicts": checked["conflicts"],
+        "conflict_causes": [item["cause"] for item in checked.get("conflict_analysis", [])],
+        "agreements": checked["agreements"],
+        "note": "annotation only: the synthesis disposition above is the runtime code's",
+    }
+
+
+def _analytical_path(
+    found: dict[str, AgentFinding],
+    intake: dict[str, Any],
+    admission: tuple[str, ...],
+    decision: str,
+) -> dict[str, Any]:
+    """How far the analytical evidence went, and every reason it went no further."""
+    vector, pulse_finding = found["VECTOR"], found["PULSE"]
+    stops = ["ANALYTICAL_SETUP_NOT_FILED_USD_CONTRACT"]
+    if intake.get("live_policy_refusal"):
+        stops.append(f"LIVE_INTAKE_{intake['live_policy_refusal']}")
+    stops.append(f"COMMANDER_{decision}")
+    stops.extend(f"SENTINEL_{code}" for code in admission[:6])
+    return {
+        "setup": vector.verdict,
+        "trigger": pulse_finding.verdict,
+        "trigger_reasons": list(pulse_finding.reason_codes),
+        "anchor": found["ANCHOR"].verdict,
+        "forwarded": False,
+        "stopped_by": stops,
+        "label": "analytical only: no TRADE_SETUP or TRIGGER evidence, no intent, no order",
+    }
+
+
 def _final(
     *,
     kill_switch: bool,
@@ -486,6 +557,9 @@ def run(
             open_idempotency_key=f"offline:{launch.launch_id}",
             open_fingerprint=_digest({"launch": launch.launch_id, "opened": opened.isoformat()}),
         )
+        # VECTOR's newest analytical setup from an earlier instant of this case:
+        # the only setup PULSE may watch.
+        pending: dict[str, Any] | None = None
         for offset in config.evaluations:
             at = launch.first_detected_at + offset
             view = index.view(launch, at, config.mode)
@@ -503,8 +577,11 @@ def run(
                 TradeCaseStatus.BLOCKED,
                 TradeCaseStatus.READY_FOR_TRIGGER,
             }
-            found["PULSE"] = pulse.assess(view, setup_available=False)
-            found["ANCHOR"] = anchor.assess(view, triggered=triggered)
+            found["PULSE"] = pulse.assess(view, setup=pending)
+            analytical_trigger = found["PULSE"].verdict == "TRIGGERED"
+            found["ANCHOR"] = anchor.assess(view, triggered=triggered or analytical_trigger)
+            if found["VECTOR"].detail.get("setup") is not None:
+                pending = found["VECTOR"].detail["setup"]
 
             task_id = _id(case.id, "fuse", at.isoformat())
             fuse_input = fuse_task_input(
@@ -591,7 +668,10 @@ def run(
             )
             hypothetical = decide(hypothetical_context, at, COMMANDER_OFFLINE_REPLAY_V1)
             admission = admit(_sentinel_request(case, launch, view, found), limits, now=at)
-            checked = consistency.check(found, at)
+            checked = consistency.check(found, at, view)
+            found["FUSE"] = found["FUSE"].model_copy(
+                update={"detail": {**found["FUSE"].detail, **_fuse_annotation(found, checked, at)}}
+            )
             request = analytical_request.build(view, found["ATLAS"], decided_at=at)
             blockers = tuple(item.code for item in evaluation.blockers)
             disposition, reason = _final(
@@ -647,6 +727,9 @@ def run(
                         "disposition": hypothetical.disposition.value,
                         "reason_code": hypothetical.reason_code.value,
                     },
+                    "analytical_path": _analytical_path(
+                        found, intake, admission.reason_codes, actual.reason_code.value
+                    ),
                 },
                 "sentinel": admission.model_dump(mode="json"),
                 "risk_request": request,
@@ -684,6 +767,11 @@ def summary(records: list[dict[str, Any]]) -> dict[str, Any]:
     completeness: Counter[str] = Counter()
     missing: Counter[str] = Counter()
     depth: dict[str, Counter[str]] = {}
+    setups: dict[str, Counter[str]] = {}
+    triggers: Counter[str] = Counter()
+    orbit_basis: Counter[str] = Counter()
+    readings: Counter[str] = Counter()
+    causes: Counter[str] = Counter()
     for record in records:
         offset = str(int(record["offset_seconds"]))
         by_offset.setdefault(offset, Counter())[record["disposition"]] += 1
@@ -707,6 +795,14 @@ def summary(records: list[dict[str, Any]]) -> dict[str, Any]:
                 missing.update(record["risk_request"]["missing"])
             for key, value in _depth_marks(record["agents"]).items():
                 depth.setdefault(key, Counter())[value] += 1
+            agents = record["agents"]
+            setups.setdefault(offset, Counter())[agents["VECTOR"]["verdict"]] += 1
+            triggers.update(agents["PULSE"]["reason_codes"] or ["NO_SETUP_TO_WATCH"])
+            orbit_basis[str(agents["ORBIT"]["detail"].get("verdict_basis"))] += 1
+            reading = (agents["ORBIT"]["detail"].get("flow_score") or {}).get("reading")
+            readings[str(reading or "NONE")] += 1
+            for item in record.get("consistency", {}).get("conflict_analysis", []):
+                causes[item["cause"]] += 1
     return {
         "decisions": len(records),
         "cases": len({record["case_id"] for record in records}),
@@ -741,6 +837,14 @@ def summary(records: list[dict[str, Any]]) -> dict[str, Any]:
         "evidence_depth": {
             key: dict(sorted(value.items())) for key, value in sorted(depth.items())
         },
+        "vector_by_offset": {
+            key: dict(sorted(value.items()))
+            for key, value in sorted(setups.items(), key=lambda kv: float(kv[0]))
+        },
+        "pulse_reasons": dict(triggers.most_common()),
+        "orbit_verdict_basis": dict(sorted(orbit_basis.items())),
+        "flow_readings": dict(sorted(readings.items())),
+        "conflict_causes": dict(causes.most_common()),
     }
 
 
@@ -768,4 +872,20 @@ def _depth_marks(agents: dict[str, Any]) -> dict[str, str]:
         "size_check": "ANALYTICAL" if anchor.get("available") else "UNAVAILABLE",
         "creator_history_coverage": str(links.get("coverage") or "UNKNOWN"),
         "indirect_funders": "EVIDENCED" if links.get("indirect_funders") else "NONE_KNOWN",
+        "flow_coverage": str(
+            (agents.get("VECTOR", {}).get("detail", {}).get("flow_coverage") or {}).get("status")
+            or "UNKNOWN"
+        ),
+        "market_states": _bucket(
+            int(
+                (agents.get("VECTOR", {}).get("detail", {}).get("market_history") or {}).get(
+                    "states"
+                )
+                or 0
+            )
+        ),
     }
+
+
+def _bucket(value: int) -> str:
+    return str(value) if value < 5 else "5-9" if value < 10 else "10+"
