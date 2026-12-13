@@ -124,9 +124,12 @@ async def run_depth(
         window_rows = list(
             (
                 await session.execute(
-                    select(windows.c.launch_id, windows.c.complete, windows.c.metrics).where(
-                        windows.c.launch_id.in_(ids)
-                    )
+                    select(
+                        windows.c.launch_id,
+                        windows.c.complete,
+                        windows.c.metrics,
+                        windows.c.window_end,
+                    ).where(windows.c.launch_id.in_(ids))
                 )
             ).mappings()
         )
@@ -185,7 +188,13 @@ async def run_depth(
         requests += int(row["requests"] or 0)
         credits += int(row["reserved_credits"] or 0)
     windows_by_launch: dict[UUID, Counter[str]] = {}
+    covered_to: dict[UUID, datetime] = {}
     for row in window_rows:
+        end = row["window_end"]
+        if end is not None and (
+            row["launch_id"] not in covered_to or end > covered_to[row["launch_id"]]
+        ):
+            covered_to[row["launch_id"]] = end
         metrics = row["metrics"] or {}
         label = (
             "COMPLETE"
@@ -199,8 +208,13 @@ async def run_depth(
     for row in funding_rows:
         funding_by_launch.setdefault(row["launch_id"], []).append(dict(row))
     items = []
+    reached: Counter[str] = Counter()
     for row in followed:
         launch_id = row["launch_id"]
+        coverage = _follow_coverage(
+            row["detected_at"], row["follow_until"], covered_to.get(launch_id)
+        )
+        reached[coverage["follow_up_end"]] += 1
         own = funding_by_launch.get(launch_id, [])
         creator = next((item for item in own if item["depth"] == 0), None)
         items.append(
@@ -218,6 +232,7 @@ async def run_depth(
                 "holder_reads": holder_reads.get(launch_id, 0),
                 "creator_funding": None if creator is None else creator["coverage"],
                 "funding_depth": max((item["depth"] for item in own), default=None),
+                **coverage,
             }
         )
     window_total: Counter[str] = Counter()
@@ -237,6 +252,7 @@ async def run_depth(
             "sells": sum(v for (_, side), v in trade_counts.items() if side == "SELL"),
         },
         "windows": dict(sorted(window_total.items())),
+        "follow_up_end": dict(sorted(reached.items())),
         "funding": dict(sorted(Counter(row["coverage"] for row in funding_rows).items())),
         "claim": None
         if claim is None
@@ -264,6 +280,29 @@ async def run_depth(
         ],
         "note": "Reserved credits are a conservative reservation, not a bill. "
         "A window not read completely is marked; missing trades are never zero.",
+    }
+
+
+def _follow_coverage(
+    detected: datetime | None, follow_until: datetime | None, covered_to: datetime | None
+) -> dict[str, Any]:
+    """How far the trade windows of one followed launch actually reached.
+
+    The last scheduled window is labelled 1800 s but starts earlier, before the
+    follow-up ends, and ends when it was read: its measured end, not its label,
+    says how much of the follow-up is covered. REACHED only when a window ends
+    at or after the follow-up's end; SHORT otherwise, with the seconds.
+    """
+    if detected is None or follow_until is None:
+        return {"follow_up_end": "UNKNOWN", "covered_to_seconds": None, "follow_up_seconds": None}
+    span = (follow_until - detected).total_seconds()
+    if covered_to is None:
+        return {"follow_up_end": "NO_WINDOW", "covered_to_seconds": None, "follow_up_seconds": span}
+    reach = (covered_to - detected).total_seconds()
+    return {
+        "follow_up_end": "REACHED" if covered_to >= follow_until else "SHORT",
+        "covered_to_seconds": round(reach, 3),
+        "follow_up_seconds": span,
     }
 
 
@@ -436,10 +475,18 @@ async def launch_depth(
                         "counts_are_lower_bounds"
                     ),
                     "transactions": (row["metrics"] or {}).get("transactions"),
+                    "covered_to_seconds": None
+                    if row["window_end"] is None or followed["detected_at"] is None
+                    else round((row["window_end"] - followed["detected_at"]).total_seconds(), 3),
                 }
             )
             for row in window_rows
         ],
+        **_follow_coverage(
+            followed["detected_at"],
+            followed["follow_until"],
+            max((row["window_end"] for row in window_rows if row["window_end"]), default=None),
+        ),
         "holders": holders,
         "curve": curve,
         "funding": [

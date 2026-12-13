@@ -200,3 +200,10 @@ links, rug-v2, budgeted planner, model interface, offline pipeline v2) and
 judgements remain unvalidated; the recordings still lack trades until a new
 collection is authorised.
 
+**Pipeline v3.** `docs/agent-evidence-gaps.md` lets the agents read the
+LIVE04 trade flow: one SOL price basis, ORBIT flow scoring, VECTOR/PULSE
+analytical setups and triggers, ATLAS holder series and relations, ANCHOR
+impact model, FUSE conflict causes, cohort comparison and a selectable
+reference run in the cockpit. The Helius cost review is
+`docs/helius-cost-review-live04.md`.
+

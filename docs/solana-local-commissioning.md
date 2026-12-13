@@ -297,6 +297,9 @@ Start both web processes with `AGENT_API_BASE_URL=http://127.0.0.1:8120` in
 addition to `SOLANA_API_BASE_URL`. The process reads only the protected run
 directory (mode 0700, outside the repository), opens no database and starts no
 agent. Smoke check: `GET :8120/health` and `GET :3000/api/agents` return 200.
+The reference run follows the rule "newest data first" (see
+`docs/agent-evidence-gaps.md` §10); `AGENT_REFERENCE_RUN=<run id>` pins an
+eligible STRICT run instead, and `/agents?run=<id>` shows any verified run.
 If it is down, the cockpits show "Agenten-Registry nicht erreichbar" and no
 figures; the Solana pages are unaffected. Rollback: stop it; the previous web
 processes never read it.

@@ -163,3 +163,42 @@ async def test_the_depth_views_show_live04_and_say_none_for_older_runs(two):
     for window in detail["windows"]:
         if window["curve_unchanged"]:
             assert window["trades"] is None  # unknown, never zero
+    for item in depth["followed"]:
+        assert item["follow_up_end"] in {"REACHED", "SHORT", "NO_WINDOW"}
+        if item["follow_up_end"] == "SHORT":
+            assert item["covered_to_seconds"] < item["follow_up_seconds"]
+    assert sum(depth["follow_up_end"].values()) == len(depth["followed"])
+    assert "follow_up_end" in detail and "covered_to_seconds" in detail["windows"][0]
+
+
+def test_a_final_window_started_early_is_not_full_follow_up_coverage():
+    """The 1800 s window starts before the follow-up ends; its label is not its reach."""
+    from src.solana.intelligence.depth import _follow_coverage
+
+    detected = START
+    until = detected + timedelta(seconds=1_800)
+    short = _follow_coverage(detected, until, detected + timedelta(seconds=1_771.5))
+    assert short == {
+        "follow_up_end": "SHORT",
+        "covered_to_seconds": 1771.5,
+        "follow_up_seconds": 1800.0,
+    }
+    assert _follow_coverage(detected, until, until)["follow_up_end"] == "REACHED"
+    assert _follow_coverage(detected, until, None)["follow_up_end"] == "NO_WINDOW"
+
+
+async def test_the_status_lists_every_database_and_no_run_as_live(two):
+    client, live04 = two
+    status = (await client.get("/api/solana/status")).json()
+    assert [(d["name"], d["role"]) for d in status["databases"]] == [
+        ("solana_discovery_live02", "PRIMARY"),
+        ("solana_discovery_live04", "EXTRA"),
+    ]
+    extra = status["databases"][1]
+    assert extra["schema_version"] == 4
+    assert extra["newest_run"]["run_id"] == str(live04)
+    assert extra["newest_run"]["stopped_at"] is not None
+    # Both runs ended: history, not a running observer.
+    assert all(d["connection"]["connected"] is False for d in status["databases"])
+    assert status["observer_now"]["state"] == "NO_ACTIVE_OBSERVER"
+    assert "primary database solana_discovery_live02" in status["status_scope"]

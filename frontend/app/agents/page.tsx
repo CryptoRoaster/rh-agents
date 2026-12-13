@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import { AgentStatusPage } from "@/components/console/agent-status";
 
 export const metadata: Metadata = {
@@ -8,5 +9,10 @@ export const metadata: Metadata = {
 };
 
 export default function AgentsPage() {
-  return <AgentStatusPage />;
+  // The page reads its `?run=` on the client; Suspense keeps the rest static.
+  return (
+    <Suspense>
+      <AgentStatusPage />
+    </Suspense>
+  );
 }

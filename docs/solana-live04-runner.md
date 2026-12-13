@@ -144,7 +144,10 @@ Two defects showed in the run, both fixed for future code only:
   follow-up, so their deadline equalled their start and a tick a second late
   missed them (`MISSED_DEADLINE`). A task due at the end of the follow-up now
   starts `FINAL_START_SLACK` (30 s) earlier; the follow-up still ends at
-  30 minutes.
+  30 minutes. A launch whose last window still started early is reported as
+  `follow_up_end: SHORT` (`/api/solana/depth`, per followed launch and as a
+  count), never as full 1 800 s coverage; `REACHED` needs a window ending at
+  the follow-up end. The LIVE04 run's 60 missed windows stay a documented gap.
 
 ## 8. Cockpit
 

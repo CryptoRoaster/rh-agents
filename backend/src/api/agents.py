@@ -18,6 +18,13 @@ from src.agents.registry import AGENTS, AUXILIARY, TEN, definition, public
 from src.offline import store
 
 EVIDENCE_ENV: Final = "AGENT_OFFLINE_EVIDENCE_DIR"
+# An operator may pin the reference run; a request may name another one.
+REFERENCE_ENV: Final = "AGENT_REFERENCE_RUN"
+REFERENCE_RULE: Final = (
+    "the newest data first (highest discovery schema, then the newest export), then the "
+    "newest replay of it: verified, STRICT, kill switch off. A later replay of older "
+    "data never displaces a run on newer data."
+)
 MAX_CASES: Final = 200
 
 router = APIRouter(prefix="/api/agents")
@@ -48,25 +55,87 @@ def _verified_runs(base: Path) -> list[dict[str, Any]]:
     return found
 
 
-def _reference_run(base: Path | None) -> dict[str, Any] | None:
-    """The newest verified STRICT run without the kill switch: the validation basis."""
+def _eligible(run: dict[str, Any]) -> bool:
+    config = run.get("config") or {}
+    return bool(
+        run["integrity"].get("verified")
+        and config.get("knowledge_mode") == "STRICT"
+        and not config.get("kill_switch")
+    )
+
+
+def _data_key(run: dict[str, Any]) -> tuple[int, str, str]:
+    bundle = run.get("bundle") or {}
+    return (
+        int(bundle.get("discovery_schema") or 0),
+        str(bundle.get("exported_at") or ""),
+        str(run.get("created_at") or ""),
+    )
+
+
+def _reference_run(
+    base: Path | None, requested: str | None = None
+) -> tuple[dict[str, Any] | None, str]:
+    """The validation basis and how it was chosen: requested, configured or by rule.
+
+    A requested run must exist and verify (any mode, so a reader can look at an
+    ONCHAIN_RECONSTRUCTED or kill-switch run on purpose); otherwise 404/409. A
+    configured run is used when it verifies. Otherwise the rule applies.
+    """
     if base is None:
-        return None
-    for run in _verified_runs(base):
-        config = run.get("config") or {}
-        if (
-            run["integrity"].get("verified")
-            and config.get("knowledge_mode") == "STRICT"
-            and not config.get("kill_switch")
-        ):
-            return {**run, "summary": store.load(base, run["run_id"], "summary.json")}
-    return None
+        return None, "NONE"
+    runs = _verified_runs(base)
+    if requested is not None:
+        if not store.RUN_ID.fullmatch(requested):
+            raise HTTPException(status_code=404, detail="Unknown offline run")
+        found = next((run for run in runs if run.get("run_id") == requested), None)
+        if found is None:
+            raise HTTPException(status_code=404, detail="Unknown offline run")
+        if not found["integrity"].get("verified"):
+            raise HTTPException(status_code=409, detail="Offline run does not verify")
+        chosen, how = found, "REQUESTED"
+    else:
+        pinned = os.environ.get(REFERENCE_ENV, "").strip()
+        configured = next(
+            (run for run in runs if pinned and run.get("run_id") == pinned and _eligible(run)),
+            None,
+        )
+        eligible = [run for run in runs if _eligible(run)]
+        if configured is not None:
+            chosen, how = configured, "CONFIGURED"
+        elif eligible:
+            chosen, how = max(eligible, key=_data_key), "RULE"
+        else:
+            return None, "NONE"
+    return {**chosen, "summary": store.load(base, chosen["run_id"], "summary.json")}, how
+
+
+def _choice(run: dict[str, Any]) -> dict[str, Any]:
+    """What a reader needs to pick a run: data, mode, code, evidence quality."""
+    config = run.get("config") or {}
+    bundle = run.get("bundle") or {}
+    return {
+        "run_id": run.get("run_id"),
+        "created_at": run.get("created_at"),
+        "code_version": run.get("code_version"),
+        "pipeline": config.get("pipeline"),
+        "knowledge_mode": config.get("knowledge_mode"),
+        "kill_switch": bool(config.get("kill_switch")),
+        "data": [item.get("label") for item in bundle.get("runs") or []],
+        "discovery_schema": bundle.get("discovery_schema"),
+        "exported_at": bundle.get("exported_at"),
+        "decisions": (run.get("counts") or {}).get("decisions"),
+        "verified": bool(run["integrity"].get("verified")),
+        "eligible_as_reference": _eligible(run),
+    }
 
 
 @router.get("")
-async def agents() -> dict[str, Any]:
+async def agents(
+    run_id: str | None = Query(default=None, alias="run", max_length=80),
+) -> dict[str, Any]:
     base = evidence_dir()
-    run = _reference_run(base)
+    run, how = _reference_run(base, run_id)
     return {
         "source": "backend registry (src/agents/registry.py)",
         "roles": list(TEN),
@@ -75,6 +144,9 @@ async def agents() -> dict[str, Any]:
         "offline_evidence": {
             "configured": base is not None,
             "reference_run": None if run is None else run["run_id"],
+            "reference_selected_by": how,
+            "reference_rule": REFERENCE_RULE,
+            "runs": [] if base is None else [_choice(item) for item in _verified_runs(base)],
         },
         "live_activity": {
             "state": "NONE",
@@ -168,8 +240,11 @@ async def offline_decision(run_id: str, sequence: int) -> dict[str, Any]:
 
 
 @router.get("/{name}")
-async def agent(name: str) -> dict[str, Any]:
+async def agent(
+    name: str, run_id: str | None = Query(default=None, alias="run", max_length=80)
+) -> dict[str, Any]:
     item = definition(name.upper())
     if item is None:
         raise HTTPException(status_code=404, detail="Unknown agent role")
-    return public(item, _reference_run(evidence_dir()))
+    run, how = _reference_run(evidence_dir(), run_id)
+    return {**public(item, run), "reference_selected_by": how}

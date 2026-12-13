@@ -90,8 +90,53 @@ export interface AgentsResponse {
   roles: AgentName[];
   auxiliary: Record<string, string>;
   agents: AgentEntry[];
-  offline_evidence: { configured: boolean; reference_run: string | null };
+  offline_evidence: {
+    configured: boolean;
+    reference_run: string | null;
+    // How the reference was chosen: named in the request, pinned by the
+    // operator, or by the rule (newest data first, then newest replay).
+    reference_selected_by?: "REQUESTED" | "CONFIGURED" | "RULE" | "NONE";
+    reference_rule?: string;
+    runs?: RunChoice[];
+  };
   live_activity: { state: "NONE"; note: string };
+}
+
+// One verified offline run as a reader chooses it: data, mode, code, size.
+export interface RunChoice {
+  run_id: string;
+  created_at: string;
+  code_version: string;
+  pipeline: string | null;
+  knowledge_mode: string;
+  kill_switch: boolean;
+  data: string[];
+  discovery_schema: number | null;
+  exported_at: string | null;
+  decisions: number | null;
+  verified: boolean;
+  eligible_as_reference: boolean;
+}
+
+export function runChoiceLabel(item: RunChoice): string {
+  const data = item.data.length ? item.data.join(" + ") : "unbenannt";
+  const mode =
+    item.knowledge_mode === "ONCHAIN_RECONSTRUCTED"
+      ? "On-Chain-Rekonstruktion"
+      : item.knowledge_mode;
+  const pipeline =
+    item.pipeline?.replace("offline-pipeline-", "Pipeline ") ?? "";
+  return [
+    data,
+    mode,
+    item.kill_switch ? "Kill-Switch" : null,
+    pipeline,
+    `Code ${item.code_version.slice(0, 7)}`,
+    `${item.decisions ?? "?"} Entscheidungen`,
+    item.created_at.slice(0, 16).replace("T", " "),
+  ]
+    .filter(Boolean)
+    .join(" – ");
 }
 
 export type Counts = Record<string, number>;
@@ -119,6 +164,12 @@ export interface RunSummary {
   risk_request_completeness?: Counts;
   risk_request_missing?: Counts;
   evidence_depth?: Record<string, Counts>;
+  // Since pipeline v3.
+  vector_by_offset?: Record<string, Counts>;
+  pulse_reasons?: Counts;
+  orbit_verdict_basis?: Counts;
+  flow_readings?: Counts;
+  conflict_causes?: Counts;
 }
 
 export interface EvaluationRow {
@@ -274,7 +325,9 @@ const ALLOWED: RegExp[] = [
   /^offline\/runs\/\d{8}T\d{6}Z-[A-Z_]+-[0-9a-f]{8}\/cases$/,
   /^offline\/runs\/\d{8}T\d{6}Z-[A-Z_]+-[0-9a-f]{8}\/decisions\/\d{1,7}$/,
 ];
+export const RUN_ID = /^\d{8}T\d{6}Z-[A-Z_]+-[0-9a-f]{8}$/;
 const QUERY: Record<string, RegExp> = {
+  run: RUN_ID,
   disposition: /^[A-Z_]{1,40}$/,
   offset: /^\d{1,7}$/,
   limit: /^\d{1,3}$/,
@@ -303,7 +356,12 @@ export function agentsTarget(
 }
 
 export async function readAgents<T>(path: string): Promise<T> {
-  const response = await fetch(path ? `/api/agents/${path}` : "/api/agents", {
+  const url = !path
+    ? "/api/agents"
+    : path.startsWith("?")
+      ? `/api/agents${path}`
+      : `/api/agents/${path}`;
+  const response = await fetch(url, {
     cache: "no-store",
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);

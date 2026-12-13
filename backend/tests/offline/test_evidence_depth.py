@@ -235,7 +235,7 @@ def test_new_evidence_never_turns_a_verdict_positive():
     ):
         assert assess(view_of(plain, 140)).verdict == assess(view_of(rich, 140)).verdict, role
     assert vector.assess(view_of(rich, 140)).detail["setup_proposed"] is False
-    assert pulse.assess(view_of(rich, 140), setup_available=False).verdict == "NOT_TRIGGERED"
+    assert pulse.assess(view_of(rich, 140), setup=None).verdict == "NOT_TRIGGERED"
     assert anchor.assess(view_of(rich, 140), triggered=False).verdict == "QUOTE_UNKNOWN"
     assert signal.assess(view_of(rich, 140)).verdict == "UNKNOWN"
 

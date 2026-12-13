@@ -255,6 +255,19 @@ class ExitBudget:
         self.deferred[code] = self.deferred.get(code, 0) + 1
 
 
+def real_seconds(clock: Callable[[], float], seconds: float) -> float:
+    """How long a real-time wait (`asyncio.wait_for`) may last for `seconds` on `clock`.
+
+    On the monotonic clock the run uses in production the two are the same. A
+    clock that is not real time (a test's virtual clock, moved only by the work
+    it models) states its own real bound through `real_timeout`: otherwise real
+    database work would be cut off by a budget measured on a different clock,
+    and how many attempts complete would depend on the machine's load.
+    """
+    convert = getattr(clock, "real_timeout", None)
+    return max(0.001, convert(seconds) if callable(convert) else seconds)
+
+
 class _Window:
     """A monotonic deadline of its own, never later than the one it was cut from."""
 
@@ -318,7 +331,7 @@ async def plan_exits(
         try:
             await asyncio.wait_for(
                 stage.plan(result, deadline=share, candidates=found),
-                timeout=max(0.001, share.remaining),
+                timeout=real_seconds(share.clock, share.remaining),
             )
         except TimeoutError:
             result.plan_stop = PLAN_TIMED_OUT
@@ -390,7 +403,14 @@ async def _attempt(
     ceiling = budget.ceiling(deadline)
     try:
         work = candidate.start(context)
-        reading = await (work if ceiling is None else asyncio.wait_for(work, timeout=ceiling))
+        reading = await (
+            work
+            if ceiling is None
+            else asyncio.wait_for(
+                work,
+                timeout=real_seconds(getattr(deadline, "clock", time.monotonic), ceiling),
+            )
+        )
     except PaperExitUnavailable as failure:
         # Unknown is not permission: nothing was sold, the next run asks again.
         result.failed += 1

@@ -71,6 +71,7 @@ from src.orchestration.exitpolicy.drive import (
     attempt_exits,
     exit_order,
     plan_exits,
+    real_seconds,
 )
 from src.orchestration.jobruns.models import (
     Coverage,
@@ -700,7 +701,9 @@ class BoundedPaperRun:
         as to a handler: a database that has stopped answering would otherwise
         make the runtime bound a suggestion.
         """
-        return await asyncio.wait_for(work, timeout=max(0.001, deadline.remaining))
+        return await asyncio.wait_for(
+            work, timeout=real_seconds(deadline.clock, deadline.remaining)
+        )
 
     async def _exit_phase(self, account: Account, deadline: Deadline) -> None:
         """Every configured exit policy's sales, under one budget, when any is configured.
@@ -1490,7 +1493,9 @@ class BoundedPaperRun:
         happened by addressing the same order key.
         """
         try:
-            return await asyncio.wait_for(work, timeout=max(0.001, deadline.remaining))
+            return await asyncio.wait_for(
+                work, timeout=real_seconds(deadline.clock, deadline.remaining)
+            )
         except TimeoutError:
             account.stop = RunStop.TIME_BUDGET_REACHED
             account.record(

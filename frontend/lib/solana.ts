@@ -391,8 +391,32 @@ export interface LaunchPage {
   sort: SortKey;
 }
 
+// One configured observation database in a multi-database cockpit, with its
+// own newest run: a stopped run is history, never a running observer.
+export interface StatusDatabase {
+  name: string;
+  role: "PRIMARY" | "EXTRA";
+  schema_version: number;
+  newest_run: {
+    run_id: string;
+    mode: string;
+    started_at: string;
+    stopped_at: string | null;
+    stop_reason: string | null;
+  } | null;
+  connection: SolanaStatus["connection"];
+}
+
 export interface SolanaStatus {
   now: string;
+  // Present only when the cockpit reads more than one database.
+  status_scope?: string;
+  databases?: StatusDatabase[];
+  observer_now?: {
+    state: "CONNECTED" | "NO_ACTIVE_OBSERVER";
+    databases: string[];
+    basis: string;
+  };
   connection: {
     display_mode: DisplayMode;
     data_mode: "FIXTURE" | "LIVE_OBSERVE" | null;

@@ -1198,6 +1198,73 @@ describe("Datenmodus und Fehler", () => {
     expect(stale.textContent).not.toMatch(/Lauf beendet/);
   });
 
+  it("zeigt bei mehreren Datenbanken jede mit Rolle und beendetem Lauf, nicht als live", async () => {
+    const primary = status("DISCONNECTED", "DURATION_REACHED");
+    const ended = {
+      display_mode: "DISCONNECTED",
+      data_mode: "LIVE_OBSERVE",
+      connected: false,
+      reason: "DURATION_REACHED",
+    };
+    show(<OverviewArea />, {
+      routes: api({
+        status: {
+          ...primary,
+          status_scope: "primary database solana_discovery_live02",
+          databases: [
+            {
+              name: "solana_discovery_live02",
+              role: "PRIMARY",
+              schema_version: 3,
+              newest_run: {
+                run_id: "r2",
+                mode: "LIVE_OBSERVE",
+                started_at: "2026-12-11T10:00:00+00:00",
+                stopped_at: "2026-12-11T11:00:00+00:00",
+                stop_reason: "DURATION_REACHED",
+              },
+              connection: ended,
+            },
+            {
+              name: "solana_discovery_live04",
+              role: "EXTRA",
+              schema_version: 4,
+              newest_run: {
+                run_id: "r4",
+                mode: "LIVE_OBSERVE",
+                started_at: "2026-12-12T20:38:10+00:00",
+                stopped_at: "2026-12-12T21:54:10+00:00",
+                stop_reason: "DURATION_REACHED",
+              },
+              connection: ended,
+            },
+          ],
+          observer_now: {
+            state: "NO_ACTIVE_OBSERVER",
+            databases: [],
+            basis: "heartbeat",
+          },
+        },
+      }),
+    });
+    const banner = await screen.findByRole("status", {
+      name: "Datenmodus: keine Live-Verbindung",
+    });
+    const list = within(banner).getByRole("list", {
+      name: "Beobachtungsdatenbanken",
+    });
+    const items = within(list).getAllByRole("listitem");
+    expect(items.map((item) => item.textContent)).toEqual([
+      expect.stringMatching(
+        /solana_discovery_live02.*Primär.*Schema 3.*letzter Lauf beendet/,
+      ),
+      expect.stringMatching(
+        /solana_discovery_live04.*Zusätzlich.*Schema 4.*letzter Lauf beendet/,
+      ),
+    ]);
+    expect(screen.queryByText(/Live-Beobachtung läuft/)).toBeNull();
+  });
+
   it("sagt bei Schnittstellenfehlern keine Verbindung und zeigt keine Ersatzwerte", async () => {
     const { container } = show(<OverviewArea />, {
       failing: { status: 503, runs: 503, overview: 503 },
