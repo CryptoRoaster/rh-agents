@@ -137,6 +137,8 @@ CONSUMER_PATTERNS: Final = {
     "OBSERVER": re.compile(r"src[./]solana[./]live[./]run\b"),
     "OBSERVER_LAUNCHER": re.compile(r"run-live(-[a-z0-9]+)?\.sh"),
     "WALLET_PILOT": re.compile(r"src[./]solana[./]wallets[./]live\b.*\brun\b"),
+    # The one-time cost calibration's block (it scans with these patterns too).
+    "COST_CALIBRATION": re.compile(r"src[./]solana[./]live[./]calibration\b.*\bblock\b"),
 }
 
 
