@@ -17,11 +17,19 @@ anything else fails the startup instead of serving. A database at an older,
 still readable schema version (v1: the LIVE01 observation) is served as it
 is — never migrated by this read-only app — and the sections that need newer
 tables say they are not available.
+
+Further observation databases (e.g. LIVE04's own `solana_discovery_live04`,
+schema 4) come from `SOLANA_DISCOVERY_EXTRA_DATABASE_URLS` (whitespace
+separated), each checked like the first. Runs never mix across databases: the
+run catalog lists every database's runs with their database; a run id is
+served from the one database that holds it; no `run` means the newest run of
+all databases; `all` means every run of the first database only, and says so.
 """
 
 import os
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Final, Literal
 from uuid import UUID
@@ -30,7 +38,8 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from src.solana.intelligence.runs import ALL_RUNS, UnknownRun, attribute
+from src.solana.intelligence.depth import launch_depth, run_depth
+from src.solana.intelligence.runs import ALL_RUNS, RunWindow, UnknownRun, attribute, windows
 from src.solana.intelligence.views import IntelligenceViews
 from src.solana.live.views import Views
 from src.solana.outcomes import DEFAULT_WINDOWS_SECONDS
@@ -66,6 +75,56 @@ RUN_PATTERN: Final = (
     rf"^({ALL_RUNS}|[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}})$"
 )
 RunQuery = Annotated[str | None, Query(pattern=RUN_PATTERN)]
+EXTRA_URLS_ENV: Final = "SOLANA_DISCOVERY_EXTRA_DATABASE_URLS"
+
+
+@dataclass(frozen=True)
+class Source:
+    """One observation database the cockpit reads (never mixed with another)."""
+
+    name: str
+    views: Views
+
+
+class Sources:
+    """The cockpit's observation databases, the first one primary."""
+
+    def __init__(self, items: Sequence[Source]) -> None:
+        if not items:
+            raise ValueError("The cockpit reads at least one observation database")
+        names = [item.name for item in items]
+        if len(set(names)) != len(names):
+            raise IsolationError("Each observation database is configured once")
+        self.items = tuple(items)
+
+    @property
+    def primary(self) -> Source:
+        return self.items[0]
+
+    async def runs(self) -> list[tuple[Source, RunWindow]]:
+        found = []
+        for item in self.items:
+            for window in windows(await item.views.state.runs(limit=10_000)):
+                found.append((item, window))
+        return found
+
+    async def pick(self, run: str | None) -> Source:
+        """The one database a request reads: by run id, newest run, or the primary for `all`."""
+        if run == ALL_RUNS or len(self.items) == 1:
+            return self.primary
+        found = await self.runs()
+        if run is None:
+            if not found:
+                return self.primary
+            return max(found, key=lambda pair: pair[1].started_at)[0]
+        try:
+            wanted = UUID(run)
+        except ValueError as error:
+            raise UnknownRun(run) from error
+        owners = {item.name: item for item, window in found if window.run_id == wanted}
+        if len(owners) != 1:
+            raise UnknownRun(run)  # unknown, or (never expected) in two databases
+        return next(iter(owners.values()))
 
 
 def read_only(engine: AsyncEngine) -> None:
@@ -143,16 +202,33 @@ def _address(value: str) -> str:
         raise HTTPException(status_code=422, detail="Not a canonical Solana address") from error
 
 
+def _database_name(url: str) -> str:
+    from sqlalchemy.engine import make_url
+
+    return str(make_url(url).database)
+
+
+def extra_urls(environ: dict[str, str] | None = None) -> list[str]:
+    value = (environ if environ is not None else os.environ).get(EXTRA_URLS_ENV, "")
+    found = []
+    for item in value.split():
+        found.append(database_url({EXTRA_URLS_ENV: item}, variable=EXTRA_URLS_ENV))
+    return found
+
+
 def create_app(
     sessions: async_sessionmaker[AsyncSession] | None = None,
     *,
     wallet_sessions: async_sessionmaker[AsyncSession] | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     schema: int = len(MIGRATIONS),
+    extra: Sequence[tuple[str, async_sessionmaker[AsyncSession], int]] = (),
+    primary_name: str = "primary",
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = None
+        engines: list[AsyncEngine] = []
         wallet_engine = None
         app.state.wallets = None
         if wallet_sessions is not None:
@@ -163,16 +239,43 @@ def create_app(
             maker = async_sessionmaker(wallet_engine, expire_on_commit=False)
             app.state.wallets = WalletViews(maker)
             app.state.wallet_sessions = maker
+        items: list[Source] = []
         if sessions is None:
-            engine, version = await open_database(database_url())
+            url = database_url()
+            engine, version = await open_database(url)
             app.state.views = Views(
                 async_sessionmaker(engine, expire_on_commit=False), schema_version=version
             )
+            items.append(Source(_database_name(url), app.state.views))
+            try:
+                for other in extra_urls():
+                    other_engine, other_version = await open_database(other)
+                    engines.append(other_engine)
+                    items.append(
+                        Source(
+                            _database_name(other),
+                            Views(
+                                async_sessionmaker(other_engine, expire_on_commit=False),
+                                schema_version=other_version,
+                            ),
+                        )
+                    )
+            except BaseException:
+                for item in engines:
+                    await item.dispose()
+                await engine.dispose()
+                raise
         else:
             app.state.views = Views(sessions, schema_version=schema)
+            items.append(Source(primary_name, app.state.views))
+            for name, maker, version in extra:
+                items.append(Source(name, Views(maker, schema_version=version)))
+        app.state.sources = Sources(items)
         try:
             yield
         finally:
+            for item in engines:
+                await item.dispose()
             if engine is not None:
                 await engine.dispose()
             if wallet_engine is not None:
@@ -189,9 +292,13 @@ def create_app(
     def views(request: Request) -> Views:
         return request.app.state.views  # type: ignore[no-any-return]
 
-    def intelligence(request: Request) -> IntelligenceViews:
+    def sources(request: Request) -> Sources:
+        return request.app.state.sources  # type: ignore[no-any-return]
+
+    def intelligence(request: Request, source: Source | None = None) -> IntelligenceViews:
         return IntelligenceViews(
-            views(request), getattr(request.app.state, "wallet_sessions", None)
+            (source or sources(request).primary).views,
+            getattr(request.app.state, "wallet_sessions", None),
         )
 
     async def scoped[T](call: Awaitable[T]) -> T:
@@ -200,17 +307,64 @@ def create_app(
         except UnknownRun as error:
             raise HTTPException(status_code=404, detail="Unknown run") from error
 
+    async def picked(request: Request, run: str | None) -> tuple[Source, IntelligenceViews]:
+        source = await scoped(sources(request).pick(run))
+        return source, intelligence(request, source)
+
+    def with_database(request: Request, source: Source, found: dict[str, Any]) -> dict[str, Any]:
+        # Which database answered: a cockpit with several databases never
+        # leaves it implicit.
+        if len(sources(request).items) == 1:
+            return found
+        return {**found, "database": source.name}
+
     @app.get("/api/solana/runs")
     async def run_catalog(request: Request) -> dict[str, Any]:
-        return await intelligence(request).runs()
+        all_sources = sources(request).items
+        if len(all_sources) == 1:
+            return await intelligence(request).runs()
+        items: list[dict[str, Any]] = []
+        unattributed: dict[str, int] = {}
+        overlapping: dict[str, Any] = {}
+        attribution = ""
+        for source in all_sources:
+            found = await intelligence(request, source).runs()
+            for item in found["runs"]:
+                items.append(
+                    {
+                        **item,
+                        "database": source.name,
+                        "schema_version": source.views.schema_version,
+                    }
+                )
+            unattributed[source.name] = found["unattributed_launches"]
+            overlapping[source.name] = found["overlaps"]
+            attribution = found["attribution"]
+        items.sort(key=lambda item: item["started_at"], reverse=True)
+        return {
+            "runs": items,
+            "default_run_id": items[0]["run_id"] if items else None,
+            "unattributed_launches": sum(unattributed.values()),
+            "unattributed_by_database": unattributed,
+            "overlaps": [pair for pairs in overlapping.values() for pair in pairs],
+            "attribution": attribution,
+            "databases": [
+                {"name": item.name, "schema_version": item.views.schema_version}
+                for item in all_sources
+            ],
+            "all_runs_scope": f"ALL_RUNS covers the database {all_sources[0].name} only; "
+            "runs of other databases are selected one at a time, never mixed.",
+        }
 
     @app.get("/api/solana/overview")
     async def overview(request: Request, run: RunQuery = None) -> dict[str, Any]:
-        return await scoped(intelligence(request).overview(run, now=clock()))
+        source, found = await picked(request, run)
+        return with_database(request, source, await scoped(found.overview(run, now=clock())))
 
     @app.get("/api/solana/quality")
     async def quality(request: Request, run: RunQuery = None) -> dict[str, Any]:
-        return await scoped(intelligence(request).quality(run, now=clock()))
+        source, found = await picked(request, run)
+        return with_database(request, source, await scoped(found.quality(run, now=clock())))
 
     @app.get("/api/solana/rug")
     async def rug_signals(
@@ -220,19 +374,44 @@ def create_app(
         limit: Annotated[int, Query(ge=1, le=200)] = 50,
         offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
     ) -> dict[str, Any]:
-        return await scoped(intelligence(request).rug(run, level=level, limit=limit, offset=offset))
+        source, found = await picked(request, run)
+        return with_database(
+            request,
+            source,
+            await scoped(found.rug(run, level=level, limit=limit, offset=offset)),
+        )
 
     @app.get("/api/solana/monitoring")
     async def monitoring(request: Request, run: RunQuery = None) -> dict[str, Any]:
-        return await scoped(intelligence(request).monitoring(run))
+        source, found = await picked(request, run)
+        return with_database(request, source, await scoped(found.monitoring(run)))
 
     @app.get("/api/solana/collection-plan")
     async def collection_plan(request: Request, run: RunQuery = None) -> dict[str, Any]:
-        return await scoped(intelligence(request).collection_plan(run))
+        source, found = await picked(request, run)
+        return with_database(request, source, await scoped(found.collection_plan(run)))
 
     @app.get("/api/solana/budget")
     async def budget(request: Request, run: RunQuery = None) -> dict[str, Any]:
-        return await scoped(intelligence(request).budget(run))
+        source, found = await picked(request, run)
+        return with_database(request, source, await scoped(found.budget(run)))
+
+    @app.get("/api/solana/depth")
+    async def depth(request: Request, run: RunQuery = None) -> dict[str, Any]:
+        if run == ALL_RUNS:
+            raise HTTPException(status_code=422, detail="A depth collection belongs to one run")
+        source, found = await picked(request, run)
+        selection = (await scoped(found.context(run))).selection
+        if selection.run is None:
+            return with_database(
+                request, source, {"available": False, "reason": "NO_RUN_IN_THIS_DATABASE"}
+            )
+        result = await run_depth(
+            source.views.sessions,
+            selection.run.run_id,
+            schema_version=source.views.schema_version,
+        )
+        return with_database(request, source, {**result, "run_label": selection.run.label})
 
     @app.get("/api/solana/status")
     async def status(request: Request) -> dict[str, Any]:
@@ -251,7 +430,8 @@ def create_app(
         run: RunQuery = None,
         search: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
     ) -> dict[str, Any]:
-        found = await scoped(intelligence(request).context(run))
+        source, chosen = await picked(request, run)
+        found = await scoped(chosen.context(run))
         runs = found.dataset.runs
 
         def label(record: Any) -> dict[str, Any]:
@@ -261,7 +441,7 @@ def create_app(
                 "run_label": owner.label if owner else None,
             }
 
-        result = await views(request).launches(
+        result = await source.views.launches(
             now=clock(),
             sort=sort,
             phase=phase,
@@ -274,7 +454,7 @@ def create_app(
             search=search,
             annotate=label,
         )
-        return {**result, "selection": found.selection.as_json()}
+        return with_database(request, source, {**result, "selection": found.selection.as_json()})
 
     @app.get("/api/solana/outcomes")
     async def outcomes(
@@ -285,14 +465,15 @@ def create_app(
     ) -> dict[str, Any]:
         if window_seconds not in DEFAULT_WINDOWS_SECONDS:
             raise HTTPException(status_code=422, detail="Unknown outcome window")
-        found = await scoped(intelligence(request).context(run))
-        result = await views(request).outcomes(
+        source, chosen = await picked(request, run)
+        found = await scoped(chosen.context(run))
+        result = await source.views.outcomes(
             now=clock(),
             window_seconds=window_seconds,
             limit=limit,
             launch_ids={record.id for record in found.launches()},
         )
-        return {**result, "selection": found.selection.as_json()}
+        return with_database(request, source, {**result, "selection": found.selection.as_json()})
 
     def wallets(request: Request) -> WalletViews:
         found = request.app.state.wallets
@@ -401,10 +582,21 @@ def create_app(
 
     @app.get("/api/solana/launches/{launch_id}")
     async def launch(request: Request, launch_id: UUID) -> dict[str, Any]:
-        found = await views(request).launch(launch_id, now=clock())
-        if found is None:
-            raise HTTPException(status_code=404, detail="Not found")
-        return found
+        for source in sources(request).items:  # a launch id lives in one database
+            found = await source.views.launch(launch_id, now=clock())
+            if found is not None:
+                return with_database(request, source, found)
+        raise HTTPException(status_code=404, detail="Not found")
+
+    @app.get("/api/solana/launches/{launch_id}/depth")
+    async def launch_depth_view(request: Request, launch_id: UUID) -> dict[str, Any]:
+        for source in sources(request).items:
+            if await source.views.launch(launch_id, now=clock()) is not None:
+                found = await launch_depth(
+                    source.views.sessions, launch_id, schema_version=source.views.schema_version
+                )
+                return with_database(request, source, found)
+        raise HTTPException(status_code=404, detail="Not found")
 
     return app
 

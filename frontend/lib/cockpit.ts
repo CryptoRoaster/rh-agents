@@ -30,6 +30,9 @@ export interface RunCatalogEntry extends RunInfo {
   approval_requests_limit: number | null;
   credits_reserved: number | null;
   requests: number | null;
+  // Present when the cockpit reads more than one observation database.
+  database?: string;
+  schema_version?: number;
 }
 
 export interface RunCatalog {
@@ -38,6 +41,146 @@ export interface RunCatalog {
   unattributed_launches: number;
   overlaps: [string, string][];
   attribution: string;
+  databases?: { name: string; schema_version: number }[];
+  all_runs_scope?: string;
+}
+
+// --- depth collection (discovery schema 4, LIVE04) -----------------------------------
+
+export interface DepthUnavailable {
+  available: false;
+  reason: string;
+  schema_version?: number;
+  database?: string;
+}
+
+export interface RunDepthFollowed {
+  launch_id: string;
+  rank: number;
+  mint: string | null;
+  symbol: string | null;
+  name: string | null;
+  detected_at: string;
+  follow_until: string;
+  buys: number;
+  sells: number;
+  windows: Record<string, number>;
+  holder_reads: number;
+  creator_funding: string | null;
+  funding_depth: number | null;
+}
+
+export interface RunDepth {
+  available: true;
+  schema_version: number;
+  database?: string;
+  run_id: string;
+  run_label: string;
+  followed: RunDepthFollowed[];
+  tasks: Record<string, Record<string, number>>;
+  task_reasons: Record<string, number>;
+  task_cost: { requests: number; reserved_credits: number };
+  trades: { buys: number; sells: number };
+  windows: Record<string, number>;
+  funding: Record<string, number>;
+  claim: {
+    approval_key: string;
+    claimed_at: string;
+    code_version: string;
+    limits_digest: string;
+    duration_seconds: number;
+  } | null;
+  run_budget: {
+    provider: string;
+    credits_reserved: number;
+    credits_limit: number | null;
+    requests: number;
+    requests_limit: number | null;
+    exhausted: string | null;
+  }[];
+  note: string;
+}
+
+export interface LaunchDepthTrade {
+  signature: string;
+  event_index: number;
+  slot: number;
+  side: "BUY" | "SELL";
+  trader: string;
+  base_raw: string;
+  quote_raw: string;
+  occurred_at: string | null;
+  occurred_at_basis: string | null;
+  received_at: string;
+}
+
+export interface LaunchDepthWindow {
+  start: string;
+  end: string;
+  complete: boolean;
+  trades: number | null;
+  buys: number | null;
+  sells: number | null;
+  unique_buyers: number | null;
+  price_change: string | null;
+  incomplete_reasons: string[] | null;
+  curve_unchanged: boolean;
+}
+
+export interface LaunchDepthHolders {
+  read_at: string;
+  status: string;
+  offset_seconds: number | null;
+  accounts_seen: number | null;
+  top1_share_excl_curve: string | null;
+  top10_share_excl_curve: string | null;
+  curve_held_share: string | null;
+  creator_among_top: boolean | null;
+}
+
+export interface LaunchDepthFunding {
+  wallet: string;
+  depth: number;
+  role: string;
+  coverage: string;
+  history_signatures: number | null;
+  history_complete: boolean | null;
+  funder: string | null;
+  funding_lamports: number | string | null;
+  funding_block_time: string | null;
+  relation: string | null;
+}
+
+export interface LaunchDepth {
+  available: true;
+  schema_version: number;
+  database?: string;
+  rank: number;
+  detected_at: string;
+  follow_until: string;
+  trades: LaunchDepthTrade[];
+  trades_shown_limit: number;
+  trades_truncated_in_view: boolean;
+  windows: LaunchDepthWindow[];
+  holders: LaunchDepthHolders[];
+  curve: {
+    read_at: string;
+    slot: number | null;
+    status: string;
+    price_lamports_per_raw: string | null;
+    complete: boolean | null;
+  }[];
+  funding: LaunchDepthFunding[];
+  tasks: {
+    need: string;
+    state: string;
+    reason: string | null;
+    due_at: string;
+    finished_at: string | null;
+    requests: number;
+    reserved_credits: number;
+  }[];
+  note: string;
 }
 
 export interface Selection {
@@ -750,7 +893,10 @@ export function short(value: string | null | undefined): string {
 }
 
 export function runOptionLabel(run: RunCatalogEntry): string {
-  return `${run.label} – ${when(run.started_at)} – ${num(run.launches)} Launches`;
+  const base = `${run.label} – ${when(run.started_at)} – ${num(run.launches)} Launches`;
+  return run.schema_version && run.schema_version >= 4
+    ? `${base} – Tiefenerhebung`
+    : base;
 }
 
 // Fixed English notes of the wallet API, shown in German. A note that is not

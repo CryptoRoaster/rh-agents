@@ -115,3 +115,71 @@ Runs the whole collection against `depth_fixture` (fixture rows,
 The approval moves to `CONSUMED_APPROVALS` in a deactivation PR; the host
 marker and the claim row stay. A further collection needs a new approval and
 a new database.
+
+### The one LIVE04 run (2026-12-12)
+
+The run ended `DURATION_REACHED` after the full provider window; no 429, no
+HTTP error, no request after the provider deadline. Aggregates only (the run
+evidence itself is kept outside the repository):
+
+| | value |
+| --- | --- |
+| launches detected / followed | 488 / 60 |
+| Helius requests / reserved credits / billed credits | 1 894 / 8 788 / 1 893 (dashboard) |
+| PumpPortal messages / bytes / reconnects | 571 / 339 252 / 0 |
+| decoded trades | 184 on 28 launches |
+| holder reads | 300 (60 × 5 offsets) |
+| trade windows | 63 complete, 94 curve unchanged (trades unknown), 16 incomplete |
+
+Billing confirms one credit per answered request for every method, including
+`getTransaction` and `getSignaturesForAddress` (reserved at 10); the
+reservation was about 4.6 times the bill.
+
+Two defects showed in the run, both fixed for future code only:
+
+- 69 trade tasks met a transaction of a newer version (`RPC_-32015`); the
+  run's code dropped the task's other trades. Now that transaction is a gap
+  and the rest is kept.
+- The 60 trade windows at 1 800 s were planned due exactly at the end of the
+  follow-up, so their deadline equalled their start and a tick a second late
+  missed them (`MISSED_DEADLINE`). A task due at the end of the follow-up now
+  starts `FINAL_START_SLACK` (30 s) earlier; the follow-up still ends at
+  30 minutes.
+
+## 8. Cockpit
+
+LIVE04 has its own database (schema 4); LIVE02 and LIVE03 stay in
+`solana_discovery_live02` (schema 3). The read-only cockpit API reads both:
+
+```sh
+SOLANA_DISCOVERY_DATABASE_URL=<…/solana_discovery_live02>        # primary
+SOLANA_DISCOVERY_EXTRA_DATABASE_URLS=<…/solana_discovery_live04>  # further, whitespace separated
+```
+
+Each further URL is validated like the first (`postgresql+asyncpg`, name
+contains `solana`, never migrated). Databases are never mixed:
+
+- `/api/solana/runs` lists the runs of every database, newest first, each with
+  `database` and `schema_version`; `databases` and `all_runs_scope` say which
+  database `all` covers;
+- a `run` id is answered by the one database that holds it (every answer then
+  names its `database`); an id held by none is 404;
+- no `run`: the newest run over all databases; `run=all`: every run of the
+  primary database only;
+- a launch id is looked up in each database in turn.
+
+`/api/solana/depth?run=<id>` (one run, never `all`) and
+`/api/solana/launches/{id}/depth` show the depth collection: followed launches,
+task outcomes, trade windows, holder series, curve reads and the funding chain.
+A schema-3 run answers `available: false` (`NO_DEPTH_COLLECTION`). In the web
+cockpit they appear under Token Discovery (run panel and token detail).
+
+## 9. Offline export
+
+`src.solana.intelligence.export` reads schema 4 into the agent bundle:
+`TRADE` observations (known at their receipt), `TRADE_COVERAGE` (the
+contiguous span of complete windows, known when the window was written) and
+`TRADE_COVERAGE_GAP` (incomplete windows with their reasons). Depth funding
+becomes the bundle's wallet section (`DEPTH_RUN_MEASURED`); a bundle never
+combines it with a wallet database (`ExportRefused`). As before, the export
+reads only a marked copy, never the operative database.
