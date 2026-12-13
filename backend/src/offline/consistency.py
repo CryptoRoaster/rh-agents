@@ -27,6 +27,23 @@ evidence (`src.offline.market.reconcile`) and given a cause:
 - UNRESOLVED: aligned and covered, same sign but amounts that do not add up,
   or trades in the boundary slots that cannot be ordered against the read.
 
+Since v3 the price-path conflict `PRICE_ACCELERATING_WITH_OUTFLOW` is analysed
+too (`price_step`): the acceleration is read on the path's last step, the
+outflow over the whole path. On that last step:
+
+- the real quote reserves did not fall: WINDOW_MISMATCH (two windows compared);
+- they fell while the price rose, on a curve that moves its reserves beyond
+  its trades (`is_mayhem_mode` or an observed reserve adjustment):
+  MODEL_VARIANT_RESERVE_ADJUSTMENT, a property of the curve, not of the data;
+- they fell while the price rose on a STANDARD curve: DATA_INCONSISTENT, since
+  the constant product cannot do that; the reads themselves are in question;
+- variant unknown or fewer than two reads: UNRESOLVED / NOT_COMPARABLE.
+
+Every cause is also given an origin (`ORIGIN`): MEASUREMENT (windows, timing,
+coverage), MODEL (the curve variant), DATA (the evidence contradicts the
+validated model), GENUINE (aligned and covered, still opposite) or UNRESOLVED.
+So FUSE separates model and data questions from genuine contradictions.
+
 Price normalisation and virtual reserves are checked and named as not a cause:
 both sides are lamports of quote moved, compared on real reserves. Nothing is
 resolved into a verdict; the raw conflict codes stay as they were.
@@ -49,7 +66,59 @@ CAUSE: Final = {
     "NOT_COMPARABLE": "NOT_COMPARABLE",
 }
 
-VERSION: Final = "cross-agent-consistency-v2"
+ORIGIN: Final = {
+    "WINDOW_MISMATCH": "MEASUREMENT",
+    "TIME_OFFSET": "MEASUREMENT",
+    "PARTIAL_COVERAGE": "MEASUREMENT",
+    "MODEL_VARIANT_RESERVE_ADJUSTMENT": "MODEL",
+    "DATA_INCONSISTENT": "DATA",
+    "GENUINE_CONTRADICTION": "GENUINE",
+    "UNRESOLVED": "UNRESOLVED",
+    "NOT_COMPARABLE": "UNRESOLVED",
+}
+
+VERSION: Final = "cross-agent-consistency-v3"
+
+
+def price_step(view: CaseView) -> dict[str, Any]:
+    """The last step between two of our curve reads: price change and real quote change."""
+    reads: dict[int, Any] = {}
+    for item in view.all("CURVE_READ"):
+        slot = item.facts.get("slot")
+        if item.status == "DECODED" and isinstance(slot, int):
+            reads.setdefault(slot, item)
+    ordered = [reads[slot] for slot in sorted(reads)]
+    usable = []
+    for item in ordered:
+        quote = market._decimal(item.facts.get("virtual_quote_reserves"))
+        token = market._decimal(item.facts.get("virtual_token_reserves"))
+        real = market._decimal(item.facts.get("real_quote_reserves"))
+        if quote and token and real is not None and quote > 0 and token > 0:
+            usable.append((item, quote / token, real))
+    if len(usable) < 2:
+        return {"status": "NOT_COMPARABLE", "cause": "NOT_COMPARABLE"}
+    (first, p0, r0), (last, p1, r1) = usable[-2], usable[-1]
+    model = market.curve_model_check(view)
+    variant = model.get("curve_variant")
+    adjusting = model.get("status") == market.MODEL_ADJUSTED or variant == market.VARIANT_MAYHEM
+    if r1 >= r0:
+        cause = "WINDOW_MISMATCH"
+    elif p1 <= p0:
+        cause = "WINDOW_MISMATCH"
+    elif adjusting:
+        cause = "MODEL_VARIANT_RESERVE_ADJUSTMENT"
+    elif variant == market.VARIANT_STANDARD:
+        cause = "DATA_INCONSISTENT"
+    else:
+        cause = "UNRESOLVED"
+    return {
+        "status": "ANALYSED",
+        "cause": cause,
+        "last_step_slots": [first.facts["slot"], last.facts["slot"]],
+        "last_step_price_change": market._q(p1 / p0 - 1),
+        "last_step_real_quote_change_sol": str((r1 - r0) / market.LAMPORTS_PER_SOL),
+        "curve_variant": variant,
+    }
 
 
 class LookAheadError(RuntimeError):
@@ -96,11 +165,23 @@ def check(
     analysis: list[dict[str, Any]] = []
     if view is not None and "TRADE_FLOW_VS_CURVE_RESERVES" in conflicts:
         reconciled = market.reconcile(view)
+        cause = CAUSE.get(reconciled["status"], "UNRESOLVED")
         analysis.append(
             {
                 "conflict": "TRADE_FLOW_VS_CURVE_RESERVES",
-                "cause": CAUSE.get(reconciled["status"], "UNRESOLVED"),
+                "cause": cause,
+                "origin": ORIGIN[cause],
                 "reconciliation": reconciled,
+            }
+        )
+    if view is not None and "PRICE_ACCELERATING_WITH_OUTFLOW" in conflicts:
+        step = price_step(view)
+        analysis.append(
+            {
+                "conflict": "PRICE_ACCELERATING_WITH_OUTFLOW",
+                "cause": step["cause"],
+                "origin": ORIGIN[step["cause"]],
+                "price_step": step,
             }
         )
     return {
@@ -113,4 +194,4 @@ def check(
     }
 
 
-__all__ = ["CAUSE", "VERSION", "LookAheadError", "check"]
+__all__ = ["CAUSE", "ORIGIN", "VERSION", "LookAheadError", "check", "price_step"]

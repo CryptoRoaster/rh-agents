@@ -39,6 +39,12 @@ analytical: it is not filed as TRADE_SETUP evidence, because the workflow's
 setup contract prices in USD, and it carries no size and no order. Anything
 short of sufficiency is INSUFFICIENT_MARKET_HISTORY; a sufficient history that
 fails a setup rule is NO_SETUP, with every failed rule named.
+
+v2 of the setup rules (curve model v2) adds one rule: on a curve that moves
+its virtual reserves beyond its trades (`is_mayhem_mode` read, or a reserve
+adjustment observed on a trade) the price path is not a path of trading, so a
+rise on it is no breakout (`SETUP_PRICE_PATH_RESERVE_ADJUSTED`). The other
+thresholds are unchanged.
 """
 
 from datetime import timedelta
@@ -53,8 +59,8 @@ from src.offline.evidence import trade_events
 from src.offline.findings import AgentFinding, ref
 from src.offline.pointintime import CaseView
 
-CAPABILITY: Final = "vector.solana-setup-offline-v3"
-SETUP_RULES: Final = "vector-solana-curve-setup-v1"
+CAPABILITY: Final = "vector.solana-setup-offline-v4"
+SETUP_RULES: Final = "vector-solana-curve-setup-v2"
 LIVE_GATE_BASIS: Final = "USD_PER_BASE_UNIT"
 MIN_PRICE_STATES: Final = 5
 MIN_SPAN: Final = timedelta(seconds=120)
@@ -116,6 +122,12 @@ def _setup(view: CaseView, history: dict[str, Any], flow: dict[str, Any]) -> tup
     curve = view.latest("CURVE_READ")
     if curve is not None and curve.facts.get("complete") is True:
         failed.append("SETUP_CURVE_COMPLETE")
+    model = market.curve_model_check(view)
+    if (
+        model.get("status") == market.MODEL_ADJUSTED
+        or model.get("curve_variant") == market.VARIANT_MAYHEM
+    ):
+        failed.append("SETUP_PRICE_PATH_RESERVE_ADJUSTED")
     if failed:
         return failed, None
     states = market.points(view)
@@ -182,6 +194,7 @@ def assess(view: CaseView) -> AgentFinding:
         model="NOT_RUN_OFFLINE",
         detail={
             "setup_rules": SETUP_RULES,
+            "curve_variant": market.curve_variant(view)["variant"],
             "market_history": history,
             "flow_coverage": cover,
             "setup": setup,

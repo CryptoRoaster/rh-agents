@@ -86,7 +86,7 @@ from src.orchestration.workflow.models import (
 from src.orchestration.workflow.policy import TRADE_CASE_V2
 from src.risk.admission import AdmissionRequest, admit
 
-PIPELINE_VERSION: Final = "offline-pipeline-v3"
+PIPELINE_VERSION: Final = "offline-pipeline-v4"
 CHAIN: Final = "solana"
 WORKFLOW: Final = TRADE_CASE_V2
 # The live intake policy, with Solana enabled for this replay only. Everything
@@ -370,7 +370,7 @@ def _finding_json(item: AgentFinding) -> dict[str, Any]:
     return item.model_dump(mode="json")
 
 
-FUSE_ANNOTATION: Final = "fuse-offline-provenance-v1"
+FUSE_ANNOTATION: Final = "fuse-offline-provenance-v2"
 
 
 def _fuse_annotation(
@@ -403,6 +403,12 @@ def _fuse_annotation(
         else (vector.detail.get("flow_coverage") or {}).get("status"),
         "conflicts": checked["conflicts"],
         "conflict_causes": [item["cause"] for item in checked.get("conflict_analysis", [])],
+        "conflict_origins": [item["origin"] for item in checked.get("conflict_analysis", [])],
+        "curve_model": None
+        if found.get("ANCHOR") is None
+        else (
+            (found["ANCHOR"].detail.get("analytical_assessment") or {}).get("model_check") or {}
+        ).get("status"),
         "agreements": checked["agreements"],
         "note": "annotation only: the synthesis disposition above is the runtime code's",
     }
@@ -421,7 +427,11 @@ def _analytical_path(
         stops.append(f"LIVE_INTAKE_{intake['live_policy_refusal']}")
     stops.append(f"COMMANDER_{decision}")
     stops.extend(f"SENTINEL_{code}" for code in admission[:6])
+    assessment = found["ANCHOR"].detail.get("analytical_assessment") or {}
     return {
+        "curve_model": (assessment.get("model_check") or {}).get("status"),
+        "curve_variant": assessment.get("curve_variant"),
+        "entry_model_validated": assessment.get("model_validated_for_case"),
         "setup": vector.verdict,
         "trigger": pulse_finding.verdict,
         "trigger_reasons": list(pulse_finding.reason_codes),
@@ -772,6 +782,9 @@ def summary(records: list[dict[str, Any]]) -> dict[str, Any]:
     orbit_basis: Counter[str] = Counter()
     readings: Counter[str] = Counter()
     causes: Counter[str] = Counter()
+    origins: Counter[str] = Counter()
+    curve_models: Counter[str] = Counter()
+    variants: Counter[str] = Counter()
     for record in records:
         offset = str(int(record["offset_seconds"]))
         by_offset.setdefault(offset, Counter())[record["disposition"]] += 1
@@ -803,6 +816,10 @@ def summary(records: list[dict[str, Any]]) -> dict[str, Any]:
             readings[str(reading or "NONE")] += 1
             for item in record.get("consistency", {}).get("conflict_analysis", []):
                 causes[item["cause"]] += 1
+                origins[str(item.get("origin"))] += 1
+            assessment = agents["ANCHOR"]["detail"].get("analytical_assessment") or {}
+            curve_models[str((assessment.get("model_check") or {}).get("status"))] += 1
+            variants[str(assessment.get("curve_variant"))] += 1
     return {
         "decisions": len(records),
         "cases": len({record["case_id"] for record in records}),
@@ -845,6 +862,9 @@ def summary(records: list[dict[str, Any]]) -> dict[str, Any]:
         "orbit_verdict_basis": dict(sorted(orbit_basis.items())),
         "flow_readings": dict(sorted(readings.items())),
         "conflict_causes": dict(causes.most_common()),
+        "conflict_origins": dict(origins.most_common()),
+        "curve_model": dict(sorted(curve_models.items())),
+        "curve_variants": dict(sorted(variants.items())),
     }
 
 

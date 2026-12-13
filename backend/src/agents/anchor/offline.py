@@ -6,12 +6,20 @@ source exists, so the verdict stays QUOTE_UNKNOWN and every execution input
 
 What can be said analytically, with each assumption named (v3):
 
-- **curve model**: a pump.fun bonding curve trades on the constant product of
-  its *virtual* reserves. Whether the observed trades obey it is checked from
-  their own reserves and amounts (`market.curve_model_check`); when they do,
-  the quote amount moved the reserves in full and fees are charged outside the
-  reserves. When some do not, the model is reported as not validated for this
-  case and the scenarios below are labelled accordingly.
+- **curve model** (v4, `market.curve_model_check` v2): a pump.fun bonding curve
+  executes a trade on the constant product of its *virtual* reserves. Whether
+  the observed trades did is checked on their observed pre-state, where one
+  was read; where it holds, the quote amount moved the reserves in full and
+  fees are charged outside the reserves. Curves our reads mark
+  `is_mayhem_mode` then move their virtual quote reserves beyond the trade
+  (LIVE04: 49 trades). The entry of a size is still the constant product on
+  the current state; the state after it is not modelled, so on such curves the
+  round trip is not given (`ROUND_TRIP_NOT_MODELLED_RESERVE_ADJUSTMENT`).
+- **size for an impact** (v4): on the constant product a buy of `x` lamports
+  pays an average price `x / quote` above the marginal one, and proceeds of
+  `y` from a sale receive one `y / quote` below it. So the size at an impact
+  `p` is `p x virtual quote reserves`, bounded by the real token reserves
+  (buy) and the real quote reserves (sale). Analytical, gross of fees.
 - **liquidity limits**: the *real* reserves bound what exists. A buy can take
   at most the real token reserves; a sale can return at most the real quote
   reserves. Virtual reserves set the price, real reserves set the limit.
@@ -36,8 +44,9 @@ from src.offline import market
 from src.offline.findings import AgentFinding, ref
 from src.offline.pointintime import CaseView
 
-CAPABILITY: Final = "anchor.liquidity-offline-v3"
-ASSESSMENT_RULES: Final = "anchor-analytical-impact-v1"
+CAPABILITY: Final = "anchor.liquidity-offline-v4"
+ASSESSMENT_RULES: Final = "anchor-analytical-impact-v2"
+IMPACT_LEVELS: Final = (Decimal("0.01"), Decimal("0.02"), Decimal("0.05"))
 LAMPORTS_PER_SOL: Final = Decimal(1_000_000_000)
 UNKNOWN_INPUTS: Final = (
     "FEES",
@@ -72,6 +81,8 @@ def assessment(view: CaseView) -> dict[str, Any]:
     real_quote = None if read is None else _decimal(read.facts.get("real_quote_reserves"))
     places = market.decimals(view)
     model = market.curve_model_check(view)
+    variant = market.curve_variant(view)["variant"]
+    adjusting = model.get("status") == market.MODEL_ADJUSTED or variant == market.VARIANT_MAYHEM
     quote, token = state.virtual_quote, state.virtual_token
     price = state.price
 
@@ -95,11 +106,35 @@ def assessment(view: CaseView) -> dict[str, Any]:
                 "tokens_out_raw": str(out.quantize(Decimal(1))),
                 "limited_by_real_token_reserves": capped,
                 "average_price": None if average is None else shown(average),
-                "marginal_price_after": shown(after_q / after_t),
+                "marginal_price_after": None if adjusting else shown(after_q / after_t),
                 "impact_vs_marginal": None if average is None else _q(average / price - 1),
-                "round_trip_sol_back": str((back / LAMPORTS_PER_SOL).quantize(Decimal("0.000001"))),
-                "round_trip_loss_gross_of_fees": _q(1 - back / amount_in) if amount_in else None,
-                "round_trip_limited_by_real_quote_reserves": back_capped,
+                "round_trip_sol_back": None
+                if adjusting
+                else str((back / LAMPORTS_PER_SOL).quantize(Decimal("0.000001"))),
+                "round_trip_loss_gross_of_fees": None
+                if adjusting or not amount_in
+                else _q(1 - back / amount_in),
+                "round_trip_limited_by_real_quote_reserves": None if adjusting else back_capped,
+            }
+        )
+    impact_sizes = []
+    for level in IMPACT_LEVELS:
+        buy = level * quote
+        out = token - (quote * token) / (quote + buy)
+        proceeds = level * quote
+        impact_sizes.append(
+            {
+                "impact": str(level),
+                "buy_sol": str((buy / LAMPORTS_PER_SOL).quantize(Decimal("0.000001"))),
+                "buy_limited_by_real_token_reserves": real_token is not None and out > real_token,
+                "sale_proceeds_sol": str(
+                    (
+                        (proceeds if real_quote is None else min(proceeds, real_quote))
+                        / LAMPORTS_PER_SOL
+                    ).quantize(Decimal("0.000001"))
+                ),
+                "sale_limited_by_real_quote_reserves": real_quote is not None
+                and proceeds > real_quote,
             }
         )
     return {
@@ -110,7 +145,9 @@ def assessment(view: CaseView) -> dict[str, Any]:
         "label": "analytical curve model, not a quote; no order, intent or size",
         "model": "CONSTANT_PRODUCT_ON_VIRTUAL_RESERVES",
         "model_check": model,
-        "model_validated_for_case": model.get("status") == "CONSISTENT",
+        "model_validated_for_case": model.get("status") in market.EXECUTION_VALIDATED,
+        "curve_variant": variant,
+        "round_trip_model": "NOT_MODELLED_RESERVE_ADJUSTMENT" if adjusting else "CONSTANT_PRODUCT",
         "state_source": state.source,
         "state_age_seconds": round((view.decision_at - state.known_at).total_seconds(), 3),
         "price_unit": market.RAW_UNIT if places is None else market.SOL_UNIT,
@@ -129,6 +166,9 @@ def assessment(view: CaseView) -> dict[str, Any]:
         ],
         "unknown": list(UNKNOWN_INPUTS),
         "reference_sizes": rows,
+        "size_for_impact": impact_sizes,
+        "size_for_impact_label": "analytical bound on the curve, gross of fees; not a size "
+        "proposal, not executable",
     }
 
 
@@ -150,10 +190,16 @@ def assess(view: CaseView, *, triggered: bool) -> AgentFinding:
     analytical = assessment(view)
     reasons: list[str] = []
     check = (analytical.get("model_check") or {}).get("status")
-    if check == "CONSISTENT":
+    if check == market.MODEL_CONSISTENT:
         reasons.append("CURVE_MODEL_CONSISTENT_WITH_OBSERVED_TRADES")
-    elif check == "INCONSISTENT":
+    elif check == market.MODEL_ADJUSTED:
+        reasons.append("CURVE_EXECUTION_CONSISTENT_RESERVES_ADJUSTED")
+    elif check == market.MODEL_PARTIAL:
+        gaps.append("CURVE_MODEL_PARTIALLY_VERIFIED")
+    elif check == market.MODEL_INCONSISTENT:
         gaps.append("CURVE_MODEL_NOT_VALIDATED_FOR_CASE")
+    if analytical.get("round_trip_model") == "NOT_MODELLED_RESERVE_ADJUSTMENT":
+        gaps.append("ROUND_TRIP_NOT_MODELLED_RESERVE_ADJUSTMENT")
     if any(row["limited_by_real_token_reserves"] for row in analytical.get("reference_sizes", [])):
         reasons.append("REFERENCE_SIZE_EXCEEDS_REAL_TOKEN_RESERVES")
     return AgentFinding(

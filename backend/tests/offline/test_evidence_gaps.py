@@ -190,7 +190,7 @@ def test_a_window_known_after_the_instant_is_not_coverage():
 
 
 def test_flow_thresholds_are_pinned():
-    assert flowscore.RULES_VERSION == "orbit-flow-rules-v1"
+    assert flowscore.RULES_VERSION == "orbit-flow-rules-v2"
     assert (flowscore.BUY_SHARE_POSITIVE, flowscore.BUY_SHARE_NEGATIVE) == (
         Decimal("0.60"),
         Decimal("0.40"),
@@ -539,7 +539,7 @@ def test_analytical_evidence_never_changes_the_workflow_or_sentinel():
     assert path["forwarded"] is False
     assert "ANALYTICAL_SETUP_NOT_FILED_USD_CONTRACT" in path["stopped_by"]
     fuse = agents[1]["FUSE"]["detail"]
-    assert fuse["offline_annotation"] == "fuse-offline-provenance-v1"
+    assert fuse["offline_annotation"] == "fuse-offline-provenance-v2"
     assert set(fuse["provenance"]) == {"ANCHOR", "ATLAS", "ORBIT", "PULSE", "SIGNAL", "VECTOR"}
     counted = summary(with_setup)
     assert counted["vector_by_offset"]["180"] == {"ANALYTICAL_SETUP": 1}

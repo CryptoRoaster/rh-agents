@@ -23,6 +23,11 @@ makes the candidate INTERESTING; ADVERSE, MIXED or NO_ORGANIC_ACTIVITY make it
 NOT_INTERESTING; no reading leaves it INSUFFICIENT_DATA. Partial evidence can
 only ever argue against a candidate, never for it. `verdict_basis` says which
 rule decided.
+
+Since v4 (`orbit-flow-rules-v2`) the price move is not scored on a curve that
+moves its reserves beyond its trades, and a flow/price divergence on scored
+components is named (`FLOW_PRICE_DIVERGENT`) as a question for FUSE, never a
+verdict input.
 """
 
 from decimal import Decimal, InvalidOperation
@@ -33,7 +38,7 @@ from src.offline import flowscore
 from src.offline.findings import AgentFinding, EvidenceRef, ref
 from src.offline.pointintime import CaseView
 
-CAPABILITY: Final = "orbit.solana-candidate-offline-v3"
+CAPABILITY: Final = "orbit.solana-candidate-offline-v4"
 RULES: Final = {
     "INTERESTING": "observer priority HIGH or MEDIUM",
     "NOT_INTERESTING": "observer priority LOW",
@@ -107,6 +112,8 @@ def _flow(
     for name, component in scored["components"].items():
         if component["status"] == "SCORED":
             reasons.append(f"FLOW_{name.upper()}_{component['band']}")
+    if scored.get("flow_price") == "DIVERGENT":
+        reasons.append("FLOW_PRICE_DIVERGENT")
     if flow.get("available") and scored["reading_kind"] != "TOTAL":
         gaps.append(f"FLOW_TOTAL_NOT_SCORED_{scored['coverage']}")
     return (

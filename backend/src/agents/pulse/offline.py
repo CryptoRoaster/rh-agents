@@ -17,6 +17,12 @@ known later than the decision.
 - neither, and the setup's validity has ended: NOT_TRIGGERED (`SETUP_EXPIRED`);
   neither and still valid: NOT_TRIGGERED (`TRIGGER_CONDITION_NOT_MET`).
 
+Since v4 two point-in-time invalidations are checked first, on evidence that
+held after the setup and was known by the instant: a sale by the creator
+(`SETUP_INVALIDATED_CREATOR_SOLD`), and a curve that moved its reserves beyond
+its trades (`SETUP_INVALIDATED_RESERVE_ADJUSTED`: the level was set on a path
+that was not a path of trading).
+
 TRIGGERED here is analytical: there is no trigger evidence in the workflow
 (the setup was not filed), no quote and no order. It also states, as before,
 the observation cadence and the outcome-window schedule (known in advance,
@@ -29,12 +35,39 @@ from typing import Any, Final
 
 from src.agents.pulse.policy import PULSE_TRIGGER_V1
 from src.offline import market
+from src.offline.evidence import trade_events
 from src.offline.findings import AgentFinding, ref
 from src.offline.pointintime import CaseView
 
-CAPABILITY: Final = "pulse.trigger-window-offline-v3"
+CAPABILITY: Final = "pulse.trigger-window-offline-v4"
 # The observer's outcome windows after first detection (seconds): a schedule.
 WINDOWS: Final = (300, 900, 1800)
+
+
+def _creator_sold_after(view: CaseView, as_of: datetime) -> datetime | None:
+    creator = None if view.creator is None else view.creator.address
+    if creator is None:
+        return None
+    events, _, _ = trade_events(view)
+    times = [
+        item.event_time or item.known_at
+        for item in events
+        if item.facts.get("side") == "SELL"
+        and item.facts.get("trader") == creator
+        and (item.event_time or item.known_at) > as_of
+    ]
+    return min(times) if times else None
+
+
+def _adjusted_after(view: CaseView, as_of: datetime) -> bool:
+    for row in market.trade_checks(view):
+        if row["result"] != market.TRADE_ADJUSTED:
+            continue
+        for item in view.all("TRADE"):
+            if item.facts.get("signature") == row["signature"]:
+                if (item.event_time or item.known_at) > as_of:
+                    return True
+    return False
 
 
 def _watch(view: CaseView, setup: dict[str, Any]) -> tuple[str, list[str], dict[str, Any]]:
@@ -60,6 +93,12 @@ def _watch(view: CaseView, setup: dict[str, Any]) -> tuple[str, list[str], dict[
         "invalidated_at": None if broken is None else broken.at.isoformat(),
         "label": "ANALYTICAL: no trigger evidence filed, no quote, no order",
     }
+    sold = _creator_sold_after(view, as_of)
+    if sold is not None and sold <= view.decision_at:
+        detail["creator_sold_at"] = sold.isoformat()
+        return "NOT_TRIGGERED", ["SETUP_INVALIDATED_CREATOR_SOLD"], detail
+    if _adjusted_after(view, as_of):
+        return "NOT_TRIGGERED", ["SETUP_INVALIDATED_RESERVE_ADJUSTED"], detail
     if broken is not None and (crossing is None or broken.at < crossing.at):
         return "NOT_TRIGGERED", ["SETUP_INVALIDATED"], detail
     if crossing is not None:
