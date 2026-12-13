@@ -170,6 +170,10 @@ export interface RunSummary {
   orbit_verdict_basis?: Counts;
   flow_readings?: Counts;
   conflict_causes?: Counts;
+  // Since pipeline v4 (curve model v2).
+  conflict_origins?: Counts;
+  curve_model?: Counts;
+  curve_variants?: Counts;
 }
 
 export interface EvaluationRow {

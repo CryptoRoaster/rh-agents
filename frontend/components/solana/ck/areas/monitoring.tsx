@@ -192,6 +192,25 @@ function CollectionPlanPanel({ run }: { run: string | null }) {
                 </tr>
               ))}
             </Table>
+            {data.cost_calibration ? (
+              <Facts
+                items={[
+                  ["Kostenmodell", data.cost_model_version ?? "unbekannt"],
+                  [
+                    "Kalibrierung je Methode",
+                    `${label(data.cost_calibration.status)}: ${Object.entries(
+                      data.cost_calibration.methods,
+                    )
+                      .map(([method, state]) => `${method} ${label(state)}`)
+                      .join(", ")}`,
+                  ],
+                  [
+                    "Reservierungen geändert",
+                    data.cost_calibration.reservations_changed ? "ja" : "nein",
+                  ],
+                ]}
+              />
+            ) : null}
             <ul className="ck-note">
               {data.abort_conditions.map((item) => (
                 <li key={item}>{item}</li>

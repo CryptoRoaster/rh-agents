@@ -460,6 +460,14 @@ export interface PlannerSimulation {
   note: string;
 }
 
+export interface CostCalibration {
+  rules: string;
+  status: string;
+  methods: Record<string, string>;
+  reservations_changed: boolean;
+  note: string;
+}
+
 export interface CollectionPlan {
   selection: Selection;
   plan: string;
@@ -475,6 +483,9 @@ export interface CollectionPlan {
     expected_credits: number | null;
     expected_basis: string;
   }[];
+  /** Since the cost calibration was prepared; absent on an older API. */
+  cost_model_version?: string;
+  cost_calibration?: CostCalibration;
   limits: {
     helius: Record<string, number>;
     pumpportal: Record<string, number | string[]>;
