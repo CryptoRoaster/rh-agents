@@ -110,7 +110,7 @@ const EVALUATED: ModelValidation = {
   state: "EVALUATED_OFFLINE",
   adapter: "DISABLED",
   configured: true,
-  verified: true,
+  integrity: "SEALED_DIGEST_MATCHES",
   report: REPORT,
 };
 

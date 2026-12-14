@@ -72,9 +72,9 @@ def test_past_the_pace_launches_stay_claim_only_and_spend_stays_within_the_plan(
         stream(200, spacing=1), frugal.FrugalConfig(), launches_per_hour=Decimal(3_000)
     )
     assert result["tiers"]["CLAIM_ONLY"] > 0
-    assert Decimal(result["credits_per_launch"]) * 3_000 * 24 <= frugal.plan_per_day() * Decimal(
-        "1.05"
-    )
+    # Admission reserves a launch's whole cost short of a deep follow: spend
+    # never runs ahead of the pace.
+    assert Decimal(result["credits"]) <= Decimal(frugal.plan_per_day()) / 24 / 3_000 * 200
     # Unobserved is never counted as inactive.
     assert result["coverage"]["claim_only"] == result["tiers"]["CLAIM_ONLY"]
     assert "UNCHANGED_AT_300S" not in {
@@ -103,3 +103,14 @@ def test_study_reports_before_and_after_without_raising_a_limit():
     assert study["before"]["max_launches_per_hour_within_plan"] >= 1
     assert set(study["after"]) == {"recorded", "228_per_hour", "100_per_hour"}
     assert any("hold-out" in item for item in study["caveats"])
+
+
+def test_a_watch_that_loses_its_reads_ends_as_unknown_not_quiet():
+    bundle = stream(9)
+    raw = [item for item in bundle.outcomes if item.window_seconds != 900]
+    trimmed = bundle.model_copy(update={"outcomes": tuple(raw)})
+    result = frugal.simulate(
+        trimmed, frugal.FrugalConfig(explore_share=Decimal(0)), launches_per_hour=Decimal(10)
+    )
+    assert result["watch_ended"] == {"STATE_UNKNOWN": 3}
+    assert result["tiers"]["WATCH"] == 3  # still watched, never released as quiet

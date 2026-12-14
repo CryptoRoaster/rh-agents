@@ -156,6 +156,8 @@ class Track:
     credits: int = 0
     reason: str = ""
     explored: bool = False
+    # Why a watch stopped reading: UNCHANGED, or STATE_UNKNOWN (never quiet).
+    watch_end: str | None = None
 
 
 def simulate(
@@ -195,7 +197,15 @@ def simulate(
         # Load control: a probe needs the pace's room for its probe and check; a
         # claim that ranks last needs twice that. Exploration lifts only the
         # claim ranking, never the budget.
-        required = Decimal(config.probe_credits + config.check_credits)
+        # The most a launch can cost short of a deep follow: probe, check and a
+        # full watch. Admitting only with that room keeps spend within the pace;
+        # a deep follow is admitted against the remaining headroom.
+        required = Decimal(
+            config.probe_credits
+            + config.check_credits
+            + config.watch_safety_credits
+            + config.watch_read_credits * len(WATCH_READS)
+        )
         if allowance < required:
             track.reason = "PACE_SPENT_CLAIM_ONLY"
             continue
@@ -226,7 +236,12 @@ def simulate(
         for window in WATCH_READS:
             track.credits += config.watch_read_credits
             current = _window_price(windows, window)
-            if not _changed(last, current):
+            moved = _changed(last, current)
+            if moved is None:
+                track.watch_end = "STATE_UNKNOWN"
+                break
+            if not moved:
+                track.watch_end = "UNCHANGED"
                 break
             last = current
         at = now + timedelta(seconds=CHECK_AT)
@@ -293,6 +308,9 @@ def _report(
         "recorded_launches_per_hour": str(rate.quantize(Decimal("0.1"))),
         "tiers": dict(sorted(Counter(item.tier for item in tracks).items())),
         "reasons": dict(sorted(Counter(item.reason for item in tracks).items())),
+        "watch_ended": dict(
+            sorted(Counter(item.watch_end for item in tracks if item.watch_end).items())
+        ),
         "credits": credits,
         "credits_per_launch": str(per_launch.quantize(Decimal("0.01"))),
         "projected_day_at_recorded_rate": int(per_launch * rate * 24),

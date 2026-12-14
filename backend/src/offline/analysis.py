@@ -519,9 +519,11 @@ def _instant(value: Any) -> datetime | None:
     if not isinstance(value, str):
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+    # An instant without an offset cannot be placed: unknown, never assumed UTC.
+    return moment if moment.tzinfo is not None else None
 
 
 def creator_sale(view: CaseView) -> dict[str, Any]:

@@ -208,3 +208,8 @@ def test_atlas_and_pulse_mappings_keep_unknown_as_abstain():
     assert modeltasks.system_answer(pulse_family, pulse_record(None))[0] == "ABSTAIN"
     assert modeltasks.system_answer(pulse_family, pulse_record(120.0))[0] == "FRESH"
     assert modeltasks.system_answer(pulse_family, pulse_record(120.5))[0] == "STALE"
+
+
+def test_an_instant_without_offset_is_unknown_not_utc():
+    assert analysis._instant("2026-12-06T19:20:00") is None
+    assert analysis._instant("2026-12-06T19:20:00Z") is not None

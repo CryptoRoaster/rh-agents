@@ -262,6 +262,7 @@ def test_the_model_validation_is_served_only_sealed_and_never_switches_anything_
     path = protected.write(tmp_path, "local-model-report", {"version": "x", "roles": {}})
     served = client.get("/api/agents/model-validation").json()
     assert served["state"] == "EVALUATED_OFFLINE" and served["adapter"] == "DISABLED"
+    assert served["integrity"] == "SEALED_DIGEST_MATCHES"
     assert served["report"] == {"version": "x", "roles": {}}
     content = json.loads(path.read_text())
     content["roles"] = {"FUSE": {"model_added_value": "DEMONSTRATED"}}
@@ -271,3 +272,20 @@ def test_the_model_validation_is_served_only_sealed_and_never_switches_anything_
     assert tampered["state"] == "UNVERIFIED" and "report" not in tampered
     for method in ("post", "put", "delete", "patch"):
         assert getattr(client, method)("/api/agents/model-validation").status_code == 405
+
+
+def test_a_shared_or_malformed_model_report_is_not_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.offline import protected
+
+    monkeypatch.setenv(agents_api.MODEL_EVIDENCE_ENV, str(tmp_path))
+    client = TestClient(create_app())
+    path = protected.write(tmp_path, "local-model-report", {"version": "x"})
+    path.chmod(0o620)
+    assert client.get("/api/agents/model-validation").json()["state"] == "UNVERIFIED"
+    path.chmod(0o600)
+    path.write_text("[1, 2]")
+    assert client.get("/api/agents/model-validation").json()["state"] == "UNREADABLE"
+    path.write_bytes(b"\xff\xfe")
+    assert client.get("/api/agents/model-validation").json()["state"] == "UNREADABLE"

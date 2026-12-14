@@ -64,7 +64,11 @@ export function ModelValidationSection({
         <dl className="offline-facts">
           <div>
             <dt>Adapter</dt>
-            <dd data-adapter={adapter.state}>aus (nur Offline-Evaluation)</dd>
+            <dd data-adapter={adapter.state}>
+              {adapter.state === "DISABLED"
+                ? "aus (nur Offline-Evaluation)"
+                : `unbekannt (${String(adapter.state)})`}
+            </dd>
           </div>
           <div>
             <dt>Server / Netz</dt>

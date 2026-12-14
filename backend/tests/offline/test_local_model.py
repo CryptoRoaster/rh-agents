@@ -351,3 +351,67 @@ def test_the_cockpit_api_never_loads_the_adapter():
         check=True,
     )
     assert out.stdout.strip() == "False"
+
+
+@pytest.mark.parametrize(
+    ("content", "error"),
+    [
+        ('{"answer": "STANDARD", "cited": 5}', "CITED_NOT_A_LIST"),
+        ('{"answer": "STANDARD", "cited": true}', "CITED_NOT_A_LIST"),
+        ('{"answer": "STANDARD", "cited": [' + ",".join(["1"] * 17) + "]}", "TOO_MANY_CITATIONS"),
+    ],
+)
+def test_citations_of_the_wrong_shape_stay_invalid(content: str, error: str):
+    _, refs = lm.prompt(TASK)
+    assert lm.parse(TASK, content, refs) == {"error": error}
+
+
+def test_a_boolean_is_no_evidence_index_and_unicode_digits_are_no_count():
+    _, refs = lm.prompt(TASK)
+    output = lm.parse(TASK, '{"answer": "STANDARD", "cited": [true]}', refs)
+    assert output["cited_evidence"][0]["kind"] == "NOT_OFFERED"
+    count = {**TASK, "answer_format": {"kind": "COUNT", "allowed": ["<n>", "ABSTAIN"]}}
+    assert lm.parse(count, '{"answer": "\\u00b2", "cited": []}', refs)["error"] == (
+        "COUNT_NOT_AN_INTEGER"
+    )
+
+
+def test_a_refusal_stops_the_run_instead_of_failing_one_task(monkeypatch: pytest.MonkeyPatch):
+    def outbound(path: str, body: Any, timeout: float) -> dict[str, Any]:
+        raise lm.OutboundRefused("OUTBOUND_REFUSED")
+
+    client = lm.OllamaClient(enabled())
+    monkeypatch.setattr(client, "call", outbound)
+    records, stop = lm.run(client, [TASK, TASK])
+    assert records == [] and stop == "REFUSED_OutboundRefused"
+
+
+def test_a_prompt_that_filled_the_context_is_not_scored(monkeypatch: pytest.MonkeyPatch):
+    class Full(Server):
+        def __call__(self, path: str, body: Any, timeout: float) -> dict[str, Any]:
+            reply = super().__call__(path, body, timeout)
+            reply["prompt_eval_count"] = 16_300
+            return reply
+
+    server = Full([approved_tag()], reply='{"answer": "STANDARD", "cited": []}')
+    record = lm.answer_task(client_with(server, monkeypatch), TASK)
+    assert record.status == "CONTEXT_LIMIT" and record.output == {"error": "CONTEXT_LIMIT"}
+
+
+def test_a_trickling_server_hits_the_task_deadline(monkeypatch: pytest.MonkeyPatch):
+    class Trickle:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def read(self, size: int) -> bytes:
+            return b" "
+
+    ticks = iter(range(0, 1000, 10))
+    monkeypatch.setattr(lm.time, "monotonic", lambda: float(next(ticks)))
+    client = lm.OllamaClient(enabled())
+    monkeypatch.setattr(client._opener, "open", lambda request, timeout: Trickle())
+    with pytest.raises(TimeoutError):
+        client.call("/api/version", None, 30)

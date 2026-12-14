@@ -581,7 +581,7 @@ export interface ModelValidation {
   state: "EVALUATED_OFFLINE" | "NOT_RUN" | "UNREADABLE" | "UNVERIFIED";
   adapter: "DISABLED";
   configured: boolean;
-  verified?: boolean;
+  integrity?: "SEALED_DIGEST_MATCHES";
   report_id?: string;
   written_at?: string;
   detail?: string;

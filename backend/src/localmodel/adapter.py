@@ -219,8 +219,21 @@ class OllamaClient:
             method="GET" if body is None else "POST",
             headers={"Content-Type": "application/json"},
         )
+        # The socket timeout bounds each read; the deadline bounds the whole
+        # exchange, so a server that trickles bytes cannot hold a task open.
+        deadline = time.monotonic() + timeout
+        chunks: list[bytes] = []
+        size = 0
         with self._opener.open(request, timeout=timeout) as response:
-            raw = response.read(MAX_RESPONSE_BYTES + 1)
+            while size <= MAX_RESPONSE_BYTES:
+                if time.monotonic() > deadline:
+                    raise TimeoutError("TASK_DEADLINE")
+                chunk = response.read(min(65_536, MAX_RESPONSE_BYTES + 1 - size))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+        raw = b"".join(chunks)
         if len(raw) > MAX_RESPONSE_BYTES:
             raise LocalModelRefused("RESPONSE_TOO_LARGE")
         value = json.loads(raw)
@@ -383,7 +396,9 @@ def schema(task: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-_NUMBER: Final = re.compile(r"^\d+(\.\d+)?$")
+_NUMBER: Final = re.compile(r"[0-9]+(\.[0-9]+)?")
+_COUNT: Final = re.compile(r"[0-9]+")
+MAX_CITED: Final = 16
 
 
 def parse(
@@ -402,13 +417,21 @@ def parse(
         answer = ABSTAIN
     elif kind == "CATEGORICAL":
         answer = answer.upper()
-    elif kind == "COUNT" and not answer.isdigit():
+    elif kind == "COUNT" and not _COUNT.fullmatch(answer):
         return {"error": "COUNT_NOT_AN_INTEGER", "answer_text": answer[:32]}
     elif kind == "NUMBER" and not _NUMBER.fullmatch(answer):
         return {"error": "NUMBER_NOT_DIGITS", "answer_text": answer[:32]}
+    given = value.get("cited")
+    if given is None:
+        given = []
+    if not isinstance(given, list):
+        return {"error": "CITED_NOT_A_LIST"}
+    if len(given) > MAX_CITED:
+        return {"error": "TOO_MANY_CITATIONS"}
     cited: list[dict[str, str]] = []
-    for number in value.get("cited") or []:
-        if isinstance(number, int) and 1 <= number <= len(refs):
+    for number in given:
+        # bool is an int in Python; JSON true is no evidence index.
+        if type(number) is int and 1 <= number <= len(refs):
             cited.append(dict(refs[number - 1]))
         else:
             # Kept, so the scorer counts it as citing evidence that was not offered.
@@ -521,7 +544,9 @@ def answer_task(client: OllamaClient, task: Mapping[str, Any]) -> Record:
         base.output, base.status = {"error": "TIMEOUT"}, "TIMEOUT"
         base.latency_seconds = round(time.monotonic() - started, 3)
         return base
-    except (urllib.error.URLError, OSError, ValueError, LocalModelRefused) as error:
+    except (OutboundRefused, LocalModelRefused):
+        raise  # a refusal stops the run; it is never one task's error
+    except (urllib.error.URLError, OSError, ValueError) as error:
         base.output, base.status = {"error": type(error).__name__}, "ERROR"
         base.latency_seconds = round(time.monotonic() - started, 3)
         return base
@@ -534,6 +559,11 @@ def answer_task(client: OllamaClient, task: Mapping[str, Any]) -> Record:
     base.load_seconds = None if load is None else round(load / 1e9, 3)
     base.output = parse(shown, content, refs)
     base.status = "ANSWERED" if "error" not in base.output else "INVALID_OUTPUT"
+    limits = client.config.limits
+    if (base.prompt_tokens or 0) + limits.output_tokens > limits.context_tokens:
+        # The server cuts a prompt that does not fit: the answer may rest on
+        # a prompt without its rules or its evidence. Not scored as an answer.
+        base.output, base.status = {"error": "CONTEXT_LIMIT"}, "CONTEXT_LIMIT"
     if reply.get("done_reason") == "length":
         base.status = "OUTPUT_TOKEN_LIMIT"
     return base
@@ -563,7 +593,11 @@ def run(
         if clock() - started > limits.run_seconds:
             stop = "RUN_TIME_LIMIT"
             break
-        record = answer_task(client, task)
+        try:
+            record = answer_task(client, task)
+        except (OutboundRefused, LocalModelRefused) as refusal:
+            stop = f"REFUSED_{type(refusal).__name__}"
+            break
         rss = sum(item["rss_bytes"] for item in server_processes())
         record.server_rss_bytes = rss or None
         records.append(record)

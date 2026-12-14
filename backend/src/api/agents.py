@@ -261,9 +261,15 @@ def model_report() -> dict[str, Any]:
     if not files:
         return {**MODEL_NOT_RUN, "configured": True}
     newest = max(files, key=lambda path: path.stat().st_mtime)
+    # Owner-only, as protected outputs are written: a report others could
+    # rewrite is not served.
+    if newest.stat().st_mode & 0o022:
+        return {**MODEL_NOT_RUN, "configured": True, "state": "UNVERIFIED"}
     try:
         content = json.loads(newest.read_text())
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {**MODEL_NOT_RUN, "configured": True, "state": "UNREADABLE"}
+    if not isinstance(content, dict):
         return {**MODEL_NOT_RUN, "configured": True, "state": "UNREADABLE"}
     body = {k: v for k, v in content.items() if k not in {"content_sha256", "written_at"}}
     if protected.digest(body) != content.get("content_sha256"):
@@ -272,7 +278,9 @@ def model_report() -> dict[str, Any]:
         "state": "EVALUATED_OFFLINE",
         "adapter": "DISABLED",
         "configured": True,
-        "verified": True,
+        # The seal detects accidental change; it is no signature. The file is
+        # owner-only outside the repository.
+        "integrity": "SEALED_DIGEST_MATCHES",
         "report_id": newest.stem,
         "written_at": content.get("written_at"),
         "report": body,
