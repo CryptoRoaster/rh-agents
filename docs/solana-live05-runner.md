@@ -97,10 +97,42 @@ migrated to schema 4 (`run migrate`); no existing database is migrated.
 
 ## 5. After the run
 
-A deactivation change moves LIVE05 to `CONSUMED_APPROVALS` (and so to the
-shared ledger's retired list); the host marker, claim row and ledger rows stay.
-The cockpit reads `solana_discovery_live05` as a further read-only database
+LIVE05 is in `CONSUMED_APPROVALS` in the runner and in the shared ledger (and
+so in its retired list); a new ledger records it as consumed with its caps
+(3 500 requests, 12 500 credits). `DISCOVERY_APPROVALS` is empty: no approval
+is open. The host marker (mode 0400), claim row and ledger rows stay. The
+cockpit reads `solana_discovery_live05` as a further read-only database
 (`SOLANA_DISCOVERY_EXTRA_DATABASE_URLS`), never migrated by the API.
+
+### The one LIVE05 run (2026-12-14)
+
+Run `39c9cd7c-3d51-4af0-b6ca-18c21ddf8d0c`, code `724d384`, 06:41:57Z to
+07:57:59Z, ended `DURATION_REACHED`: no 429/401/403/redirect, no ledger
+refusal, no settle failure, no request after the provider window. The shared
+ledger approval ended `CONSUMED`; a second start was refused (the database
+already holds observations). Aggregates only (the evidence itself stays
+outside the repository):
+
+| | value |
+| --- | --- |
+| provider messages claimed / claims stored / launches / followed (mayhem targeted) | 196 / 188 (171 new, 17 migrations) / 171 / 40 (10, the cap) |
+| Helius requests / reserved credits | 1 733 / 6 791 (all settled `ANSWERED`) |
+| PumpPortal messages / bytes / reconnects | 211 / 119 415 / 0 |
+| decoded trades | 201 on 34 launches |
+| holder reads | 200 (40 × 5 offsets) |
+| trade windows | 29 complete, 223 curve unchanged (each with a decoded pre-read), 68 incomplete |
+| window curve reads | 320 (all decoded) |
+
+No answer carried a `Date` header (1 733 × `MISSING`); the run went on under
+the operator's host clock attestation (SNTP `time.apple.com`, offset +0.004 s).
+Historical databases (LIVE02, LIVE04, wallet intelligence) are byte-identical
+by table digest before and after; the ledger only gained rows.
+
+Most followed launches went quiet fast: of 40, 6 showed no trade at all and 19
+had their last seen trade within 2 minutes of detection; only 2 still moved
+their curve in the last 15 minutes. Selection was first come (plus mayhem
+targeting), with nothing known about early activity; selecting on activity
+known at selection time is a candidate for a future, separately approved run.
 
 ## 6. Tests
 

@@ -74,11 +74,22 @@ URLS = {
             ["discovery-live"],
             "consumed",
         ),
-        # LIVE05 is open for one run, on its own fresh database only.
+        # LIVE05 is consumed (2026-12-14): its own database no longer opens it.
         (
             DB | URLS | {"SOLANA_LIVE_OBSERVATION_APPROVAL": "RH_SOLANA_LIVE_OBSERVATION_05"},
             ["discovery-live"],
-            "bound to the database solana_discovery_live05",
+            "consumed",
+        ),
+        (
+            URLS
+            | {
+                "SOLANA_LIVE_OBSERVATION_APPROVAL": "RH_SOLANA_LIVE_OBSERVATION_05",
+                "SOLANA_DISCOVERY_DATABASE_URL": (
+                    "postgresql+asyncpg://u@/solana_discovery_live05?host=/nonexistent"
+                ),
+            },
+            ["discovery-live"],
+            "consumed",
         ),
         (
             DB | URLS | {"SOLANA_LIVE_OBSERVATION_APPROVAL": "RH_SOLANA_LIVE_OBSERVATION_06"},
@@ -180,11 +191,11 @@ def test_a_future_discovery_approval_still_needs_https_and_the_duration_cap():
 
 
 def test_live03_is_consumed_and_its_limits_stay_on_record():
-    # LIVE03 is not open (only LIVE05 is); it keeps the order
-    # RH-SOLANA-LIVE-OBSERVATION-03 word for word, as the record of what its
-    # one run was allowed to do.
+    # LIVE03 is not open (no approval is, since LIVE05's run); it keeps the
+    # order RH-SOLANA-LIVE-OBSERVATION-03 word for word, as the record of what
+    # its one run was allowed to do.
     assert LIVE03_APPROVAL not in DISCOVERY_APPROVALS
-    assert set(DISCOVERY_APPROVALS) == {"RH_SOLANA_LIVE_OBSERVATION_05"}
+    assert set(DISCOVERY_APPROVALS) == set()
     assert LIVE03_APPROVAL in CONSUMED_APPROVALS
     assert LIVE03.database == "solana_discovery_live02"
     assert LIVE03.max_duration_seconds == 3600
@@ -258,6 +269,7 @@ def test_every_used_live_approval_is_consumed_and_never_accepted_again():
         DISCOVERY_APPROVED_ORDER,
         LIVE03_APPROVAL,
         "RH_SOLANA_LIVE_OBSERVATION_04",
+        "RH_SOLANA_LIVE_OBSERVATION_05",
     }
     assert used == CONSUMED_APPROVALS
     for key in sorted(used):

@@ -33,12 +33,19 @@ from src.solana.providerbudget.ledger import (
 from tests.solana.test_provider_budget import Clock, ledger_db  # noqa: F401
 
 LIVE05 = run.LIVE05_APPROVAL
+# LIVE05 had its one run (2026-12-14, run 39c9cd7c-3d51-4af0-b6ca-18c21ddf8d0c)
+# and is consumed: code and every ledger refuse its id. The shared-ledger paths
+# it ran stay under test with a test-only approval of the same shape, defined
+# here and nowhere in code (so `discovery-live` can never run under it).
+SHAPE = "RH_SOLANA_TEST_SHARED_LEDGER_RUN"
+SHAPED = dataclasses.replace(run.LIVE05, key=SHAPE)
 SHA = "b" * 40
 PLAN = LedgerPlan(
     day_reserved_limit=20_000,
     month_reserved_limit=600_000,
     consumer_day_limits={"DISCOVERY": 13_000, "WALLET_INTEL": 5_000, "MONITORING": 1_000},
 )
+DB05 = "postgresql+asyncpg://u@/solana_discovery_live05?host=/nonexistent"
 URLS = {
     "SOLANA_LIVE_OBSERVATION_APPROVAL": LIVE05,
     "SOLANA_RPC_HTTP_URL": "https://rpc.example.invalid/?api-key=SYNTHETIC",
@@ -70,16 +77,16 @@ async def _budget(create: Callable[[], Any], clock: Clock) -> SharedBudget:
 async def _active(create: Callable[[], Any], clock: Clock, *, claim: str | None = None) -> Any:
     budget = await _budget(create, clock)
     spec = run.ledger_spec(
-        run.LIVE05,
+        SHAPED,
         code=SHA,
         starts_at=clock() - timedelta(minutes=1),
         ends_at=clock() + timedelta(hours=3),
         operator="test",
     )
     await budget.issue(spec)
-    await budget.activate(LIVE05, actor="test")
+    await budget.activate(SHAPE, actor="test")
     if claim is not None:
-        await budget.claim(LIVE05, run_token=claim, actor="test")
+        await budget.claim(SHAPE, run_token=claim, actor="test")
     return budget
 
 
@@ -112,9 +119,12 @@ def _body(method: str) -> bytes:
 # -- the approval in code --------------------------------------------------------------
 
 
-def test_live05_is_the_one_open_approval_with_exactly_the_ordered_limits():
-    assert dict(run.DISCOVERY_APPROVALS) == {LIVE05: run.LIVE05}
-    assert LIVE05 not in run.CONSUMED_APPROVALS and LIVE05 not in RETIRED_APPROVALS
+def test_live05_is_consumed_and_its_ordered_limits_stay_on_record():
+    assert dict(run.DISCOVERY_APPROVALS) == {}
+    assert LIVE05 in run.CONSUMED_APPROVALS and LIVE05 in RETIRED_APPROVALS
+    with pytest.raises(run.Refused, match="is consumed"):
+        run.approve_discovery(URLS | {"SOLANA_DISCOVERY_DATABASE_URL": DB05})
+    assert SHAPE not in run.DISCOVERY_APPROVALS and SHAPE not in run.CONSUMED_APPROVALS
     approval = run.LIVE05
     assert approval.database == "solana_discovery_live05"
     assert approval.max_duration_seconds == 4_560
@@ -166,7 +176,7 @@ def test_the_live04_definition_and_digest_are_unchanged():
 
 
 def test_the_earlier_runs_stay_refused():
-    for index in range(1, 5):
+    for index in range(1, 6):
         key = f"RH_SOLANA_LIVE_OBSERVATION_0{index}"
         assert key in RETIRED_APPROVALS and key in run.CONSUMED_APPROVALS
 
@@ -186,11 +196,14 @@ def test_the_calibration_approval_cannot_stand_in_for_a_live_run():
 )
 def test_live05_runs_on_its_own_database_only(database: str, message: str):
     environ = URLS | {
+        "SOLANA_LIVE_OBSERVATION_APPROVAL": SHAPE,
         "SOLANA_DISCOVERY_DATABASE_URL": f"postgresql+asyncpg://u@/{database}"
-        + ("" if "?" in database else "?host=/nonexistent")
+        + ("" if "?" in database else "?host=/nonexistent"),
     }
     with pytest.raises(run.Refused, match=message):
-        run.approve_discovery(environ)
+        run.approve_discovery(environ, {SHAPE: SHAPED})
+    environ["SOLANA_DISCOVERY_DATABASE_URL"] = DB05
+    assert run.approve_discovery(environ, {SHAPE: SHAPED})[1] is SHAPED
 
 
 def test_a_run_on_the_shared_ledger_states_the_time_from_an_independent_source():
@@ -210,18 +223,33 @@ def test_a_run_on_the_shared_ledger_states_the_time_from_an_independent_source()
     assert statement.stated == datetime(2026, 12, 14, 6, tzinfo=UTC)
 
 
-def test_discovery_live_refuses_without_a_clock_statement_before_anything_is_touched(capsys):
+def test_discovery_live_refuses_without_a_clock_statement_before_anything_is_touched(
+    capsys, monkeypatch
+):
+    import functools
     import sys
 
     sys.modules.pop("src.solana.live.net", None)
+    open_shape = functools.partial(run.approve_discovery, approvals={SHAPE: SHAPED})
+    monkeypatch.setattr(run, "approve_discovery", open_shape)
+    monkeypatch.setattr(run, "code_version", lambda environ: environ["SOLANA_LIVE_CODE_SHA"])
     environ = URLS | {
-        "SOLANA_DISCOVERY_DATABASE_URL": (
-            "postgresql+asyncpg://u@/solana_discovery_live05?host=/nonexistent"
-        ),
+        "SOLANA_LIVE_OBSERVATION_APPROVAL": SHAPE,
+        "SOLANA_DISCOVERY_DATABASE_URL": DB05,
         "SOLANA_LIVE_CODE_SHA": "0" * 40,
     }
     assert run.main(["discovery-live", "--duration", "4560"], environ) == 2
-    assert "refused" in capsys.readouterr().err
+    assert "HOST_CLOCK_NOT_ATTESTED" in capsys.readouterr().err
+    assert "src.solana.live.net" not in sys.modules
+
+
+def test_discovery_live_under_the_consumed_live05_refuses_before_anything_is_touched(capsys):
+    import sys
+
+    sys.modules.pop("src.solana.live.net", None)
+    environ = URLS | {"SOLANA_DISCOVERY_DATABASE_URL": DB05, "SOLANA_LIVE_CODE_SHA": "0" * 40}
+    assert run.main(["discovery-live", "--duration", "4560"], environ) == 2
+    assert "is consumed" in capsys.readouterr().err
     assert "src.solana.live.net" not in sys.modules
 
 
@@ -284,16 +312,16 @@ async def test_the_ledger_approval_lives_once_issued_activated_claimed_consumed(
 ):
     clock = Clock(datetime.now(UTC).replace(microsecond=0))
     budget = await _active(ledger_db, clock, claim=claim_token(run.uuid4()))
-    info = await budget.approval(LIVE05)
+    info = await budget.approval(SHAPE)
     assert info is not None and info["state"] == ApprovalState.ACTIVE and info["claimed"]
     with pytest.raises(Exception, match="APPROVAL_ALREADY_CLAIMED"):
-        await budget.claim(LIVE05, run_token="another-run-0000", actor="test")
+        await budget.claim(SHAPE, run_token="another-run-0000", actor="test")
     shared = run.SharedLedger(budget=budget, engine=None)
-    assert await run.close_shared_run(shared, LIVE05, crashed=False) == ApprovalState.CONSUMED
+    assert await run.close_shared_run(shared, SHAPE, crashed=False) == ApprovalState.CONSUMED
     with pytest.raises(Exception, match="APPROVAL_CONSUMED|APPROVAL_EXISTS"):
         await budget.issue(
             run.ledger_spec(
-                run.LIVE05,
+                SHAPED,
                 code=SHA,
                 starts_at=clock(),
                 ends_at=clock() + timedelta(hours=1),
@@ -306,7 +334,7 @@ async def test_a_crashed_run_locks_its_ledger_approval(ledger_db):  # noqa: F811
     clock = Clock(datetime.now(UTC).replace(microsecond=0))
     budget = await _active(ledger_db, clock)
     shared = run.SharedLedger(budget=budget, engine=None)
-    assert await run.close_shared_run(shared, LIVE05, crashed=True) == ApprovalState.REVOKED
+    assert await run.close_shared_run(shared, SHAPE, crashed=True) == ApprovalState.REVOKED
 
 
 # -- the shared-ledger port --------------------------------------------------------------
@@ -325,9 +353,9 @@ async def _port(
     port = SharedLedgerPort(
         inner,
         budget,
-        approval_id=LIVE05,
+        approval_id=SHAPE,
         claim=token,
-        allowed_methods=run.LIVE05.allowed_methods,
+        allowed_methods=SHAPED.allowed_methods,
         attested_until=clock.monotonic() + 600 if attested else None,
         clock=clock,
         monotonic=clock.monotonic,
@@ -379,9 +407,9 @@ async def test_a_ledger_refusal_ends_the_run_before_anything_is_sent(ledger_db):
     port = SharedLedgerPort(
         inner,
         budget,
-        approval_id=LIVE05,
+        approval_id=SHAPE,
         claim="discovery-run:test-0001",
-        allowed_methods=run.LIVE05.allowed_methods,
+        allowed_methods=SHAPED.allowed_methods,
         attested_until=None,
         clock=clock,
         monotonic=clock.monotonic,
@@ -395,8 +423,8 @@ async def test_the_approval_credit_cap_is_a_hard_stop(ledger_db):  # noqa: F811
     clock = Clock(datetime.now(UTC).replace(microsecond=0))
     budget = await _budget(ledger_db, clock)
     tight = dataclasses.replace(
-        run.LIVE05,
-        run_limits={**run.LIVE05.run_limits, Provider.HELIUS_FREE: PeriodLimits(30, requests=10)},
+        SHAPED,
+        run_limits={**SHAPED.run_limits, Provider.HELIUS_FREE: PeriodLimits(30, requests=10)},
     )
     spec = run.ledger_spec(
         tight,
@@ -406,15 +434,15 @@ async def test_the_approval_credit_cap_is_a_hard_stop(ledger_db):  # noqa: F811
         operator="test",
     )
     await budget.issue(spec)
-    await budget.activate(LIVE05, actor="test")
-    await budget.claim(LIVE05, run_token="discovery-run:test-0001", actor="test")
+    await budget.activate(SHAPE, actor="test")
+    await budget.claim(SHAPE, run_token="discovery-run:test-0001", actor="test")
     inner = Synthetic(clock)
     port = SharedLedgerPort(
         inner,
         budget,
-        approval_id=LIVE05,
+        approval_id=SHAPE,
         claim="discovery-run:test-0001",
-        allowed_methods=run.LIVE05.allowed_methods,
+        allowed_methods=SHAPED.allowed_methods,
         attested_until=None,
         clock=clock,
         monotonic=clock.monotonic,
@@ -545,7 +573,7 @@ async def test_a_crash_after_the_claim_locks_the_approval(ledger_db, monkeypatch
         raise RuntimeError("SYNTHETIC: port setup failed")
 
     monkeypatch.setattr(net, "HttpxPort", broken)
-    approval = dataclasses.replace(run.LIVE05, bind_claim=False)
+    approval = dataclasses.replace(SHAPED, bind_claim=False)
     shared = run.SharedLedger(budget=budget, engine=None, attestation={"attested_until": 1e12})
     with pytest.raises(RuntimeError, match="port setup failed"):
         await run._discovery_live(
@@ -556,5 +584,5 @@ async def test_a_crash_after_the_claim_locks_the_approval(ledger_db, monkeypatch
             code=SHA,
             shared=shared,
         )
-    info = await budget.approval(LIVE05)
+    info = await budget.approval(SHAPE)
     assert info is not None and info["state"] == State.REVOKED
