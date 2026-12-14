@@ -235,3 +235,17 @@ as not model-assisted. Nothing is presented as live activity.
 - Local model report: `~/.local/share/rh-local-model/evidence/studies/local-model-report-*.json`.
 - Evaluation with recorded answers, frugal study, cohorts and new runs:
   `~/.local/share/rh-agent-activation/`.
+
+## Open points
+
+- The agents service verifies every run's hash chain on its first request.
+  With thirteen runs that took 12 s on this host, longer than the cockpit
+  proxy's 8 s timeout: the first page after a service start shows the
+  registry as unreachable once. Warm the service with one GET after a start;
+  a startup verification would remove the wait.
+- FUSE, ATLAS and PULSE agree with labels that implement the same written
+  definitions; an independently labelled sample (for instance by hand) would
+  test the definitions themselves.
+- ANCHOR abstains on stale states by the unchanged freshness rule; a
+  quantitative answer needs fresher curve reads, which only a new collection
+  could provide.

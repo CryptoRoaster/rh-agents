@@ -142,7 +142,11 @@ export function ModelValidationSection({
         LIVE05). Algorithmus und Modell beantworten dieselben Aufgaben.
         Zusatznutzen gilt nur, wenn das Modell den Algorithmus auf dem Hold-out
         um mindestens 5 Prozentpunkte übertrifft, ohne mehr erfundene Antworten.{" "}
-        {report.holdout_discipline}
+        <span title={report.holdout_discipline}>
+          Der Prompt wurde auf DEV-Aufgaben eingefroren, bevor eine
+          Hold-out-Aufgabe gezeigt wurde; Hold-out-Labels flossen weder in
+          Prompt noch Modellwahl ein.
+        </span>
       </p>
       <div className="table-scroll">
         <table aria-label="Modellvalidierung je Aufgabenfamilie">
