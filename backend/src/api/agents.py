@@ -7,6 +7,7 @@ decision chain verify; an unverifiable run is reported as such, not hidden.
 Nothing here can start, stop or configure an agent.
 """
 
+import json
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -15,9 +16,17 @@ from typing import Any, Final
 from fastapi import APIRouter, HTTPException, Query
 
 from src.agents.registry import AGENTS, AUXILIARY, TEN, definition, public
-from src.offline import store
+from src.offline import protected, store
 
 EVIDENCE_ENV: Final = "AGENT_OFFLINE_EVIDENCE_DIR"
+# Protected directory of the local model's offline validation (its `studies/`).
+MODEL_EVIDENCE_ENV: Final = "AGENT_MODEL_EVIDENCE_DIR"
+MODEL_NOT_RUN: Final = {
+    "state": "NOT_RUN",
+    "adapter": "DISABLED",
+    "detail": "no verified local model validation is configured; no model takes part in "
+    "any decision",
+}
 # An operator may pin the reference run; a request may name another one.
 REFERENCE_ENV: Final = "AGENT_REFERENCE_RUN"
 REFERENCE_RULE: Final = (
@@ -40,10 +49,18 @@ def evidence_dir() -> Path | None:
         return None
 
 
-@lru_cache(maxsize=32)
+# Large enough for every run kept: a cache smaller than the run count would
+# verify every hash chain again on every request.
+@lru_cache(maxsize=1024)
 def _integrity(base: str, run_id: str, manifest_digest: str) -> dict[str, Any]:
     # Keyed by the manifest's own content, so a changed run is verified again.
     return store.integrity(Path(base), run_id)
+
+
+def warm() -> int:
+    """Verify every run once, ahead of the first request; returns the run count."""
+    base = evidence_dir()
+    return 0 if base is None else len(_verified_runs(base))
 
 
 def _verified_runs(base: Path) -> list[dict[str, Any]]:
@@ -237,6 +254,51 @@ async def offline_decision(run_id: str, sequence: int) -> dict[str, Any]:
     if entry is None:
         raise HTTPException(status_code=404, detail="Unknown decision")
     return entry
+
+
+def model_report() -> dict[str, Any]:
+    """The newest sealed local model report, verified; never a substitute."""
+    value = os.environ.get(MODEL_EVIDENCE_ENV, "").strip()
+    if not value:
+        return {**MODEL_NOT_RUN, "configured": False}
+    try:
+        folder = store.root(value) / "studies"
+    except store.StoreRefused:
+        return {**MODEL_NOT_RUN, "configured": False}
+    files = sorted(folder.glob("local-model-report-*.json")) if folder.is_dir() else []
+    if not files:
+        return {**MODEL_NOT_RUN, "configured": True}
+    newest = max(files, key=lambda path: path.stat().st_mtime)
+    # Owner-only, as protected outputs are written: a report others could
+    # rewrite is not served.
+    if newest.stat().st_mode & 0o022:
+        return {**MODEL_NOT_RUN, "configured": True, "state": "UNVERIFIED"}
+    try:
+        content = json.loads(newest.read_text())
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {**MODEL_NOT_RUN, "configured": True, "state": "UNREADABLE"}
+    if not isinstance(content, dict):
+        return {**MODEL_NOT_RUN, "configured": True, "state": "UNREADABLE"}
+    body = {k: v for k, v in content.items() if k not in {"content_sha256", "written_at"}}
+    if protected.digest(body) != content.get("content_sha256"):
+        return {**MODEL_NOT_RUN, "configured": True, "state": "UNVERIFIED"}
+    return {
+        "state": "EVALUATED_OFFLINE",
+        "adapter": "DISABLED",
+        "configured": True,
+        # The seal detects accidental change; it is no signature. The file is
+        # owner-only outside the repository.
+        "integrity": "SEALED_DIGEST_MATCHES",
+        "report_id": newest.stem,
+        "written_at": content.get("written_at"),
+        "report": body,
+    }
+
+
+@router.get("/model-validation")
+async def model_validation() -> dict[str, Any]:
+    """The local model's offline validation per role (read-only; the adapter stays off)."""
+    return model_report()
 
 
 @router.get("/{name}")
