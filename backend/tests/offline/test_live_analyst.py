@@ -1,0 +1,166 @@
+"""The live analyst: incremental, event driven, no look-ahead, analytical only."""
+
+import json
+import os
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from src.offline import liveanalyst
+from src.offline.contract import parse
+from tests.offline import builder as b
+
+
+def _launches() -> list[dict[str, Any]]:
+    out = []
+    for number, detected in enumerate((0, 40, 200, 420)):
+        items = [b.claim(), b.mint(), b.finality(), b.curve(16)]
+        for step, seconds in enumerate((90, 200, 330, 610)):
+            items.append(
+                b.observation(
+                    "CURVE_READ",
+                    seconds,
+                    creator="CreatorA",
+                    complete=False,
+                    real_quote_reserves=str(1_000_000_000 + 5_000_000_000 * step * (number + 1)),
+                    virtual_quote_reserves=str(
+                        30_000_000_000 + 5_000_000_000 * step * (number + 1)
+                    ),
+                    virtual_token_reserves=str(1_073_000_000_000_000 - 5_000_000_000_000 * step),
+                    token_total_supply=b.SUPPLY,
+                )
+            )
+        out.append(b.launch(f"L{number}", detected=detected, observations=items))
+    return out
+
+
+def _bundle_file(tmp_path: Path, outcomes: list[dict[str, Any]] | None = None) -> Path:
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(b.raw(_launches(), outcomes=outcomes)))
+    return path
+
+
+def _root(tmp_path: Path, name: str = "pilot") -> Path:
+    root = tmp_path / name
+    root.mkdir(mode=0o700)
+    (root / "snapshots").mkdir(mode=0o700)
+    return root
+
+
+def _lines(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_live_decisions_equal_the_posthoc_event_replay(tmp_path):
+    result = liveanalyst.simulate(_bundle_file(tmp_path), _root(tmp_path), every=30.0)
+    assert result["live_decisions"] == result["posthoc_decisions"] > 0
+    assert result["cases_identical_to_posthoc"] == result["cases"] == 4
+    assert result["posthoc_decisions_reproduced"] == result["posthoc_decisions"]
+    assert result["posthoc_only_decisions"] == result["live_only_decisions"] == 0
+    assert result["reproduction_mismatches"] == 0
+    # Event driven: later decisions carry the specialists their events do not affect.
+    assert result["specialists_carried"] > 0
+
+
+def test_a_snapshot_holds_nothing_known_after_its_instant():
+    full = parse(b.raw(_launches()))
+    at = full.launches[0].first_detected_at + timedelta(seconds=250)
+    part = liveanalyst.truncate(full, at)
+    assert part.exported_at == at and part.outcomes == ()
+    assert all(o.known_at <= at for launch in part.launches for o in launch.observations)
+    assert all(launch.first_detected_at <= at for launch in part.launches)
+    assert len(part.launches) == 3  # the launch detected at 420 s is not known yet
+
+
+def test_decisions_are_analytical_hash_chained_and_never_forwarded(tmp_path):
+    root = _root(tmp_path)
+    liveanalyst.simulate(_bundle_file(tmp_path), root, every=30.0)
+    lines = _lines(root / "analysis" / "decisions.jsonl")
+    previous = "GENESIS"
+    for line in lines:
+        assert line["previous"] == previous
+        previous = line["hash"]
+        record = line["record"]
+        assert record["execution"] == "NOT_FORWARDED"
+        assert record["trade_release"] == "NOT_GRANTED"
+        assert record["analysis_latency_seconds"] >= 0
+        # Decided no later than the snapshot it was analysed from.
+        assert record["processed_at"] >= record["decision_at"]
+    assert oct(os.stat(root / "analysis").st_mode & 0o777) == "0o700"
+
+
+def test_a_forwarded_decision_stops_the_analyst(tmp_path, monkeypatch):
+    analyst = liveanalyst.Analyst(_root(tmp_path), "test")
+    analyst.open()
+    record = {"decision_at": b.at(60), "execution": "FORWARDED", "agents": {}}
+    with pytest.raises(liveanalyst.AnalystRefused):
+        analyst._record(record, 1, parse(b.raw(_launches())).exported_at)
+
+
+def test_the_analyst_never_resumes(tmp_path):
+    root = _root(tmp_path)
+    liveanalyst.Analyst(root, "test").open()
+    with pytest.raises(liveanalyst.AnalystRefused):
+        liveanalyst.Analyst(root, "test").open()
+    loose = tmp_path / "loose"
+    loose.mkdir(mode=0o755)
+    with pytest.raises(liveanalyst.AnalystRefused):
+        liveanalyst.Analyst(loose, "test").open()
+
+
+def test_hypotheses_are_sealed_before_outcomes_and_evaluated_afterwards(tmp_path):
+    launches = _launches()
+    outcomes = [
+        b.outcome(
+            item["launch_id"],
+            window,
+            detected=detected,
+            change="0.30",
+            quality={"comparable": True},
+        )
+        for item, detected in zip(launches, (0, 40, 200, 420), strict=True)
+        for window in (300, 900, 1800)
+    ]
+    path = _bundle_file(tmp_path, outcomes)
+    root = _root(tmp_path)
+    liveanalyst.simulate(path, root, every=30.0)
+    hypotheses = _lines(root / "analysis" / "hypotheses.jsonl")
+    assert hypotheses
+    for line in hypotheses:
+        record = line["record"]
+        assert record["confidence"] == "UNCALIBRATED"
+        assert record["invalidation"] and record["horizons_seconds"] == [300, 900, 1800]
+        assert record["label"] == "HYPOTHETICAL_NOT_EXECUTABLE"
+    # The final snapshot (with outcomes) appears only after the run.
+    (root / "snapshots" / "bundle-00001.json").write_text(path.read_text())
+    os.chmod(root / "snapshots" / "bundle-00001.json", 0o600)
+    evaluation = liveanalyst.evaluate(root)
+    assert evaluation["hypotheses"] == len(hypotheses)
+    assert "no executable quote" in " ".join(evaluation["notes"])
+
+
+def test_the_run_loop_stops_once_the_observer_is_final(tmp_path):
+    root = _root(tmp_path)
+    path = _bundle_file(tmp_path)
+    (root / "snapshots" / "bundle-00001.json").write_text(path.read_text())
+    (root / "observer-status.json").write_text(json.dumps({"final": True}))
+    status = liveanalyst.run(root, "test", poll=0.01, idle_limit=5)
+    assert status["stop_reason"] == "OBSERVER_FINAL"
+    assert status["snapshots_processed"] == 1 and status["decisions"] > 0
+    assert status["trade_release"] == "NOT_GRANTED"
+
+
+def test_a_fixture_is_refused_at_intake_once_and_gets_no_hypothesis(tmp_path):
+    launches = [dict(item, is_fixture=True) for item in _launches()]
+    path = tmp_path / "fixture.json"
+    path.write_text(json.dumps(b.raw(launches)))
+    root = _root(tmp_path)
+    result = liveanalyst.simulate(path, root, every=30.0)
+    lines = _lines(root / "analysis" / "decisions.jsonl")
+    assert len(lines) == 4  # one intake refusal per case, never re-analysed
+    assert {line["record"]["primary_reason"] for line in lines} == {"FIXTURE_MARKET"}
+    assert all(line["record"]["agents"] == {} for line in lines)
+    assert result["hypotheses"] == 0
+    assert not (root / "analysis" / "hypotheses.jsonl").exists()

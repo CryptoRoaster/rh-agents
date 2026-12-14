@@ -382,6 +382,7 @@ const ALLOWED: RegExp[] = [
   /^$/,
   /^(COMMANDER|SENTINEL|ORBIT|VECTOR|PULSE|SIGNAL|ATLAS|ANCHOR|FUSE|LEDGER)$/i,
   /^model-validation$/,
+  /^pilot$/,
   /^offline\/runs$/,
   /^offline\/runs\/\d{8}T\d{6}Z-[A-Z_]+-[0-9a-f]{8}$/,
   /^offline\/runs\/\d{8}T\d{6}Z-[A-Z_]+-[0-9a-f]{8}\/cases$/,
@@ -618,4 +619,142 @@ export function roleCorrectness(
         ? [{ family: item.family, accuracy: held.accuracy, n: held.n }]
         : [];
     });
+}
+
+// GET /api/agents/pilot: the continuous pilot as its own files say. NONE until
+// a pilot has run; SYNTHETIC_FIXTURE runs are labelled as such, never as live.
+export type PilotState =
+  "NONE" | "RUNNING" | "STALLED" | "FINISHED" | "UNVERIFIED" | "UNREADABLE";
+
+export interface PilotDecision {
+  case_id: string;
+  launch_id: string;
+  decision_at: string;
+  offset_seconds: number;
+  processed_at: string;
+  analysis_latency_seconds: number;
+  trigger?: { events?: string[]; recomputed?: string[] } | null;
+  agents: Record<string, { verdict: string | null }>;
+  analysis: Record<string, { status: string | null; judgement: string | null }>;
+  disposition: string | null;
+  primary_reason: string | null;
+  execution: string;
+  trade_release: "NOT_GRANTED";
+}
+
+export interface PilotHypothesis {
+  launch_id: string;
+  decision_at: string;
+  offset_seconds: number;
+  signal: string;
+  expected: "UP" | "DOWN";
+  threshold: string;
+  confidence: string;
+  invalidation: string;
+  horizons_seconds: number[];
+}
+
+export interface PilotReport {
+  state: PilotState;
+  configured: boolean;
+  detail?: string;
+  kind?: "SYNTHETIC_FIXTURE" | "LIVE_OBSERVATION";
+  pilot_id?: string;
+  status_age_seconds?: number;
+  observer?: {
+    run_id: string;
+    mode: string;
+    final: boolean;
+    stop_reason: string | null;
+    written_at: string;
+    timeline: Record<string, string | number | boolean | null>;
+    ladder: {
+      launches: number;
+      stages: Record<string, number>;
+      reached: Record<string, number>;
+      deep_active: number;
+      observed_active: number;
+      transitions: number;
+    };
+    ladder_config: { max_concurrent_deep: number; budget_credits: number };
+    paced_credits_now: number;
+    depth: {
+      followed: number;
+      following_now: number;
+      queued: number;
+      max_queue: number;
+    } | null;
+    helius: {
+      reserved_credits: number;
+      attempts: number;
+      run_credit_cap: number;
+      run_request_cap: number | null;
+      rate_window_room: number | null;
+    };
+    pumpportal: { ws_state: string };
+    pilot: { snapshots: number; ladder_reads: number };
+    trade_release: "NOT_GRANTED";
+  };
+  analysis?: {
+    final: boolean;
+    snapshots_processed: number;
+    cases: number;
+    decisions: number;
+    pending_decisions: number;
+    specialists_recomputed: number;
+    specialists_carried: number;
+    reproduction_mismatches: number;
+    decisions_folded_later?: number;
+    refused_at_intake?: Record<string, number>;
+    hypotheses: number;
+    latency_seconds: { p50: number; p90: number; max: number } | null;
+    cycle_seconds: { last: number; max: number } | null;
+    process: { cpu_seconds: number; max_rss_bytes: number };
+  } | null;
+  integrity?: { decisions_chain: string; hypotheses_chain: string };
+  recent_decisions?: PilotDecision[];
+  hypotheses?: {
+    registered: number;
+    by_signal: Record<string, number>;
+    recent: PilotHypothesis[];
+    evaluation: {
+      evaluated: Record<string, number>;
+      missing_outcomes: Record<string, number>;
+    } | null;
+  };
+  trade_release: "NOT_GRANTED";
+}
+
+export const PILOT_STAGE_LABEL: Record<string, string> = {
+  CLAIM_ONLY: "nur Claim (nicht beobachtet)",
+  PROBE: "Probe",
+  WATCH: "Beobachtung",
+  DEEP_FOLLOW: "Tiefenverfolgung",
+  RELEASED: "freigegeben",
+  STATE_UNKNOWN: "Zustand unbekannt",
+};
+
+export const PILOT_STATE_LABEL: Record<PilotState, string> = {
+  NONE: "kein Pilotbetrieb",
+  RUNNING: "läuft",
+  STALLED: "keine aktuelle Statusmeldung",
+  FINISHED: "beendet",
+  UNVERIFIED: "nicht verifizierbar",
+  UNREADABLE: "nicht lesbar",
+};
+
+// The newest recorded verdict per role across the recent decisions.
+export function latestVerdicts(
+  decisions: PilotDecision[],
+): { role: string; verdict: string | null; at: string }[] {
+  const seen = new Map<string, { verdict: string | null; at: string }>();
+  for (const item of decisions) {
+    for (const [role, finding] of Object.entries(item.agents)) {
+      if (!seen.has(role))
+        seen.set(role, { verdict: finding.verdict, at: item.decision_at });
+    }
+  }
+  return [...seen.entries()]
+    .map(([role, value]) => ({ role, ...value }))
+    .sort((a, b) => a.role.localeCompare(b.role));
 }

@@ -305,3 +305,84 @@ def test_the_registry_verifies_every_run_once_ahead_of_the_first_request(
     assert after.misses == before.misses and after.hits > before.hits
     monkeypatch.delenv(agents_api.EVIDENCE_ENV)
     assert agents_api.warm() == 0
+
+
+# -- the continuous pilot -------------------------------------------------------------
+
+
+def _pilot(parent: Path, name: str = "pilot-1", *, final: bool = True) -> Path:
+    from src.offline import liveanalyst
+
+    parent.mkdir(mode=0o700, exist_ok=True)
+    root = parent / name
+    root.mkdir(mode=0o700)
+    status = root / "observer-status.json"
+    status.write_text(
+        json.dumps(
+            {
+                "mode": "FIXTURE",
+                "final": final,
+                "written_at": b.at(300),
+                "ladder": {"launches": 3, "stages": {"RELEASED": 3}},
+                "trade_release": "NOT_GRANTED",
+            }
+        )
+    )
+    status.chmod(0o600)
+    (root / "analysis").mkdir(mode=0o700)
+    head = "GENESIS"
+    for number in range(3):
+        head = liveanalyst._append(
+            root / "analysis" / "decisions.jsonl",
+            {"decision_at": b.at(60 + number), "agents": {"PULSE": {"verdict": "NOT_TRIGGERED"}}},
+            head,
+        )
+    return root
+
+
+def test_no_pilot_is_reported_as_none(monkeypatch):
+    monkeypatch.delenv(agents_api.PILOT_ENV, raising=False)
+    data = TestClient(create_app()).get("/api/agents/pilot").json()
+    assert data["state"] == "NONE" and data["trade_release"] == "NOT_GRANTED"
+
+
+def test_a_finished_fixture_pilot_is_served_as_synthetic(tmp_path, monkeypatch):
+    _pilot(tmp_path / "pilots")
+    monkeypatch.setenv(agents_api.PILOT_ENV, str(tmp_path / "pilots"))
+    data = TestClient(create_app()).get("/api/agents/pilot").json()
+    assert data["state"] == "FINISHED"
+    assert data["kind"] == "SYNTHETIC_FIXTURE"
+    assert data["integrity"]["decisions_chain"] == "VERIFIED"
+    assert data["integrity"]["hypotheses_chain"] == "EMPTY"
+    assert len(data["recent_decisions"]) == 3
+    assert data["recent_decisions"][0]["decision_at"] == b.at(62)  # newest first
+
+
+def test_a_tampered_or_shared_pilot_is_not_served_as_verified(tmp_path, monkeypatch):
+    root = _pilot(tmp_path / "pilots")
+    monkeypatch.setenv(agents_api.PILOT_ENV, str(tmp_path / "pilots"))
+    journal = root / "analysis" / "decisions.jsonl"
+    lines = journal.read_text().splitlines()
+    lines[1] = lines[1].replace("NOT_TRIGGERED", "TRIGGERED")
+    journal.write_text("\n".join(lines) + "\n")
+    data = TestClient(create_app()).get("/api/agents/pilot").json()
+    assert data["integrity"]["decisions_chain"] == "UNVERIFIED"
+    assert len(data["recent_decisions"]) == 1  # only what verified before the break
+    (root / "observer-status.json").chmod(0o644)
+    data = TestClient(create_app()).get("/api/agents/pilot").json()
+    assert data["state"] == "UNREADABLE"
+
+
+def test_a_pilot_without_fresh_status_is_stalled_not_running(tmp_path, monkeypatch):
+    root = _pilot(tmp_path / "pilots", final=False)
+    monkeypatch.setenv(agents_api.PILOT_ENV, str(tmp_path / "pilots"))
+    status = root / "observer-status.json"
+    assert agents_api.pilot_report(now=status.stat().st_mtime + 5)["state"] == "RUNNING"
+    assert agents_api.pilot_report(now=status.stat().st_mtime + 600)["state"] == "STALLED"
+
+
+def test_the_pilot_endpoint_is_read_only(tmp_path, monkeypatch):
+    monkeypatch.setenv(agents_api.PILOT_ENV, str(tmp_path))
+    client = TestClient(create_app())
+    for method in ("post", "put", "delete", "patch"):
+        assert getattr(client, method)("/api/agents/pilot").status_code == 405

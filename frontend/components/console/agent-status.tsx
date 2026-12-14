@@ -12,11 +12,13 @@ import {
   type AgentEntry,
   type AgentsResponse,
   type ModelValidation,
+  type PilotReport,
   type RoleAnalysis,
   type RunDetail,
 } from "@/lib/agents-api";
 import { consoleAgents } from "@/lib/console-data";
 import { ModelValidationSection, RoleQuality } from "./agent-model";
+import { PilotSection } from "./pilot-section";
 import { AgentNetwork } from "./agent-network";
 import { OfflineSection } from "./agent-offline";
 import { Sidebar } from "./sidebar";
@@ -78,6 +80,7 @@ export function AgentStatusPage() {
               agents={loaded.registry.agents}
               run={loaded.run}
               model={loaded.model}
+              pilot={loaded.pilot}
               auxiliary={loaded.registry.auxiliary}
               evidence={loaded.registry.offline_evidence}
             />
@@ -92,12 +95,14 @@ function Loaded({
   agents,
   run,
   model,
+  pilot,
   auxiliary,
   evidence,
 }: {
   agents: AgentEntry[];
   run: RunDetail | null;
   model: ModelValidation | null;
+  pilot: PilotReport | null;
   auxiliary: Record<string, string>;
   evidence: AgentsResponse["offline_evidence"];
 }) {
@@ -145,6 +150,7 @@ function Loaded({
       <div className="agents-network-wrap">
         <AgentNetwork />
       </div>
+      <PilotSection pilot={pilot} />
       <ReferencePicker evidence={evidence} />
       <OfflineSection run={run} />
       <ModelValidationSection model={model} />

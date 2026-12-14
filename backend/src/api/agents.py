@@ -7,8 +7,10 @@ decision chain verify; an unverifiable run is reported as such, not hidden.
 Nothing here can start, stop or configure an agent.
 """
 
+import hashlib
 import json
 import os
+import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Final
@@ -29,6 +31,15 @@ MODEL_NOT_RUN: Final = {
 }
 # An operator may pin the reference run; a request may name another one.
 REFERENCE_ENV: Final = "AGENT_REFERENCE_RUN"
+# Protected parent directory of continuous pilot runs (one subdirectory each).
+PILOT_ENV: Final = "AGENT_PILOT_DIR"
+PILOT_NONE: Final = {
+    "state": "NONE",
+    "detail": "no continuous pilot has run: nothing here is live",
+    "trade_release": "NOT_GRANTED",
+}
+PILOT_STALE_SECONDS: Final = 60
+PILOT_RECENT: Final = 25
 REFERENCE_RULE: Final = (
     "the newest data first (highest discovery schema, then the newest export), then the "
     "newest replay of it: verified, STRICT, kill switch off. A later replay of older "
@@ -293,6 +304,119 @@ def model_report() -> dict[str, Any]:
         "written_at": content.get("written_at"),
         "report": body,
     }
+
+
+def _owner_only(path: Path) -> bool:
+    status = path.lstat()
+    return status.st_uid == os.getuid() and not status.st_mode & 0o077
+
+
+def _json(path: Path) -> dict[str, Any] | None:
+    try:
+        if not _owner_only(path):
+            return None
+        content = json.loads(path.read_text())
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return content if isinstance(content, dict) else None
+
+
+def _chain(path: Path) -> tuple[list[dict[str, Any]], bool]:
+    """The hash-chained lines of a pilot journal, and whether the chain verifies."""
+    if not path.exists():
+        return [], True  # nothing written yet: an empty chain
+    try:
+        if not _owner_only(path):
+            return [], False
+        lines = path.read_text().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return [], False
+    records: list[dict[str, Any]] = []
+    previous = "GENESIS"
+    for line in lines:
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            return records, False
+        body = {"previous": item.get("previous"), "record": item.get("record")}
+        expected = hashlib.sha256(
+            json.dumps(body, sort_keys=True, default=str).encode()
+        ).hexdigest()
+        if item.get("previous") != previous or item.get("hash") != expected:
+            return records, False
+        previous = item["hash"]
+        records.append(item["record"])
+    return records, True
+
+
+def _integrity_label(records: list[dict[str, Any]], ok: bool) -> str:
+    return "UNVERIFIED" if not ok else "VERIFIED" if records else "EMPTY"
+
+
+def pilot_report(now: float | None = None) -> dict[str, Any]:
+    """The newest continuous pilot, as its own files say; never a substitute."""
+    value = os.environ.get(PILOT_ENV, "").strip()
+    if not value:
+        return {**PILOT_NONE, "configured": False}
+    try:
+        parent = store.root(value)
+    except store.StoreRefused:
+        return {**PILOT_NONE, "configured": False}
+    runs = [
+        item
+        for item in parent.iterdir()
+        if item.is_dir() and (item / "observer-status.json").exists()
+    ]
+    if not runs:
+        return {**PILOT_NONE, "configured": True}
+    newest = max(runs, key=lambda item: (item / "observer-status.json").stat().st_mtime)
+    if not _owner_only(newest):
+        return {**PILOT_NONE, "configured": True, "state": "UNVERIFIED"}
+    observer = _json(newest / "observer-status.json")
+    if observer is None:
+        return {**PILOT_NONE, "configured": True, "state": "UNREADABLE"}
+    age = (now or time.time()) - (newest / "observer-status.json").stat().st_mtime
+    state = (
+        "FINISHED"
+        if observer.get("final")
+        else "RUNNING"
+        if age <= PILOT_STALE_SECONDS
+        else "STALLED"
+    )
+    analysis = _json(newest / "analysis" / "status.json")
+    decisions, decisions_ok = _chain(newest / "analysis" / "decisions.jsonl")
+    hypotheses, hypotheses_ok = _chain(newest / "analysis" / "hypotheses.jsonl")
+    signals: dict[str, int] = {}
+    for item in hypotheses:
+        key = f"{item.get('signal')}->{item.get('expected')}"
+        signals[key] = signals.get(key, 0) + 1
+    return {
+        "state": state,
+        "configured": True,
+        "kind": "SYNTHETIC_FIXTURE" if observer.get("mode") == "FIXTURE" else "LIVE_OBSERVATION",
+        "pilot_id": newest.name,
+        "status_age_seconds": round(age, 1),
+        "observer": observer,
+        "analysis": analysis,
+        "integrity": {
+            "decisions_chain": _integrity_label(decisions, decisions_ok),
+            "hypotheses_chain": _integrity_label(hypotheses, hypotheses_ok),
+        },
+        "recent_decisions": decisions[-PILOT_RECENT:][::-1],
+        "hypotheses": {
+            "registered": len(hypotheses),
+            "by_signal": dict(sorted(signals.items())),
+            "recent": hypotheses[-10:][::-1],
+            "evaluation": _json(newest / "analysis" / "evaluation.json"),
+        },
+        "trade_release": "NOT_GRANTED",
+    }
+
+
+@router.get("/pilot")
+async def pilot() -> dict[str, Any]:
+    """The continuous pilot: live observation and its analysis, read from its files."""
+    return pilot_report()
 
 
 @router.get("/model-validation")
