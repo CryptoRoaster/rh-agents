@@ -289,3 +289,19 @@ def test_a_shared_or_malformed_model_report_is_not_served(
     assert client.get("/api/agents/model-validation").json()["state"] == "UNREADABLE"
     path.write_bytes(b"\xff\xfe")
     assert client.get("/api/agents/model-validation").json()["state"] == "UNREADABLE"
+
+
+def test_the_registry_verifies_every_run_once_ahead_of_the_first_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _replay(tmp_path)
+    _replay(tmp_path, kill_switch=True)
+    monkeypatch.setenv(agents_api.EVIDENCE_ENV, str(tmp_path / "runs"))
+    agents_api._integrity.cache_clear()
+    assert agents_api.warm() == 2
+    before = agents_api._integrity.cache_info()
+    TestClient(create_app()).get("/api/agents")
+    after = agents_api._integrity.cache_info()
+    assert after.misses == before.misses and after.hits > before.hits
+    monkeypatch.delenv(agents_api.EVIDENCE_ENV)
+    assert agents_api.warm() == 0

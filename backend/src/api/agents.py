@@ -49,10 +49,18 @@ def evidence_dir() -> Path | None:
         return None
 
 
-@lru_cache(maxsize=32)
+# Large enough for every run kept: a cache smaller than the run count would
+# verify every hash chain again on every request.
+@lru_cache(maxsize=1024)
 def _integrity(base: str, run_id: str, manifest_digest: str) -> dict[str, Any]:
     # Keyed by the manifest's own content, so a changed run is verified again.
     return store.integrity(Path(base), run_id)
+
+
+def warm() -> int:
+    """Verify every run once, ahead of the first request; returns the run count."""
+    base = evidence_dir()
+    return 0 if base is None else len(_verified_runs(base))
 
 
 def _verified_runs(base: Path) -> list[dict[str, Any]]:

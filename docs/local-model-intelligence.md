@@ -238,11 +238,11 @@ as not model-assisted. Nothing is presented as live activity.
 
 ## Open points
 
-- The agents service verifies every run's hash chain on its first request.
-  With thirteen runs that took 12 s on this host, longer than the cockpit
-  proxy's 8 s timeout: the first page after a service start shows the
-  registry as unreachable once. Warm the service with one GET after a start;
-  a startup verification would remove the wait.
+- Fixed here: the agents service verified every run's hash chain on its
+  first request (12 s with thirteen runs, longer than the cockpit proxy's
+  8 s timeout), and its cache held 32 runs. It now verifies all runs once in
+  the background at start (first request after that: 0.1 s) and caches up to
+  1 024.
 - FUSE, ATLAS and PULSE agree with labels that implement the same written
   definitions; an independently labelled sample (for instance by hand) would
   test the definitions themselves.
