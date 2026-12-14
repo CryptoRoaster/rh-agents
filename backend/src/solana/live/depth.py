@@ -80,6 +80,7 @@ from src.solana.layouts import (
     LayoutError,
     anchor_event_discriminator,
     decode_struct,
+    known_event_name,
 )
 from src.solana.live.costs import HELIUS_RESERVED_CREDITS, MAX_MULTIPLE_ACCOUNTS
 from src.solana.live.enrichment import (
@@ -97,7 +98,22 @@ from src.solana.wallets.decoder import DecodeError, wallet_edges
 from src.solana.wallets.decoder import decode as decode_wallet_transaction
 
 RUNNER_VERSION: Final = "depth-runner-v1"
+# LIVE05 (`RH_SOLANA_LIVE_OBSERVATION_05`): the same runner with a curve read
+# before every trade window, decoded event details, and mayhem launches
+# followed on purpose (`DepthConfig.v2`).
+RUNNER_VERSION_V2: Final = "depth-runner-v2"
 SELECTION_RULE: Final = "paced-first-come-v1"
+# A launch whose decoded curve read says `is_mayhem_mode` (the field present),
+# detected in the discovery window and at most `mayhem_max_age_seconds` ago,
+# not followed yet: followed on purpose, at most `max_mayhem_targeted` of them.
+# The mode is fixed at creation (pump.fun docs): no outcome decides.
+MAYHEM_SELECTION_RULE: Final = "mayhem-targeted-v1"
+# pump.fun's event for a mayhem curve's virtual parameters (IDL name); its body
+# is kept raw (bounded) because the pinned layouts do not decode it.
+MAYHEM_PARAMS_EVENT: Final = "UpdateMayhemVirtualParamsEvent"
+MAX_RAW_EVENT_BYTES: Final = 512
+# Window details kept per trade window at most (events, other pump.fun events).
+MAX_EVENT_DETAILS: Final = 40
 TRADE_SOURCE: Final = "HELIUS_GET_TRANSACTION"
 # JSON-RPC -32015 to getTransaction: the transaction exists in a version newer
 # than the declared `maxSupportedTransactionVersion` (as `RpcClient` codes it).
@@ -145,6 +161,12 @@ class DepthConfig:
     reserve_requests: int = 150
     # Requests one tick may start at most (the loop yields between ticks).
     requests_per_tick: int = 40
+    # depth-runner-v2 (LIVE05); the defaults keep v1 exactly as LIVE04 ran.
+    max_mayhem_targeted: int = 0
+    mayhem_max_age_seconds: float = 120.0
+    window_curve_reads: bool = False
+    event_details: bool = False
+    creator_due_seconds: float = 60.0
 
     def __post_init__(self) -> None:
         if not 0 < self.max_followed <= 60:
@@ -163,10 +185,41 @@ class DepthConfig:
             raise DepthRefused("every read lies within the follow-up of its launch")
         if not 0 < self.signature_page <= 1_000 or not 0 < self.funding_transactions <= 3:
             raise DepthRefused("signature page ≤ 1000, funding reads ≤ 3")
+        if not 0 <= self.max_mayhem_targeted <= min(10, self.max_followed):
+            raise DepthRefused("at most 10 mayhem launches followed on purpose, within the total")
+        if not 0 < self.mayhem_max_age_seconds <= 300:
+            raise DepthRefused("a mayhem launch is taken at most 300 s after its detection")
+        if not 0 < self.creator_due_seconds <= self.follow_seconds:
+            raise DepthRefused("the creator read lies within the follow-up of its launch")
+
+    @property
+    def v2(self) -> bool:
+        return (
+            self.max_mayhem_targeted > 0
+            or self.window_curve_reads
+            or self.event_details
+            or self.creator_due_seconds != 60.0
+        )
+
+    @property
+    def runner(self) -> str:
+        return RUNNER_VERSION_V2 if self.v2 else RUNNER_VERSION
 
     def document(self) -> dict[str, Any]:
-        return {
-            "runner": RUNNER_VERSION,
+        v2 = (
+            {
+                "max_mayhem_targeted": self.max_mayhem_targeted,
+                "mayhem_selection_rule": MAYHEM_SELECTION_RULE,
+                "mayhem_max_age_seconds": self.mayhem_max_age_seconds,
+                "window_curve_reads": self.window_curve_reads,
+                "event_details": self.event_details,
+                "creator_due_seconds": self.creator_due_seconds,
+            }
+            if self.v2
+            else {}
+        )
+        return v2 | {
+            "runner": self.runner,
             "selection_rule": SELECTION_RULE,
             "max_followed": self.max_followed,
             "discovery_seconds": self.discovery_seconds,
@@ -209,7 +262,10 @@ class DepthTask:
         if self.need == "HOLDER_CAPTURE":
             return {"getTokenLargestAccounts": 1, "getMultipleAccounts": 1}
         if self.need == "TRADE_ACTIVITY":
-            return {"getSignaturesForAddress": 1, "getTransaction": config.max_transactions}
+            calls = {"getSignaturesForAddress": 1, "getTransaction": config.max_transactions}
+            if config.window_curve_reads:
+                calls["getMultipleAccounts"] = 1
+            return calls
         if self.need == "WALLET_DEEPENING":
             return {
                 "getSignaturesForAddress": 1,
@@ -217,9 +273,12 @@ class DepthTask:
             }
         return {"getMultipleAccounts": 1}
 
-    def minimum(self) -> dict[str, int]:
-        """What the task needs to run at all (a trade window: its signature page)."""
+    def minimum(self, config: "DepthConfig | None" = None) -> dict[str, int]:
+        """What the task needs to run at all (a trade window: its signature page,
+        and with v2 the curve read before it)."""
         if self.need == "TRADE_ACTIVITY":
+            if config is not None and config.window_curve_reads:
+                return {"getSignaturesForAddress": 1, "getMultipleAccounts": 1}
             return {"getSignaturesForAddress": 1}
         if self.need == "WALLET_DEEPENING":
             return dict(WALLET_CALLS)
@@ -240,6 +299,7 @@ class Followed:
     fetched: set[str] = field(default_factory=set)
     last_trade_end: datetime | None = None
     reserves_at_last_trade: tuple[int, int] | None = None
+    rule: str = SELECTION_RULE
 
 
 @dataclass
@@ -255,6 +315,9 @@ class DepthReport:
     windows: Counter[str] = field(default_factory=Counter)
     holder_reads: int = 0
     curve_batches: int = 0
+    window_curve_reads: Counter[str] = field(default_factory=Counter)
+    mayhem_targeted: int = 0
+    runner: str = RUNNER_VERSION
     funding: Counter[str] = field(default_factory=Counter)
     shed: int = 0
     errors: Counter[str] = field(default_factory=Counter)
@@ -265,7 +328,7 @@ class DepthReport:
 
     def as_dict(self) -> dict[str, Any]:
         return {
-            "runner": RUNNER_VERSION,
+            "runner": self.runner,
             "seen": self.seen,
             "followed": self.followed,
             "not_followed": dict(sorted(self.not_followed.items())),
@@ -281,7 +344,15 @@ class DepthReport:
             "shed": self.shed,
             "errors": dict(sorted(self.errors.items())),
             "last_tick_at": self.last_tick_at,
-        }
+        } | (
+            # depth-runner-v2 only: a v1 report keeps its earlier keys exactly
+            {
+                "window_curve_reads": dict(sorted(self.window_curve_reads.items())),
+                "mayhem_targeted": self.mayhem_targeted,
+            }
+            if self.runner == RUNNER_VERSION_V2
+            else {}
+        )
 
 
 # -- decoding (pure) ------------------------------------------------------------
@@ -435,6 +506,72 @@ def trades_from_transaction(
     return out, notes
 
 
+def event_details_from_transaction(result: Any, *, mint: str) -> list[dict[str, Any]]:
+    """Every pump.fun event of a transaction, in order (v2 window details).
+
+    A TradeEvent of `mint` decoded with the full pinned layout gives its real
+    reserves, fees and mode; one of another mint is named only. An event the
+    pinned layouts do not decode keeps its IDL name and digest; the mayhem
+    parameters event also keeps its raw body (≤ 512 bytes), so its fields can
+    be checked against observed reserves later. Nothing is inferred here."""
+    try:
+        envelope = from_get_transaction(result, received_at=datetime.now(UTC), is_fixture=False)
+    except (PayloadError, TypeError, ValueError, OverflowError):
+        return []
+    if envelope.failed:
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw in extract_events(envelope).events:
+        if raw.program_id != PUMP_FUN_PROGRAM or raw.digest in seen:
+            continue
+        seen.add(raw.digest)
+        entry: dict[str, Any] = {
+            "signature": envelope.signature,
+            "slot": envelope.slot,
+            "order": len(out),
+            "digest": raw.digest,
+        }
+        body = raw.payload[8:]
+        if raw.payload[:8] == TRADE_DISCRIMINATOR:
+            entry["name"] = "TradeEvent"
+            try:
+                fields = decode_struct(PUMP_TRADE, body)
+            except LayoutError:
+                entry["layout"] = "NOT_FULL"
+                out.append(entry)
+                continue
+            if fields["mint"] != mint:
+                entry["mint"] = "OTHER"
+                out.append(entry)
+                continue
+            entry |= {
+                "side": "BUY" if fields["is_buy"] else "SELL",
+                "sol_amount": str(fields["sol_amount"]),
+                "token_amount": str(fields["token_amount"]),
+                "virtual_sol_reserves": str(fields["virtual_sol_reserves"]),
+                "virtual_token_reserves": str(fields["virtual_token_reserves"]),
+                "real_sol_reserves": str(fields["real_sol_reserves"]),
+                "real_token_reserves": str(fields["real_token_reserves"]),
+                "virtual_quote_reserves": str(fields["virtual_quote_reserves"]),
+                "quote_amount": str(fields["quote_amount"]),
+                "fee_basis_points": str(fields["fee_basis_points"]),
+                "fee": str(fields["fee"]),
+                "creator_fee_basis_points": str(fields["creator_fee_basis_points"]),
+                "creator_fee": str(fields["creator_fee"]),
+                "mayhem_mode": bool(fields["mayhem_mode"]),
+                "ix_name": str(fields["ix_name"])[:40],
+            }
+        else:
+            name = known_event_name(PUMP_FUN_PROGRAM, raw.payload[:8])
+            entry["name"] = name or "UNKNOWN_EVENT"
+            if name == MAYHEM_PARAMS_EVENT:
+                entry["body_bytes"] = len(body)
+                entry["body_hex"] = body[:MAX_RAW_EVENT_BYTES].hex()
+        out.append(entry)
+    return out
+
+
 def funding_from_transaction(
     result: Any, *, wallet: str, received_at: datetime, is_fixture: bool
 ) -> dict[str, Any] | None:
@@ -518,7 +655,7 @@ class DepthCollector:
         self._rate_reserve = rate_reserve
         self.followed: dict[UUID, Followed] = {}
         self.queue: list[DepthTask] = []
-        self.report = DepthReport()
+        self.report = DepthReport(runner=config.runner)
         self._considered: set[UUID] = set()
         self._expanded: set[str] = set()
         self._last_curve_batch: datetime | None = None
@@ -526,13 +663,21 @@ class DepthCollector:
 
     # -- selection ----------------------------------------------------------------
 
+    @property
+    def paced_cap(self) -> int:
+        """Launches the first-come rule may follow: the mayhem slots stay apart."""
+        return self.config.max_followed - self.config.max_mayhem_targeted
+
     def allowance(self, now: datetime) -> int:
         elapsed = max(0.0, (now - self.scope_since).total_seconds())
         share = min(1.0, elapsed / self.config.discovery_seconds)
         return min(
-            self.config.max_followed,
-            self.config.burst + math.ceil(self.config.max_followed * share),
+            self.paced_cap,
+            self.config.burst + math.ceil(self.paced_cap * share),
         )
+
+    def _paced_count(self) -> int:
+        return sum(1 for item in self.followed.values() if item.rule == SELECTION_RULE)
 
     async def select(self, now: datetime) -> list[Followed]:
         async with self.sessions() as session:
@@ -560,41 +705,115 @@ class DepthCollector:
             if record.mint is None or not _is_address(record.mint):
                 self.report.not_followed["NO_MINT"] += 1
                 continue
-            if len(self.followed) >= self.config.max_followed:
+            if len(self.followed) >= self.config.max_followed or (
+                self._paced_count() >= self.paced_cap
+            ):
                 self.report.not_followed["MAX_FOLLOWED"] += 1
                 continue
-            if len(self.followed) >= self.allowance(now):
+            if self._paced_count() >= self.allowance(now):
                 self.report.not_followed["PACED"] += 1
                 continue
-            follow_until = min(
-                detected + timedelta(seconds=self.config.follow_seconds), self.window_end
-            )
-            item = Followed(
-                launch_id=record.id,
-                rank=len(self.followed) + 1,
-                mint=record.mint,
-                curve=record.curve_account,
-                detected_at=detected,
-                follow_until=follow_until,
-                creator=record.creator,
-            )
-            self.followed[record.id] = item
-            chosen.append(item)
-            self.report.followed += 1
-            async with self.sessions.begin() as session:
-                await session.execute(
-                    insert(schema_v4.depth_followed).values(
-                        id=uuid4(),
-                        run_id=self.run_id,
-                        launch_id=record.id,
-                        rank=item.rank,
-                        rule=SELECTION_RULE,
-                        detected_at=detected,
-                        selected_at=now,
-                        follow_until=follow_until,
-                    )
+            chosen.append(await self._follow(record, detected, now, SELECTION_RULE))
+        if self.config.max_mayhem_targeted > 0:
+            chosen.extend(await self._select_mayhem(now))
+        return chosen
+
+    async def _follow(
+        self, record: LaunchRecord, detected: datetime, now: datetime, rule: str
+    ) -> "Followed":
+        assert record.mint is not None
+        follow_until = min(
+            detected + timedelta(seconds=self.config.follow_seconds), self.window_end
+        )
+        item = Followed(
+            launch_id=record.id,
+            rank=len(self.followed) + 1,
+            mint=record.mint,
+            curve=record.curve_account,
+            detected_at=detected,
+            follow_until=follow_until,
+            creator=record.creator,
+            rule=rule,
+        )
+        self.followed[record.id] = item
+        self.report.followed += 1
+        async with self.sessions.begin() as session:
+            await session.execute(
+                insert(schema_v4.depth_followed).values(
+                    id=uuid4(),
+                    run_id=self.run_id,
+                    launch_id=record.id,
+                    rank=item.rank,
+                    rule=rule,
+                    detected_at=detected,
+                    selected_at=now,
+                    follow_until=follow_until,
                 )
-            await self._plan_launch(item)
+            )
+        await self._plan_launch(item)
+        return item
+
+    async def _select_mayhem(self, now: datetime) -> list["Followed"]:
+        """Mayhem launches on purpose: the mode from a decoded curve read, nothing else.
+
+        Only launches first detected in this run's discovery window, at most
+        `mayhem_max_age_seconds` ago (their early windows still lie ahead),
+        not followed yet; in detection order. The mode is fixed at creation,
+        so taking a launch for it looks at no outcome."""
+        targeted = sum(1 for item in self.followed.values() if item.rule == MAYHEM_SELECTION_RULE)
+        room = min(
+            self.config.max_mayhem_targeted - targeted,
+            self.config.max_followed - len(self.followed),
+        )
+        if room <= 0 or now >= self.discovery_end:
+            return []
+        oldest = max(self.scope_since, now - timedelta(seconds=self.config.mayhem_max_age_seconds))
+        async with self.sessions() as session:
+            rows = (
+                await session.execute(
+                    select(launches)
+                    .where(launches.c.first_detected_at >= oldest)
+                    .where(launches.c.first_detected_at < self.discovery_end)
+                    .order_by(launches.c.first_detected_at, launches.c.id)
+                )
+            ).all()
+            candidates = [
+                record
+                for row in rows
+                if (record := _record(row)).id not in self.followed
+                and record.is_fixture == self.is_fixture
+                and record.mint is not None
+                and _is_address(record.mint)
+            ]
+            modes: dict[UUID, bool | None] = {}
+            if candidates:
+                reads = (
+                    await session.execute(
+                        select(account_snapshots.c.launch_id, account_snapshots.c.facts)
+                        .where(account_snapshots.c.launch_id.in_([r.id for r in candidates]))
+                        .where(account_snapshots.c.kind == "CURVE")
+                        .where(account_snapshots.c.status == "DECODED")
+                        .order_by(account_snapshots.c.read_at)
+                    )
+                ).all()
+                for launch_id, facts in reads:
+                    mode = (facts or {}).get("is_mayhem_mode")
+                    if launch_id in modes and modes[launch_id] != mode:
+                        modes[launch_id] = None  # reads disagree: the mode is UNKNOWN
+                    elif launch_id not in modes:
+                        modes[launch_id] = mode if isinstance(mode, bool) else None
+        chosen: list[Followed] = []
+        for record in candidates:
+            if len(chosen) >= room:
+                break
+            if modes.get(record.id) is not True:
+                continue
+            chosen.append(
+                await self._follow(
+                    record, _aware(record.first_detected_at), now, MAYHEM_SELECTION_RULE
+                )
+            )
+            self.report.mayhem_targeted += 1
         return chosen
 
     async def _plan_launch(self, item: Followed) -> None:
@@ -650,7 +869,7 @@ class DepthCollector:
         if depth == 0:
             item.creator_planned = True
         now = self._wall()
-        due = max(now, item.detected_at + timedelta(seconds=60))
+        due = max(now, item.detected_at + timedelta(seconds=self.config.creator_due_seconds))
         return DepthTask(
             id=uuid4(),
             launch_id=item.launch_id,
@@ -721,21 +940,27 @@ class DepthCollector:
         for task in self.queue:
             if task is excluding:
                 continue
-            calls = task.minimum()
+            calls = task.minimum(self.config)
             credits += reserved_cost(calls)
             requests += sum(calls.values())
         slots = self.config.max_followed - len(self.followed)
         if slots > 0 and self._wall() < self.discovery_end:
+            window_reads = len(self.config.trade_offsets) if self.config.window_curve_reads else 0
             per_launch = (
                 1
                 + 2 * len(self.config.holder_offsets)
                 + HELIUS_RESERVED_CREDITS["getSignaturesForAddress"]
                 * len(self.config.trade_offsets)
+                + window_reads
                 + reserved_cost(WALLET_CALLS)
             )
             credits += slots * per_launch
             requests += slots * (
-                1 + 2 * len(self.config.holder_offsets) + len(self.config.trade_offsets) + 3
+                1
+                + 2 * len(self.config.holder_offsets)
+                + len(self.config.trade_offsets)
+                + window_reads
+                + 3
             )
         return credits, requests
 
@@ -752,6 +977,9 @@ class DepthCollector:
         page = HELIUS_RESERVED_CREDITS["getSignaturesForAddress"]
         credits -= page
         requests -= 1
+        if self.config.window_curve_reads:  # already spent when this is asked, or about to be
+            credits -= HELIUS_RESERVED_CREDITS["getMultipleAccounts"]
+            requests -= 1
         windows = 1 + sum(1 for item in self.queue if item.need == "TRADE_ACTIVITY")
         per_tx = HELIUS_RESERVED_CREDITS["getTransaction"]
         share = max(0, credits) // (per_tx * windows)
@@ -803,7 +1031,7 @@ class DepthCollector:
                 continue
             calls = task.worst_case(self.config)
             if task.need == "TRADE_ACTIVITY":
-                calls = {"getSignaturesForAddress": 1}
+                calls = task.minimum(self.config)
             credits, requests = self.available(task)
             if reserved_cost(calls) > credits or sum(calls.values()) > requests:
                 self.queue.remove(task)
@@ -957,7 +1185,7 @@ class DepthCollector:
                         owners[index] = decode_token_account(*raw).owner
             except (AccountLayoutError, ValueError):
                 self.report.errors["HOLDER_OWNERS_MALFORMED"] += 1
-        facts = holder_facts(record, accounts, owners) | {
+        facts = holder_facts(record, accounts, owners, creator_detail=self.config.v2) | {
             "schedule_offset_seconds": task.offset,
             "detected_at": self.followed[task.launch_id].detected_at.isoformat(),
             "owners": [
@@ -1024,13 +1252,74 @@ class DepthCollector:
         except (KeyError, TypeError, ValueError):
             return None
 
+    async def _window_curve(self, task: DepthTask, item: Followed) -> dict[str, Any]:
+        """v2: the curve read right before a trade window's signature page.
+
+        It is the observed state between the previous window's trades and this
+        one's: the post-state of the one, a pre-state candidate of the other.
+        A failed read is recorded as such; it never stands for "unchanged"."""
+        record = await self._launch(item.launch_id)
+        if record is None:
+            self.report.window_curve_reads["NO_LAUNCH"] += 1
+            return {"status": "NO_LAUNCH"}
+        asked = self._wall()
+        try:
+            report = await self._call(
+                task,
+                "getMultipleAccounts",
+                self.enricher.read_curves([record], purpose="DEPTH_WINDOW_CURVE"),
+            )
+        except RpcError as error:
+            if error.fatal:
+                raise
+            self.report.window_curve_reads["PROVIDER_ERROR"] += 1
+            return {"status": "PROVIDER_ERROR", "error": error.code[:40]}
+        query = (
+            select(
+                account_snapshots.c.status,
+                account_snapshots.c.slot,
+                account_snapshots.c.read_at,
+                account_snapshots.c.facts,
+            )
+            .where(account_snapshots.c.launch_id == item.launch_id)
+            .where(account_snapshots.c.kind == "CURVE")
+            .where(account_snapshots.c.purpose == "DEPTH_WINDOW_CURVE")
+            .order_by(account_snapshots.c.read_at.desc())
+            .limit(1)
+        )
+        async with self.sessions() as session:
+            row = (await session.execute(query)).first()
+        if row is None or _aware(row.read_at) < asked:
+            status = report.errors[0][:40] if report.errors else "NOT_STORED"
+            self.report.window_curve_reads[status] += 1
+            return {"status": status}
+        facts = row.facts or {}
+        self.report.window_curve_reads[str(row.status)] += 1
+        return {
+            "status": row.status,
+            "slot": row.slot,
+            "read_at": _aware(row.read_at).isoformat(),
+            "is_mayhem_mode": facts.get("is_mayhem_mode"),
+            "virtual_quote_reserves": facts.get("virtual_quote_reserves"),
+            "virtual_token_reserves": facts.get("virtual_token_reserves"),
+            "real_quote_reserves": facts.get("real_quote_reserves"),
+            "real_token_reserves": facts.get("real_token_reserves"),
+        }
+
     async def _trades(self, task: DepthTask) -> tuple[str, str | None, dict[str, Any]]:
         item = self.followed[task.launch_id]
         now = self._wall()
         start = item.last_trade_end or item.detected_at - timedelta(seconds=60)
+        curve_before: dict[str, Any] | None = None
+        if self.config.window_curve_reads:
+            curve_before = await self._window_curve(task, item)
         reserves = await self._latest_reserves(item.launch_id, item.last_trade_end)
+        # v2: "unchanged" only on this window's own decoded read; a failed read
+        # is no evidence that nothing happened, so the page is read instead.
+        fresh = curve_before is None or curve_before.get("status") == "DECODED"
         if (
-            item.last_trade_end is not None
+            fresh
+            and item.last_trade_end is not None
             and reserves is not None
             and item.reserves_at_last_trade is not None
             and reserves == item.reserves_at_last_trade
@@ -1047,7 +1336,12 @@ class DepthCollector:
                     "curve_unchanged": True,
                     "note": "curve reserves unchanged since the previous window: no request; "
                     "trades UNKNOWN (not zero)",
-                },
+                }
+                | (
+                    {}
+                    if curve_before is None
+                    else {"curve_before": curve_before, "window_offset_seconds": task.offset}
+                ),
             )
             self.report.windows["SKIPPED_NO_CHANGE"] += 1
             return "SKIPPED_NO_CHANGE", "CURVE_RESERVES_UNCHANGED", {}
@@ -1074,6 +1368,7 @@ class DepthCollector:
         chosen = spread(ok, allowed, oldest_first=item.last_trade_end is None)
         events: list[tradeflow.TradeEvent] = []
         notes: Counter[str] = Counter()
+        details: list[dict[str, Any]] = []
         not_found = 0
         for entry in chosen:
             if not self._rate_admits({"getTransaction": 1}):
@@ -1110,6 +1405,12 @@ class DepthCollector:
             )
             notes.update(decoded_notes)
             events.extend(found)
+            if self.config.event_details and len(details) < MAX_EVENT_DETAILS:
+                more = event_details_from_transaction(result, mint=item.mint)
+                details.extend(more[: MAX_EVENT_DETAILS - len(details)])
+                notes.update(
+                    "MAYHEM_PARAMS_EVENT" for entry in more if entry["name"] == MAYHEM_PARAMS_EVENT
+                )
         stored = await self._store_trades(item.launch_id, events)
         fetched = sum(1 for entry in chosen if entry.signature in item.fetched)
         complete = (
@@ -1154,6 +1455,17 @@ class DepthCollector:
             },
             "window_offset_seconds": task.offset,
         }
+        if curve_before is not None:
+            metrics["curve_before"] = curve_before
+        if self.config.event_details:
+            metrics["events"] = {
+                "basis": "MEASURED",
+                "note": "pump.fun events of the fetched transactions, in order; trade "
+                "details from the full TradeEvent layout; an event the pinned layouts do "
+                "not decode keeps its name, digest and (mayhem parameters) raw body",
+                "items": details,
+                "truncated": len(details) >= MAX_EVENT_DETAILS,
+            }
         await self._window(item, start, end, complete=complete, metrics=metrics)
         item.last_trade_end = end
         item.reserves_at_last_trade = await self._latest_reserves(item.launch_id, None)

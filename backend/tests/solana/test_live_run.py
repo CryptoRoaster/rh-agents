@@ -74,8 +74,14 @@ URLS = {
             ["discovery-live"],
             "consumed",
         ),
+        # LIVE05 is open for one run, on its own fresh database only.
         (
             DB | URLS | {"SOLANA_LIVE_OBSERVATION_APPROVAL": "RH_SOLANA_LIVE_OBSERVATION_05"},
+            ["discovery-live"],
+            "bound to the database solana_discovery_live05",
+        ),
+        (
+            DB | URLS | {"SOLANA_LIVE_OBSERVATION_APPROVAL": "RH_SOLANA_LIVE_OBSERVATION_06"},
             ["discovery-live"],
             "not approved",
         ),
@@ -174,9 +180,11 @@ def test_a_future_discovery_approval_still_needs_https_and_the_duration_cap():
 
 
 def test_live03_is_consumed_and_its_limits_stay_on_record():
-    # No approval is open; LIVE03 keeps the order RH-SOLANA-LIVE-OBSERVATION-03
-    # word for word, as the record of what its one run was allowed to do.
-    assert dict(DISCOVERY_APPROVALS) == {}
+    # LIVE03 is not open (only LIVE05 is); it keeps the order
+    # RH-SOLANA-LIVE-OBSERVATION-03 word for word, as the record of what its
+    # one run was allowed to do.
+    assert LIVE03_APPROVAL not in DISCOVERY_APPROVALS
+    assert set(DISCOVERY_APPROVALS) == {"RH_SOLANA_LIVE_OBSERVATION_05"}
     assert LIVE03_APPROVAL in CONSUMED_APPROVALS
     assert LIVE03.database == "solana_discovery_live02"
     assert LIVE03.max_duration_seconds == 3600
@@ -209,7 +217,11 @@ def test_discovery_live_hands_every_guard_of_its_approval_to_the_observer():
 
     source = inspect.getsource(run.command)
     branch = source[source.index('if args.command == "discovery-live":\n        helius_url') :]
-    branch = branch[: branch.index("finally:")]
+    branch = branch[: branch.index("return await _discovery_live(")]
+    # The run after its checks lives in one helper; read in sequence it is the
+    # same branch (checks first, then claim, then the network).
+    helper = inspect.getsource(run._discovery_live)
+    branch += helper[: helper.index("    finally:")]
     for item in (
         "approval_key=approval.key",
         "run_limits=dict(approval.run_limits)",
@@ -233,6 +245,7 @@ def test_discovery_live_hands_every_guard_of_its_approval_to_the_observer():
         "check_exclusive(os.getpid())",
         "claim_approval(",
         "await claim_in_database(sessions, approval, record)",
+        "await shared.budget.claim(",
         "from src.solana.live import net",
     ]
     positions = [branch.index(item) for item in order]

@@ -80,6 +80,18 @@ function share(value: string | null | undefined) {
   return `${new Intl.NumberFormat("de-DE", { maximumFractionDigits: 1 }).format(number * 100)} %`;
 }
 
+// The creator's holding in one holder read: its share where the largest
+// accounts show it (LIVE05); outside them it is below the smallest one seen,
+// never zero. Older reads only say whether the creator was among them.
+function creatorHolding(read: LaunchDepth["holders"][number]) {
+  if (read.creator_holding === "AMONG_LARGEST")
+    return share(read.creator_held_share);
+  if (read.creator_holding === "NOT_AMONG_LARGEST") return "nicht unter Top 20";
+  if (read.creator_holding === "CREATOR_UNKNOWN") return "Ersteller unbekannt";
+  if (read.creator_among_top === null) return "unbekannt";
+  return read.creator_among_top ? "unter Top 20" : "nicht unter Top 20";
+}
+
 function unavailableText(found: DepthUnavailable) {
   if (found.reason.startsWith("NO_DEPTH_COLLECTION:"))
     return "Dieser Lauf hatte keine Tiefenerhebung (Datenbank unter Schema 4: LIVE02 und LIVE03 haben weder Trades noch Halterreihen noch Funding-Historien erhoben).";
@@ -198,6 +210,12 @@ function RunDepthBody({ depth }: { depth: RunDepth }) {
             <td>
               {plain(item.symbol, 16)}{" "}
               <span className="ck-mono ck-note">{short(item.mint)}</span>
+              {item.rule === "mayhem-targeted-v1" ? (
+                <>
+                  {" "}
+                  <Tag evidence="measured">Mayhem gezielt</Tag>
+                </>
+              ) : null}
             </td>
             <td>{clock(item.detected_at)}</td>
             <td className="ck-num">{num(item.buys)}</td>
@@ -355,7 +373,7 @@ function LaunchDepthBody({ depth }: { depth: LaunchDepth }) {
             { text: "Top 1", numeric: true },
             { text: "Top 10", numeric: true },
             { text: "In der Kurve", numeric: true },
-            { text: "Ersteller unter Top" },
+            { text: "Ersteller" },
           ]}
         >
           {depth.holders.map((read) => (
@@ -369,13 +387,7 @@ function LaunchDepthBody({ depth }: { depth: LaunchDepth }) {
               <td className="ck-num">{share(read.top1_share_excl_curve)}</td>
               <td className="ck-num">{share(read.top10_share_excl_curve)}</td>
               <td className="ck-num">{share(read.curve_held_share)}</td>
-              <td>
-                {read.creator_among_top === null
-                  ? "unbekannt"
-                  : read.creator_among_top
-                    ? "ja"
-                    : "nein"}
-              </td>
+              <td>{creatorHolding(read)}</td>
             </tr>
           ))}
         </Table>

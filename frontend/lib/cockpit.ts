@@ -57,6 +57,9 @@ export interface DepthUnavailable {
 export interface RunDepthFollowed {
   launch_id: string;
   rank: number;
+  // How the launch was chosen: "paced-first-come-v1", or (LIVE05)
+  // "mayhem-targeted-v1" (taken for its decoded mayhem mode). Absent: older API.
+  rule?: string;
   mint: string | null;
   symbol: string | null;
   name: string | null;
@@ -136,6 +139,10 @@ export interface LaunchDepthHolders {
   top10_share_excl_curve: string | null;
   curve_held_share: string | null;
   creator_among_top: boolean | null;
+  // LIVE05: the creator's own holding where the largest accounts show it.
+  creator_holding?:
+    "AMONG_LARGEST" | "NOT_AMONG_LARGEST" | "CREATOR_UNKNOWN" | null;
+  creator_held_share?: string | null;
 }
 
 export interface LaunchDepthFunding {
@@ -168,6 +175,9 @@ export interface LaunchDepth {
     slot: number | null;
     status: string;
     price_lamports_per_raw: string | null;
+    // LIVE05: "TRADE_WINDOW" for the read right before a trade window.
+    read_for?: "TRADE_WINDOW" | "CURVE_PATH";
+    is_mayhem_mode?: boolean | null;
     complete: boolean | null;
   }[];
   funding: LaunchDepthFunding[];

@@ -923,9 +923,17 @@ async def _locked(
 
 
 def holder_facts(
-    record: LaunchRecord, accounts: Sequence[tuple[str, int]], owners: Sequence[str | None]
+    record: LaunchRecord,
+    accounts: Sequence[tuple[str, int]],
+    owners: Sequence[str | None],
+    *,
+    creator_detail: bool = False,
 ) -> dict[str, Any]:
-    """Concentration among the largest token accounts; the curve's own vault apart."""
+    """Concentration among the largest token accounts; the curve's own vault apart.
+
+    ``creator_detail`` (depth-runner-v2 only) adds the creator's own holding;
+    without it the facts stay exactly as earlier runs stored them.
+    """
     supply = record.supply_raw
     curve_held = sum(
         amount
@@ -948,7 +956,7 @@ def holder_facts(
         exact = Decimal(amount) / Decimal(supply)
         return format(exact.quantize(Decimal("0.000001"), rounding=ROUND_HALF_EVEN), "f")
 
-    return {
+    facts: dict[str, Any] = {
         "accounts_seen": len(accounts),
         "scope": "largest token accounts only (≤ 20); smaller holders are UNKNOWN",
         "curve_held_raw": str(curve_held),
@@ -961,6 +969,21 @@ def holder_facts(
         and any(owner == record.creator for owner, _ in others),
         "note": "Holder concentration; not WHALES (trader flow concentration).",
     }
+    if creator_detail:
+        # The creator's own holding where the largest accounts show it; outside
+        # them it is below the smallest one seen (never zero).
+        among = record.creator is not None and any(owner == record.creator for owner, _ in others)
+        facts["creator_holding"] = (
+            "CREATOR_UNKNOWN"
+            if record.creator is None
+            else ("AMONG_LARGEST" if among else "NOT_AMONG_LARGEST")
+        )
+        facts["creator_held_share"] = (
+            share(sum(amount for owner, amount in others if owner == record.creator))
+            if among
+            else None
+        )
+    return facts
 
 
 __all__ = [
