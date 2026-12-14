@@ -11,9 +11,12 @@ import {
   topEntries,
   type AgentEntry,
   type AgentsResponse,
+  type ModelValidation,
+  type RoleAnalysis,
   type RunDetail,
 } from "@/lib/agents-api";
 import { consoleAgents } from "@/lib/console-data";
+import { ModelValidationSection, RoleQuality } from "./agent-model";
 import { AgentNetwork } from "./agent-network";
 import { OfflineSection } from "./agent-offline";
 import { Sidebar } from "./sidebar";
@@ -74,6 +77,7 @@ export function AgentStatusPage() {
             <Loaded
               agents={loaded.registry.agents}
               run={loaded.run}
+              model={loaded.model}
               auxiliary={loaded.registry.auxiliary}
               evidence={loaded.registry.offline_evidence}
             />
@@ -87,11 +91,13 @@ export function AgentStatusPage() {
 function Loaded({
   agents,
   run,
+  model,
   auxiliary,
   evidence,
 }: {
   agents: AgentEntry[];
   run: RunDetail | null;
+  model: ModelValidation | null;
   auxiliary: Record<string, string>;
   evidence: AgentsResponse["offline_evidence"];
 }) {
@@ -141,6 +147,7 @@ function Loaded({
       </div>
       <ReferencePicker evidence={evidence} />
       <OfflineSection run={run} />
+      <ModelValidationSection model={model} />
       <nav className="agents-index" aria-label="Agenten">
         {agents.map((item) => (
           <a key={item.name} href={`#${item.name.toLowerCase()}`}>
@@ -149,13 +156,26 @@ function Loaded({
         ))}
       </nav>
       {agents.map((item) => (
-        <AgentSection key={item.name} entry={item} />
+        <AgentSection
+          key={item.name}
+          entry={item}
+          model={model}
+          analysis={run?.summary?.analysis?.roles?.[item.name]}
+        />
       ))}
     </>
   );
 }
 
-function AgentSection({ entry }: { entry: AgentEntry }) {
+function AgentSection({
+  entry,
+  model,
+  analysis,
+}: {
+  entry: AgentEntry;
+  model: ModelValidation | null;
+  analysis: RoleAnalysis | undefined;
+}) {
   const agent = consoleAgents.find((item) => item.name === entry.name)!;
   const id = entry.name.toLowerCase();
   const validation = entry.state.offline_validation;
@@ -286,6 +306,7 @@ function AgentSection({ entry }: { entry: AgentEntry }) {
           <p>{validation.basis}</p>
         )}
       </div>
+      <RoleQuality role={entry.name} model={model} analysis={analysis} />
       <div className="agent-solana">
         <h3>Bezug zu Solana Intelligence</h3>
         {entry.solana.length === 0 ? (

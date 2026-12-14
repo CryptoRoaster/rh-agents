@@ -4,6 +4,7 @@ import {
   RUN_ID,
   readAgents,
   type AgentsResponse,
+  type ModelValidation,
   type RunDetail,
 } from "@/lib/agents-api";
 
@@ -13,7 +14,14 @@ export const AGENT_RUN_PARAM = "run";
 export type AgentsState =
   | { state: "loading" }
   | { state: "error"; message: string }
-  | { state: "ready"; registry: AgentsResponse; run: RunDetail | null };
+  | {
+      state: "ready";
+      registry: AgentsResponse;
+      run: RunDetail | null;
+      // The local model's offline validation; null when it cannot be read
+      // (shown as unreachable, never replaced by other figures).
+      model: ModelValidation | null;
+    };
 
 // Reads the backend registry once, then the reference offline run it names.
 // A run the caller names (the agents page passes its `?run=`) is asked for
@@ -39,7 +47,10 @@ export function useAgents(requested: string | null = null): AgentsState {
         const run = reference
           ? await readAgents<RunDetail>(`offline/runs/${reference}`)
           : null;
-        value = { state: "ready", registry, run };
+        const model = await readAgents<ModelValidation>(
+          "model-validation",
+        ).catch(() => null);
+        value = { state: "ready", registry, run, model };
       } catch (error) {
         value = {
           state: "error",

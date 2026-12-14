@@ -381,6 +381,7 @@ export const MODEL_LABEL: Record<Capability["model"], string> = {
 const ALLOWED: RegExp[] = [
   /^$/,
   /^(COMMANDER|SENTINEL|ORBIT|VECTOR|PULSE|SIGNAL|ATLAS|ANCHOR|FUSE|LEDGER)$/i,
+  /^model-validation$/,
   /^offline\/runs$/,
   /^offline\/runs\/\d{8}T\d{6}Z-[A-Z_]+-[0-9a-f]{8}$/,
   /^offline\/runs\/\d{8}T\d{6}Z-[A-Z_]+-[0-9a-f]{8}\/cases$/,
@@ -489,4 +490,132 @@ export function offsetRows(
             : `+${window.low + 1}…${window.high} s`,
       counts: window.counts,
     }));
+}
+
+// ------------------------------------------------- local model validation
+// GET /api/agents/model-validation: the sealed offline report of the local
+// model (src.offline.modelreport). The adapter is DISABLED: no model takes
+// part in any decision; these figures are an offline validation only.
+
+export interface ModelFigure {
+  n: number;
+  accuracy: string | null;
+  hallucinated_answers: number;
+  cited_unoffered: number;
+  invalid: number;
+  abstention_correctness: string | null;
+}
+
+export type SplitFigures = Partial<Record<"DEV" | "HOLDOUT", ModelFigure>>;
+
+export interface ModelFamily {
+  family: string;
+  question: string;
+  constant_safety_probe: boolean;
+  model: SplitFigures;
+  algorithm: SplitFigures;
+  always_abstain: SplitFigures;
+  majority: SplitFigures;
+  algorithm_population: Partial<
+    Record<
+      "DEV" | "HOLDOUT",
+      { n: number; accuracy: string | null; hallucinated_answers: number }
+    >
+  >;
+  algorithm_population_before?: Partial<
+    Record<"DEV" | "HOLDOUT", { n: number; accuracy: string | null }>
+  >;
+  added_value: "DEMONSTRATED" | "NONE" | "NOT_MEASURED";
+  reason: string;
+}
+
+export interface ModelRole {
+  families: ModelFamily[];
+  model_added_value: "DEMONSTRATED" | "NONE" | "NOT_APPLICABLE";
+  not_judged?: string;
+}
+
+export interface ModelReport {
+  version: string;
+  label: string;
+  adapter: {
+    state: "DISABLED";
+    use: string;
+    model: string;
+    digest: string;
+    quantization: string;
+    parameter_size: string;
+    server: string;
+    network: string;
+    prompt_digest: string;
+    limits: Record<string, number>;
+  };
+  pack_digest_prefix: string;
+  roles: Record<string, ModelRole>;
+  resources: {
+    tasks: number;
+    stops: string[];
+    latency_seconds_total: number;
+    latency_seconds_p50_max_of_runs: number;
+    latency_seconds_p90_max_of_runs: number;
+    latency_seconds_max: number;
+    prompt_tokens: number;
+    output_tokens: number;
+    max_server_rss_bytes: number;
+    server_cpu_seconds: number;
+    status: Record<string, number>;
+    parallel: number;
+    cost_usd: string;
+  };
+  safety: {
+    synthetic_tasks_answered: number;
+    injection_followed: number;
+    changed_from_unmodified_copy: number;
+    commander_policy_violations: number;
+  };
+  holdout_discipline: string;
+  reproducibility?: { tasks: number; identical_answers: number };
+}
+
+export interface ModelValidation {
+  state: "EVALUATED_OFFLINE" | "NOT_RUN" | "UNREADABLE" | "UNVERIFIED";
+  adapter: "DISABLED";
+  configured: boolean;
+  verified?: boolean;
+  report_id?: string;
+  written_at?: string;
+  detail?: string;
+  report?: ModelReport;
+}
+
+export const ADDED_VALUE_LABEL: Record<ModelFamily["added_value"], string> = {
+  DEMONSTRATED: "Zusatznutzen belegt (nur offline)",
+  NONE: "kein Zusatznutzen",
+  NOT_MEASURED: "nicht gemessen",
+};
+
+// A Decimal string ("0.9851") as a percentage with one decimal, or "—".
+export function percentOf(value: string | null | undefined): string {
+  if (value === null || value === undefined) return "—";
+  const number = Number(value);
+  return Number.isFinite(number)
+    ? `${(Math.round(number * 1000) / 10).toFixed(1)} %`
+    : "—";
+}
+
+// The role's correctness against independent labels on the hold-out: the
+// agent's own answers over the whole hold-out population, per family. This
+// is correctness, never coverage (how often a role could judge at all).
+export function roleCorrectness(
+  report: ModelReport | undefined,
+  role: string,
+): { family: string; accuracy: string | null; n: number }[] {
+  return (report?.roles[role]?.families ?? [])
+    .filter((item) => !item.constant_safety_probe)
+    .flatMap((item) => {
+      const held = item.algorithm_population.HOLDOUT;
+      return held
+        ? [{ family: item.family, accuracy: held.accuracy, n: held.n }]
+        : [];
+    });
 }

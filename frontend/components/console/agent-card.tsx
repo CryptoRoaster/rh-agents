@@ -6,10 +6,13 @@ import { consoleAgents, type ConsoleAgent } from "@/lib/console-data";
 import {
   VALIDATION_LABEL,
   blockingReasons,
+  percentOf,
+  roleCorrectness,
   replayKind,
   share,
   topEntries,
   type AgentEntry,
+  type ModelValidation,
   type RoleAnalysis,
   type RunDetail,
 } from "@/lib/agents-api";
@@ -117,14 +120,51 @@ function AnalysisFacts({
   );
 }
 
+// Correctness against independent hold-out labels and the model's status,
+// apart from coverage. A role without labelled tasks shows none.
+function QualityLine({
+  name,
+  model,
+}: {
+  name: string;
+  model: ModelValidation | null | undefined;
+}) {
+  const report =
+    model?.state === "EVALUATED_OFFLINE" ? model.report : undefined;
+  const items = roleCorrectness(report, name);
+  const role = report?.roles[name];
+  return (
+    <div className="agent-quality-line" data-quality={name}>
+      <span>
+        Korrektheit (Hold-out):{" "}
+        {items.length
+          ? items.map((item) => percentOf(item.accuracy)).join(" · ")
+          : "—"}
+      </span>
+      <span>
+        Lokales Modell:{" "}
+        {!report
+          ? "nicht evaluiert"
+          : role?.model_added_value === "DEMONSTRATED"
+            ? "Zusatznutzen offline · aus"
+            : role?.families.length
+              ? "kein Zusatznutzen · aus"
+              : "nicht zuständig"}
+      </span>
+    </div>
+  );
+}
+
 export function AgentCard({
   agent,
   entry,
   run,
+  model,
 }: {
   agent: ConsoleAgent;
   entry: AgentEntry;
   run: RunDetail | null;
+  model?: ModelValidation | null;
 }) {
   const validation = entry.state.offline_validation;
   const validated = validation.state === "OFFLINE_VALIDATED_REAL_DATA";
@@ -192,6 +232,7 @@ export function AgentCard({
             item={summary?.analysis?.roles?.[entry.name]}
             tone={agent.tone}
           />
+          <QualityLine name={entry.name} model={model} />
         </>
       ) : (
         <p className="agent-card-empty">
@@ -266,7 +307,12 @@ export function AgentOverview() {
                     id: agent.name,
                     label: agent.name,
                     content: (
-                      <AgentCard agent={agent} entry={entry} run={loaded.run} />
+                      <AgentCard
+                        agent={agent}
+                        entry={entry}
+                        run={loaded.run}
+                        model={loaded.model}
+                      />
                     ),
                   },
                 ]

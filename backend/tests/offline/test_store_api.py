@@ -245,3 +245,29 @@ def test_a_later_replay_of_older_data_never_displaces_the_reference(
     )
     monkeypatch.setenv(agents_api.REFERENCE_ENV, onchain["run_id"])
     assert client.get("/api/agents").json()["offline_evidence"]["reference_run"] == newer["run_id"]
+
+
+def test_the_model_validation_is_served_only_sealed_and_never_switches_anything_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.offline import protected
+
+    client = TestClient(create_app())
+    monkeypatch.delenv(agents_api.MODEL_EVIDENCE_ENV, raising=False)
+    off = client.get("/api/agents/model-validation").json()
+    assert off["state"] == "NOT_RUN" and off["adapter"] == "DISABLED"
+    monkeypatch.setenv(agents_api.MODEL_EVIDENCE_ENV, str(tmp_path))
+    assert client.get("/api/agents/model-validation").json()["state"] == "NOT_RUN"
+    # SYNTHETIC report: exercises sealing, not a real evaluation.
+    path = protected.write(tmp_path, "local-model-report", {"version": "x", "roles": {}})
+    served = client.get("/api/agents/model-validation").json()
+    assert served["state"] == "EVALUATED_OFFLINE" and served["adapter"] == "DISABLED"
+    assert served["report"] == {"version": "x", "roles": {}}
+    content = json.loads(path.read_text())
+    content["roles"] = {"FUSE": {"model_added_value": "DEMONSTRATED"}}
+    path.chmod(0o600)
+    path.write_text(json.dumps(content))
+    tampered = client.get("/api/agents/model-validation").json()
+    assert tampered["state"] == "UNVERIFIED" and "report" not in tampered
+    for method in ("post", "put", "delete", "patch"):
+        assert getattr(client, method)("/api/agents/model-validation").status_code == 405
