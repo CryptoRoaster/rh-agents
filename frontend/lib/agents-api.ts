@@ -441,3 +441,52 @@ export function topEntries(
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .slice(0, n);
 }
+
+// The fixed evaluation offsets of a replay, used as bucket edges when an
+// event-driven run decided at hundreds of distinct instants.
+export const OFFSET_EDGES = [60, 120, 240, 360, 600, 900] as const;
+
+// Rows of the per-instant disposition table. A fixed-offset run keeps one row
+// per offset; an event-driven run (more than `maxRows` distinct instants) is
+// summed into the windows between the fixed offsets, so every decision is
+// still counted exactly once.
+export function offsetRows(
+  byOffset: Record<string, Counts> | undefined,
+  maxRows = 24,
+): { label: string; counts: Counts }[] {
+  const entries = Object.entries(byOffset ?? {}).sort(
+    (a, b) => Number(a[0]) - Number(b[0]),
+  );
+  if (entries.length <= maxRows)
+    return entries.map(([offset, counts]) => ({
+      label: `+${offset} s`,
+      counts,
+    }));
+  const windows = [
+    ...OFFSET_EDGES.map((edge, index) => ({
+      low: index === 0 ? 0 : OFFSET_EDGES[index - 1],
+      high: edge as number,
+    })),
+    { low: OFFSET_EDGES[OFFSET_EDGES.length - 1], high: Infinity },
+  ].map((window) => ({ ...window, counts: {} as Counts, used: false }));
+  for (const [offset, counts] of entries) {
+    const value = Number(offset);
+    const target =
+      windows.find((window) => value <= window.high) ??
+      windows[windows.length - 1];
+    target.used = true;
+    for (const [key, count] of Object.entries(counts))
+      target.counts[key] = (target.counts[key] ?? 0) + count;
+  }
+  return windows
+    .filter((window) => window.used)
+    .map((window) => ({
+      label:
+        window.high === Infinity
+          ? `> +${window.low} s`
+          : window.low === 0
+            ? `bis +${window.high} s`
+            : `+${window.low + 1}…${window.high} s`,
+      counts: window.counts,
+    }));
+}
