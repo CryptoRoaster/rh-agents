@@ -390,3 +390,13 @@ def test_a_completed_curve_is_not_read_as_a_live_market():
     roles = roles_at(result, 60)
     assert roles["VECTOR"]["judgement"] == "CURVE_COMPLETED"
     assert roles["ANCHOR"]["judgement"] == "CURVE_COMPLETED"
+
+
+def test_a_lagging_trade_coverage_triggers_a_flow_reassessment():
+    curve = Curve().read(5).trade(20, "BUY", "B1", 1_000_000_000).read(25)
+    data = bundle_of(launch_with([*curve.items, window(70, -60, 70)]))
+    found, _ = events.events_of(data.launches[0], Index(data), KnowledgeMode.STRICT)
+    lag = [event for event in found if event.kind == "FLOW_LAG_EXCEEDED"]
+    assert lag
+    assert lag[0].at == b.T0 + timedelta(seconds=70) + events.FLOW_LAG + events.TICK
+    assert "VECTOR" in lag[0].roles

@@ -45,6 +45,7 @@ from typing import Any, Final
 
 from src.agents.atlas.offline import SNAPSHOT_VALIDITY
 from src.agents.pulse.policy import PULSE_TRIGGER_V1
+from src.agents.vector.offline import MAX_FLOW_LAG
 from src.offline.contract import Bundle, Launch, Observation
 from src.offline.pipeline import SPECIALISTS, Trigger
 from src.offline.pointintime import Index, KnowledgeMode
@@ -65,6 +66,9 @@ DEPENDS: Final[dict[str, frozenset[str]]] = {
     "FRESHNESS_EXPIRED": frozenset({"ORBIT", "VECTOR", "PULSE", "ANCHOR"}),
     "DORMANCY_THRESHOLD": frozenset({"ORBIT", "VECTOR", "PULSE"}),
     "SNAPSHOT_EXPIRED": frozenset({"ATLAS"}),
+    # The trade-flow coverage now ends more than VECTOR's MAX_FLOW_LAG before
+    # the instant: the flow reading turns lagging by the clock alone.
+    "FLOW_LAG_EXCEEDED": frozenset({"ORBIT", "SIGNAL", "VECTOR", "PULSE"}),
 }
 HIGH: Final = frozenset(
     {
@@ -77,9 +81,16 @@ HIGH: Final = frozenset(
     }
 )
 LOW: Final = frozenset(
-    {"CURVE_CONFIRMED", "FRESHNESS_EXPIRED", "DORMANCY_THRESHOLD", "SNAPSHOT_EXPIRED"}
+    {
+        "CURVE_CONFIRMED",
+        "FRESHNESS_EXPIRED",
+        "DORMANCY_THRESHOLD",
+        "SNAPSHOT_EXPIRED",
+        "FLOW_LAG_EXCEEDED",
+    }
 )
 FRESH: Final = PULSE_TRIGGER_V1.max_observation_age
+FLOW_LAG: Final = MAX_FLOW_LAG
 DORMANT_AFTER: Final = timedelta(seconds=120)
 TICK: Final = timedelta(milliseconds=1)
 KIND: Final = {
@@ -142,6 +153,13 @@ class Schedule:
     counts: dict[str, Any] = field(default_factory=dict)
 
 
+def _instant(value: Any) -> datetime | None:
+    try:
+        return None if value is None else datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
 def _reserves(item: Observation) -> tuple[Decimal, Decimal] | None:
     try:
         quote = Decimal(str(item.facts.get("virtual_quote_reserves")))
@@ -198,6 +216,10 @@ def events_of(launch: Launch, index: Index, mode: KnowledgeMode) -> tuple[list[E
             happened = item.event_time or item.known_at
             add(max(happened + DORMANT_AFTER, item.known_at) + TICK, "DORMANCY_THRESHOLD", key)
             add(item.known_at + FRESH + TICK, "FRESHNESS_EXPIRED", key)
+        if item.kind in {"TRADE_COVERAGE", "TRADE_COVERAGE_GAP"}:
+            end = _instant(item.facts.get("end"))
+            if end is not None:
+                add(max(end + FLOW_LAG, item.known_at) + TICK, "FLOW_LAG_EXCEEDED", key)
         if item.kind in {"HOLDER_READ", "MINT_READ"}:
             add(item.known_at + SNAPSHOT_VALIDITY + TICK, "SNAPSHOT_EXPIRED", key)
     # Creator funding evidence, as admissible in the mode (STRICT: when we knew it).
