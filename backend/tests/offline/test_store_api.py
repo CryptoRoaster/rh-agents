@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from src.api import agents as agents_api
 from src.api.agents_app import create_app
-from src.offline import evaluation, replay, store
+from src.offline import evaluation, pipeline, replay, store
 from src.offline.pipeline import ReplayConfig, run
 from src.offline.pointintime import KnowledgeMode
 from tests.offline import builder as b
@@ -221,7 +221,7 @@ def test_a_later_replay_of_older_data_never_displaces_the_reference(
     assert set(listed) == {newer["run_id"], older["run_id"], onchain["run_id"]}
     assert listed[onchain["run_id"]]["eligible_as_reference"] is False
     assert listed[newer["run_id"]]["discovery_schema"] == 4
-    assert listed[newer["run_id"]]["pipeline"] == "offline-pipeline-v4"
+    assert listed[newer["run_id"]]["pipeline"] == pipeline.PIPELINE_VERSION == "offline-pipeline-v5"
 
     # A reader may pick any verified run, also a reconstruction, on purpose.
     picked = client.get("/api/agents", params={"run": older["run_id"]}).json()
