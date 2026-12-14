@@ -49,8 +49,13 @@ Every Helius attempt, retries included, passes `SharedLedgerPort` below the
    day, month, billing period, DISCOVERY share and the approval's caps, with the
    ledger's clock checks (watermark, no unvouched jump, monotonic drift ≤ 30 s).
    A refusal ends the run (`BUDGET_EXHAUSTED:SHARED_LEDGER:<code>`), nothing sent.
-2. The attempt; then `settle(sent=True)`: a transport failure is not proof
-   that nothing was sent, so no credit ever comes back.
+2. If the run window closed while the ledger was asked, nothing is sent and
+   the reservation is released as proven unsent (`WINDOW_CLOSED`).
+   Otherwise the attempt; then `settle(sent=True)`: a transport failure is not
+   proof that nothing was sent, so no credit ever comes back. The settlement
+   is shielded from the client's exchange timeout; a timeout that fires after
+   the answer arrived halts the port, so the client's retry is refused rather
+   than sending (and billing) the request twice.
 3. On a 200: `Date` valid and within 120 s → `VERIFIED`; skewed, malformed or
    ambiguous → `PROVIDER_FATAL`; missing → accepted as `UNKNOWN` only while the
    run's own attestation holds, else `PROVIDER_FATAL:PROVIDER_DATE_MISSING`.
@@ -60,7 +65,13 @@ Before the claim the run attests the host clock (`host_clock_evidence`,
 independent source must match the host clock within 60 s; the attestation
 then carries the run's window plus 300 s on the run's own monotonic clock.
 After the run the ledger approval is `CONSUMED`; after a crash it is locked
-(`REVOKED`).
+(`REVOKED`). This holds for every way out once the approval is claimed:
+a failure while setting up the observer, in the run, or while closing the
+provider port. It is never left claimed and active.
+
+`depth-runner-v1` (LIVE04) output stays as before. The window offset, the
+window-curve and mayhem counters and the creator-holding facts appear only
+under v2.
 
 ## 4. Lifecycle (operator)
 
