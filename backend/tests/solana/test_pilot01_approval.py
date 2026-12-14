@@ -28,26 +28,28 @@ from src.solana.live.run import (
     limits_document,
     main,
 )
+from src.solana.providerbudget.ledger import CONSUMED_APPROVALS as LEDGER_CONSUMED
+from src.solana.providerbudget.ledger import RETIRED_APPROVALS
 
 # Order RH-CONTINUOUS-OBSERVATION-PILOT-01: 120 min in all, shutdown included.
 ORDER_TOTAL_SECONDS = 7_200
 
 
-def test_the_pilot_approval_is_open_for_its_own_database_only():
-    assert dict(DISCOVERY_APPROVALS) == {PILOT01_APPROVAL: PILOT01}
-    assert PILOT01_APPROVAL not in CONSUMED_APPROVALS
+def test_the_pilot_approval_is_consumed_after_its_one_run():
+    # It ran once (2026-12-14, run eb531452): no database reopens it.
+    assert dict(DISCOVERY_APPROVALS) == {}
+    assert PILOT01_APPROVAL in CONSUMED_APPROVALS
+    assert PILOT01_APPROVAL in LEDGER_CONSUMED and PILOT01_APPROVAL in RETIRED_APPROVALS
     environ = {
         APPROVAL_ENV: PILOT01_APPROVAL,
         HTTP_URL_ENV: "https://rpc.invalid/?api-key=never-sent",
-        "SOLANA_DISCOVERY_DATABASE_URL": "postgresql+asyncpg://u@/solana_continuous_pilot01",
     }
-    url, approval = approve_discovery(environ)
-    assert approval is PILOT01 and url.startswith("https://rpc.invalid/")
-    for other in ("solana_discovery_live05", "solana_continuous_pilot02"):
-        with pytest.raises(Refused, match="bound to the database"):
+    for database in ("solana_continuous_pilot01", "solana_continuous_pilot02"):
+        with pytest.raises(Refused, match="is consumed"):
             approve_discovery(
-                environ | {"SOLANA_DISCOVERY_DATABASE_URL": f"postgresql+asyncpg://u@/{other}"}
+                environ | {"SOLANA_DISCOVERY_DATABASE_URL": f"postgresql+asyncpg://u@/{database}"}
             )
+    assert PILOT01.database == "solana_continuous_pilot01"
 
 
 def test_the_pilot_limits_are_the_orders():

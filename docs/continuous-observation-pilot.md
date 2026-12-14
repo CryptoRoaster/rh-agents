@@ -1,10 +1,11 @@
 # Continuous observation pilot (RH-CONTINUOUS-OBSERVATION-PILOT-01)
 
-Status: **implemented, disabled**. The approval `RH_SOLANA_CONTINUOUS_PILOT_01` is
-defined in `src/solana/live/run.py` (`PILOT01`) but is **not** in
-`DISCOVERY_APPROVALS`, so `discovery-live` refuses it. Opening it needs its own
-reviewed activation commit after an explicit operator start approval. Nothing in
-this change calls a provider.
+Status: **ran once, consumed, disabled**. The approval
+`RH_SOLANA_CONTINUOUS_PILOT_01` (`PILOT01` in `src/solana/live/run.py`) was opened
+by its own activation commit (#154) after the operator's start approval. It had
+its one run on 2026-12-14 (see "The one pilot run" below) and is now in
+`CONSUMED_APPROVALS`, in the runner and in the shared ledger. `DISCOVERY_APPROVALS`
+is empty: `discovery-live` refuses every approval. No resume, no repeat.
 
 Phase 0 rules hold throughout: no order, no signature, no TradeIntent. Every
 analysis record carries `execution: NOT_FORWARDED` and
@@ -108,6 +109,64 @@ earlier run was bound to.
    - add the key to `CONSUMED_APPROVALS` and remove it from
      `DISCOVERY_APPROVALS` (disabled final version);
    - secure the evidence (pilot directory and database dump, owner-only).
+
+## The one pilot run (2026-12-14)
+
+Run `eb531452-d344-42e1-ad2b-7e461ef63b49`, code `0a57b86`, database
+`solana_continuous_pilot01` (fresh, schema 4).
+
+- **Window.** Started 20:58:31Z. The provider deadline was 22:53:31Z and the
+  watchdog kill would have come at 22:56:31Z.
+- **End.** 21:12:16Z, `BUDGET_EXHAUSTED:RECONNECTS_EXHAUSTED`, after 13 min 45 s.
+- **Ledger.** The shared-ledger approval ended `CONSUMED`. The watchdog saw the
+  observer end on its own (`observer_gone`), and the analyst ended `final`.
+
+What happened:
+
+- **The PumpPortal discovery stream never connected.** There were 21
+  connection attempts, every one a `disconnect:TimeoutError`, and 20 reconnects,
+  which is the ordered cap. Not one subscription was acknowledged.
+- **No data, no provider request.** 0 WebSocket messages and 0 bytes were
+  received, so there were 0 claims and 0 launches. The ladder admitted nobody,
+  so no Helius request was sent: 0 attempts, 0 reserved credits.
+- **The guard behaved as designed.** It stopped the run on the reconnect cap
+  instead of waiting out the window.
+- **The cause is unverified.** Before the run, a plain TCP connect to
+  `pumpportal.fun:443` succeeded, and DNS resolved. The WebSocket handshake
+  timed out inside the run. Whether the cause was a provider outage, a ban, or
+  the network path is NOT_VERIFIED: diagnosing it would need further provider
+  contact, which the order does not allow.
+- **One launcher refusal before the run.** The first launcher attempt (20:56Z)
+  stopped before any provider contact: its one SNTP reading timed out. The
+  approval was not claimed. The launcher now tries SNTP up to five times; the
+  second attempt started the run.
+
+The run leaves no basis for evaluating the pilot:
+
+- capacity against the simulation;
+- credits per stage;
+- coverage and freshness;
+- agent correctness on live data;
+- ANCHOR with fresher data;
+- the hypotheses.
+
+The analyst recorded 0 cases, 0 decisions and 0 hypotheses (`evaluate`:
+nothing to evaluate). The capacity figures in "Verification without a provider"
+remain the only evidence, and they come from replays and simulation, not from
+live data.
+
+Integrity:
+
+- **Historical databases unchanged.** LIVE02, LIVE04, LIVE05 and wallet
+  intelligence have byte-identical table digests before and after the run.
+- **Shared ledger only gained rows.** It gained the approval, its events and two
+  clock events (the operator clock confirmation after the gap of more than 6 h).
+  Day and month counters are unchanged: 0 credits.
+- **Evidence is owner-only and outside the repository:**
+  - the database dump;
+  - the pilot directory;
+  - the logs;
+  - the analyst and evaluate output.
 
 ## Cockpit
 
