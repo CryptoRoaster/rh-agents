@@ -221,6 +221,8 @@ async def run_depth(
             {
                 "launch_id": str(launch_id),
                 "rank": row["rank"],
+                # paced-first-come-v1, or mayhem-targeted-v1 (LIVE05: taken for its mode)
+                "rule": row["rule"],
                 "mint": row["mint"],
                 "symbol": row["symbol"],
                 "name": row["name"],
@@ -382,7 +384,9 @@ async def launch_depth(
                     )
                     .where(
                         account_snapshots.c.launch_id == launch_id,
-                        account_snapshots.c.purpose.in_(("DEPTH_HOLDERS", "DEPTH_CURVE")),
+                        account_snapshots.c.purpose.in_(
+                            ("DEPTH_HOLDERS", "DEPTH_CURVE", "DEPTH_WINDOW_CURVE")
+                        ),
                     )
                     .order_by(account_snapshots.c.read_at)
                 )
@@ -432,6 +436,8 @@ async def launch_depth(
                     "top10_share_excl_curve": facts.get("top10_share_excl_curve"),
                     "curve_held_share": facts.get("curve_held_share"),
                     "creator_among_top": facts.get("creator_among_top"),
+                    "creator_holding": facts.get("creator_holding"),
+                    "creator_held_share": facts.get("creator_held_share"),
                     "owners": (facts.get("owners") or [])[:20],
                     "scope": facts.get("scope"),
                 }
@@ -443,6 +449,11 @@ async def launch_depth(
                     "slot": read["slot"],
                     "status": read["status"],
                     "price_lamports_per_raw": _price(facts),
+                    # DEPTH_WINDOW_CURVE (LIVE05): read right before a trade window.
+                    "read_for": "TRADE_WINDOW"
+                    if read["purpose"] == "DEPTH_WINDOW_CURVE"
+                    else "CURVE_PATH",
+                    "is_mayhem_mode": facts.get("is_mayhem_mode"),
                     "complete": facts.get("complete"),
                     "real_quote_reserves": facts.get("real_quote_reserves"),
                 }

@@ -409,6 +409,7 @@ async def host_clock_evidence(
     required: bool,
     statement: ClockStatement | None = None,
     monotonic: Callable[[], float] = time.monotonic,
+    lifetime_seconds: float = ATTESTATION_RUN_LIFETIME_SECONDS,
 ) -> dict[str, Any] | None:
     """The host clock attestation a run's time checks stand on, made here.
 
@@ -437,7 +438,9 @@ async def host_clock_evidence(
         evidence = await budget.fresh_clock_attestation(event_id=made["event_id"])
     except BudgetRefused as refused:
         raise Refused(f"{refused.code}: the host clock attestation was refused") from None
-    remaining = ATTESTATION_RUN_LIFETIME_SECONDS - float(evidence["age_seconds"])
+    if not 0 < lifetime_seconds <= 2 * 3600:
+        raise ValueError("An attestation lasts a run: 1 s .. 2 h")
+    remaining = lifetime_seconds - float(evidence["age_seconds"])
     return {**evidence, "attested_until": anchor + max(0.0, remaining)}
 
 

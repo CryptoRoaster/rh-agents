@@ -93,7 +93,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
@@ -124,6 +124,7 @@ from src.solana.live.observer import Observer, ObserverConfig, ObserverMode
 from src.solana.live.pumpportal import PUMPPORTAL_URL
 from src.solana.live.pumpportal_fixture import HeliusFixturePort, PumpPortalFixturePort
 from src.solana.live.pumpportal_fixture import build_scenario as build_discovery_scenario
+from src.solana.live.sharedguard import SHARED_LEDGER_VERSION
 from src.solana.live.state import LedgerRefused
 from src.solana.live.views import Views
 from src.solana.live.watchdog import (
@@ -164,6 +165,15 @@ LIVE02_RUN_LIMITS: Final = {
 }
 LIVE03_APPROVAL: Final = "RH_SOLANA_LIVE_OBSERVATION_03"
 LIVE04_APPROVAL: Final = "RH_SOLANA_LIVE_OBSERVATION_04"
+LIVE05_APPROVAL: Final = "RH_SOLANA_LIVE_OBSERVATION_05"
+# The shared-ledger approval of a discovery run lasts its window plus this
+# margin for the start (activation, claim, checks); the run's own deadlines
+# end every request long before.
+LEDGER_START_MARGIN_SECONDS: Final = 900
+# How long the host clock attestation a run makes carries answers without a
+# provider `Date`: its window plus a start margin, on its own monotonic clock
+# (the shared ledger refuses a wall clock that drifts from it by > 30 s).
+ATTESTATION_START_MARGIN_SECONDS: Final = 300
 
 
 @dataclass(frozen=True)
@@ -194,6 +204,11 @@ class DiscoveryApproval:
     # version (`SOLANA_LIVE_CODE_SHA` = git HEAD), database identity, provider
     # hosts, limits and duration.
     bind_claim: bool = False
+    # Every Helius attempt also books the shared budget ledger (consumer
+    # DISCOVERY, an approval of the same key there, claimed by the run) and
+    # every answer's provider clock is judged against an attested host clock
+    # (`src.solana.live.sharedguard`).
+    shared_ledger: bool = False
 
 
 LIVE03: Final = DiscoveryApproval(
@@ -245,6 +260,43 @@ LIVE04: Final = DiscoveryApproval(
     stop_on_rate_limited=True,
     exclusive=True,
     bind_claim=True,
+)
+# LIVE05: fewer launches, followed deeper (docs/solana-live05-runner.md).
+LIVE05_DEPTH: Final = DepthConfig(
+    max_followed=40,
+    discovery_seconds=2_700,
+    follow_seconds=1_800,
+    holder_offsets=(30, 120, 300, 900, 1_800),
+    trade_offsets=(60, 120, 180, 300, 600, 900, 1_200, 1_800),
+    max_mayhem_targeted=10,
+    mayhem_max_age_seconds=120,
+    window_curve_reads=True,
+    event_details=True,
+    creator_due_seconds=30,
+)
+LIVE05: Final = DiscoveryApproval(
+    key=LIVE05_APPROVAL,
+    database="solana_discovery_live05",
+    max_duration_seconds=4_560,
+    run_limits=MappingProxyType(
+        {
+            Provider.HELIUS_FREE: PeriodLimits(credits=12_500, requests=3_500),
+            Provider.PUMPPORTAL_FREE: PeriodLimits(
+                credits=0, ws_messages=10_000, ws_bytes=20_000_000, reconnects=20
+            ),
+        }
+    ),
+    allowed_methods=LIVE04.allowed_methods,
+    helius_attempts_per_second=5,
+    helius_credit_rate=(2_000, 300.0),
+    predecessor_key=None,
+    depth=LIVE05_DEPTH,
+    schema_version=4,
+    fresh_database=True,
+    stop_on_rate_limited=True,
+    exclusive=True,
+    bind_claim=True,
+    shared_ledger=True,
 )
 # Only these URL parameters may accompany an approved run's database: one
 # such as `database=` or `dbname=` would connect elsewhere than the URL names.
@@ -298,9 +350,11 @@ def provider_url(environ: Mapping[str, str], name: str, scheme: str) -> str:
 CONSUMED_APPROVALS: Final = frozenset(
     {APPROVED_ORDER, DISCOVERY_APPROVED_ORDER, LIVE03_APPROVAL, LIVE04_APPROVAL}
 )
-# Approvals `discovery-live` accepts now: none. LIVE03 and LIVE04 stay defined
-# above as the record of what their runs were allowed to do.
-DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType({})
+# Approvals `discovery-live` accepts now: LIVE05 only (one run). LIVE03 and
+# LIVE04 stay defined above as the record of what their runs were allowed to do.
+DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType(
+    {LIVE05_APPROVAL: LIVE05}
+)
 
 
 def approve_live(environ: Mapping[str, str]) -> tuple[str, str]:
@@ -560,7 +614,7 @@ def limits_document(approval: DiscoveryApproval) -> dict[str, Any]:
         "schema_version": approval.schema_version,
         "fresh_database": approval.fresh_database,
         "stop_on_rate_limited": approval.stop_on_rate_limited,
-    }
+    } | ({"shared_ledger": SHARED_LEDGER_VERSION} if approval.shared_ledger else {})
 
 
 def limits_digest(approval: DiscoveryApproval) -> str:
@@ -668,7 +722,9 @@ def identity_hook(
     return write
 
 
-async def _observe_combined(observer: CombinedObserver) -> int:
+async def _observe_combined(
+    observer: CombinedObserver, extra: Callable[[], dict[str, Any]] | None = None
+) -> int:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for name in (signal.SIGINT, signal.SIGTERM):
@@ -691,9 +747,289 @@ async def _observe_combined(observer: CombinedObserver) -> int:
         "claims": result.stats["claims"],
         "helius_paused": result.stats["helius_paused"],
         "gaps": len(result.stats["gaps"]),
-    }
-    print(json.dumps(summary, indent=2, sort_keys=True))
+    } | ({} if extra is None else extra())
+    print(json.dumps(summary, indent=2, sort_keys=True, default=str))
     return 0 if result.stop_reason in {"DURATION_REACHED", "STOP_REQUESTED"} else 3
+
+
+# -- the shared budget ledger (LIVE05 on) ------------------------------------------
+
+
+@dataclass
+class SharedLedger:
+    """The pinned shared ledger as one discovery run uses it."""
+
+    budget: Any  # SharedBudget
+    engine: Any  # AsyncEngine
+    attestation: dict[str, Any] | None = None
+
+
+def clock_statement(args: argparse.Namespace) -> Any:
+    """The operator's (or the launcher's independent source's) UTC time, or Refused."""
+    from src.solana.wallets.live import OPERATOR_NAME, ClockStatement
+
+    stated, source, operator = (
+        getattr(args, "stated_utc", None),
+        getattr(args, "clock_source", None),
+        getattr(args, "operator", None),
+    )
+    if not stated or not source or not operator:
+        raise Refused(
+            "HOST_CLOCK_NOT_ATTESTED: a run on the shared ledger states the UTC time read "
+            "from an independent source (--stated-utc, --clock-source, --operator)"
+        )
+    try:
+        when = datetime.fromisoformat(stated)
+    except ValueError:
+        raise Refused("--stated-utc is not an ISO time") from None
+    if when.tzinfo is None:
+        raise Refused("--stated-utc needs a time zone (UTC)")
+    if not OPERATOR_NAME.fullmatch(operator):
+        raise Refused("--operator is 1..60 letters, digits, '_.@ -'")
+    return ClockStatement(stated=when.astimezone(UTC), source=source, operator=operator)
+
+
+async def open_shared_ledger(environ: Mapping[str, str]) -> SharedLedger:
+    """The pinned shared ledger (its own URL and id variables), checked; or Refused."""
+    from sqlalchemy.ext.asyncio import create_async_engine as create_budget_engine
+
+    from src.solana.providerbudget.ledger import SharedBudget
+    from src.solana.providerbudget.persistence import (
+        BudgetIsolationError,
+        LedgerUnavailable,
+        assert_budget_database,
+        budget_url,
+        pinned_ledger,
+    )
+    from src.solana.providerbudget.persistence import schema_version as budget_schema
+
+    try:
+        engine = create_budget_engine(budget_url(environ), pool_pre_ping=True)
+    except (BudgetIsolationError, LedgerUnavailable) as error:
+        raise Refused(f"shared ledger: {error}") from None
+    try:
+        async with engine.connect() as connection:
+            await assert_budget_database(connection)
+            if await budget_schema(connection) is None:
+                raise Refused("shared ledger: the ledger schema is missing")
+        budget = SharedBudget(
+            async_sessionmaker(engine, expire_on_commit=False), ledger_id=pinned_ledger(environ)
+        )
+        await budget.check()
+    except (BudgetIsolationError, LedgerUnavailable) as error:
+        await engine.dispose()
+        raise Refused(f"shared ledger: {error}") from None
+    except BaseException:
+        await engine.dispose()
+        raise
+    return SharedLedger(budget=budget, engine=engine)
+
+
+def ledger_spec(
+    approval: DiscoveryApproval,
+    *,
+    code: str,
+    starts_at: datetime,
+    ends_at: datetime,
+    operator: str,
+) -> Any:
+    """The shared-ledger approval of a discovery approval: its caps, methods, window,
+    bound to the code version and the limits digest."""
+    from src.solana.providerbudget.ledger import HELIUS_FREE, ApprovalSpec
+
+    limits = approval.run_limits[Provider.HELIUS_FREE]
+    assert limits.credits is not None and limits.requests is not None
+    return ApprovalSpec(
+        approval_id=approval.key,
+        scope="DISCOVERY_LIVE_OBSERVATION",
+        provider=HELIUS_FREE,
+        methods=sorted(approval.allowed_methods),
+        max_duration_seconds=int(approval.max_duration_seconds) + LEDGER_START_MARGIN_SECONDS,
+        wallet_limit=0,
+        request_limit=int(limits.requests),
+        credit_limit=int(limits.credits),
+        starts_at=starts_at,
+        ends_at=ends_at,
+        issued_by=operator,
+        provenance={
+            "order": "RH-LIVE05-AGENT-VALIDATION-01",
+            "code_version": code,
+            "database": approval.database,
+            "limits_digest": limits_digest(approval),
+            "consumer": "DISCOVERY",
+        },
+    )
+
+
+def check_ledger_approval(
+    info: Mapping[str, Any] | None,
+    approval: DiscoveryApproval,
+    *,
+    now: datetime,
+    duration: float,
+    expect_state: str = "ACTIVE",
+) -> None:
+    """The shared-ledger approval matches the code's approval exactly, or Refused."""
+    if info is None:
+        raise Refused(f"shared ledger: {approval.key} is not issued there")
+    if info["state"] != expect_state:
+        raise Refused(f"shared ledger: {approval.key} is {info['state']}, not {expect_state}")
+    limits = approval.run_limits[Provider.HELIUS_FREE]
+    if (
+        info["scope"] != "DISCOVERY_LIVE_OBSERVATION"
+        or set(info["methods"]) != set(approval.allowed_methods)
+        or info["request_limit"] != limits.requests
+        or info["credit_limit"] != limits.credits
+        or info["wallet_limit"] != 0
+    ):
+        raise Refused(f"shared ledger: {approval.key} does not carry the approval's limits")
+    if info.get("claimed"):
+        raise Refused(f"shared ledger: {approval.key} is already claimed by a run")
+    if expect_state == "ACTIVE":
+        end = info.get("effective_end")
+        if end is None or end < now + timedelta(seconds=duration):
+            raise Refused(f"shared ledger: {approval.key} ends before the run would end")
+
+
+async def ledger_provenance(shared: SharedLedger, approval_id: str) -> dict[str, Any]:
+    from sqlalchemy import select
+
+    from src.solana.providerbudget.sql import approvals
+
+    async with shared.budget.sessions() as session:
+        row = (
+            await session.execute(
+                select(approvals.c.provenance).where(approvals.c.approval_id == approval_id)
+            )
+        ).one_or_none()
+    return {} if row is None or row.provenance is None else dict(row.provenance)
+
+
+async def ledger_command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
+    """`ledger-issue`, `ledger-activate`, `ledger-status`, `ledger-finish` for a
+    discovery approval that runs on the shared ledger. Nothing here is sent."""
+    approval = DISCOVERY_APPROVALS.get(args.approval_id)
+    if args.approval_id in CONSUMED_APPROVALS:
+        raise Refused(f"{args.approval_id} is consumed")
+    if approval is None or not approval.shared_ledger:
+        raise Refused(f"{args.approval_id} is no open discovery approval on the shared ledger")
+    if args.command in ("ledger-issue", "ledger-activate", "ledger-finish") and (
+        args.confirm_approval_id != args.approval_id
+    ):
+        raise Refused("--confirm-approval-id must repeat the approval id")
+    shared = await open_shared_ledger(environ)
+    try:
+        budget = shared.budget
+        if args.command == "ledger-status":
+            info = await budget.approval(approval.key)
+            print(
+                json.dumps(
+                    {
+                        "approval": None
+                        if info is None
+                        else {
+                            k: v.isoformat() if isinstance(v, datetime) else v
+                            for k, v in info.items()
+                        },
+                        "provenance": await ledger_provenance(shared, approval.key),
+                        "limits_digest": limits_digest(approval),
+                    },
+                    indent=2,
+                    sort_keys=True,
+                    default=str,
+                )
+            )
+            return 0
+        from src.solana.providerbudget.ledger import BudgetRefused
+
+        try:
+            if args.command == "ledger-issue":
+                code = code_version(environ)
+                starts = datetime.fromisoformat(args.window_start)
+                ends = datetime.fromisoformat(args.window_end)
+                if starts.tzinfo is None or ends.tzinfo is None:
+                    raise Refused("--window-start/--window-end need a time zone")
+                if not timedelta(0) < ends - starts <= timedelta(hours=6):
+                    raise Refused("the approval window is positive and at most 6 h")
+                await budget.issue(
+                    ledger_spec(
+                        approval, code=code, starts_at=starts, ends_at=ends, operator=args.operator
+                    )
+                )
+            elif args.command == "ledger-activate":
+                info = await budget.approval(approval.key)
+                check_ledger_approval(
+                    info,
+                    approval,
+                    now=datetime.now(UTC),
+                    duration=0,
+                    expect_state="ISSUED",
+                )
+                provenance = await ledger_provenance(shared, approval.key)
+                if provenance.get("limits_digest") != limits_digest(approval):
+                    raise Refused("shared ledger: the issued approval has another limits digest")
+                await budget.activate(approval.key, actor=args.operator)
+            else:  # ledger-finish: CONSUMED after the run, REVOKED if it never ran
+                from src.solana.providerbudget.ledger import ApprovalState
+
+                state = ApprovalState.REVOKED if args.revoke else ApprovalState.CONSUMED
+                await budget.finish(approval.key, actor=args.operator, state=state)
+        except BudgetRefused as refused:
+            raise Refused(f"shared ledger: {refused.code}") from None
+        info = await budget.approval(approval.key)
+        print(json.dumps(info, indent=2, sort_keys=True, default=str))
+        return 0
+    finally:
+        await shared.engine.dispose()
+
+
+async def prepare_shared_run(
+    environ: Mapping[str, str],
+    approval: DiscoveryApproval,
+    args: argparse.Namespace,
+    *,
+    code: str | None,
+) -> SharedLedger:
+    """Before the claim: the ledger approval matches, and the host clock is
+    attested by this process (`host_clock_evidence`, its lifetime the run's
+    window plus a start margin). Nothing is sent."""
+    from src.solana.wallets.live import Refused as PilotRefused
+    from src.solana.wallets.live import host_clock_evidence
+
+    statement = clock_statement(args)
+    shared = await open_shared_ledger(environ)
+    try:
+        info = await shared.budget.approval(approval.key)
+        check_ledger_approval(info, approval, now=datetime.now(UTC), duration=args.duration)
+        provenance = await ledger_provenance(shared, approval.key)
+        if provenance.get("code_version") != code or provenance.get(
+            "limits_digest"
+        ) != limits_digest(approval):
+            raise Refused(
+                f"shared ledger: {approval.key} was issued for another code version or limits"
+            )
+        try:
+            shared.attestation = await host_clock_evidence(
+                shared.budget,
+                required=True,
+                statement=statement,
+                lifetime_seconds=float(args.duration) + ATTESTATION_START_MARGIN_SECONDS,
+            )
+        except PilotRefused as error:
+            raise Refused(str(error)) from None
+    except BaseException:
+        await shared.engine.dispose()
+        raise
+    return shared
+
+
+async def close_shared_run(shared: SharedLedger, approval_id: str, *, crashed: bool) -> str:
+    """After the run: the approval is consumed (one run), or locked after a crash."""
+    from src.solana.live.calibration import finish, lock
+
+    if crashed:
+        return await lock(shared.budget, approval_id, actor="discovery-run-crash")
+    return await finish(shared.budget, approval_id, actor="discovery-run-end")
 
 
 async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
@@ -706,8 +1042,12 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
         check_discovery_duration(args.duration, approval.max_duration_seconds)
         if approval.bind_claim:
             code_version(environ)
+        if approval.shared_ledger:
+            clock_statement(args)
         if args.identity_file is not None:
             check_identity_file(args.identity_file)
+    if args.command.startswith("ledger-"):  # the shared ledger only: no observer database
+        return await ledger_command(args, environ)
     if args.command == "depth-fixture":
         if not FIXTURE_DEPTH.discovery_seconds <= args.duration <= MAX_DISCOVERY_LIVE_DURATION:
             raise Refused(
@@ -803,6 +1143,11 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
         await check_bound_database(sessions, approval)
         if approval.exclusive:
             check_exclusive(os.getpid())
+        shared = (
+            await prepare_shared_run(environ, approval, args, code=code)
+            if approval.shared_ledger
+            else None
+        )
         run_id = uuid4()
         hosts = f"{provider_host(PUMPPORTAL_URL)}+{provider_host(helius_url)}"
         record: dict[str, Any] | None = None
@@ -820,44 +1165,94 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
             }
         # The account's own home (from the password database), not $HOME: a
         # changed environment never finds a fresh marker directory.
-        claim_approval(Path(pwd.getpwuid(os.getuid()).pw_dir), approval.key, record)
-        if record is not None:
-            await claim_in_database(sessions, approval, record)
+        try:
+            claim_approval(Path(pwd.getpwuid(os.getuid()).pw_dir), approval.key, record)
+            if record is not None:
+                await claim_in_database(sessions, approval, record)
+            if shared is not None:
+                from src.solana.live.sharedguard import claim_token
+                from src.solana.providerbudget.ledger import BudgetRefused
+
+                try:
+                    await shared.budget.claim(
+                        approval.key, run_token=claim_token(run_id), actor="discovery-live"
+                    )
+                except BudgetRefused as refused:
+                    raise Refused(f"shared ledger: {refused.code}") from None
+        except BaseException:
+            if shared is not None:
+                await shared.engine.dispose()
+            raise
         from src.solana.live import net  # the only network import, after the approval
 
         helius = net.HttpxPort()
-        try:
-            return await _observe_combined(
-                CombinedObserver(
-                    CombinedConfig(
-                        mode=CombinedMode.LIVE_OBSERVE,
-                        # Its own key: a run budget (and any billing) belongs to one approval.
-                        approval_key=approval.key,
-                        duration_seconds=args.duration,
-                        run_limits=dict(approval.run_limits),
-                        stop_on_helius_exhausted=True,
-                        allowed_methods=approval.allowed_methods,
-                        helius_attempts_per_second=approval.helius_attempts_per_second,
-                        helius_credit_rate=approval.helius_credit_rate,
-                        single_run=True,
-                        run_scope=True,
-                        stop_on_rate_limited=approval.stop_on_rate_limited,
-                        depth=approval.depth,
-                    ),
-                    sessions=sessions,
-                    ws_port=net.WebsocketsPort(),
-                    ws_url=PUMPPORTAL_URL,
-                    http_port=helius,
-                    http_url=helius_url,
-                    provider_hosts=hosts,
-                    on_deadlines=None
-                    if args.identity_file is None
-                    else identity_hook(args.identity_file, approval.key),
-                    run_id=run_id,
-                )
+        port: Any = helius
+        if shared is not None:
+            from src.solana.live.sharedguard import SharedLedgerPort, claim_token
+
+            assert shared.attestation is not None
+            port = SharedLedgerPort(
+                helius,
+                shared.budget,
+                approval_id=approval.key,
+                claim=claim_token(run_id),
+                allowed_methods=approval.allowed_methods,
+                attested_until=float(shared.attestation["attested_until"]),
             )
+        crashed = True
+        try:
+            combined = CombinedObserver(
+                CombinedConfig(
+                    mode=CombinedMode.LIVE_OBSERVE,
+                    # Its own key: a run budget (and any billing) belongs to one approval.
+                    approval_key=approval.key,
+                    duration_seconds=args.duration,
+                    run_limits=dict(approval.run_limits),
+                    stop_on_helius_exhausted=True,
+                    allowed_methods=approval.allowed_methods,
+                    helius_attempts_per_second=approval.helius_attempts_per_second,
+                    helius_credit_rate=approval.helius_credit_rate,
+                    single_run=True,
+                    run_scope=True,
+                    stop_on_rate_limited=approval.stop_on_rate_limited,
+                    depth=approval.depth,
+                ),
+                sessions=sessions,
+                ws_port=net.WebsocketsPort(),
+                ws_url=PUMPPORTAL_URL,
+                http_port=port,
+                http_url=helius_url,
+                provider_hosts=hosts,
+                on_deadlines=None
+                if args.identity_file is None
+                else identity_hook(args.identity_file, approval.key),
+                run_id=run_id,
+            )
+            if shared is not None:
+                port.closed = combined.window_closed
+            code_exit = await _observe_combined(
+                combined,
+                extra=None
+                if shared is None
+                else lambda: {
+                    "shared_ledger": port.stats(),
+                    "host_clock_attestation": {
+                        k: v
+                        for k, v in (shared.attestation or {}).items()
+                        if k in ("event_id", "attested_at", "age_seconds")
+                    },
+                },
+            )
+            crashed = False
+            return code_exit
         finally:
             await helius.aclose()
+            if shared is not None:
+                try:
+                    state = await close_shared_run(shared, approval.key, crashed=crashed)
+                    print(json.dumps({"shared_ledger_approval_state": state}), file=sys.stderr)
+                finally:
+                    await shared.engine.dispose()
     if args.command == "fixture":
         scenario = build_scenario(started, speed=args.speed)
         ws = FixtureWsPort(scenario)
@@ -936,6 +1331,26 @@ def parser() -> argparse.ArgumentParser:
         default=None,
         help="write this run's identity for the watchdog (a new file, mode 0600)",
     )
+    # A run on the shared ledger attests the host clock itself (independent source).
+    discovery_live.add_argument("--stated-utc", default=None)
+    discovery_live.add_argument("--clock-source", default=None)
+    discovery_live.add_argument("--operator", default=None)
+    for name, text_ in (
+        ("ledger-issue", "issue the discovery approval in the shared ledger (ISSUED)"),
+        ("ledger-activate", "activate it (ACTIVE): its effective end starts now"),
+        ("ledger-status", "print it as the shared ledger holds it"),
+        ("ledger-finish", "consume it after its run (or --revoke it unused)"),
+    ):
+        sub = commands.add_parser(name, help=text_)
+        sub.add_argument("--approval-id", required=True)
+        if name != "ledger-status":
+            sub.add_argument("--confirm-approval-id", required=True)
+            sub.add_argument("--operator", required=True)
+        if name == "ledger-issue":
+            sub.add_argument("--window-start", required=True)
+            sub.add_argument("--window-end", required=True)
+        if name == "ledger-finish":
+            sub.add_argument("--revoke", action="store_true")
     commands.add_parser("stop", help="ask a running observer to stop")
     commands.add_parser("status", help="print the cockpit status as JSON")
     commands.add_parser("budgets", help="print the provider day/month/run budgets as JSON")

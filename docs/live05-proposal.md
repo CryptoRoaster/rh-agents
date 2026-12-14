@@ -1,10 +1,10 @@
-# LIVE05: proposal (prepared, disabled)
+# LIVE05: proposal
 
-Order `RH-INTELLIGENCE-CALIBRATION-01`, section G. **Nothing here is
-enabled.** `src/solana/live/run.py` holds no discovery approval
-(`DISCOVERY_APPROVALS` is empty), LIVE01–LIVE04 are refused by code, no
-database exists for LIVE05 and no migration was made.
-`backend/tests/solana/test_live05_disabled.py` fails if that changes.
+Order `RH-INTELLIGENCE-CALIBRATION-01`, section G, written while LIVE05 was
+disabled. **Implemented** by order `RH-LIVE05-AGENT-VALIDATION-01`: see
+`docs/solana-live05-runner.md` for what the code enforces (the depth plan
+became `depth-runner-v2`; every attempt is also booked in the shared budget
+ledger; the run attests the host clock). The proposal below is kept as written.
 
 ## Why another run
 

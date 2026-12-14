@@ -959,6 +959,20 @@ def holder_facts(
         "supply_basis": "mint supply read" if supply else "UNKNOWN (mint not read)",
         "creator_among_top": record.creator is not None
         and any(owner == record.creator for owner, _ in others),
+        # The creator's own holding where the largest accounts show it; outside
+        # them it is below the smallest one seen (never zero).
+        "creator_holding": "CREATOR_UNKNOWN"
+        if record.creator is None
+        else (
+            "AMONG_LARGEST"
+            if any(owner == record.creator for owner, _ in others)
+            else "NOT_AMONG_LARGEST"
+        ),
+        "creator_held_share": share(
+            sum(amount for owner, amount in others if owner == record.creator)
+        )
+        if record.creator is not None and any(owner == record.creator for owner, _ in others)
+        else None,
         "note": "Holder concentration; not WHALES (trader flow concentration).",
     }
 
