@@ -33,16 +33,21 @@ from src.solana.live.run import (
 ORDER_TOTAL_SECONDS = 7_200
 
 
-def test_the_pilot_approval_is_not_open():
-    assert PILOT01_APPROVAL not in DISCOVERY_APPROVALS
+def test_the_pilot_approval_is_open_for_its_own_database_only():
+    assert dict(DISCOVERY_APPROVALS) == {PILOT01_APPROVAL: PILOT01}
     assert PILOT01_APPROVAL not in CONSUMED_APPROVALS
     environ = {
         APPROVAL_ENV: PILOT01_APPROVAL,
         HTTP_URL_ENV: "https://rpc.invalid/?api-key=never-sent",
         "SOLANA_DISCOVERY_DATABASE_URL": "postgresql+asyncpg://u@/solana_continuous_pilot01",
     }
-    with pytest.raises(Refused, match="not approved"):
-        approve_discovery(environ)
+    url, approval = approve_discovery(environ)
+    assert approval is PILOT01 and url.startswith("https://rpc.invalid/")
+    for other in ("solana_discovery_live05", "solana_continuous_pilot02"):
+        with pytest.raises(Refused, match="bound to the database"):
+            approve_discovery(
+                environ | {"SOLANA_DISCOVERY_DATABASE_URL": f"postgresql+asyncpg://u@/{other}"}
+            )
 
 
 def test_the_pilot_limits_are_the_orders():
