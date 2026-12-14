@@ -777,5 +777,7 @@ def test_discovery_live_wires_the_identity_file_into_its_own_run():
         "check_identity_file(args.identity_file)"
     )
     branch = source[source.index('if args.command == "discovery-live":\n        helius_url') :]
-    branch = branch[: branch.index("finally:")]
+    branch = branch[: branch.index("return await _discovery_live(")]
+    helper = inspect.getsource(run._discovery_live)  # the run after its checks
+    branch += helper[: helper.index("    finally:")]
     assert "identity_hook(args.identity_file, approval.key)" in branch
