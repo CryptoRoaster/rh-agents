@@ -174,6 +174,55 @@ export interface RunSummary {
   conflict_origins?: Counts;
   curve_model?: Counts;
   curve_variants?: Counts;
+  // Since pipeline v5: the analytical layer, apart from the operational verdicts.
+  analysis?: AnalysisSummary;
+}
+
+// The analytical layer of one replay (backend src/offline/analysis.py). A
+// judgement is analytical evidence only: it never grants a trade.
+export interface RoleAnalysis {
+  assessed: number;
+  evaluated: number;
+  status: Counts;
+  judgements: Counts;
+  directions: Counts;
+  abstentions?: Counts;
+  latest_assessed?: {
+    as_of: string;
+    judgement: string;
+    basis: string | null;
+    evidence_available: string[];
+    evidence_missing: string[];
+  } | null;
+  capabilities?: {
+    analyses: string[];
+    needs: string[];
+    missing_by_design: string[];
+  };
+  judging?: boolean;
+}
+
+export interface AnalysisSummary {
+  version: string;
+  label: string;
+  trade_release?: "NOT_GRANTED";
+  model?: { state: string; reason: string; model_calls: number };
+  resources?: {
+    provider_calls: number;
+    model_calls: number;
+    reserved_credits: number;
+  };
+  roles: Record<string, RoleAnalysis>;
+}
+
+// How a run was produced: fixed offsets, an event schedule, or a kill-switch run.
+export function replayKind(config: Manifest["config"] | undefined): string {
+  return config?.schedule ? "EVENT-REPLAY" : "OFFLINE-REPLAY";
+}
+
+// The top abstention reasons are what blocks a role from judging.
+export function blockingReasons(item: RoleAnalysis | undefined, n = 2) {
+  return topEntries(item?.abstentions, n);
 }
 
 export interface EvaluationRow {
@@ -221,6 +270,14 @@ export interface Manifest {
     workflow: string;
     intake_policy: string;
     pipeline: string;
+    // Since pipeline v5.
+    analysis?: string | null;
+    schedule?: {
+      kind: "EVENTS";
+      digest: string;
+      cases: number;
+      decisions: number;
+    } | null;
   };
   counts: { decisions: number; cases: number };
   execution: { forwarded: number; boundary: string };
