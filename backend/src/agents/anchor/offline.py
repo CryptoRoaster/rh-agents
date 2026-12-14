@@ -149,7 +149,12 @@ def assessment(view: CaseView) -> dict[str, Any]:
         "curve_variant": variant,
         "round_trip_model": "NOT_MODELLED_RESERVE_ADJUSTMENT" if adjusting else "CONSTANT_PRODUCT",
         "state_source": state.source,
-        "state_age_seconds": round((view.decision_at - state.known_at).total_seconds(), 3),
+        # The age of the newest read or trade that showed this state: a fresh read
+        # repeating an unchanged state makes it current (as PULSE measures it).
+        "state_age_seconds": round((view.decision_at - state.seen_known_at).total_seconds(), 3),
+        "state_unchanged_since_seconds": round(
+            (view.decision_at - state.known_at).total_seconds(), 3
+        ),
         "price_unit": market.RAW_UNIT if places is None else market.SOL_UNIT,
         "marginal_price": shown(price),
         "virtual_quote_reserves_lamports": str(quote),

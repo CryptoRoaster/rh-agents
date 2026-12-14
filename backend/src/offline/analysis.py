@@ -37,6 +37,7 @@ from typing import Any, Final
 
 from src.agents.pulse.policy import PULSE_TRIGGER_V1
 from src.offline import market
+from src.offline.contract import Observation
 from src.offline.evidence import trade_events
 from src.offline.findings import AgentFinding
 from src.offline.pointintime import CaseView
@@ -526,6 +527,55 @@ def _instant(value: Any) -> datetime | None:
     return moment if moment.tzinfo is not None else None
 
 
+def _reaches(trade: Observation, read: Observation) -> bool | None:
+    pairs = (
+        (trade.facts.get("virtual_quote_reserves"), read.facts.get("virtual_quote_reserves")),
+        (trade.facts.get("virtual_token_reserves"), read.facts.get("virtual_token_reserves")),
+    )
+    checked: list[bool] = []
+    for left_value, right_value in pairs:
+        left, right = _decimal(left_value), _decimal(right_value)
+        if left is None or right is None or right <= 0:
+            return None
+        checked.append(abs(left - right) / right <= CLAIM_TOLERANCE)
+    return all(checked)
+
+
+def _sale_contradicted(view: CaseView, creator: str) -> str | None:
+    """Evidence that contradicts 'no creator sale' despite trade coverage."""
+    claim = view.latest("NEW_TOKEN_CLAIM")
+    stated = None if claim is None else claim.facts.get("creator")
+    if isinstance(stated, str) and stated and stated != creator:
+        return "CREATOR_CONFLICT_CLAIM_VS_READ"
+    bought = None if claim is None else _decimal(claim.facts.get("initial_buy_tokens"))
+    # The creator's holding per read: its share where the read states it, else
+    # its listed account amount (reads before the share was recorded). Only
+    # like with like is compared.
+    held: list[tuple[str, Decimal]] = []
+    for item in view.all("HOLDER_READ"):
+        if item.status != "DECODED":
+            continue
+        share = _decimal(item.facts.get("creator_held_share"))
+        if item.facts.get("creator_holding") == "AMONG_LARGEST" and share is not None:
+            held.append(("SHARE", share))
+            continue
+        owners = item.facts.get("owners")
+        for owner in owners if isinstance(owners, list) else []:
+            if isinstance(owner, dict) and owner.get("owner") == creator:
+                amount = _decimal(owner.get("amount_raw"))
+                if amount is not None:
+                    held.append(("RAW", amount))
+                break
+    if bought is not None and bought > 0 and any(value == 0 for _, value in held):
+        return "CREATOR_HOLDING_FELL_TO_ZERO"
+    if any(
+        kind == later_kind and later < earlier
+        for (kind, earlier), (later_kind, later) in zip(held, held[1:], strict=False)
+    ):
+        return "CREATOR_HOLDING_DECREASED"
+    return None
+
+
 def creator_sale(view: CaseView) -> dict[str, Any]:
     """Did the creator sell by the instant: observed, not observed under coverage, or unknown.
 
@@ -570,6 +620,10 @@ def creator_sale(view: CaseView) -> dict[str, Any]:
     span = next(((lo, hi) for lo, hi in merged if lo <= need_from and hi >= need_to), None)
     if span is None:
         return {"status": "UNKNOWN_COVERAGE_NOT_CONTINUOUS"}
+    # Coverage without a recorded sale is no answer when the balances or the
+    # creator identity say otherwise (sale and transfer are not told apart).
+    if (contradiction := _sale_contradicted(view, creator)) is not None:
+        return {"status": "UNKNOWN_COVERAGE_CONTRADICTED", "evidence": contradiction}
     return {
         "status": "NOT_OBSERVED_CONTINUOUS_COVERAGE",
         "covered_until": span[1].isoformat(),
@@ -604,6 +658,18 @@ def atlas(view: CaseView, operational: AgentFinding) -> dict[str, Any]:
         "operational_verdict": operational.verdict,
         "creator_sale": sale,
     }
+    # Claim and our own read naming different creators: whose history and
+    # holding were checked is uncertain, so nothing can be "found" in full.
+    claim = view.latest("NEW_TOKEN_CLAIM")
+    stated = None if claim is None else claim.facts.get("creator")
+    creator_conflict = (
+        isinstance(stated, str)
+        and bool(stated)
+        and view.creator is not None
+        and stated != view.creator.address
+    )
+    if creator_conflict:
+        uncertainties.append("CREATOR_CONFLICT_CLAIM_VS_READ")
     if sale["status"] == "NOT_OBSERVED_CONTINUOUS_COVERAGE":
         available.append("CREATOR_SALE_COVERAGE")
         uncertainties.append("CREATOR_SALE_AFTER_COVERAGE_NOT_EXCLUDED")
@@ -622,7 +688,7 @@ def atlas(view: CaseView, operational: AgentFinding) -> dict[str, Any]:
             uncertainties=uncertainties,
             facts=facts,
         )
-    if {"MINT_READ", "HOLDER_READ", "CREATOR"} <= set(available):
+    if {"MINT_READ", "HOLDER_READ", "CREATOR"} <= set(available) and not creator_conflict:
         return _out(
             "ATLAS",
             "ASSESSED",
@@ -790,13 +856,18 @@ def provider_claim_check(view: CaseView) -> dict[str, Any]:
     }
     conflicts = sorted(name for name, item in fields.items() if item["result"] == "CONFLICT")
     explanation = None
+    reach: bool | None = None
     if conflicts:
         events, _, _ = trade_events(view)
         between = [item for item in events if claim.known_at <= _when(item) <= read.known_at]
-        if read.facts.get("is_mayhem_mode") is True:
-            explanation = "RESERVE_ADJUSTED_CURVE_POSSIBLE"
-        elif between:
+        # Known trades first: on a reserve-adjusting curve the program's
+        # adjustment is part of each trade's post-state, so trades that reach
+        # the read explain the gap better than the variant alone could.
+        if between:
             explanation = "TRADES_KNOWN_BETWEEN_CLAIM_AND_READ"
+            reach = _reaches(max(between, key=_when), read)
+        elif read.facts.get("is_mayhem_mode") is True:
+            explanation = "RESERVE_ADJUSTED_CURVE_POSSIBLE"
         else:
             explanation = "NOT_EXPLAINED_BY_EVIDENCE"
     return {
@@ -810,6 +881,10 @@ def provider_claim_check(view: CaseView) -> dict[str, Any]:
         "independence": "INDEPENDENT_SOURCES" if claim_source != read_source else "SAME_SOURCE",
         "read_after_claim_seconds": round((read.known_at - claim.known_at).total_seconds(), 3),
         "explanation": explanation,
+        # Whether the newest known trade's post-state equals the read: evidence
+        # for the explanation, never a resolution (the claim's own state before
+        # the first trade is not proven).
+        "known_trades_reach_read": reach,
         "resolution": "UNRESOLVED" if conflicts else None,
     }
 

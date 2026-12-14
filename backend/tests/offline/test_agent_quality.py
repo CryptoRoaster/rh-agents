@@ -221,3 +221,87 @@ def test_the_recorded_answers_are_named_by_a_digest_prefix_the_redaction_check_a
     modeltasks.assert_redacted({"answers_sha256_prefix": "2123e2e052c398bf"})
     with pytest.raises(modeltasks.PackRefused):
         modeltasks.assert_redacted({"answers_sha256": "2" * 64})
+
+
+# ------------------------------------------------------- blind review fixes (v3)
+
+
+def _holder(seconds: float, share: str) -> dict[str, Any]:
+    item = b.holders(seconds, creator_among_top=True)
+    item["facts"].update(creator_holding="AMONG_LARGEST", creator_held_share=share)
+    return item
+
+
+def test_atlas_never_says_no_sale_when_the_creators_holding_fell_to_zero():
+    curve = Curve().read(5).trade(20, "BUY", "B1", 100_000_000).read(30)
+    items = [*curve.items, window(190, -60, 190), _holder(60, "0.000000")]
+    sale = analysis.creator_sale(view(items, 200))
+    assert sale["status"] == "UNKNOWN_COVERAGE_CONTRADICTED"
+    assert sale["evidence"] == "CREATOR_HOLDING_FELL_TO_ZERO"
+
+
+def test_atlas_never_says_no_sale_when_the_creators_holding_decreased():
+    curve = Curve().read(5).trade(20, "BUY", "B1", 100_000_000).read(30)
+    items = [*curve.items, window(190, -60, 190), _holder(40, "0.05"), _holder(100, "0.01")]
+    sale = analysis.creator_sale(view(items, 200))
+    assert sale == {
+        "status": "UNKNOWN_COVERAGE_CONTRADICTED",
+        "evidence": "CREATOR_HOLDING_DECREASED",
+    }
+
+
+def test_atlas_never_says_no_sale_when_claim_and_read_name_different_creators():
+    curve = Curve().read(5).trade(20, "BUY", "B1", 100_000_000).read(30)
+    for item in curve.items:
+        if item["kind"] == "CURVE_READ":
+            item["facts"]["creator"] = "CreatorB"  # our read names another creator
+    sale = analysis.creator_sale(view([*curve.items, window(190, -60, 190)], 200))
+    assert sale["status"] == "UNKNOWN_COVERAGE_CONTRADICTED"
+    assert sale["evidence"] == "CREATOR_CONFLICT_CLAIM_VS_READ"
+
+
+def test_atlas_keeps_no_sale_when_the_holding_is_steady():
+    curve = Curve().read(5).trade(20, "BUY", "B1", 100_000_000).read(30)
+    items = [*curve.items, window(190, -60, 190), _holder(40, "0.05"), _holder(100, "0.05")]
+    sale = analysis.creator_sale(view(items, 200))
+    assert sale["status"] == "NOT_OBSERVED_CONTINUOUS_COVERAGE"
+
+
+def test_fuse_prefers_known_trades_over_the_reserve_adjusting_variant():
+    curve = Curve().trade(2, "BUY", "B1", 1_000_000_000).read(5)
+    curve.items[-1]["facts"]["is_mayhem_mode"] = True
+    check = analysis.provider_claim_check(view([claim_with(seconds=1), *curve.items], 60))
+    assert check["explanation"] == "TRADES_KNOWN_BETWEEN_CLAIM_AND_READ"
+    assert check["known_trades_reach_read"] is True
+    # Evidence, not a resolution: the claim's own pre-trade state is unproven.
+    assert check["resolution"] == "UNRESOLVED"
+
+
+def test_anchor_measures_state_age_from_the_newest_read_that_repeats_it():
+    from src.agents.anchor import offline as anchor
+
+    curve = Curve().read(5).read(280)
+    facts = anchor.assessment(view(curve.items, 290))
+    assert facts["state_age_seconds"] == 10.0
+    assert facts["state_unchanged_since_seconds"] == 285.0
+
+
+def test_atlas_reads_the_creators_listed_account_where_no_share_is_recorded():
+    curve = Curve().read(5).trade(20, "BUY", "B1", 100_000_000).read(30)
+    item = b.holders(60, creator_among_top=True)
+    item["facts"]["owners"] = [{"owner": "CreatorA", "amount_raw": "0"}]
+    sale = analysis.creator_sale(view([*curve.items, window(190, -60, 190), item], 200))
+    assert sale["evidence"] == "CREATOR_HOLDING_FELL_TO_ZERO"
+
+
+def test_atlas_never_finds_no_risk_in_full_when_claim_and_read_name_different_creators():
+    from src.agents.atlas import offline as atlas_agent
+
+    curve = Curve().read(5).trade(20, "BUY", "B1", 100_000_000).read(30)
+    for item in curve.items:
+        if item["kind"] == "CURVE_READ":
+            item["facts"]["creator"] = "CreatorB"
+    case = view([*curve.items, b.holders(40)], 60)
+    result = analysis.atlas(case, atlas_agent.assess(case))
+    assert result["judgement"] == "NO_RISK_FOUND_PARTIAL"
+    assert "CREATOR_CONFLICT_CLAIM_VS_READ" in result["uncertainties"]
