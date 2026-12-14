@@ -42,10 +42,9 @@ from src.offline.contract import Bundle, BundleRefused, Launch, load
 from src.offline.pointintime import Index, KnowledgeMode
 
 RULES_VERSION: Final = "offline-curve-validation-v1"
-# pump.fun's initial virtual token reserves (the global default); restated here
-# because the offline side may not import src.solana, pinned by a test against
-# `src.solana.quality.INITIAL_VIRTUAL_TOKEN_RESERVES`.
-INITIAL_VIRTUAL_TOKEN: Final = Decimal(1_073_000_000_000_000)
+# pump.fun's initial virtual token reserves: one constant, in `market`, pinned
+# by a test against `src.solana.quality.INITIAL_VIRTUAL_TOKEN_RESERVES`.
+INITIAL_VIRTUAL_TOKEN: Final = market.INITIAL_VIRTUAL_TOKEN
 
 
 class ValidationRefused(ValueError):

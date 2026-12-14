@@ -402,7 +402,11 @@ def reconcile(view: CaseView) -> dict[str, Any]:
     }
 
 
-CURVE_MODEL_RULES: Final = "offline-curve-model-v2"
+CURVE_MODEL_RULES: Final = "offline-curve-model-v3"
+# pump.fun's initial virtual token reserves (the global default); restated here
+# because the offline side may not import src.solana, pinned by a test against
+# `src.solana.quality.INITIAL_VIRTUAL_TOKEN_RESERVES`.
+INITIAL_VIRTUAL_TOKEN: Final = Decimal(1_073_000_000_000_000)
 # Curve variants, read from our own decoded curve account (`is_mayhem_mode`).
 VARIANT_STANDARD: Final = "STANDARD"
 VARIANT_MAYHEM: Final = "MAYHEM_MODE"
@@ -411,6 +415,9 @@ VARIANT_UNKNOWN: Final = "UNKNOWN"
 TRADE_CONSISTENT: Final = "EXECUTION_CONSISTENT"
 TRADE_ADJUSTED: Final = "EXECUTION_CONSISTENT_RESERVES_ADJUSTED"
 TRADE_OWN_FIELDS: Final = "OWN_FIELDS_CONSISTENT_PRE_STATE_NOT_OBSERVED"
+# v3: no observed pre-state, but on a STANDARD curve (our read) the pre-state
+# follows from the held-out-validated invariant; RECONSTRUCTED, never OBSERVED.
+TRADE_RECONSTRUCTED: Final = "EXECUTION_CONSISTENT_PRE_STATE_RECONSTRUCTED"
 TRADE_UNVERIFIED: Final = "UNVERIFIED_PRE_STATE_NOT_OBSERVED"
 TRADE_INCONSISTENT: Final = "EXECUTION_INCONSISTENT"
 # Executed on the model, but the reserves moved beyond the trade on a curve not
@@ -463,9 +470,30 @@ def trade_checks(view: CaseView) -> list[dict[str, Any]]:
     Without an observed pre-state only the trade's **own** fields remain (v1):
     post-trade reserves minus the amounts. That test is weaker: a reserve
     adjustment of the same trade shifts both sides and can pass unseen.
+
+    v3 adds two cost-free sources, both kept apart from the observed one:
+
+    - a post-trade state of *another* trade in the same slot whose token
+      reserve matches exactly is an observed pre-state, but only when no state
+      from an earlier slot matches and exactly one same-slot trade does (a
+      buy and an exact sell-back would otherwise be ambiguous);
+    - on a curve our read marks STANDARD, with its initial virtual quote
+      reserves read, the pre-state is RECONSTRUCTED from the invariant that
+      held on every held-out standard read (`curvevalidation`): quote =
+      initial quote x INITIAL_VIRTUAL_TOKEN / token. Never on a mayhem or
+      unknown curve, whose reserves are known to leave that invariant.
     """
     events, _, _ = trade_events(view)
-    mayhem = curve_variant(view)["variant"] == VARIANT_MAYHEM
+    variant = curve_variant(view)["variant"]
+    mayhem = variant == VARIANT_MAYHEM
+    initial_quote = _initial_quote(view) if variant == VARIANT_STANDARD else None
+    posts: list[tuple[int, Decimal, Decimal, int]] = []
+    for number, item in enumerate(events):
+        slot_value = item.facts.get("slot")
+        post_quote = _decimal(item.facts.get("virtual_quote_reserves"))
+        post_token = _decimal(item.facts.get("virtual_token_reserves"))
+        if isinstance(slot_value, int) and post_quote and post_token:
+            posts.append((slot_value, post_quote, post_token, number))
     states: list[tuple[int, Decimal, Decimal, str]] = []
     for item in view.all("CURVE_READ"):
         if item.status != "DECODED" or not isinstance(item.facts.get("slot"), int):
@@ -475,7 +503,7 @@ def trade_checks(view: CaseView) -> list[dict[str, Any]]:
         if quote and token and quote > 0 and token > 0:
             states.append((int(item.facts["slot"]), quote, token, "CURVE_READ"))
     results: list[dict[str, Any]] = []
-    for item in events:
+    for number, item in enumerate(events):
         quote = _decimal(item.facts.get("virtual_quote_reserves"))
         token = _decimal(item.facts.get("virtual_token_reserves"))
         q_amount = _decimal(item.facts.get("quote_raw"))
@@ -509,9 +537,21 @@ def trade_checks(view: CaseView) -> list[dict[str, Any]]:
             s for s in states if s[2] == own_pre[1] and (not isinstance(slot, int) or s[0] <= slot)
         ]
         observed = candidates[-1] if candidates else None
+        if observed is None and isinstance(slot, int):
+            earlier = [s for s in states if s[2] == own_pre[1] and s[0] < slot]
+            same = [p for p in posts if p[0] == slot and p[2] == own_pre[1] and p[3] != number]
+            if not earlier and len(same) == 1:
+                observed = (same[0][0], same[0][1], same[0][2], "TRADE_SAME_SLOT")
         if observed is None:
             row["pre_state"] = "NOT_OBSERVED"
             row["result"] = TRADE_OWN_FIELDS if own <= TOLERANCE else TRADE_UNVERIFIED
+            if initial_quote is not None:
+                rebuilt = initial_quote * INITIAL_VIRTUAL_TOKEN / own_pre[1]
+                fits = abs(own_pre[0] / rebuilt - 1) <= TOLERANCE
+                row["reconstruction"] = "STANDARD_INVARIANT_" + ("MATCH" if fits else "MISMATCH")
+                if fits and own <= TOLERANCE:
+                    row["pre_state"] = "RECONSTRUCTED_STANDARD_INVARIANT"
+                    row["result"] = TRADE_RECONSTRUCTED
         else:
             pre = (observed[1], observed[2])
             executed = (pre[0] + sign * q_amount, pre[1] - sign * b_amount)
@@ -548,6 +588,15 @@ def trade_checks(view: CaseView) -> list[dict[str, Any]]:
             states.append((slot, quote, token, "TRADE"))
             states.sort(key=lambda s: s[0])
     return results
+
+
+def _initial_quote(view: CaseView) -> Decimal | None:
+    """The curve's initial virtual quote reserves from our newest decoded read."""
+    for item in reversed(view.all("CURVE_READ")):
+        value = _decimal(item.facts.get("initial_virtual_quote_reserves"))
+        if item.status == "DECODED" and value is not None and value > 0:
+            return value
+    return None
 
 
 def curve_model_check(view: CaseView) -> dict[str, Any]:
@@ -605,6 +654,7 @@ def curve_model_check(view: CaseView) -> dict[str, Any]:
         "pre_state_observed": observed
         + counts.get(TRADE_INCONSISTENT, 0)
         + counts.get(TRADE_UNEXPLAINED, 0),
+        "pre_state_reconstructed": counts.get(TRADE_RECONSTRUCTED, 0),
         "curve_variant": variant["variant"],
         "reserve_adjustment": None
         if not factors
@@ -635,6 +685,7 @@ __all__ = [
     "TRADE_CONSISTENT",
     "TRADE_INCONSISTENT",
     "TRADE_OWN_FIELDS",
+    "TRADE_RECONSTRUCTED",
     "TRADE_UNEXPLAINED",
     "TRADE_UNVERIFIED",
     "VARIANT_MAYHEM",
@@ -645,6 +696,7 @@ __all__ = [
     "FLOW_NOT_CAPTURED",
     "FLOW_PARTIAL",
     "FLOW_UNKNOWN",
+    "INITIAL_VIRTUAL_TOKEN",
     "RAW_UNIT",
     "RULES_VERSION",
     "SOL_UNIT",
