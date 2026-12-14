@@ -191,11 +191,11 @@ def test_a_future_discovery_approval_still_needs_https_and_the_duration_cap():
 
 
 def test_live03_is_consumed_and_its_limits_stay_on_record():
-    # LIVE03 is not open (no approval is, since LIVE05's run); it keeps the
+    # LIVE03 is not open (only the continuous pilot is); it keeps the
     # order RH-SOLANA-LIVE-OBSERVATION-03 word for word, as the record of what
     # its one run was allowed to do.
     assert LIVE03_APPROVAL not in DISCOVERY_APPROVALS
-    assert set(DISCOVERY_APPROVALS) == set()
+    assert set(DISCOVERY_APPROVALS) == {"RH_SOLANA_CONTINUOUS_PILOT_01"}
     assert LIVE03_APPROVAL in CONSUMED_APPROVALS
     assert LIVE03.database == "solana_discovery_live02"
     assert LIVE03.max_duration_seconds == 3600

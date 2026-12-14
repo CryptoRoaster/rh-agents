@@ -314,8 +314,8 @@ LIVE05: Final = DiscoveryApproval(
 # is probed, watched and followed deeply (at most 10 at once), 2 000 reserved
 # Helius credits and 1 500 requests for the whole run, 5 attempts a second, at
 # most 2 000 reserved credits in any 300 s, and the shared ledger's day plan on
-# top. DEFINED, NOT OPEN: it is not in DISCOVERY_APPROVALS, so `discovery-live`
-# refuses it until a separate activation after the operator's start approval.
+# top. OPEN for its one run after the operator's start approval of 2026-12-14
+# (order RH-CONTINUOUS-OBSERVATION-PILOT-01): in DISCOVERY_APPROVALS below.
 PILOT01_APPROVAL: Final = "RH_SOLANA_CONTINUOUS_PILOT_01"
 MAX_PILOT_DURATION: Final = 6_900
 PILOT01_DEPTH: Final = DepthConfig(
@@ -466,9 +466,12 @@ def provider_url(environ: Mapping[str, str], name: str, scheme: str) -> str:
 CONSUMED_APPROVALS: Final = frozenset(
     {APPROVED_ORDER, DISCOVERY_APPROVED_ORDER, LIVE03_APPROVAL, LIVE04_APPROVAL, LIVE05_APPROVAL}
 )
-# No approval is open: LIVE05 ran its one run on 2026-12-14. LIVE03, LIVE04 and
-# LIVE05 stay defined above as the record of what their runs were allowed to do.
-DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType({})
+# Approvals `discovery-live` accepts now: the continuous pilot only (one run).
+# LIVE03, LIVE04 and LIVE05 stay defined above as the record of what their
+# runs were allowed to do.
+DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType(
+    {PILOT01_APPROVAL: PILOT01}
+)
 
 
 def approve_live(environ: Mapping[str, str]) -> tuple[str, str]:
