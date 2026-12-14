@@ -94,6 +94,7 @@ import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
@@ -118,9 +119,12 @@ from src.solana.live.costs import PeriodLimits, Provider
 from src.solana.live.deadlines import RunDeadlines
 from src.solana.live.depth import DepthConfig
 from src.solana.live.depth_fixture import DepthHeliusFixturePort
+from src.solana.live.enrichment import EnrichmentCaps
 from src.solana.live.fixture import FixtureHttpPort, FixtureWsPort, build_scenario
+from src.solana.live.ladder import LADDER_RULE, LadderConfig
 from src.solana.live.ledger import ledger_rows
 from src.solana.live.observer import Observer, ObserverConfig, ObserverMode
+from src.solana.live.pilot import PilotOutput, PilotRefused
 from src.solana.live.pumpportal import PUMPPORTAL_URL
 from src.solana.live.pumpportal_fixture import HeliusFixturePort, PumpPortalFixturePort
 from src.solana.live.pumpportal_fixture import build_scenario as build_discovery_scenario
@@ -209,6 +213,12 @@ class DiscoveryApproval:
     # every answer's provider clock is judged against an attested host clock
     # (`src.solana.live.sharedguard`).
     shared_ledger: bool = False
+    # The continuous pilot: the frugal ladder chooses what is read and followed,
+    # and the run writes its pilot directory (`src.solana.live.pilot`).
+    ladder: LadderConfig | None = None
+    caps: EnrichmentCaps | None = None
+    # The order the shared-ledger approval names in its provenance.
+    order: str = "RH-LIVE05-AGENT-VALIDATION-01"
 
 
 LIVE03: Final = DiscoveryApproval(
@@ -298,6 +308,70 @@ LIVE05: Final = DiscoveryApproval(
     bind_claim=True,
     shared_ledger=True,
 )
+# The continuous observation pilot (docs/continuous-observation-pilot.md): one
+# run of at most 115 minutes of provider window (120 with drain, TERM and KILL
+# grace), PumpPortal discovery for 90 minutes, the frugal ladder deciding who
+# is probed, watched and followed deeply (at most 10 at once), 2 000 reserved
+# Helius credits and 1 500 requests for the whole run, 5 attempts a second, at
+# most 2 000 reserved credits in any 300 s, and the shared ledger's day plan on
+# top. DEFINED, NOT OPEN: it is not in DISCOVERY_APPROVALS, so `discovery-live`
+# refuses it until a separate activation after the operator's start approval.
+PILOT01_APPROVAL: Final = "RH_SOLANA_CONTINUOUS_PILOT_01"
+MAX_PILOT_DURATION: Final = 6_900
+PILOT01_DEPTH: Final = DepthConfig(
+    max_followed=30,
+    discovery_seconds=5_400,
+    follow_seconds=1_200,
+    holder_offsets=(300, 900),
+    trade_offsets=(300, 600, 900, 1_200),
+    max_transactions=6,
+    creator_depth=1,
+    window_curve_reads=True,
+    event_details=True,
+    creator_due_seconds=330,
+    reserve_credits=700,
+    reserve_requests=700,
+    selection=LADDER_RULE,
+)
+PILOT01_LADDER: Final = LadderConfig(
+    budget_credits=2_000,
+    horizon_seconds=6_000,
+    deep_follow_seconds=1_200,
+    burst_credits=150,
+    deep_estimate_credits=120,
+    max_active=300,
+    max_concurrent_deep=10,
+)
+# The baseline reads of the pilot: no latency samples (getTransaction), two
+# holder reads a pass, only for launches the ladder admitted.
+PILOT01_CAPS: Final = EnrichmentCaps(holder_reads=2, latency_samples=0)
+PILOT01: Final = DiscoveryApproval(
+    key=PILOT01_APPROVAL,
+    database="solana_continuous_pilot01",
+    max_duration_seconds=MAX_PILOT_DURATION,
+    run_limits=MappingProxyType(
+        {
+            Provider.HELIUS_FREE: PeriodLimits(credits=2_000, requests=1_500),
+            Provider.PUMPPORTAL_FREE: PeriodLimits(
+                credits=0, ws_messages=10_000, ws_bytes=20_000_000, reconnects=20
+            ),
+        }
+    ),
+    allowed_methods=LIVE04.allowed_methods,
+    helius_attempts_per_second=5,
+    helius_credit_rate=(2_000, 300.0),
+    predecessor_key=None,
+    depth=PILOT01_DEPTH,
+    schema_version=4,
+    fresh_database=True,
+    stop_on_rate_limited=True,
+    exclusive=True,
+    bind_claim=True,
+    shared_ledger=True,
+    ladder=PILOT01_LADDER,
+    caps=PILOT01_CAPS,
+    order="RH-CONTINUOUS-OBSERVATION-PILOT-01",
+)
 # Only these URL parameters may accompany an approved run's database: one
 # such as `database=` or `dbname=` would connect elsewhere than the URL names.
 APPROVED_URL_PARAMETERS: Final = frozenset({"host", "port"})
@@ -320,6 +394,35 @@ FIXTURE_DEPTH: Final = DepthConfig(
     tick_seconds=1,
     reserve_credits=50,
     reserve_requests=10,
+)
+
+
+# The continuous pilot on the synthetic stream, its windows scaled to minutes.
+FIXTURE_PILOT_DEPTH: Final = DepthConfig(
+    max_followed=6,
+    discovery_seconds=40,
+    follow_seconds=200,
+    holder_offsets=(60, 120),
+    trade_offsets=(60, 120, 180),
+    curve_seconds=10,
+    signature_page=20,
+    tick_seconds=1,
+    reserve_credits=50,
+    reserve_requests=10,
+    selection=LADDER_RULE,
+)
+FIXTURE_PILOT_LADDER: Final = LadderConfig(
+    budget_credits=2_000,
+    horizon_seconds=200,
+    deep_follow_seconds=200,
+    burst_credits=150,
+    deep_estimate_credits=50,
+    probe_window_seconds=30,
+    check_at_seconds=60,
+    watch_at_seconds=(120, 180),
+    read_grace_seconds=25,
+    max_concurrent_deep=3,
+    deep_promote_growth=Decimal("0.0001"),
 )
 
 
@@ -595,25 +698,46 @@ def code_version(environ: Mapping[str, str]) -> str:
 
 
 def limits_document(approval: DiscoveryApproval) -> dict[str, Any]:
-    return {
-        "key": approval.key,
-        "database": approval.database,
-        "max_duration_seconds": approval.max_duration_seconds,
-        "run_limits": {
-            provider.value: {
-                name: getattr(limits, name)
-                for name in ("credits", "requests", "ws_messages", "ws_bytes", "reconnects")
+    return (
+        {
+            "key": approval.key,
+            "database": approval.database,
+            "max_duration_seconds": approval.max_duration_seconds,
+            "run_limits": {
+                provider.value: {
+                    name: getattr(limits, name)
+                    for name in ("credits", "requests", "ws_messages", "ws_bytes", "reconnects")
+                }
+                for provider, limits in sorted(approval.run_limits.items())
+            },
+            "allowed_methods": sorted(approval.allowed_methods),
+            "helius_attempts_per_second": approval.helius_attempts_per_second,
+            "helius_credit_rate": list(approval.helius_credit_rate),
+            "depth": None if approval.depth is None else approval.depth.document(),
+            "schema_version": approval.schema_version,
+            "fresh_database": approval.fresh_database,
+            "stop_on_rate_limited": approval.stop_on_rate_limited,
+        }
+        | ({"shared_ledger": SHARED_LEDGER_VERSION} if approval.shared_ledger else {})
+        | (
+            {}
+            if approval.ladder is None
+            else {
+                "ladder": approval.ladder.document(),
+                "caps": None if approval.caps is None else _caps_document(approval.caps),
+                "order": approval.order,
             }
-            for provider, limits in sorted(approval.run_limits.items())
-        },
-        "allowed_methods": sorted(approval.allowed_methods),
-        "helius_attempts_per_second": approval.helius_attempts_per_second,
-        "helius_credit_rate": list(approval.helius_credit_rate),
-        "depth": None if approval.depth is None else approval.depth.document(),
-        "schema_version": approval.schema_version,
-        "fresh_database": approval.fresh_database,
-        "stop_on_rate_limited": approval.stop_on_rate_limited,
-    } | ({"shared_ledger": SHARED_LEDGER_VERSION} if approval.shared_ledger else {})
+        )
+    )
+
+
+def _caps_document(caps: EnrichmentCaps) -> dict[str, Any]:
+    return {
+        name: getattr(caps, name)
+        if not isinstance(getattr(caps, name), timedelta)
+        else getattr(caps, name).total_seconds()
+        for name in sorted(caps.__dataclass_fields__)
+    }
 
 
 def limits_digest(approval: DiscoveryApproval) -> str:
@@ -691,12 +815,20 @@ async def claim_in_database(
         raise Refused(f"{approval.key} is already claimed in this database") from None
 
 
-def check_discovery_duration(duration: float, limit: float = MAX_DISCOVERY_LIVE_DURATION) -> None:
-    if not 0 < duration <= min(limit, MAX_DISCOVERY_LIVE_DURATION):
-        raise Refused(
-            f"A live discovery run lasts at most {min(limit, MAX_DISCOVERY_LIVE_DURATION):g} s "
-            "under its approval"
-        )
+def check_discovery_duration(
+    duration: float,
+    limit: float = MAX_DISCOVERY_LIVE_DURATION,
+    ceiling: float = MAX_DISCOVERY_LIVE_DURATION,
+) -> None:
+    """Within the approval's own limit and the kind's ceiling (the pilot's is
+    MAX_PILOT_DURATION, every other discovery run's MAX_DISCOVERY_LIVE_DURATION)."""
+    bound = min(limit, ceiling, MAX_PILOT_DURATION)
+    if not 0 < duration <= bound:
+        raise Refused(f"A live discovery run lasts at most {bound:g} s under its approval")
+
+
+def duration_ceiling(approval: DiscoveryApproval) -> float:
+    return MAX_PILOT_DURATION if approval.ladder is not None else MAX_DISCOVERY_LIVE_DURATION
 
 
 def check_identity_file(path: Path, *, read: ProcessReader = read_process) -> None:
@@ -851,7 +983,7 @@ def ledger_spec(
         ends_at=ends_at,
         issued_by=operator,
         provenance={
-            "order": "RH-LIVE05-AGENT-VALIDATION-01",
+            "order": approval.order,
             "code_version": code,
             "database": approval.database,
             "limits_digest": limits_digest(approval),
@@ -1048,6 +1180,12 @@ async def _discovery_live(
     """
     run_id = uuid4()
     hosts = f"{provider_host(PUMPPORTAL_URL)}+{provider_host(helius_url)}"
+    pilot: PilotOutput | None = None
+    if approval.ladder is not None:  # refused before the claim: a fresh directory only
+        try:
+            pilot = PilotOutput.create(args.pilot_dir)
+        except PilotRefused as error:
+            raise Refused(str(error)) from None
     record: dict[str, Any] | None = None
     if approval.bind_claim:
         record = {
@@ -1110,8 +1248,12 @@ async def _discovery_live(
                 run_scope=True,
                 stop_on_rate_limited=approval.stop_on_rate_limited,
                 depth=approval.depth,
+                ladder=approval.ladder,
+                caps=approval.caps or EnrichmentCaps(),
             ),
             sessions=sessions,
+            pilot=pilot,
+            schema=approval.schema_version if pilot is not None else None,
             ws_port=net.WebsocketsPort(),
             ws_url=PUMPPORTAL_URL,
             http_port=port,
@@ -1156,7 +1298,10 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
             raise Refused(f"A live observation lasts at most {MAX_LIVE_DURATION} s in this stage")
     if args.command == "discovery-live":  # likewise refused before anything is touched
         _, approval = approve_discovery(environ)
-        check_discovery_duration(args.duration, approval.max_duration_seconds)
+        ceiling = duration_ceiling(approval)
+        check_discovery_duration(args.duration, approval.max_duration_seconds, ceiling)
+        if approval.ladder is not None and args.pilot_dir is None:
+            raise Refused(f"{approval.key} writes its pilot directory: --pilot-dir is required")
         if approval.bind_claim:
             code_version(environ)
         if approval.shared_ledger:
@@ -1165,6 +1310,11 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
             check_identity_file(args.identity_file)
     if args.command.startswith("ledger-"):  # the shared ledger only: no observer database
         return await ledger_command(args, environ)
+    if args.command == "pilot-fixture":
+        if not FIXTURE_PILOT_DEPTH.discovery_seconds <= args.duration <= 900:
+            raise Refused("pilot-fixture lasts 40–900 s")
+        if args.identity_file is not None:
+            check_identity_file(args.identity_file)
     if args.command == "depth-fixture":
         if not FIXTURE_DEPTH.discovery_seconds <= args.duration <= MAX_DISCOVERY_LIVE_DURATION:
             raise Refused(
@@ -1253,9 +1403,51 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
                 else identity_hook(args.identity_file, f"FIXTURE-DEPTH-{started:%Y%m%dT%H%M%S}"),
             )
         )
+    if args.command == "pilot-fixture":
+        try:
+            pilot = PilotOutput.create(args.pilot_dir)
+        except PilotRefused as error:
+            raise Refused(str(error)) from None
+        discovery = build_discovery_scenario(started, speed=1.0)
+        pumpportal = PumpPortalFixturePort(discovery)
+        key_ = f"FIXTURE-PILOT-{started:%Y%m%dT%H%M%S}"
+        return await _observe_combined(
+            CombinedObserver(
+                CombinedConfig(
+                    mode=CombinedMode.FIXTURE,
+                    approval_key=key_,
+                    duration_seconds=args.duration,
+                    run_limits=dict(FIXTURE_RUN_LIMITS),
+                    pass_seconds=10,
+                    min_reconnect_seconds=1,
+                    run_scope=True,
+                    allowed_methods=LIVE04.allowed_methods,
+                    helius_attempts_per_second=5,
+                    helius_credit_rate=(2_000, 300.0),
+                    stop_on_rate_limited=True,
+                    depth=FIXTURE_PILOT_DEPTH,
+                    ladder=FIXTURE_PILOT_LADDER,
+                    caps=PILOT01_CAPS,
+                    status_seconds=5,
+                    snapshot_seconds=20,
+                ),
+                sessions=sessions,
+                pilot=pilot,
+                schema=len(MIGRATIONS),
+                ws_port=pumpportal,
+                ws_url=PUMPPORTAL_URL,
+                http_port=DepthHeliusFixturePort(discovery, pumpportal),
+                http_url="fixture://in-process",
+                provider_hosts="fixture://pumpportal+fixture://helius",
+                on_deadlines=None
+                if args.identity_file is None
+                else identity_hook(args.identity_file, key_),
+            )
+        )
     if args.command == "discovery-live":
         helius_url, approval = approve_discovery(environ)
-        check_discovery_duration(args.duration, approval.max_duration_seconds)
+        ceiling = duration_ceiling(approval)
+        check_discovery_duration(args.duration, approval.max_duration_seconds, ceiling)
         code = code_version(environ) if approval.bind_claim else None
         await check_bound_database(sessions, approval)
         if approval.exclusive:
@@ -1354,6 +1546,14 @@ def parser() -> argparse.ArgumentParser:
     discovery_live.add_argument("--stated-utc", default=None)
     discovery_live.add_argument("--clock-source", default=None)
     discovery_live.add_argument("--operator", default=None)
+    # The continuous pilot's own directory (a new, owner-only directory).
+    discovery_live.add_argument("--pilot-dir", type=Path, default=None)
+    pilot_fixture = commands.add_parser(
+        "pilot-fixture", help="the continuous pilot on the synthetic stream (no provider)"
+    )
+    pilot_fixture.add_argument("--duration", type=float, default=300)
+    pilot_fixture.add_argument("--pilot-dir", type=Path, required=True)
+    pilot_fixture.add_argument("--identity-file", type=Path, default=None)
     for name, text_ in (
         ("ledger-issue", "issue the discovery approval in the shared ledger (ISSUED)"),
         ("ledger-activate", "activate it (ACTIVE): its effective end starts now"),
