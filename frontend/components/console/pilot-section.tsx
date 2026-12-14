@@ -64,9 +64,11 @@ export function PilotSection({ pilot }: { pilot: PilotReport | null }) {
           <h2 id="continuous-pilot-title">Kontinuierlicher Pilotbetrieb</h2>
           <p>
             <strong className="pilot-kind" data-kind={pilot.kind}>
-              {synthetic
-                ? "SYNTHETISCH (Fixture, kein Provider)"
-                : "LIVE-BEOBACHTUNG"}
+              {pilot.kind === "LIVE_OBSERVATION"
+                ? "LIVE-BEOBACHTUNG"
+                : synthetic
+                  ? "SYNTHETISCH (Fixture, kein Provider)"
+                  : "HERKUNFT UNBEKANNT (nicht als live gewertet)"}
             </strong>{" "}
             · {PILOT_STATE_LABEL[pilot.state]}
             {observer.stop_reason ? ` (${observer.stop_reason})` : ""} · Status{" "}

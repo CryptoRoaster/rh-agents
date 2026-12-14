@@ -19,7 +19,8 @@ exist before: no resume, no second run into the same directory.
 import json
 import os
 import stat
-from collections.abc import Mapping
+import threading
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -55,6 +56,9 @@ class PilotOutput:
     snapshot_seq: int = 0
     snapshot_errors: dict[str, int] = field(default_factory=dict)
     journal_lines: int = 0
+    # Status and snapshot writes run in worker threads that a cancelled task
+    # cannot stop: one lock keeps a late write from racing the final one.
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     @classmethod
     def create(cls, root: Path) -> "PilotOutput":
@@ -86,9 +90,14 @@ class PilotOutput:
         self.journal_lines += 1
 
     def status(self, content: Mapping[str, Any]) -> None:
-        self._write_json(self.root / "observer-status.json", content)
+        with self.lock:
+            self._write_json(self.root / "observer-status.json", content)
 
     def snapshot(self, bundle: Mapping[str, Any]) -> Path:
+        with self.lock:
+            return self._snapshot(bundle)
+
+    def _snapshot(self, bundle: Mapping[str, Any]) -> Path:
         self.snapshot_seq += 1
         path = self.root / "snapshots" / f"bundle-{self.snapshot_seq:05d}.json"
         export.write(path, bundle)
@@ -99,11 +108,15 @@ class PilotOutput:
 
 
 async def snapshot_bundle(
-    sessions: async_sessionmaker[AsyncSession], version: int, now: datetime
+    sessions: async_sessionmaker[AsyncSession], version: int, now: Callable[[], datetime]
 ) -> dict[str, Any]:
-    """The point-in-time export of everything this database holds now (read only)."""
+    """The point-in-time export of everything this database holds (read only).
+
+    The export instant is taken after the read: every row read was known by
+    then, so the bundle holds nothing known after its own instant.
+    """
     rows = await export.read_discovery(sessions, version)
-    return export.build(rows, exported_at=now)
+    return export.build(rows, exported_at=now())
 
 
 def _int(value: Any) -> int | None:

@@ -10,6 +10,7 @@ from src.solana.live.deadlines import RunDeadlines
 from src.solana.live.ladder import LADDER_RULE
 from src.solana.live.run import (
     APPROVAL_ENV,
+    APPROVED_RUN_DATABASES,
     CONSUMED_APPROVALS,
     DISCOVERY_APPROVALS,
     HTTP_URL_ENV,
@@ -25,6 +26,7 @@ from src.solana.live.run import (
     duration_ceiling,
     limits_digest,
     limits_document,
+    main,
 )
 
 # Order RH-CONTINUOUS-OBSERVATION-PILOT-01: 120 min in all, shutdown included.
@@ -95,3 +97,12 @@ def test_earlier_approvals_keep_their_recorded_limits_digest():
     document = limits_document(PILOT01)
     assert document["order"] == "RH-CONTINUOUS-OBSERVATION-PILOT-01"
     assert document["ladder"]["max_concurrent_deep"] == 10
+
+
+@pytest.mark.parametrize("name", sorted(APPROVED_RUN_DATABASES))
+def test_the_fixture_pilot_never_writes_into_an_approved_runs_database(name, tmp_path, capsys):
+    environ = {"SOLANA_DISCOVERY_DATABASE_URL": f"postgresql+asyncpg://u@/{name}"}
+    args = ["pilot-fixture", "--duration", "60", "--pilot-dir", str(tmp_path / "p")]
+    assert main(args, environ) == 2
+    assert "never into an approved run" in capsys.readouterr().err
+    assert not (tmp_path / "p").exists()

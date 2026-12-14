@@ -338,6 +338,8 @@ def _chain(path: Path) -> tuple[list[dict[str, Any]], bool]:
             item = json.loads(line)
         except json.JSONDecodeError:
             return records, False
+        if not isinstance(item, dict) or not isinstance(item.get("record"), dict):
+            return records, False
         body = {"previous": item.get("previous"), "record": item.get("record")}
         expected = hashlib.sha256(
             json.dumps(body, sort_keys=True, default=str).encode()
@@ -362,16 +364,16 @@ def pilot_report(now: float | None = None) -> dict[str, Any]:
         parent = store.root(value)
     except store.StoreRefused:
         return {**PILOT_NONE, "configured": False}
+    # Only owner-only pilot directories compete for "newest": a foreign one never
+    # hides the real pilot.
     runs = [
         item
         for item in parent.iterdir()
-        if item.is_dir() and (item / "observer-status.json").exists()
+        if item.is_dir() and _owner_only(item) and (item / "observer-status.json").exists()
     ]
     if not runs:
         return {**PILOT_NONE, "configured": True}
     newest = max(runs, key=lambda item: (item / "observer-status.json").stat().st_mtime)
-    if not _owner_only(newest):
-        return {**PILOT_NONE, "configured": True, "state": "UNVERIFIED"}
     observer = _json(newest / "observer-status.json")
     if observer is None:
         return {**PILOT_NONE, "configured": True, "state": "UNREADABLE"}
@@ -386,6 +388,18 @@ def pilot_report(now: float | None = None) -> dict[str, Any]:
     analysis = _json(newest / "analysis" / "status.json")
     decisions, decisions_ok = _chain(newest / "analysis" / "decisions.jsonl")
     hypotheses, hypotheses_ok = _chain(newest / "analysis" / "hypotheses.jsonl")
+    # A finished analysis names its own totals: a journal cut short does not verify.
+    if analysis is not None and analysis.get("final"):
+        written = int(analysis.get("decisions") or 0) + sum(
+            int(value) for value in (analysis.get("refused_at_intake") or {}).values()
+        )
+        decisions_ok = decisions_ok and written == len(decisions)
+        hypotheses_ok = hypotheses_ok and int(analysis.get("hypotheses") or 0) == len(hypotheses)
+    # Nothing unverified is served as content.
+    if not decisions_ok:
+        decisions = []
+    if not hypotheses_ok:
+        hypotheses = []
     signals: dict[str, int] = {}
     for item in hypotheses:
         key = f"{item.get('signal')}->{item.get('expected')}"
@@ -393,7 +407,9 @@ def pilot_report(now: float | None = None) -> dict[str, Any]:
     return {
         "state": state,
         "configured": True,
-        "kind": "SYNTHETIC_FIXTURE" if observer.get("mode") == "FIXTURE" else "LIVE_OBSERVATION",
+        "kind": {"FIXTURE": "SYNTHETIC_FIXTURE", "LIVE_OBSERVE": "LIVE_OBSERVATION"}.get(
+            str(observer.get("mode")), "UNKNOWN"
+        ),
         "pilot_id": newest.name,
         "status_age_seconds": round(age, 1),
         "observer": observer,

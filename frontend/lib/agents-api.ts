@@ -658,7 +658,7 @@ export interface PilotReport {
   state: PilotState;
   configured: boolean;
   detail?: string;
-  kind?: "SYNTHETIC_FIXTURE" | "LIVE_OBSERVATION";
+  kind?: "SYNTHETIC_FIXTURE" | "LIVE_OBSERVATION" | "UNKNOWN";
   pilot_id?: string;
   status_age_seconds?: number;
   observer?: {

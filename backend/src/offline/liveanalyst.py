@@ -55,7 +55,8 @@ from src.offline.pointintime import Index, KnowledgeMode
 from src.offline.protected import digest
 
 VERSION: Final = "live-analyst-v1"
-LABEL: Final = "LIVE_PILOT analysis: decided during the run, analytical only, no trade release"
+UNREADABLE_ATTEMPTS: Final = 3
+LABEL: Final = "PILOT_ANALYSIS: decided during the run, analytical only, no trade release"
 HYPOTHESIS_OFFSETS: Final = strategy.OFFSETS
 HYPOTHESIS_WINDOWS: Final = strategy.WINDOWS
 INVALIDATION: Final = {
@@ -156,6 +157,8 @@ class Analyst:
     roles: dict[str, Counter[str]] = field(default_factory=dict)
     pending: int = 0
     last_snapshot: dict[str, Any] | None = None
+    last_cutoff: datetime | None = None
+    last_known: int = 0
 
     @property
     def out(self) -> Path:
@@ -174,6 +177,24 @@ class Analyst:
         instant = bundle.exported_at
         cutoff = instant - self.settle
         schedule = events.build(bundle, self.plan)
+        # Evidence that arrived after an earlier snapshot although it was known
+        # before that snapshot's settled instant: what `settle` must absorb.
+        if self.last_cutoff is not None:
+            before = sum(
+                1
+                for launch in bundle.launches
+                for item in launch.observations
+                if item.known_at <= self.last_cutoff
+            )
+            if before > self.last_known:
+                self.counts["late_evidence"] += before - self.last_known
+        self.last_cutoff = cutoff
+        self.last_known = sum(
+            1
+            for launch in bundle.launches
+            for item in launch.observations
+            if item.known_at <= cutoff
+        )
         detected = {launch.launch_id: launch.first_detected_at for launch in bundle.launches}
         settled: dict[str, tuple[pipeline.Trigger, ...]] = {}
         for case, triggers in schedule.triggers.items():
@@ -367,6 +388,7 @@ class Analyst:
             "reproduction_mismatches": self.counts["reproduction_mismatches"],
             # Decided live, later folded by the queue into a following batch.
             "decisions_folded_later": len(self.superseded),
+            "late_evidence": self.counts["late_evidence"],
             "refused_at_intake": {
                 key.split(":", 1)[1]: value
                 for key, value in sorted(self.counts.items())
@@ -433,6 +455,8 @@ def run(
         signal.signal(name, lambda *_: stop.__setitem__("requested", True))
     idle_since = time.monotonic()
     reason = "IDLE_LIMIT"
+    attempts: Counter[int] = Counter()
+    given_up: set[int] = set()
     with network_locked():
         while True:
             fresh = [(seq, path) for seq, path in _snapshots(root) if seq not in analyst.snapshots]
@@ -441,8 +465,13 @@ def run(
                 try:
                     bundle = load(path)
                 except (BundleRefused, OSError):
+                    # Retried on the next polls; given up only after that, and
+                    # a final snapshot given up ends the run as a failure.
                     analyst.counts["snapshot_unreadable"] += 1
-                    analyst.snapshots.append(seq)
+                    attempts[seq] += 1
+                    if attempts[seq] >= UNREADABLE_ATTEMPTS:
+                        given_up.add(seq)
+                        analyst.snapshots.append(seq)
                 else:
                     analyst.cycle(bundle, seq)
                     analyst.snapshots.extend(s for s, _ in fresh[:-1])
@@ -451,7 +480,8 @@ def run(
             elif _observer_final(root) and not any(
                 seq not in analyst.snapshots for seq, _ in _snapshots(root)
             ):
-                reason = "OBSERVER_FINAL"
+                newest = max((seq for seq, _ in _snapshots(root)), default=None)
+                reason = "FINAL_SNAPSHOT_UNREADABLE" if newest in given_up else "OBSERVER_FINAL"
                 break
             if stop["requested"]:
                 reason = "STOP_REQUESTED"
@@ -660,6 +690,7 @@ def simulate(
         "live_decisions": status["decisions"],
         "posthoc_decisions": sum(len(v) for v in reference.values()),
         "reproduction_mismatches": status["reproduction_mismatches"],
+        "late_evidence": status["late_evidence"],
         "specialists_recomputed": status["specialists_recomputed"],
         "specialists_carried": status["specialists_carried"],
         "cycle_seconds": status["cycle_seconds"],

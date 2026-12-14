@@ -341,6 +341,7 @@ PILOT01_LADDER: Final = LadderConfig(
     deep_estimate_credits=120,
     max_active=300,
     max_concurrent_deep=10,
+    max_deep_total=30,
 )
 # The baseline reads of the pilot: no latency samples (getTransaction), two
 # holder reads a pass, only for launches the ladder admitted.
@@ -371,6 +372,16 @@ PILOT01: Final = DiscoveryApproval(
     ladder=PILOT01_LADDER,
     caps=PILOT01_CAPS,
     order="RH-CONTINUOUS-OBSERVATION-PILOT-01",
+)
+# Every database an approved run is (or was) bound to: no fixture writes there.
+APPROVED_RUN_DATABASES: Final = frozenset(
+    {
+        "solana_discovery_live",  # the first discovery run's (LIVE02)
+        LIVE03.database,
+        LIVE04.database,
+        LIVE05.database,
+        PILOT01.database,
+    }
 )
 # Only these URL parameters may accompany an approved run's database: one
 # such as `database=` or `dbname=` would connect elsewhere than the URL names.
@@ -422,6 +433,7 @@ FIXTURE_PILOT_LADDER: Final = LadderConfig(
     watch_at_seconds=(120, 180),
     read_grace_seconds=25,
     max_concurrent_deep=3,
+    max_deep_total=6,
     deep_promote_growth=Decimal("0.0001"),
 )
 
@@ -1313,6 +1325,16 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     if args.command == "pilot-fixture":
         if not FIXTURE_PILOT_DEPTH.discovery_seconds <= args.duration <= 900:
             raise Refused("pilot-fixture lasts 40–900 s")
+        try:
+            target = make_url(database_url(environ)).database
+        except (ArgumentError, Refused, IsolationError, ValueError):
+            target = None
+        # Synthetic rows never go into a database an approved run is bound to
+        # (the pilot's own needs to be fresh when its one run starts).
+        if target is None or target in APPROVED_RUN_DATABASES:
+            raise Refused(
+                "pilot-fixture writes synthetic rows: never into an approved run's database"
+            )
         if args.identity_file is not None:
             check_identity_file(args.identity_file)
     if args.command == "depth-fixture":

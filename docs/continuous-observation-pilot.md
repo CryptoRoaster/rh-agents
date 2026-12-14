@@ -56,7 +56,9 @@ through the owner-only bundle file (`rh-solana-evidence-v1`).
   `RELEASED_INACTIVE` (with a seeded exploration share kept in `WATCH`), a
   completed curve is released, and active launches go to `WATCH`.
 - Watch reads at 900 s and 1800 s. Promotion to `DEEP_FOLLOW` goes by measured
-  growth, with at most **10 concurrent deep follows**.
+  growth, with at most **10 concurrent deep follows** and never more promotions
+  in all (`max_deep_total`) than the depth collection can follow
+  (`max_followed`). `CombinedConfig` refuses any other pairing.
 - A missed read (probe, check or watch, after the grace period) gives
   `STATE_UNKNOWN`, never an inference. At run end every observed launch becomes
   `STATE_UNKNOWN` (`RUN_ENDED`).
@@ -75,7 +77,7 @@ against which the pilot's measured capacity is compared.
 | Duration | provider window ≤ 6 900 s; kill at ≤ 7 080 s (≤ 120 min including shutdown) |
 | Helius | 2 000 reserved credits, 1 500 requests, 5 attempts/s, 2 000 credits per 300 s |
 | PumpPortal | 10 000 messages, 20 MB, 20 reconnects |
-| Ladder | budget 2 000, max 300 active, max 10 deep follows, deep follow 1 200 s |
+| Ladder | budget 2 000, max 300 active, max 10 concurrent and 30 total deep follows, deep follow 1 200 s |
 | Depth | ladder selection only, no mayhem slots, discovery ≤ 5 400 s |
 | Internal hard limits | unchanged (20 000/day, 600 000/month, discovery share 13 000) |
 
@@ -123,6 +125,30 @@ Files that are not owner-only, and broken hash chains, are not served as
 verified. The agents page shows this in the light design. A fixture is labelled
 SYNTHETIC and never shown as live. Without a pilot, the page says plainly that
 there is no live observation.
+
+## Robustness
+
+- The status and snapshot writes share one lock, so a late write from a
+  cancelled worker thread never races the final status.
+- A failure of the pilot loop ends the run as a failure, never as a quiet stop.
+- A snapshot's export instant is taken *after* its database read, so the
+  snapshot holds nothing known after its own instant.
+- The analyst counts `late_evidence`: observations that appear in a snapshot
+  although they were known before the previous snapshot's settled instant.
+  This is what the 20-s settle must absorb, and it is measured in the pilot,
+  not assumed.
+- An unreadable snapshot is retried three times. If the final snapshot cannot
+  be read, the analysis ends `FINAL_SNAPSHOT_UNREADABLE`.
+- `pilot-fixture` refuses every database an approved run is bound to, so
+  synthetic rows never reach `solana_continuous_pilot01`.
+- The cockpit serves no unverified journal content. A finished analysis must
+  match its own totals. A pilot whose mode is not known is never shown as live.
+
+Limitations:
+
+- A launch is re-analysed only when it gets a new settled decision. Its earlier
+  decisions are checked again only then.
+- The hash chains detect accidental change. They are not signatures.
 
 ## Verification without a provider
 

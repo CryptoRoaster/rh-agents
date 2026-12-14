@@ -122,6 +122,13 @@ describe("PilotSection", () => {
     expect(text).toContain("NOT_TRIGGERED");
   });
 
+  it("never shows a pilot of unknown origin as live", () => {
+    const view = render(<PilotSection pilot={report("UNKNOWN")} />);
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("HERKUNFT UNBEKANNT");
+    expect(text).not.toContain("LIVE-BEOBACHTUNG");
+  });
+
   it("shows an unreachable pilot as such", () => {
     const view = render(<PilotSection pilot={null} />);
     expect(view.container.textContent).toContain("nicht erreichbar");

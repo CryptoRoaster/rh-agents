@@ -134,7 +134,8 @@ async def test_the_pilot_observes_through_its_ladder_end_to_end(live_sessions, t
     status = json.loads((out / "observer-status.json").read_text())
     assert status["final"] is True
     assert status["trade_release"] == "NOT_GRANTED"
-    assert status["label"].startswith("LIVE_PILOT")
+    assert status["label"].startswith("SYNTHETIC_PILOT_FIXTURE")  # never shown as live
+    assert status["mode"] == "FIXTURE"
     assert status["helius"]["reserved_credits"] <= status["helius"]["run_credit_cap"]
     assert status["pilot"]["snapshots"] >= 2 and not status["pilot"]["snapshot_errors"]
     snapshots = sorted((out / "snapshots").glob("bundle-*.json"))

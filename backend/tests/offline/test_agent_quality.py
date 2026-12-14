@@ -305,3 +305,34 @@ def test_atlas_never_finds_no_risk_in_full_when_claim_and_read_name_different_cr
     result = analysis.atlas(case, atlas_agent.assess(case))
     assert result["judgement"] == "NO_RISK_FOUND_PARTIAL"
     assert "CREATOR_CONFLICT_CLAIM_VS_READ" in result["uncertainties"]
+
+
+def test_fuse_keeps_the_variant_when_known_trades_do_not_reach_the_read():
+    curve = Curve().trade(2, "BUY", "B1", 1_000_000_000).read(5)
+    curve.items[-1]["facts"].update(is_mayhem_mode=True, virtual_quote_reserves="99000000000")
+    check = analysis.provider_claim_check(view([claim_with(seconds=1), *curve.items], 60))
+    assert check["known_trades_reach_read"] is False
+    assert check["explanation"] == "RESERVE_ADJUSTED_CURVE_POSSIBLE"
+
+
+def test_atlas_sees_a_decrease_across_reads_of_different_kinds():
+    curve = Curve().read(5).trade(20, "BUY", "B1", 100_000_000).read(30)
+    listed = b.holders(70, creator_among_top=True)
+    listed["facts"]["owners"] = [{"owner": "CreatorA", "amount_raw": "5"}]
+    items = [*curve.items, window(190, -60, 190), _holder(40, "0.05"), listed]
+    items.append(_holder(100, "0.01"))
+    sale = analysis.creator_sale(view(items, 200))
+    assert sale["evidence"] == "CREATOR_HOLDING_DECREASED"
+
+
+def test_fuse_judges_the_reach_by_the_newest_trade_the_read_can_reflect():
+    curve = Curve().trade(2, "BUY", "B1", 1_000_000_000).read(5)
+    read = curve.items[-1]
+    read["facts"]["is_mayhem_mode"] = True
+    # A later trade in a later slot, with a block time before the read was known.
+    curve.trade(4, "BUY", "B2", 3_000_000_000, known=4)
+    later = curve.items[-1]
+    later["facts"]["slot"] = int(read["facts"]["slot"]) + 5
+    check = analysis.provider_claim_check(view([claim_with(seconds=1), *curve.items], 60))
+    assert check["known_trades_reach_read"] is True
+    assert check["explanation"] == "TRADES_KNOWN_BETWEEN_CLAIM_AND_READ"

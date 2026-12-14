@@ -527,6 +527,33 @@ def _instant(value: Any) -> datetime | None:
     return moment if moment.tzinfo is not None else None
 
 
+def _slot(item: Observation) -> int | None:
+    value = item.facts.get("slot")
+    try:
+        return None if value is None or isinstance(value, bool) else int(str(value))
+    except ValueError:
+        return None
+
+
+def _last_trade_before(trades: list[Observation], read: Observation) -> Observation | None:
+    """The newest trade the read can reflect: by slot (at most the read's), then
+    by its index in the slot; block times tie within a second."""
+    limit = _slot(read)
+    eligible = [
+        item for item in trades if limit is None or (slot := _slot(item)) is None or slot <= limit
+    ]
+    if not eligible:
+        return None
+    return max(
+        eligible,
+        key=lambda item: (
+            _slot(item) if _slot(item) is not None else -1,
+            _when(item),
+            int(str(item.facts.get("event_index") or 0)),
+        ),
+    )
+
+
 def _reaches(trade: Observation, read: Observation) -> bool | None:
     pairs = (
         (trade.facts.get("virtual_quote_reserves"), read.facts.get("virtual_quote_reserves")),
@@ -568,11 +595,11 @@ def _sale_contradicted(view: CaseView, creator: str) -> str | None:
                 break
     if bought is not None and bought > 0 and any(value == 0 for _, value in held):
         return "CREATOR_HOLDING_FELL_TO_ZERO"
-    if any(
-        kind == later_kind and later < earlier
-        for (kind, earlier), (later_kind, later) in zip(held, held[1:], strict=False)
-    ):
-        return "CREATOR_HOLDING_DECREASED"
+    highest: dict[str, Decimal] = {}
+    for kind, value in held:
+        if kind in highest and value < highest[kind]:
+            return "CREATOR_HOLDING_DECREASED"
+        highest[kind] = max(value, highest.get(kind, value))
     return None
 
 
@@ -863,10 +890,15 @@ def provider_claim_check(view: CaseView) -> dict[str, Any]:
         # Known trades first: on a reserve-adjusting curve the program's
         # adjustment is part of each trade's post-state, so trades that reach
         # the read explain the gap better than the variant alone could.
+        mayhem = read.facts.get("is_mayhem_mode") is True
         if between:
+            last = _last_trade_before(between, read)
+            reach = None if last is None else _reaches(last, read)
+        # On a reserve-adjusting curve only trades that reach the read explain
+        # the gap; otherwise the variant stays the better-founded explanation.
+        if between and (reach is True or not mayhem):
             explanation = "TRADES_KNOWN_BETWEEN_CLAIM_AND_READ"
-            reach = _reaches(max(between, key=_when), read)
-        elif read.facts.get("is_mayhem_mode") is True:
+        elif mayhem:
             explanation = "RESERVE_ADJUSTED_CURVE_POSSIBLE"
         else:
             explanation = "NOT_EXPLAINED_BY_EVIDENCE"

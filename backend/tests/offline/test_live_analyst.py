@@ -164,3 +164,48 @@ def test_a_fixture_is_refused_at_intake_once_and_gets_no_hypothesis(tmp_path):
     assert all(line["record"]["agents"] == {} for line in lines)
     assert result["hypotheses"] == 0
     assert not (root / "analysis" / "hypotheses.jsonl").exists()
+
+
+def test_a_snapshot_cut_holds_no_late_evidence(tmp_path):
+    result = liveanalyst.simulate(_bundle_file(tmp_path), _root(tmp_path), every=30.0)
+    assert result["late_evidence"] == 0
+
+
+def test_an_unreadable_final_snapshot_ends_the_analysis_as_a_failure(tmp_path):
+    root = _root(tmp_path)
+    broken = root / "snapshots" / "bundle-00001.json"
+    broken.write_text("{not json")
+    broken.chmod(0o600)
+    (root / "observer-status.json").write_text(json.dumps({"final": True}))
+    status = liveanalyst.run(root, "test", poll=0.01, idle_limit=5)
+    assert status["stop_reason"] == "FINAL_SNAPSHOT_UNREADABLE"
+
+
+def test_evidence_that_arrives_after_its_settled_instant_is_counted(tmp_path):
+    full = parse(b.raw(_launches()))
+    analyst = liveanalyst.Analyst(_root(tmp_path), "test", settle=timedelta(seconds=20))
+    analyst.open()
+    start = full.launches[0].first_detected_at
+    first = liveanalyst.truncate(full, start + timedelta(seconds=150))
+    # The first snapshot misses a read that was known at 90 s.
+    late = full.launches[0].observations
+    missing = next(
+        o for o in late if o.kind == "CURVE_READ" and o.known_at > start + timedelta(seconds=80)
+    )
+    thinned = first.model_copy(
+        update={
+            "launches": tuple(
+                launch.model_copy(
+                    update={
+                        "observations": tuple(
+                            o for o in launch.observations if o is not missing and o != missing
+                        )
+                    }
+                )
+                for launch in first.launches
+            )
+        }
+    )
+    analyst.cycle(thinned, 1, wall=thinned.exported_at)
+    analyst.cycle(liveanalyst.truncate(full, start + timedelta(seconds=210)), 2)
+    assert analyst.counts["late_evidence"] == 1

@@ -197,6 +197,8 @@ class CombinedConfig:
             assert self.depth is not None
             if self.ladder.deep_follow_seconds != self.depth.follow_seconds:
                 raise CombinedRefused("the ladder releases a follow when the collection ends it")
+            if self.ladder.max_deep_total > self.depth.max_followed:
+                raise CombinedRefused("the ladder promotes no more than the collection can follow")
 
     @property
     def is_fixture(self) -> bool:
@@ -617,7 +619,11 @@ class CombinedObserver:
             }
         return {
             "version": STATUS_VERSION,
-            "label": "LIVE_PILOT: continuous observation, analytical only, no trade release",
+            "label": (
+                "SYNTHETIC_PILOT_FIXTURE: synthetic stream, no provider, no trade release"
+                if self.config.mode == CombinedMode.FIXTURE
+                else "LIVE_PILOT: continuous observation, analytical only, no trade release"
+            ),
             "run_id": str(self.run_id),
             "approval_key": self.config.approval_key,
             "mode": self.config.mode.value,
@@ -665,7 +671,7 @@ class CombinedObserver:
         started = self._monotonic()
         try:
             async with asyncio.timeout(SNAPSHOT_TIMEOUT_SECONDS):
-                bundle = await snapshot_bundle(self.sessions, self._schema, self._wall())
+                bundle = await snapshot_bundle(self.sessions, self._schema, self._wall)
             await asyncio.to_thread(self.pilot.snapshot, bundle)
             self.pilot_report["snapshots"] += 1
             self.pilot_report["last_snapshot_at"] = self._wall().isoformat()
@@ -943,7 +949,7 @@ class CombinedObserver:
                 break
             if external in done:
                 self._stop("STOP_REQUESTED")
-            for task in (subscriber, maintenance):
+            for task in (subscriber, maintenance, *((pilot_task,) if pilot_task else ())):
                 failure = task.exception() if task in done and not task.cancelled() else None
                 if failure is not None:
                     self._fail(failure)
@@ -961,7 +967,12 @@ class CombinedObserver:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            for task in (subscriber, maintenance, *((depth_task,) if depth_task else ())):
+            for task in (
+                subscriber,
+                maintenance,
+                *((depth_task,) if depth_task else ()),
+                *((pilot_task,) if pilot_task else ()),
+            ):
                 if task.done() and not task.cancelled():
                     failure = task.exception()
                     if failure is not None:

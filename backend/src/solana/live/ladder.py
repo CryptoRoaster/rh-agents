@@ -80,6 +80,9 @@ class LadderConfig:
     deep_estimate_credits: int = 150
     max_active: int = 300
     max_concurrent_deep: int = 10
+    # Promotions in all: never more than the depth collection can follow, so a
+    # promoted launch is always followed (CombinedConfig checks the pairing).
+    max_deep_total: int = 30
     probe_window_seconds: float = 180.0
     check_at_seconds: int = 300
     watch_at_seconds: tuple[int, ...] = (900, 1_800)
@@ -94,6 +97,8 @@ class LadderConfig:
             raise LadderRefused("a positive budget over a positive horizon")
         if not 0 < self.max_concurrent_deep <= 10:
             raise LadderRefused("at most 10 concurrent deep follows")
+        if not 0 < self.max_deep_total <= 60:
+            raise LadderRefused("at most 60 deep follows in a run")
         if not 0 < self.max_active <= 400:
             raise LadderRefused("at most 400 launches observed at once")
         if not 0 < self.probe_window_seconds < self.check_at_seconds:
@@ -120,6 +125,7 @@ class LadderConfig:
             "deep_estimate_credits": self.deep_estimate_credits,
             "max_active": self.max_active,
             "max_concurrent_deep": self.max_concurrent_deep,
+            "max_deep_total": self.max_deep_total,
             "probe_window_seconds": self.probe_window_seconds,
             "check_at_seconds": self.check_at_seconds,
             "watch_at_seconds": list(self.watch_at_seconds),
@@ -444,13 +450,17 @@ class Ladder:
         ]
         candidates.sort(key=lambda pair: (-pair[0], pair[1].detected_at, str(pair[1].launch_id)))
         committed = spent
+        promoted = sum(1 for track in self.tracks.values() if Stage.DEEP_FOLLOW in track.reached)
         for growth, track in candidates:
-            if self.deep_active() >= self.config.max_concurrent_deep:
+            if promoted >= self.config.max_deep_total:
+                reason = "DEEP_TOTAL_REACHED"
+            elif self.deep_active() >= self.config.max_concurrent_deep:
                 reason = "DEEP_SLOTS_FULL"
             elif committed + self.config.deep_estimate_credits > self.paced(now):
                 reason = "DEEP_PACED"
             else:
                 committed += self.config.deep_estimate_credits
+                promoted += 1
                 track.deep_since = now
                 self._move(
                     track,

@@ -254,3 +254,18 @@ def test_pacing_spreads_the_budget_over_the_horizon() -> None:
     assert item.paced(T0) == 100
     assert item.paced(at(500)) == 600
     assert item.paced(at(5_000)) == 1_000
+
+
+def test_promotions_in_all_never_exceed_what_depth_can_follow() -> None:
+    item, journal = ladder(
+        max_concurrent_deep=10, max_deep_total=1, deep_estimate_credits=100, burst_credits=900
+    )
+    for n in range(3):
+        item.claim(lid(n), T0, T0)
+    item.step(T0, spent=0)
+    item.observe([read(n, 20, 1_000) for n in range(3)], at(30))
+    item.observe([read(n, 300, 1_500 + 100 * n) for n in range(3)], at(310))
+    item.step(at(310), spent=3)
+    assert [n for n in range(3) if item.tracks[lid(n)].stage == Stage.DEEP_FOLLOW] == [2]
+    waiting = {t.reason for t in journal if t.from_stage == t.to_stage == Stage.WATCH}
+    assert waiting == {"DEEP_TOTAL_REACHED"}

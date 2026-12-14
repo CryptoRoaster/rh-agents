@@ -367,7 +367,7 @@ def test_a_tampered_or_shared_pilot_is_not_served_as_verified(tmp_path, monkeypa
     journal.write_text("\n".join(lines) + "\n")
     data = TestClient(create_app()).get("/api/agents/pilot").json()
     assert data["integrity"]["decisions_chain"] == "UNVERIFIED"
-    assert len(data["recent_decisions"]) == 1  # only what verified before the break
+    assert data["recent_decisions"] == []  # nothing unverified is served
     (root / "observer-status.json").chmod(0o644)
     data = TestClient(create_app()).get("/api/agents/pilot").json()
     assert data["state"] == "UNREADABLE"
@@ -386,3 +386,35 @@ def test_the_pilot_endpoint_is_read_only(tmp_path, monkeypatch):
     client = TestClient(create_app())
     for method in ("post", "put", "delete", "patch"):
         assert getattr(client, method)("/api/agents/pilot").status_code == 405
+
+
+def test_a_pilot_journal_cut_short_or_malformed_does_not_verify(tmp_path, monkeypatch):
+    root = _pilot(tmp_path / "pilots")
+    monkeypatch.setenv(agents_api.PILOT_ENV, str(tmp_path / "pilots"))
+    status = root / "analysis" / "status.json"
+    status.write_text(json.dumps({"final": True, "decisions": 4, "hypotheses": 0}))
+    status.chmod(0o600)
+    data = TestClient(create_app()).get("/api/agents/pilot").json()
+    assert data["integrity"]["decisions_chain"] == "UNVERIFIED"  # 3 lines, 4 claimed
+    status.write_text(json.dumps({"final": True, "decisions": 3, "hypotheses": 0}))
+    assert agents_api.pilot_report()["integrity"]["decisions_chain"] == "VERIFIED"
+    with (root / "analysis" / "decisions.jsonl").open("a") as handle:
+        handle.write("[]\n")
+    assert agents_api.pilot_report()["integrity"]["decisions_chain"] == "UNVERIFIED"
+
+
+def test_a_pilot_of_unknown_mode_is_never_shown_as_live(tmp_path, monkeypatch):
+    root = _pilot(tmp_path / "pilots")
+    monkeypatch.setenv(agents_api.PILOT_ENV, str(tmp_path / "pilots"))
+    status = root / "observer-status.json"
+    status.write_text(json.dumps({"final": True, "written_at": b.at(300)}))
+    assert agents_api.pilot_report()["kind"] == "UNKNOWN"
+
+
+def test_a_foreign_directory_never_hides_the_pilot(tmp_path, monkeypatch):
+    _pilot(tmp_path / "pilots")
+    foreign = tmp_path / "pilots" / "zz-foreign"
+    foreign.mkdir(mode=0o755)
+    (foreign / "observer-status.json").write_text("{}")
+    monkeypatch.setenv(agents_api.PILOT_ENV, str(tmp_path / "pilots"))
+    assert agents_api.pilot_report()["pilot_id"] == "pilot-1"
