@@ -1,0 +1,159 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, render } from "@testing-library/react";
+import { PilotSection } from "@/components/console/pilot-section";
+import {
+  agentsTarget,
+  latestVerdicts,
+  type PilotDecision,
+  type PilotReport,
+} from "@/lib/agents-api";
+
+// SYNTHETIC figures: they exercise the rendering, they describe no real run.
+function decision(role: string, verdict: string, at: string): PilotDecision {
+  return {
+    case_id: "c",
+    launch_id: "l",
+    decision_at: at,
+    offset_seconds: 60,
+    processed_at: at,
+    analysis_latency_seconds: 20,
+    agents: { [role]: { verdict } },
+    analysis: {},
+    disposition: "OBSERVED_NOT_EXECUTABLE",
+    primary_reason: null,
+    execution: "NOT_FORWARDED",
+    trade_release: "NOT_GRANTED",
+  };
+}
+
+function report(kind: PilotReport["kind"]): PilotReport {
+  return {
+    state: "FINISHED",
+    configured: true,
+    kind,
+    pilot_id: "fixture-1",
+    observer: {
+      run_id: "r",
+      mode: kind === "SYNTHETIC_FIXTURE" ? "FIXTURE" : "LIVE_OBSERVE",
+      final: true,
+      stop_reason: "DURATION_REACHED",
+      written_at: "2026-12-15T10:00:00+00:00",
+      timeline: {},
+      ladder: {
+        launches: 7,
+        stages: { CLAIM_ONLY: 1, RELEASED: 4, STATE_UNKNOWN: 2 },
+        reached: { CLAIM_ONLY: 7, PROBE: 6, WATCH: 4, DEEP_FOLLOW: 3 },
+        deep_active: 0,
+        observed_active: 0,
+        transitions: 30,
+      },
+      ladder_config: { max_concurrent_deep: 10, budget_credits: 2000 },
+      paced_credits_now: 2000,
+      depth: { followed: 3, following_now: 0, queued: 0, max_queue: 400 },
+      helius: {
+        reserved_credits: 120,
+        attempts: 80,
+        run_credit_cap: 2000,
+        run_request_cap: 1500,
+        rate_window_room: 1900,
+      },
+      pumpportal: { ws_state: "CLOSED" },
+      pilot: { snapshots: 9, ladder_reads: 4 },
+      trade_release: "NOT_GRANTED",
+    },
+    analysis: {
+      final: true,
+      snapshots_processed: 9,
+      cases: 7,
+      decisions: 40,
+      pending_decisions: 0,
+      specialists_recomputed: 150,
+      specialists_carried: 90,
+      reproduction_mismatches: 0,
+      hypotheses: 5,
+      latency_seconds: { p50: 25, p90: 40, max: 45 },
+      cycle_seconds: { last: 0.1, max: 0.4 },
+      process: { cpu_seconds: 3, max_rss_bytes: 200 * 1024 ** 2 },
+    },
+    integrity: { decisions_chain: "VERIFIED", hypotheses_chain: "VERIFIED" },
+    recent_decisions: [
+      decision("PULSE", "NOT_TRIGGERED", "2026-12-15T09:59:00+00:00"),
+      decision("PULSE", "TRIGGERED", "2026-12-15T09:58:00+00:00"),
+    ],
+    hypotheses: { registered: 5, by_signal: {}, recent: [], evaluation: null },
+    trade_release: "NOT_GRANTED",
+  };
+}
+
+afterEach(cleanup);
+
+describe("PilotSection", () => {
+  it("says plainly that no pilot ran and shows nothing live", () => {
+    const view = render(
+      <PilotSection
+        pilot={{
+          state: "NONE",
+          configured: false,
+          trade_release: "NOT_GRANTED",
+        }}
+      />,
+    );
+    expect(view.container.textContent).toContain("Kein Pilotbetrieb");
+    expect(view.container.textContent).not.toContain("LIVE-BEOBACHTUNG");
+  });
+
+  it("labels a fixture run as synthetic, never as live", () => {
+    const view = render(<PilotSection pilot={report("SYNTHETIC_FIXTURE")} />);
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("SYNTHETISCH");
+    expect(text).not.toContain("LIVE-BEOBACHTUNG");
+    expect(text).toContain("keine Handelsfreigabe");
+    expect(text).toContain("nie inaktiv, unauffällig oder");
+  });
+
+  it("shows a live run's stages, budget and the newest verdict per agent", () => {
+    const view = render(<PilotSection pilot={report("LIVE_OBSERVATION")} />);
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("LIVE-BEOBACHTUNG");
+    expect(text).toContain("120 / 2000");
+    expect(
+      view.container.querySelector('[data-stage="DEEP_FOLLOW"]')?.textContent,
+    ).toContain("3");
+    expect(text).toContain("NOT_TRIGGERED");
+  });
+
+  it("never shows a pilot of unknown origin as live", () => {
+    const view = render(<PilotSection pilot={report("UNKNOWN")} />);
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("HERKUNFT UNBEKANNT");
+    expect(text).not.toContain("LIVE-BEOBACHTUNG");
+  });
+
+  it("shows an unreachable pilot as such", () => {
+    const view = render(<PilotSection pilot={null} />);
+    expect(view.container.textContent).toContain("nicht erreichbar");
+  });
+});
+
+describe("pilot helpers", () => {
+  it("keeps the newest verdict per role", () => {
+    const rows = latestVerdicts([
+      decision("PULSE", "NOT_TRIGGERED", "2026-12-15T09:59:00+00:00"),
+      decision("PULSE", "TRIGGERED", "2026-12-15T09:58:00+00:00"),
+    ]);
+    expect(rows).toEqual([
+      {
+        role: "PULSE",
+        verdict: "NOT_TRIGGERED",
+        at: "2026-12-15T09:59:00+00:00",
+      },
+    ]);
+  });
+
+  it("proxies only the pilot path, GET-only by construction", () => {
+    expect(agentsTarget(["pilot"], new URLSearchParams())?.pathname).toBe(
+      "/api/agents/pilot",
+    );
+    expect(agentsTarget(["pilot", "stop"], new URLSearchParams())).toBeNull();
+  });
+});

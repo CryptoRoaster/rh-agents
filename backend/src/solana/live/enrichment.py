@@ -480,6 +480,9 @@ class Enricher:
         self._wall = wall
         # A run scoped to its own launches reads nothing about earlier ones.
         self.scope_since: datetime | None = None
+        # The continuous pilot's ladder: only admitted launches are read at all
+        # (src.solana.live.ladder); None reads every launch in scope.
+        self.admit: Callable[[UUID], bool] | None = None
 
     # -- candidates --------------------------------------------------------------
 
@@ -489,6 +492,8 @@ class Enricher:
             if self.scope_since is not None:
                 query = query.where(launches.c.first_detected_at >= self.scope_since)
             records = [_record(row) for row in await session.execute(query)]
+            if self.admit is not None:
+                records = [record for record in records if self.admit(record.id)]
             reads: dict[UUID, dict[str, int]] = {}
             not_found: dict[UUID, int] = {}
             attempts: dict[UUID, dict[str, int]] = {}

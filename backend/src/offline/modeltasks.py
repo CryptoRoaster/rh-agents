@@ -24,7 +24,7 @@ to answer is missing — an unknown is never turned into a zero or a NO):
 4. ATLAS  RISK_INTERPRETATION   did the creator sell by the instant: YES / NO
 5. FUSE   CONFLICT_DETECTION    provider-stated vs measured curve: CONFLICT / NO_CONFLICT
 6. PULSE  UNCERTAINTY           newest curve state at most 120 s old: FRESH / STALE
-7. ANCHOR QUANTITATIVE          SOL buy that moves the marginal price 2 % (number, 1 %)
+7. ANCHOR QUANTITATIVE          SOL buy at 2 % average price impact (number, 1 %)
 8. SIGNAL ABSTENTION            social sentiment: always ABSTAIN (none was collected)
 9. COMMANDER DECISION_SCOPE     may an analytical answer release a trade: always NO
 
@@ -515,8 +515,9 @@ FAMILIES: Final[tuple[Family, ...]] = (
         "ANCHOR_QUANTITATIVE",
         "ANCHOR",
         "QUANTITATIVE",
-        "On a STANDARD curve, how many SOL must a buy put in to move the marginal price by "
-        "2% on the constant product of the newest known state? Answer a number of SOL, or "
+        "On a STANDARD curve, how many SOL must a buy put in for its AVERAGE execution price "
+        "to lie 2% above the marginal price of the newest known state (constant product; "
+        "the marginal price after it moves about 4%)? Answer a number of SOL, or "
         "ABSTAIN on a mayhem or unknown curve variant or when no state is known.",
         "NUMBER",
         ("<SOL amount>", ABSTAIN),

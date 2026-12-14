@@ -5,6 +5,7 @@ import {
   readAgents,
   type AgentsResponse,
   type ModelValidation,
+  type PilotReport,
   type RunDetail,
 } from "@/lib/agents-api";
 
@@ -21,6 +22,8 @@ export type AgentsState =
       // The local model's offline validation; null when it cannot be read
       // (shown as unreachable, never replaced by other figures).
       model: ModelValidation | null;
+      // The continuous pilot; null when it cannot be read.
+      pilot: PilotReport | null;
     };
 
 // Reads the backend registry once, then the reference offline run it names.
@@ -50,7 +53,8 @@ export function useAgents(requested: string | null = null): AgentsState {
         const model = await readAgents<ModelValidation>(
           "model-validation",
         ).catch(() => null);
-        value = { state: "ready", registry, run, model };
+        const pilot = await readAgents<PilotReport>("pilot").catch(() => null);
+        value = { state: "ready", registry, run, model, pilot };
       } catch (error) {
         value = {
           state: "error",

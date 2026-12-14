@@ -72,12 +72,21 @@ from src.solana.live import diagnostics_store
 from src.solana.live.backfill import check_finality
 from src.solana.live.budget import Budget, BudgetExhausted, BudgetLimits
 from src.solana.live.claims import ClaimSink
-from src.solana.live.costs import PLANS, PeriodLimits, Provider, ProviderPlan, helius_credits
+from src.solana.live.costs import (
+    MAX_MULTIPLE_ACCOUNTS,
+    PLANS,
+    PeriodLimits,
+    Provider,
+    ProviderPlan,
+    helius_credits,
+)
 from src.solana.live.deadlines import RunDeadlines
 from src.solana.live.depth import DepthCollector, DepthConfig
 from src.solana.live.enrichment import Enricher, EnrichmentCaps
+from src.solana.live.ladder import LADDER_RULE, Ladder, LadderConfig
 from src.solana.live.ledger import ProviderLedger, Spend
 from src.solana.live.passes import Passes
+from src.solana.live.pilot import STATUS_VERSION, LadderDriver, PilotOutput, snapshot_bundle
 from src.solana.live.pumpportal import Claim, PumpPortalSubscriber
 from src.solana.live.rpc import HttpPort, ProviderWindowClosed, RpcClient, RpcError
 from src.solana.live.state import ObserverState, RunRecord
@@ -91,6 +100,8 @@ LOCAL_DRAIN_LIMIT_SECONDS: Final = 2 * DRAIN_SECONDS
 # Credits a pass leaves free in the rate window: one retry of the dearest
 # method (`getTransaction`, reserved at 10) never crosses the cap.
 RATE_RESERVE_CREDITS: Final = 10
+# One evidence snapshot of the pilot (database read only) is given this long.
+SNAPSHOT_TIMEOUT_SECONDS: Final = 30.0
 DISCOVERY_COMMITMENT: Final = "processed"
 
 
@@ -154,6 +165,10 @@ class CombinedConfig:
     run_scope: bool = False
     stop_on_rate_limited: bool = False
     depth: DepthConfig | None = None
+    # The continuous pilot (`src.solana.live.ladder`): who is read, and how deeply.
+    ladder: LadderConfig | None = None
+    status_seconds: float = 15.0
+    snapshot_seconds: float = 60.0
 
     def __post_init__(self) -> None:
         if not 0 < self.duration_seconds <= 24 * 3600:
@@ -173,6 +188,17 @@ class CombinedConfig:
                 raise CombinedRefused("discovery ends within the provider window")
             if self.run_limits.get(Provider.HELIUS_FREE, PeriodLimits()).credits is None:
                 raise CombinedRefused("a depth collection needs a Helius run credit cap")
+        if (self.ladder is None) != (self.depth is None or self.depth.selection != LADDER_RULE):
+            raise CombinedRefused("the ladder and the depth collection's ladder rule go together")
+        if self.ladder is not None:
+            cap = self.run_limits.get(Provider.HELIUS_FREE, PeriodLimits()).credits
+            if cap is None or self.ladder.budget_credits > cap:
+                raise CombinedRefused("the ladder paces within the run's Helius credit cap")
+            assert self.depth is not None
+            if self.ladder.deep_follow_seconds != self.depth.follow_seconds:
+                raise CombinedRefused("the ladder releases a follow when the collection ends it")
+            if self.ladder.max_deep_total > self.depth.max_followed:
+                raise CombinedRefused("the ladder promotes no more than the collection can follow")
 
     @property
     def is_fixture(self) -> bool:
@@ -202,8 +228,27 @@ class CombinedObserver:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         on_deadlines: Callable[[RunDeadlines], None] | None = None,
         run_id: UUID | None = None,
+        pilot: PilotOutput | None = None,
+        schema: int | None = None,
     ) -> None:
+        if (pilot is None) != (config.ladder is None) or (pilot is not None and schema is None):
+            raise CombinedRefused("a ladder run writes its pilot directory, at a known schema")
         self.config = config
+        self.pilot = pilot
+        self._schema = schema
+        self.ladder: Ladder | None = None
+        self.driver: LadderDriver | None = None
+        self.pilot_report: dict[str, Any] = {
+            "snapshots": 0,
+            "snapshot_errors": {},
+            "status_writes": 0,
+            "last_snapshot_at": None,
+            "last_snapshot_seconds": None,
+            "ladder_ticks": 0,
+            "ladder_reads": 0,
+            "ladder_read_launches": 0,
+            "ladder_errors": {},
+        }
         self._on_deadlines = on_deadlines
         self.deadlines: RunDeadlines | None = None
         self.sessions = sessions
@@ -397,6 +442,19 @@ class CombinedObserver:
         used = sum(item for at, item in self._credits_window if now - at < seconds)
         return max(0, cap - used)
 
+    async def _ladder_reads(self, now: datetime) -> None:
+        """The ladder's due check and watch reads: one batched curve read."""
+        assert self.ladder is not None
+        due = self.ladder.due_reads(now)[:MAX_MULTIPLE_ACCOUNTS]
+        room = self._rate_room()
+        if not due or (room is not None and room <= RATE_RESERVE_CREDITS):
+            return
+        records = await self.store.active_launches(ids=due)
+        if records:
+            await self.enricher.read_curves(records, purpose="LADDER_CHECK")
+            self.pilot_report["ladder_reads"] += 1
+            self.pilot_report["ladder_read_launches"] += len(records)
+
     async def _helius_pass(self) -> None:
         async with self.helius_lock:
             await self._helius_pass_locked()
@@ -412,6 +470,9 @@ class CombinedObserver:
             self._helius_exhausted(self.helius_paused)
             return
         now = self._wall()
+        if self.driver is not None:
+            # Decide first: only admitted launches are read in this pass.
+            await self.driver.tick(now, self.helius_reserved)
         try:
             room = self._rate_room()
             if room is None or room > RATE_RESERVE_CREDITS:  # a status batch costs one credit
@@ -432,6 +493,8 @@ class CombinedObserver:
                 max_credits=None if room is None else max(0, room - RATE_RESERVE_CREDITS)
             )
             self.reports["enrichment"].append({"at": now.isoformat(), **report.__dict__})
+            if self.ladder is not None:
+                await self._ladder_reads(now)
         except BudgetExhausted as error:
             # Helius ran out: enrichment pauses and discovery goes on, unless
             # this run's approval ends the whole run on it.
@@ -538,6 +601,99 @@ class CombinedObserver:
                 self._fail(error)
                 break
 
+    def pilot_status(self, *, final: bool = False) -> dict[str, Any]:
+        """The run as the cockpit sees it: live observation, labelled as such."""
+        assert self.subscriber is not None and self.ladder is not None
+        rate = self._rate_room()
+        depth = None
+        if self.depth is not None:
+            now = self._wall()
+            depth = {
+                "followed": len(self.depth.followed),
+                "following_now": sum(
+                    1 for item in self.depth.followed.values() if item.follow_until > now
+                ),
+                "queued": len(self.depth.queue),
+                "max_queue": self.depth.config.max_queue,
+                "report": self.depth.report.as_dict(),
+            }
+        return {
+            "version": STATUS_VERSION,
+            "label": (
+                "SYNTHETIC_PILOT_FIXTURE: synthetic stream, no provider, no trade release"
+                if self.config.mode == CombinedMode.FIXTURE
+                else "LIVE_PILOT: continuous observation, analytical only, no trade release"
+            ),
+            "run_id": str(self.run_id),
+            "approval_key": self.config.approval_key,
+            "mode": self.config.mode.value,
+            "final": final,
+            "written_at": self._wall().isoformat(),
+            "stop_reason": self._reason,
+            "timeline": dict(self.timeline),
+            "ladder": self.ladder.summary(),
+            "ladder_config": self.ladder.config.document(),
+            "paced_credits_now": self.ladder.paced(self._wall()),
+            "depth": depth,
+            "helius": {
+                "reserved_credits": self.helius_reserved,
+                "attempts": self.helius_attempts,
+                "run_credit_cap": self.config.run_limits[Provider.HELIUS_FREE].credits,
+                "run_request_cap": self.config.run_limits[Provider.HELIUS_FREE].requests,
+                "rate_window_room": rate,
+                "paused": self.helius_paused,
+            },
+            "pumpportal": {
+                "ws_state": self.subscriber.state.value,
+                "guard": None
+                if self.discovery_budget is None
+                else self.discovery_budget.counters().model_dump(mode="json"),
+            },
+            "claims": self.claims.stats.as_dict(),
+            "gaps": len(self.gaps),
+            "pilot": dict(self.pilot_report),
+            "trade_release": "NOT_GRANTED",
+        }
+
+    async def _write_status(self, *, final: bool = False) -> None:
+        assert self.pilot is not None
+        try:
+            await asyncio.to_thread(self.pilot.status, self.pilot_status(final=final))
+            self.pilot_report["status_writes"] += 1
+        except Exception as error:  # noqa: BLE001 - the status never ends the run
+            errors = self.pilot_report["ladder_errors"]
+            errors[f"STATUS:{type(error).__name__}"] = (
+                errors.get(f"STATUS:{type(error).__name__}", 0) + 1
+            )
+
+    async def _snapshot(self) -> None:
+        assert self.pilot is not None and self._schema is not None
+        started = self._monotonic()
+        try:
+            async with asyncio.timeout(SNAPSHOT_TIMEOUT_SECONDS):
+                bundle = await snapshot_bundle(self.sessions, self._schema, self._wall)
+            await asyncio.to_thread(self.pilot.snapshot, bundle)
+            self.pilot_report["snapshots"] += 1
+            self.pilot_report["last_snapshot_at"] = self._wall().isoformat()
+        except Exception as error:  # noqa: BLE001 - counted: a snapshot never ends the run
+            errors = self.pilot_report["snapshot_errors"]
+            errors[type(error).__name__] = errors.get(type(error).__name__, 0) + 1
+        self.pilot_report["last_snapshot_seconds"] = round(self._monotonic() - started, 3)
+
+    async def _pilot_loop(self) -> None:
+        last_snapshot = self._monotonic()
+        while not self._halt.is_set():
+            remaining = self._remaining()
+            if remaining <= 0:
+                break
+            await self._pause(min(self.config.status_seconds, remaining))
+            if self._halt.is_set():
+                break
+            if self._monotonic() - last_snapshot >= self.config.snapshot_seconds:
+                last_snapshot = self._monotonic()
+                await self._snapshot()
+            await self._write_status()
+
     async def _maintain(self) -> None:
         last_pass = self._monotonic()
         while not self._halt.is_set():
@@ -587,6 +743,8 @@ class CombinedObserver:
                 "report": self.depth.report.as_dict(),
                 "queued": len(self.depth.queue),
             },
+            "ladder": None if self.ladder is None else self.ladder.summary(),
+            "pilot": None if self.pilot is None else dict(self.pilot_report),
             "helius_reserved_this_run": self.helius_reserved,
             "helius_attempts_this_run": self.helius_attempts,
             "coverage_note": (
@@ -722,6 +880,18 @@ class CombinedObserver:
                 wall=self._wall,
                 rate_reserve=RATE_RESERVE_CREDITS,
             )
+        if self.config.ladder is not None:
+            assert self.pilot is not None and self.depth is not None
+            assert self.scope_since is not None
+            self.ladder = Ladder(self.config.ladder, started_at=began, journal=self.pilot.journal)
+            self.driver = LadderDriver(
+                self.ladder,
+                self.sessions,
+                scope_since=self.scope_since,
+                is_fixture=self.config.is_fixture,
+            )
+            self.enricher.admit = self.ladder.admitted
+            self.depth.chooser = self.ladder.to_follow
         self.subscriber = PumpPortalSubscriber(
             self._ws[0],
             self._ws[1],
@@ -747,6 +917,10 @@ class CombinedObserver:
         if self.depth is not None:
             depth_task = asyncio.create_task(self._depth_loop())
             tasks.add(depth_task)
+        pilot_task = None
+        if self.pilot is not None:
+            pilot_task = asyncio.create_task(self._pilot_loop())
+            tasks.add(pilot_task)
         try:
             waiting = set(tasks)
             while True:
@@ -775,13 +949,17 @@ class CombinedObserver:
                 break
             if external in done:
                 self._stop("STOP_REQUESTED")
-            for task in (subscriber, maintenance):
+            for task in (subscriber, maintenance, *((pilot_task,) if pilot_task else ())):
                 failure = task.exception() if task in done and not task.cancelled() else None
                 if failure is not None:
                     self._fail(failure)
             self._stop("STOPPED")
             self.timeline["drain_started_at"] = self._wall().isoformat()
-            draining = {subscriber, maintenance} | ({depth_task} if depth_task else set())
+            draining = (
+                {subscriber, maintenance}
+                | ({depth_task} if depth_task else set())
+                | ({pilot_task} if pilot_task else set())
+            )
             await asyncio.wait(draining, timeout=DRAIN_SECONDS)
             self.timeline["tasks_drained_at"] = self._wall().isoformat()
         finally:
@@ -789,7 +967,12 @@ class CombinedObserver:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            for task in (subscriber, maintenance, *((depth_task,) if depth_task else ())):
+            for task in (
+                subscriber,
+                maintenance,
+                *((depth_task,) if depth_task else ()),
+                *((pilot_task,) if pilot_task else ()),
+            ):
                 if task.done() and not task.cancelled():
                     failure = task.exception()
                     if failure is not None:
@@ -804,6 +987,11 @@ class CombinedObserver:
         except Exception as error:  # noqa: BLE001 - recorded, the stop still completes
             self.reports["passes"].append({"final_pass_error": type(error).__name__})
         self.timeline["final_pass_seconds"] = round(self._monotonic() - final_started, 3)
+        if self.ladder is not None:
+            # Whatever is still observed ends unknown; claims stay claims.
+            self.ladder.close(self._wall())
+            await self._snapshot()
+            await self._write_status(final=True)
         stopped = self._wall()
         self.timeline["stopped_at"] = stopped.isoformat()
         closed_at = min(

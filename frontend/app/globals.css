@@ -3167,3 +3167,34 @@ main {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Continuous pilot: live observation, synthetic fixture and "no pilot" apart. */
+.pilot-kind {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+.pilot-kind[data-kind="LIVE_OBSERVATION"] {
+  border-color: var(--danger-text);
+  color: var(--danger-text);
+}
+.pilot-stages,
+.pilot-verdicts {
+  width: 100%;
+  max-width: 640px;
+}
+.pilot-stages td,
+.pilot-verdicts td {
+  font-variant-numeric: tabular-nums;
+}
+.pilot-note {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+@media (max-width: 720px) {
+  #continuous-pilot .offline-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

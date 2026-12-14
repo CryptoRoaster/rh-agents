@@ -91,6 +91,7 @@ from src.solana.live.enrichment import (
     _values,
     holder_facts,
 )
+from src.solana.live.ladder import LADDER_RULE
 from src.solana.live.rpc import ProviderWindowClosed, RpcClient, RpcError
 from src.solana.programs import PUMP_FUN_PROGRAM
 from src.solana.transactions import PayloadError, extract_events, from_get_transaction
@@ -103,6 +104,9 @@ RUNNER_VERSION: Final = "depth-runner-v1"
 # followed on purpose (`DepthConfig.v2`).
 RUNNER_VERSION_V2: Final = "depth-runner-v2"
 SELECTION_RULE: Final = "paced-first-come-v1"
+# The continuous pilot's discovery window may run 90 minutes (two hours with
+# its follow-ups and shutdown); every other bound stays.
+PILOT_MAX_DISCOVERY_SECONDS: Final = 5_400
 # A launch whose decoded curve read says `is_mayhem_mode` (the field present),
 # detected in the discovery window and at most `mayhem_max_age_seconds` ago,
 # not followed yet: followed on purpose, at most `max_mayhem_targeted` of them.
@@ -167,8 +171,14 @@ class DepthConfig:
     window_curve_reads: bool = False
     event_details: bool = False
     creator_due_seconds: float = 60.0
+    # The continuous pilot: launches are chosen by its ladder
+    # (`src.solana.live.ladder`, rule `frugal-ladder-v1`), not first come.
+    selection: str = SELECTION_RULE
 
     def __post_init__(self) -> None:
+        if self.selection not in {SELECTION_RULE, LADDER_RULE}:
+            raise DepthRefused(f"unknown selection rule {self.selection}")
+        ladder = self.selection == LADDER_RULE
         if not 0 < self.max_followed <= 60:
             raise DepthRefused("at most 60 followed launches")
         if not 0 < self.max_transactions <= 10:
@@ -177,8 +187,15 @@ class DepthConfig:
             raise DepthRefused("a queue of at most 400 tasks")
         if not 0 <= self.creator_depth <= creators.HARD_MAX_DEPTH:
             raise DepthRefused("creator expansion is at most depth 2")
-        if not 0 < self.follow_seconds <= 1_800 or not 0 < self.discovery_seconds <= 2_700:
-            raise DepthRefused("discovery ≤ 45 min, follow-up ≤ 30 min per launch")
+        discovery_limit = PILOT_MAX_DISCOVERY_SECONDS if ladder else 2_700
+        if not 0 < self.follow_seconds <= 1_800 or not 0 < self.discovery_seconds <= (
+            discovery_limit
+        ):
+            raise DepthRefused(
+                "discovery ≤ 90 min with the ladder (else 45 min), follow-up ≤ 30 min per launch"
+            )
+        if ladder and self.max_mayhem_targeted:
+            raise DepthRefused("the ladder chooses every follow: no mayhem slots apart")
         if any(
             offset > self.follow_seconds for offset in (*self.holder_offsets, *self.trade_offsets)
         ):
@@ -220,7 +237,7 @@ class DepthConfig:
         )
         return v2 | {
             "runner": self.runner,
-            "selection_rule": SELECTION_RULE,
+            "selection_rule": self.selection,
             "max_followed": self.max_followed,
             "discovery_seconds": self.discovery_seconds,
             "follow_seconds": self.follow_seconds,
@@ -660,6 +677,8 @@ class DepthCollector:
         self._expanded: set[str] = set()
         self._last_curve_batch: datetime | None = None
         self._task_costs: dict[UUID, tuple[int, int]] = {}
+        # The ladder's promotions (rule `frugal-ladder-v1`): launch ids, in order.
+        self.chooser: Callable[[], list[UUID]] | None = None
 
     # -- selection ----------------------------------------------------------------
 
@@ -680,6 +699,8 @@ class DepthCollector:
         return sum(1 for item in self.followed.values() if item.rule == SELECTION_RULE)
 
     async def select(self, now: datetime) -> list[Followed]:
+        if self.config.selection == LADDER_RULE:
+            return await self._select_ladder(now)
         async with self.sessions() as session:
             rows = (
                 await session.execute(
@@ -716,6 +737,30 @@ class DepthCollector:
             chosen.append(await self._follow(record, detected, now, SELECTION_RULE))
         if self.config.max_mayhem_targeted > 0:
             chosen.extend(await self._select_mayhem(now))
+        return chosen
+
+    async def _select_ladder(self, now: datetime) -> list["Followed"]:
+        """Follow what the ladder promoted, within the total bound; nothing else."""
+        if self.chooser is None:
+            raise DepthRefused("the ladder selection needs its ladder")
+        chosen: list[Followed] = []
+        for launch_id in self.chooser():
+            if launch_id in self.followed or launch_id in self._considered:
+                continue
+            self._considered.add(launch_id)
+            self.report.seen += 1
+            record = await self._launch(launch_id)
+            if record is None or record.mint is None or not _is_address(record.mint):
+                self.report.not_followed["NO_MINT"] += 1
+                continue
+            if record.is_fixture != self.is_fixture:
+                self.report.not_followed["MIXED_FIXTURE"] += 1
+                continue
+            if len(self.followed) >= self.config.max_followed:
+                self.report.not_followed["MAX_FOLLOWED"] += 1
+                continue
+            detected = _aware(record.first_detected_at)
+            chosen.append(await self._follow(record, detected, now, LADDER_RULE))
         return chosen
 
     async def _follow(
@@ -1013,7 +1058,9 @@ class DepthCollector:
         ProviderWindowClosed propagates too: nothing more is sent."""
         now = self._wall()
         self.report.last_tick_at = now.isoformat()
-        if now < self.discovery_end:
+        # The ladder promotes at a launch's check, after its discovery: its
+        # promotions are taken until the provider window ends.
+        if now < self.discovery_end or self.config.selection == LADDER_RULE:
             await self.select(now)
         await self._plan_creators()
         await self._curve_batch(now)
