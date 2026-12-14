@@ -213,3 +213,11 @@ def test_atlas_and_pulse_mappings_keep_unknown_as_abstain():
 def test_an_instant_without_offset_is_unknown_not_utc():
     assert analysis._instant("2026-12-06T19:20:00") is None
     assert analysis._instant("2026-12-06T19:20:00Z") is not None
+
+
+def test_the_recorded_answers_are_named_by_a_digest_prefix_the_redaction_check_accepts():
+    import pytest
+
+    modeltasks.assert_redacted({"answers_sha256_prefix": "2123e2e052c398bf"})
+    with pytest.raises(modeltasks.PackRefused):
+        modeltasks.assert_redacted({"answers_sha256": "2" * 64})

@@ -1,12 +1,12 @@
 """The local model's validation, per agent role: correctness against the algorithm, offline.
 
     uv run python -m src.offline.modelreport --evaluation EVAL.json \\
-        --run DIR [--run DIR ...] [--repro DIR] [--before EVAL.json] --out DIR
+        --run DIR [--run DIR ...] [--repeat DIR:EARLIER_DIR ...] [--before EVAL.json] --out DIR
 
 Reads the model tasks v2 evaluation (`src.offline.modeltasks`, run with the
 local model's recorded answers), the local model run manifests
-(`src.offline.localmodel`) and, optionally, a second run over a hold-out subset
-(reproducibility) and an earlier evaluation of the deterministic system
+(`src.localmodel.adapter`) and, optionally, earlier runs over the same tasks
+with the same prompt (reproducibility) and an earlier evaluation of the deterministic system
 (before/after on identical tasks). Writes one owner-only summary for the
 cockpit: per role, the algorithm's and the model's accuracy per split against
 the independent labels, the trivial baselines, hallucinations, invalid
@@ -133,7 +133,7 @@ def report(
     evaluation: Mapping[str, Any],
     runs: Sequence[Mapping[str, Any]],
     *,
-    repro: tuple[dict[str, str | None], dict[str, str | None]] | None = None,
+    repro: Sequence[tuple[dict[str, str | None], dict[str, str | None]]] = (),
     before: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     answerers = evaluation["answerers"]
@@ -228,14 +228,16 @@ def report(
         "holdout_discipline": "prompt frozen on DEV tasks (digest above) before any hold-out "
         "task was shown; hold-out labels were not used for prompts or model choice",
     }
-    if repro is not None:
-        first_answers, second_answers = repro
-        shared = sorted(set(first_answers) & set(second_answers))
+    if repro:
+        tasks = identical = 0
+        for first_answers, second_answers in repro:
+            shared = sorted(set(first_answers) & set(second_answers))
+            tasks += len(shared)
+            identical += sum(1 for key in shared if first_answers[key] == second_answers[key])
         out["reproducibility"] = {
-            "tasks": len(shared),
-            "identical_answers": sum(
-                1 for key in shared if first_answers[key] == second_answers[key]
-            ),
+            "tasks": tasks,
+            "identical_answers": identical,
+            "basis": "the same task answered again with the same prompt in a separate run",
         }
     return out
 
@@ -244,8 +246,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="src.offline.modelreport")
     parser.add_argument("--evaluation", required=True, type=Path)
     parser.add_argument("--run", required=True, action="append", type=Path)
-    parser.add_argument("--repro", type=Path, help="a second run over a subset")
-    parser.add_argument("--repro-of", type=Path, help="the run the subset is compared with")
+    parser.add_argument(
+        "--repeat",
+        action="append",
+        default=[],
+        help="RUN_DIR:EARLIER_RUN_DIR, the same tasks answered again (reproducibility)",
+    )
     parser.add_argument("--before", type=Path)
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args(argv)
@@ -253,9 +259,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         store.root(args.out)
         evaluation = json.loads(args.evaluation.read_text())
         runs = _runs(args.run)
-        repro = None
-        if args.repro is not None and args.repro_of is not None:
-            repro = (_answers(args.repro_of), _answers(args.repro))
+        repro = []
+        for pair in args.repeat:
+            later, earlier = pair.split(":", 1)
+            repro.append((_answers(Path(earlier)), _answers(Path(later))))
         before = None if args.before is None else json.loads(args.before.read_text())
         result = report(evaluation, runs, repro=repro, before=before)
         path = protected.write(args.out, "local-model-report", result)

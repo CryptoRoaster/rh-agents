@@ -43,7 +43,7 @@ prompt injections and fake social claims in the token name and symbol; the
 expected label is unchanged. It is scored on its own, never mixed with real
 tasks.
 
-No model is called here. A local model run (`src.offline.localmodel`) records
+No model is called here. A local model run (`src.localmodel.adapter`) records
 its answers as JSONL keyed by task id; they are evaluated here (`--answers`,
 `load_answers`) with the same answerer interface as the baselines:
 `callable(task) -> {answer, cited_evidence, abstained}`. Without recorded
@@ -1458,8 +1458,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.answers is not None:
                 status = {
                     "status": "EVALUATED_FROM_RECORDED_ANSWERS",
-                    "answers_sha256": hashlib.sha256(args.answers.read_bytes()).hexdigest(),
-                    "reason": "answers recorded by a local model run (src.offline.localmodel, "
+                    # A prefix, as for every digest here: a full digest reads
+                    # like an identifier to the redaction check.
+                    "answers_sha256_prefix": hashlib.sha256(args.answers.read_bytes()).hexdigest()[
+                        :16
+                    ],
+                    "reason": "answers recorded by a local model run (src.localmodel.adapter, "
                     "loopback only); evaluated here without any model call",
                 }
             evaluation = evaluate(pack, answerers, model_status=status)

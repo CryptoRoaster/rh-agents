@@ -1091,7 +1091,7 @@ CAPABILITIES: Final[dict[str, dict[str, list[str]]]] = {
 MODEL_STATUS: Final = {
     "state": "ADAPTER_DISABLED",
     "reason": "no model takes part in any decision: a local model is validated offline only "
-    "(src.offline.localmodel, loopback, disabled by default); no external model is called",
+    "(src.localmodel.adapter, loopback, disabled by default); no external model is called",
     "model_calls": 0,
 }
 
