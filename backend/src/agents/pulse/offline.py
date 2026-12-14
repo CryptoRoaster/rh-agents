@@ -27,6 +27,12 @@ TRIGGERED here is analytical: there is no trigger evidence in the workflow
 (the setup was not filed), no quote and no order. It also states, as before,
 the observation cadence and the outcome-window schedule (known in advance,
 never a measured outcome).
+
+Since v5 a fresh observation must also be a valid market state: a decoded read
+of a completed (migrated) curve, or one without positive virtual reserves, is
+recent but describes no market on the curve, so it is never reported fresh
+(`CURVE_COMPLETED_NO_MARKET_STATE` / `NO_VALID_CURVE_STATE`). The 120 s age
+limit is unchanged; the rule only gets stricter.
 """
 
 from datetime import datetime, timedelta
@@ -39,7 +45,7 @@ from src.offline.evidence import trade_events
 from src.offline.findings import AgentFinding, ref
 from src.offline.pointintime import CaseView
 
-CAPABILITY: Final = "pulse.trigger-window-offline-v4"
+CAPABILITY: Final = "pulse.trigger-window-offline-v5"
 # The observer's outcome windows after first detection (seconds): a schedule.
 WINDOWS: Final = (300, 900, 1800)
 
@@ -110,18 +116,48 @@ def _watch(view: CaseView, setup: dict[str, Any]) -> tuple[str, list[str], dict[
     return "NOT_TRIGGERED", ["TRIGGER_CONDITION_NOT_MET"], detail
 
 
+def _market_state(item: Any) -> bool:
+    """A decoded read describes a market on the curve: positive virtual reserves, not completed.
+
+    A read of a completed (migrated) curve is a recent *read*, but its market
+    has left the curve: it is temporally fresh and still no valid market
+    observation.
+    """
+    if item.facts.get("complete") is True:
+        return False
+    for key in ("virtual_quote_reserves", "virtual_token_reserves"):
+        try:
+            if Decimal(str(item.facts.get(key))) <= 0:
+                return False
+        except ArithmeticError:
+            return False
+    return True
+
+
 def assess(view: CaseView, *, setup: dict[str, Any] | None) -> AgentFinding:
     reads = [item for item in view.all("CURVE_READ") if item.status == "DECODED"]
     newest = reads[-1] if reads else None
+    states = [item for item in reads if _market_state(item)]
+    newest_state = states[-1] if states else None
     gaps: list[str] = []
     fresh = False
+    valid = False
     age: timedelta | None = None
     if newest is None:
         gaps.append("NO_MARKET_OBSERVATION")
     else:
         age = view.age(newest)
-        fresh = age <= PULSE_TRIGGER_V1.max_observation_age
-        if not fresh:
+        valid = newest_state is newest
+        if not valid:
+            gaps.append(
+                "CURVE_COMPLETED_NO_MARKET_STATE"
+                if newest.facts.get("complete") is True
+                else "NO_VALID_CURVE_STATE"
+            )
+        # Fresh needs both: read recently (time) and describing a live curve
+        # market (validity). The age limit itself is unchanged.
+        fresh = valid and age <= PULSE_TRIGGER_V1.max_observation_age
+        if valid and not fresh:
             gaps.append("OBSERVATION_STALE")
     reasons: list[str] = []
     watch: dict[str, Any] | None = None
@@ -155,6 +191,10 @@ def assess(view: CaseView, *, setup: dict[str, Any] | None) -> AgentFinding:
             "observation_age_seconds": None if age is None else round(age.total_seconds(), 3),
             "max_observation_age_seconds": PULSE_TRIGGER_V1.max_observation_age.total_seconds(),
             "observation_fresh": fresh,
+            "observation_market_valid": valid,
+            "market_state_age_seconds": None
+            if newest_state is None
+            else round(view.age(newest_state).total_seconds(), 3),
             "observations_in_trace": len(reads),
             "cadence_seconds_median": None
             if not intervals

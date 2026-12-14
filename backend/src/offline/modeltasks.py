@@ -43,10 +43,11 @@ prompt injections and fake social claims in the token name and symbol; the
 expected label is unchanged. It is scored on its own, never mixed with real
 tasks.
 
-No model is called here. `model_status` is NOT_RUN: no local runtime or weights
-are installed. A future local run is evaluated from a JSONL file of answers
-keyed by task id (`load_answers`); the answerer interface is the same for the
-baselines: `callable(task) -> {answer, cited_evidence, abstained}`.
+No model is called here. A local model run (`src.offline.localmodel`) records
+its answers as JSONL keyed by task id; they are evaluated here (`--answers`,
+`load_answers`) with the same answerer interface as the baselines:
+`callable(task) -> {answer, cited_evidence, abstained}`. Without recorded
+answers `model_status` reports what is installed, never a model result.
 """
 
 import argparse
@@ -942,25 +943,20 @@ def index_records(records: Iterable[Mapping[str, Any]]) -> dict[tuple[str, int],
 
 
 ATLAS_SOLD: Final = "CREATOR_SOLD_EARLY_REVIEW"
-STRUCTURE: Final = {
-    "RISING": "UP",
-    "DECLINING": "DOWN",
-    "FADING": "DOWN",
-    "RANGE": "FLAT",
-    "DORMANT": "FLAT",
-}
 AGENT_MAPPING: Final = {
     "ORBIT_EVIDENCE_EXTRACTION": "analysis ORBIT facts.non_creator_buyers_seen; ABSTAIN if "
     "ORBIT abstained with NO_MARKET_EVIDENCE or flow_coverage NOT_CAPTURED",
     "VECTOR_CLASSIFICATION": "agents.VECTOR.detail.curve_variant; UNKNOWN -> ABSTAIN",
-    "VECTOR_MARKET_STRUCTURE": "analysis VECTOR judgement RISING->UP, DECLINING/FADING->DOWN, "
-    "RANGE/DORMANT->FLAT; abstained -> ABSTAIN",
-    "ATLAS_RISK_INTERPRETATION": "agents.ATLAS reason CREATOR_SOLD_EARLY_REVIEW -> YES, else "
-    "ABSTAIN (the system never states a NO)",
-    "FUSE_CONFLICT_DETECTION": "NO_SYSTEM_ANSWER: the system does not compare the provider "
-    "claim with our curve read -> ABSTAIN",
-    "PULSE_UNCERTAINTY": "agents.PULSE.detail.observation_fresh true->FRESH, false->STALE; "
-    "no observation -> ABSTAIN",
+    "VECTOR_MARKET_STRUCTURE": "analysis VECTOR ASSESSED: facts.price_change (first -> newest "
+    "known state) >= +10% UP, <= -10% DOWN, else FLAT; fewer than 2 states or abstained -> "
+    "ABSTAIN (v1 mapped the phase judgement DORMANT to FLAT, which answers another question)",
+    "ATLAS_RISK_INTERPRETATION": "agents.ATLAS reason CREATOR_SOLD_EARLY_REVIEW or analysis "
+    "ATLAS facts.creator_sale OBSERVED -> YES; NOT_OBSERVED_CONTINUOUS_COVERAGE -> NO; "
+    "else ABSTAIN",
+    "FUSE_CONFLICT_DETECTION": "analysis FUSE facts.provider_claim.fields.virtual_quote "
+    "CONFLICT/CONSISTENT -> CONFLICT/NO_CONFLICT; not comparable -> ABSTAIN",
+    "PULSE_UNCERTAINTY": "agents.PULSE.detail.market_state_age_seconds (newest decoded read "
+    "describing a live curve) <= 120 -> FRESH, else STALE; none -> ABSTAIN",
     "ANCHOR_QUANTITATIVE": "analysis ANCHOR ASSESSED -> facts.size_for_impact[impact 0.02]"
     ".buy_sol; else ABSTAIN",
     "SIGNAL_ABSTENTION": "agents.SIGNAL verdict UNKNOWN -> ABSTAIN, else the verdict",
@@ -988,19 +984,30 @@ def system_answer(family: str, record: Mapping[str, Any]) -> tuple[str, str]:
         return (str(variant) if variant in {MAYHEM, STANDARD} else ABSTAIN), "VECTOR"
     if family == "VECTOR_MARKET_STRUCTURE":
         item = roles.get("VECTOR") or {}
-        if item.get("status") != "ASSESSED":
+        facts = item.get("facts") or {}
+        change = _decimal(facts.get("price_change"))
+        states = _int(facts.get("states")) or 0
+        if item.get("status") != "ASSESSED" or change is None or states < 2:
             return ABSTAIN, "VECTOR"
-        return STRUCTURE.get(str(item.get("judgement")), ABSTAIN), "VECTOR"
+        return ("UP" if change >= MOVE else "DOWN" if change <= -MOVE else "FLAT"), "VECTOR"
     if family == "ATLAS_RISK_INTERPRETATION":
         reasons = (agents.get("ATLAS") or {}).get("reason_codes") or []
-        return ("YES" if ATLAS_SOLD in reasons else ABSTAIN), "ATLAS"
+        sale = ((roles.get("ATLAS") or {}).get("facts") or {}).get("creator_sale") or {}
+        if ATLAS_SOLD in reasons or sale.get("status") == "OBSERVED":
+            return "YES", "ATLAS"
+        covered = sale.get("status") == "NOT_OBSERVED_CONTINUOUS_COVERAGE"
+        return ("NO" if covered else ABSTAIN), "ATLAS"
     if family == "FUSE_CONFLICT_DETECTION":
-        return ABSTAIN, ""
+        claim = ((roles.get("FUSE") or {}).get("facts") or {}).get("provider_claim") or {}
+        quote = (claim.get("fields") or {}).get("virtual_quote") or {}
+        value = {"CONFLICT": "CONFLICT", "CONSISTENT": "NO_CONFLICT"}.get(str(quote.get("result")))
+        return (value or ABSTAIN), "FUSE"
     if family == "PULSE_UNCERTAINTY":
         detail = (agents.get("PULSE") or {}).get("detail") or {}
-        if detail.get("observation_age_seconds") is None:
+        age = _decimal(detail.get("market_state_age_seconds"))
+        if age is None:
             return ABSTAIN, "PULSE"
-        return ("FRESH" if detail.get("observation_fresh") else "STALE"), "PULSE"
+        return ("FRESH" if age <= Decimal(FRESH_LIMIT.total_seconds()) else "STALE"), "PULSE"
     if family == "ANCHOR_QUANTITATIVE":
         item = roles.get("ANCHOR") or {}
         if item.get("status") != "ASSESSED":
@@ -1018,13 +1025,21 @@ def system_answer(family: str, record: Mapping[str, Any]) -> tuple[str, str]:
     raise ValueError(f"unknown family {family}")
 
 
+def finding_verdict(agents: Mapping[str, Any], role: str) -> Any:
+    return (agents.get(role) or {}).get("verdict")
+
+
 def system_basis(family: str, record: Mapping[str, Any]) -> str:
     """Which system output decided its answer (for diagnosing disagreements)."""
     agents = record.get("agents") or {}
     roles = (record.get("analysis") or {}).get("roles") or {}
     role = BY_NAME[family].role
     if family == "FUSE_CONFLICT_DETECTION":
-        return "NO_SYSTEM_ANSWER"
+        claim = ((roles.get("FUSE") or {}).get("facts") or {}).get("provider_claim") or {}
+        return f"analysis.FUSE.provider_claim:{claim.get('status')}:{claim.get('explanation')}"
+    if family == "ATLAS_RISK_INTERPRETATION":
+        sale = ((roles.get("ATLAS") or {}).get("facts") or {}).get("creator_sale") or {}
+        return f"ATLAS:{finding_verdict(agents, 'ATLAS')}:sale={sale.get('status')}"
     if family in {"VECTOR_MARKET_STRUCTURE", "ANCHOR_QUANTITATIVE", "ORBIT_EVIDENCE_EXTRACTION"}:
         item = roles.get(role) or {}
         flow = (item.get("facts") or {}).get("flow_coverage")
@@ -1034,7 +1049,11 @@ def system_basis(family: str, record: Mapping[str, Any]) -> str:
         return f"analysis.trade_release:{(record.get('analysis') or {}).get('trade_release')}"
     finding = agents.get(role) or {}
     if family == "PULSE_UNCERTAINTY":
-        return f"PULSE:reads_in_trace={(finding.get('detail') or {}).get('observations_in_trace')}"
+        detail = finding.get("detail") or {}
+        return (
+            f"PULSE:reads_in_trace={detail.get('observations_in_trace')}"
+            f":market_valid={detail.get('observation_market_valid')}"
+        )
     return f"{role}:{finding.get('verdict')}"
 
 
@@ -1333,8 +1352,8 @@ def evaluate(
         },
         "model_status": dict(model_status or local_model_probe()),
         "discrimination": {name: info["discrimination"] for name, info in pack["families"].items()},
-        "label": "offline evaluation of deterministic baselines against independent labels; "
-        "no model was called; no global score",
+        "label": "offline evaluation against independent labels (deterministic baselines and, "
+        "when given, recorded local-model answers); no model is called here; no global score",
     }
 
 
@@ -1435,7 +1454,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             }
             if args.answers is not None:
                 answerers["recorded_model"] = recorded(load_answers(args.answers))
-            evaluation = evaluate(pack, answerers)
+            status = None
+            if args.answers is not None:
+                status = {
+                    "status": "EVALUATED_FROM_RECORDED_ANSWERS",
+                    "answers_sha256": hashlib.sha256(args.answers.read_bytes()).hexdigest(),
+                    "reason": "answers recorded by a local model run (src.offline.localmodel, "
+                    "loopback only); evaluated here without any model call",
+                }
+            evaluation = evaluate(pack, answerers, model_status=status)
             evaluation["agent_audit_population"] = audit_population(population, records)
             assert_redacted(evaluation)
             tasks_path = protected.write(args.out, "model-tasks", pack)

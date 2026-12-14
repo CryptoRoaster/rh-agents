@@ -42,7 +42,7 @@ from src.offline.findings import AgentFinding
 from src.offline.pointintime import CaseView
 from src.offline.protected import digest
 
-ANALYSIS_VERSION: Final = "agent-analysis-v1"
+ANALYSIS_VERSION: Final = "agent-analysis-v2"
 ROLES: Final = (
     "ORBIT",
     "ATLAS",
@@ -512,9 +512,73 @@ def pulse(
 # ------------------------------------------------------------------ ATLAS
 
 
+SALE_COVER_SLACK: Final = timedelta(seconds=120)
+
+
+def _instant(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def creator_sale(view: CaseView) -> dict[str, Any]:
+    """Did the creator sell by the instant: observed, not observed under coverage, or unknown.
+
+    Not observed is never "excluded": a NOT_OBSERVED needs trade coverage that
+    is continuous from detection to 120 s before the instant with no gap inside,
+    and even then a sale after the covered span (or outside what the stream
+    captures) stays possible, so it carries that uncertainty. Everything short
+    of continuous coverage is UNKNOWN with its reason.
+    """
+    creator = None if view.creator is None else view.creator.address
+    if not creator:
+        return {"status": "UNKNOWN_CREATOR"}
+    events, _, _ = trade_events(view)
+    sells = [
+        item
+        for item in events
+        if item.facts.get("side") == "SELL" and item.facts.get("trader") == creator
+    ]
+    if sells:
+        first = min(_when(item) for item in sells)
+        return {"status": "OBSERVED", "sales": len(sells), "first_at": first.isoformat()}
+    windows = []
+    for item in view.all("TRADE_COVERAGE"):
+        start = _instant(item.facts.get("window_start")) or _instant(item.facts.get("start"))
+        end = _instant(item.facts.get("end"))
+        if item.status == "COVERED" and start is not None and end is not None and end > start:
+            windows.append((start, end))
+    if not windows and not events:
+        return {"status": "UNKNOWN_FLOW_NOT_CAPTURED"}
+    need_from = view.launch.first_detected_at
+    need_to = max(need_from, view.decision_at - SALE_COVER_SLACK)
+    for item in view.all("TRADE_COVERAGE_GAP"):
+        start, end = _instant(item.facts.get("start")), _instant(item.facts.get("end"))
+        if start is None or end is None or (start < need_to and end > need_from):
+            return {"status": "UNKNOWN_COVERAGE_GAP"}
+    merged: list[tuple[datetime, datetime]] = []
+    for start, end in sorted(windows):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    span = next(((lo, hi) for lo, hi in merged if lo <= need_from and hi >= need_to), None)
+    if span is None:
+        return {"status": "UNKNOWN_COVERAGE_NOT_CONTINUOUS"}
+    return {
+        "status": "NOT_OBSERVED_CONTINUOUS_COVERAGE",
+        "covered_until": span[1].isoformat(),
+        "not_excluded": "a sale after the covered span or outside the captured stream",
+    }
+
+
 def atlas(view: CaseView, operational: AgentFinding) -> dict[str, Any]:
     """Integrity: evidenced risks apart from unknowns; CLEAR never means safe."""
     risks = [code for code in operational.reason_codes]
+    sale = creator_sale(view)
     hard = [code for code in risks if code.endswith("_PRESENT")]
     uncertainties = list(operational.data_gaps)
     mint = view.latest("MINT_READ")
@@ -533,7 +597,16 @@ def atlas(view: CaseView, operational: AgentFinding) -> dict[str, Any]:
         for name in ("MINT_READ", "HOLDER_READ", "CREATOR", "CREATOR_FUNDING")
         if name not in available
     ]
-    facts = {"hard_risks": hard, "operational_verdict": operational.verdict}
+    facts = {
+        "hard_risks": hard,
+        "operational_verdict": operational.verdict,
+        "creator_sale": sale,
+    }
+    if sale["status"] == "NOT_OBSERVED_CONTINUOUS_COVERAGE":
+        available.append("CREATOR_SALE_COVERAGE")
+        uncertainties.append("CREATOR_SALE_AFTER_COVERAGE_NOT_EXCLUDED")
+    elif sale["status"] != "OBSERVED":
+        uncertainties.append(f"CREATOR_SALE_{sale['status']}")
     if risks:
         return _out(
             "ATLAS",
@@ -644,7 +717,106 @@ def anchor(view: CaseView, operational: AgentFinding) -> dict[str, Any]:
 RESOLVABLE: Final = {"WINDOW_MISMATCH", "TIME_OFFSET"}
 
 
-def fuse(roles: dict[str, dict[str, Any]], checked: dict[str, Any]) -> dict[str, Any]:
+CLAIM_TOLERANCE: Final = Decimal("0.01")
+TOKEN_UNITS: Final = Decimal(1_000_000)  # pump.fun tokens carry 6 decimals
+
+
+def _provider(source: str) -> str:
+    """The provider part of an observation source (`table:STAGE:PROVIDER`)."""
+    return source.rsplit(":", 1)[-1] if ":" in source else source
+
+
+def provider_claim_check(view: CaseView) -> dict[str, Any]:
+    """The provider's creation claim against our own first decoded curve read.
+
+    Fields compared: virtual SOL (claim, in SOL) against virtual quote reserves
+    (read, in lamports), virtual tokens against virtual token reserves, and the
+    creator. A difference above 1 % is a CONFLICT and stays one: no conflict is
+    resolved here. `explanation` only names what the evidence allows and never
+    removes the conflict: trades known between claim and read, a reserve-adjusted
+    (mayhem) curve, or nothing that would explain it.
+    """
+    claim = next(
+        (
+            item
+            for item in view.all("NEW_TOKEN_CLAIM")
+            if (_decimal(item.facts.get("v_sol_in_bonding_curve")) or 0) > 0
+        ),
+        None,
+    )
+    read = next(
+        (
+            item
+            for item in _reads(view)
+            if (_decimal(item.facts.get("virtual_quote_reserves")) or 0) > 0
+        ),
+        None,
+    )
+    if claim is None or read is None:
+        return {
+            "status": "NOT_COMPARABLE",
+            "missing": [
+                name
+                for name, item in (("PROVIDER_CLAIM", claim), ("MEASURED_CURVE_READ", read))
+                if item is None
+            ],
+        }
+    claim_source, read_source = _provider(claim.source), _provider(read.source)
+    fields: dict[str, Any] = {}
+    pairs = (
+        ("virtual_quote", "v_sol_in_bonding_curve", LAMPORTS, "virtual_quote_reserves"),
+        ("virtual_token", "v_tokens_in_bonding_curve", TOKEN_UNITS, "virtual_token_reserves"),
+    )
+    for name, stated_key, scale, measured_key in pairs:
+        stated = _decimal(claim.facts.get(stated_key))
+        measured = _decimal(read.facts.get(measured_key))
+        if stated is None or measured is None or measured <= 0:
+            fields[name] = {"result": "NOT_COMPARABLE"}
+            continue
+        difference = abs(stated * scale - measured) / measured
+        fields[name] = {
+            "relative_difference": str(difference.quantize(Decimal("0.0001"))),
+            "result": "CONFLICT" if difference > CLAIM_TOLERANCE else "CONSISTENT",
+        }
+    stated_creator, read_creator = claim.facts.get("creator"), read.facts.get("creator")
+    fields["creator"] = {
+        "result": "NOT_COMPARABLE"
+        if not stated_creator or not read_creator
+        else "CONSISTENT"
+        if stated_creator == read_creator
+        else "CONFLICT"
+    }
+    conflicts = sorted(name for name, item in fields.items() if item["result"] == "CONFLICT")
+    explanation = None
+    if conflicts:
+        events, _, _ = trade_events(view)
+        between = [item for item in events if claim.known_at <= _when(item) <= read.known_at]
+        if read.facts.get("is_mayhem_mode") is True:
+            explanation = "RESERVE_ADJUSTED_CURVE_POSSIBLE"
+        elif between:
+            explanation = "TRADES_KNOWN_BETWEEN_CLAIM_AND_READ"
+        else:
+            explanation = "NOT_EXPLAINED_BY_EVIDENCE"
+    return {
+        "status": "COMPARED",
+        "result": "CONFLICT" if conflicts else "CONSISTENT",
+        "conflicting_fields": conflicts,
+        "fields": fields,
+        "claim_source": claim_source,
+        "read_source": read_source,
+        # A claim checked against a read from the same provider is no cross-check.
+        "independence": "INDEPENDENT_SOURCES" if claim_source != read_source else "SAME_SOURCE",
+        "read_after_claim_seconds": round((read.known_at - claim.known_at).total_seconds(), 3),
+        "explanation": explanation,
+        "resolution": "UNRESOLVED" if conflicts else None,
+    }
+
+
+def fuse(
+    roles: dict[str, dict[str, Any]],
+    checked: dict[str, Any],
+    claim_check: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Weigh the specialists' analytical judgements; resolve only provable conflicts."""
     weights = {"SUPPORTIVE": Decimal(0), "ADVERSE": Decimal(0), "NEUTRAL": Decimal(0)}
     provenance = []
@@ -681,7 +853,9 @@ def fuse(roles: dict[str, dict[str, Any]], checked: dict[str, Any]) -> dict[str,
         "weights": {key: str(value) for key, value in weights.items()},
         "provenance": provenance,
         "conflicts": conflicts,
+        "provider_claim": claim_check or {"status": "NOT_COMPARABLE", "missing": ["VIEW"]},
     }
+    claim_conflict = (claim_check or {}).get("result") == "CONFLICT"
     assessed = len(provenance)
     if assessed < 2:
         return _abstain("FUSE", "FEWER_THAN_TWO_ANALYSES", facts=facts)
@@ -712,7 +886,10 @@ def fuse(roles: dict[str, dict[str, Any]], checked: dict[str, Any]) -> dict[str,
         basis="TOTAL" if not unresolved else "PARTIAL",
         direction=direction,
         available=[item["role"] for item in provenance],
-        uncertainties=["UNRESOLVED_CONFLICT"] if unresolved else [],
+        uncertainties=[
+            *(["UNRESOLVED_CONFLICT"] if unresolved else []),
+            *(["PROVIDER_CLAIM_CONFLICT_UNRESOLVED"] if claim_conflict else []),
+        ],
         facts=facts,
     )
 
@@ -810,7 +987,7 @@ def analyse(
     # always re-read (from the carried or fresh phase): cheap, and a carried
     # "transition" would otherwise outlive the decision it described.
     roles["PULSE"] = pulse(view, found["PULSE"], roles["VECTOR"], earlier)
-    roles["FUSE"] = fuse(roles, checked)
+    roles["FUSE"] = fuse(roles, checked, provider_claim_check(view))
     roles["COMMANDER"] = commander(roles, operational)
     roles["SENTINEL"] = _out(
         "SENTINEL",
@@ -855,7 +1032,12 @@ CAPABILITIES: Final[dict[str, dict[str, list[str]]]] = {
         "missing_by_design": ["trade flow of launches never followed"],
     },
     "ATLAS": {
-        "analyses": ["evidenced risks", "unknowns kept apart", "partial integrity reading"],
+        "analyses": [
+            "evidenced risks",
+            "unknowns kept apart",
+            "partial integrity reading",
+            "creator sale: observed / not observed under continuous coverage / unknown",
+        ],
         "needs": ["MINT_READ", "HOLDER_READ", "CREATOR", "CREATOR_FUNDING"],
         "missing_by_design": ["holders beyond the largest accounts", "common control"],
     },
@@ -880,8 +1062,12 @@ CAPABILITIES: Final[dict[str, dict[str, list[str]]]] = {
         "missing_by_design": ["executable quote", "fees", "latency"],
     },
     "FUSE": {
-        "analyses": ["weighted directions with provenance", "provable conflict resolution"],
-        "needs": ["two assessed specialist analyses"],
+        "analyses": [
+            "weighted directions with provenance",
+            "provable conflict resolution",
+            "provider claim against our own curve read (independent sources)",
+        ],
+        "needs": ["two assessed specialist analyses", "PROVIDER_CLAIM", "CURVE_READ"],
         "missing_by_design": [],
     },
     "COMMANDER": {
@@ -901,8 +1087,9 @@ CAPABILITIES: Final[dict[str, dict[str, list[str]]]] = {
     },
 }
 MODEL_STATUS: Final = {
-    "state": "NOT_RUN",
-    "reason": "no local model runtime or weights installed; no external model is called",
+    "state": "ADAPTER_DISABLED",
+    "reason": "no model takes part in any decision: a local model is validated offline only "
+    "(src.offline.localmodel, loopback, disabled by default); no external model is called",
     "model_calls": 0,
 }
 

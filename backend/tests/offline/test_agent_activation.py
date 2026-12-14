@@ -153,7 +153,8 @@ def test_summary_reports_coverage_capabilities_and_model_status_not_correctness(
     result = run(bundle_of(launch_with(covered(rising()))), ReplayConfig(evaluations=EVALS))
     summary = pipeline.summary(result.records)["analysis"]
     assert summary["trade_release"] == "NOT_GRANTED"
-    assert summary["model"]["state"] == "NOT_RUN"
+    assert summary["model"]["state"] == "ADAPTER_DISABLED"
+    assert summary["model"]["model_calls"] == 0
     assert summary["resources"] == {"provider_calls": 0, "model_calls": 0, "reserved_credits": 0}
     assert set(summary["roles"]) == set(analysis.ROLES)
     for name, item in summary["roles"].items():
