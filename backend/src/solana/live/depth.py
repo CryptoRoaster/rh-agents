@@ -340,13 +340,19 @@ class DepthReport:
             "windows": dict(sorted(self.windows.items())),
             "holder_reads": self.holder_reads,
             "curve_batches": self.curve_batches,
-            "window_curve_reads": dict(sorted(self.window_curve_reads.items())),
-            "mayhem_targeted": self.mayhem_targeted,
             "funding": dict(sorted(self.funding.items())),
             "shed": self.shed,
             "errors": dict(sorted(self.errors.items())),
             "last_tick_at": self.last_tick_at,
-        }
+        } | (
+            # depth-runner-v2 only: a v1 report keeps its earlier keys exactly
+            {
+                "window_curve_reads": dict(sorted(self.window_curve_reads.items())),
+                "mayhem_targeted": self.mayhem_targeted,
+            }
+            if self.runner == RUNNER_VERSION_V2
+            else {}
+        )
 
 
 # -- decoding (pure) ------------------------------------------------------------
@@ -1179,7 +1185,7 @@ class DepthCollector:
                         owners[index] = decode_token_account(*raw).owner
             except (AccountLayoutError, ValueError):
                 self.report.errors["HOLDER_OWNERS_MALFORMED"] += 1
-        facts = holder_facts(record, accounts, owners) | {
+        facts = holder_facts(record, accounts, owners, creator_detail=self.config.v2) | {
             "schedule_offset_seconds": task.offset,
             "detected_at": self.followed[task.launch_id].detected_at.isoformat(),
             "owners": [
@@ -1330,9 +1336,12 @@ class DepthCollector:
                     "curve_unchanged": True,
                     "note": "curve reserves unchanged since the previous window: no request; "
                     "trades UNKNOWN (not zero)",
-                    "window_offset_seconds": task.offset,
                 }
-                | ({} if curve_before is None else {"curve_before": curve_before}),
+                | (
+                    {}
+                    if curve_before is None
+                    else {"curve_before": curve_before, "window_offset_seconds": task.offset}
+                ),
             )
             self.report.windows["SKIPPED_NO_CHANGE"] += 1
             return "SKIPPED_NO_CHANGE", "CURVE_RESERVES_UNCHANGED", {}

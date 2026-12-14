@@ -215,16 +215,22 @@ async def test_v2_reads_the_creator_early_and_its_holding_with_every_holder_read
 
 
 def test_holder_facts_name_the_creator_holding():
+    from functools import partial
     from types import SimpleNamespace
 
     record: Any = SimpleNamespace(supply_raw=1_000_000, curve_account="CURVE", creator="CREATOR")
-    among = holder_facts(record, [("a", 600_000), ("b", 50_000)], ["CURVE", "CREATOR"])
+    # depth-runner-v1 facts stay exactly as earlier runs stored them
+    v1 = holder_facts(record, [("a", 600_000), ("b", 50_000)], ["CURVE", "CREATOR"])
+    assert "creator_holding" not in v1 and "creator_held_share" not in v1
+    assert v1["creator_among_top"] is True
+    detailed = partial(holder_facts, creator_detail=True)
+    among = detailed(record, [("a", 600_000), ("b", 50_000)], ["CURVE", "CREATOR"])
     assert among["creator_holding"] == "AMONG_LARGEST"
     assert among["creator_held_share"] == "0.050000"
-    absent = holder_facts(record, [("a", 600_000), ("b", 50_000)], ["CURVE", "OTHER"])
+    absent = detailed(record, [("a", 600_000), ("b", 50_000)], ["CURVE", "OTHER"])
     assert absent["creator_holding"] == "NOT_AMONG_LARGEST" and absent["creator_held_share"] is None
     record.creator = None
-    unknown = holder_facts(record, [("a", 600_000)], ["CURVE"])
+    unknown = detailed(record, [("a", 600_000)], ["CURVE"])
     assert unknown["creator_holding"] == "CREATOR_UNKNOWN"
 
 
@@ -264,3 +270,10 @@ def test_v1_stays_exactly_as_live04_ran():
     document = LIVE04.depth.document()
     assert "max_mayhem_targeted" not in document and document["runner"] == RUNNER_VERSION
     assert LIVE05.depth is not None and LIVE05.depth.document()["runner"] == RUNNER_VERSION_V2
+    # a v1 report keeps its earlier keys exactly; the v2 counters are v2's own
+    from src.solana.live.depth import DepthReport
+
+    v1 = DepthReport().as_dict()
+    assert "window_curve_reads" not in v1 and "mayhem_targeted" not in v1
+    v2 = DepthReport(runner=RUNNER_VERSION_V2).as_dict()
+    assert v2["window_curve_reads"] == {} and v2["mayhem_targeted"] == 0

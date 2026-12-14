@@ -496,3 +496,65 @@ async def test_a_window_that_closed_meanwhile_sends_nothing_and_releases(ledger_
         await port.post("https://x", _body("getTransaction"), timeout_seconds=1)
     assert inner.sent == 0 and port.released_after_close == 1
     assert await _counter(budget, "APPROVAL") == (0, 0)  # proven unsent: given back
+
+
+async def test_an_exchange_timeout_after_the_answer_never_sends_again(ledger_db):  # noqa: F811
+    # The client's exchange timeout fires while the answer is being settled:
+    # the settlement still completes, and the port refuses the client's retry
+    # (the answer was received and billed) instead of sending a second request.
+    import asyncio
+
+    from sqlalchemy import select
+
+    from src.solana.providerbudget.sql import reservations
+
+    _, budget, port, inner = await _port(ledger_db)
+    settle = budget.settle
+
+    async def slow_settle(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(0.3)
+        return await settle(*args, **kwargs)
+
+    budget.settle = slow_settle  # type: ignore[method-assign]
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.1):
+            await port.post("https://x", _body("getTransaction"), timeout_seconds=1)
+    assert port.halted == "SHARED_LEDGER_EXCHANGE_INTERRUPTED"
+    with pytest.raises(RpcError, match="SHARED_LEDGER_EXCHANGE_INTERRUPTED") as stopped:
+        await port.post("https://x", _body("getTransaction"), timeout_seconds=1)
+    assert stopped.value.fatal and inner.sent == 1
+    await asyncio.sleep(0.5)  # the shielded settlement finishes on its own
+    async with budget.sessions() as session:
+        states = (await session.execute(select(reservations.c.state))).scalars().all()
+    assert states == ["SETTLED"]
+
+
+async def test_a_crash_after_the_claim_locks_the_approval(ledger_db, monkeypatch):  # noqa: F811
+    # Anything that fails once the approval is claimed (here: opening the
+    # provider port) ends it locked, never left claimed and active.
+    from types import SimpleNamespace
+
+    from src.solana.live import net
+    from src.solana.providerbudget.ledger import ApprovalState as State
+
+    clock = Clock(datetime.now(UTC).replace(microsecond=0))
+    budget = await _active(ledger_db, clock)
+    monkeypatch.setattr(run, "claim_approval", lambda *args, **kwargs: None)
+
+    def broken() -> Any:
+        raise RuntimeError("SYNTHETIC: port setup failed")
+
+    monkeypatch.setattr(net, "HttpxPort", broken)
+    approval = dataclasses.replace(run.LIVE05, bind_claim=False)
+    shared = run.SharedLedger(budget=budget, engine=None, attestation={"attested_until": 1e12})
+    with pytest.raises(RuntimeError, match="port setup failed"):
+        await run._discovery_live(
+            SimpleNamespace(duration=60, identity_file=None),
+            None,  # type: ignore[arg-type]
+            approval,
+            helius_url="https://synthetic.invalid",
+            code=SHA,
+            shared=shared,
+        )
+    info = await budget.approval(LIVE05)
+    assert info is not None and info["state"] == State.REVOKED

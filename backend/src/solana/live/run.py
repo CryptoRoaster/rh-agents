@@ -103,7 +103,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import insert, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError, IntegrityError
-from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.live.budget import BudgetLimits
 from src.solana.live.codeversion import CodeVersionRefused
@@ -1032,6 +1032,124 @@ async def close_shared_run(shared: SharedLedger, approval_id: str, *, crashed: b
     return await finish(shared.budget, approval_id, actor="discovery-run-end")
 
 
+async def _discovery_live(
+    args: argparse.Namespace,
+    sessions: async_sessionmaker[AsyncSession],
+    approval: DiscoveryApproval,
+    *,
+    helius_url: str,
+    code: str | None,
+    shared: SharedLedger | None,
+) -> int:
+    """The approved run after its checks: claim once, observe, then close the claim.
+
+    Once the shared-ledger approval is claimed, every way out (a crash in setup,
+    in the run or in closing the port) ends it: consumed after a run that
+    returned, locked otherwise. It is never left claimed and active.
+    """
+    run_id = uuid4()
+    hosts = f"{provider_host(PUMPPORTAL_URL)}+{provider_host(helius_url)}"
+    record: dict[str, Any] | None = None
+    if approval.bind_claim:
+        record = {
+            "approval_key": approval.key,
+            "run_id": str(run_id),
+            "claimed_at": datetime.now(UTC).isoformat(),
+            "code_version": code,
+            "database_identity": await database_identity(sessions),
+            "provider_hosts": hosts,
+            "limits_digest": limits_digest(approval),
+            "limits": limits_document(approval),
+            "duration_seconds": int(args.duration),
+        }
+    # The account's own home (from the password database), not $HOME: a
+    # changed environment never finds a fresh marker directory.
+    claim_approval(Path(pwd.getpwuid(os.getuid()).pw_dir), approval.key, record)
+    if record is not None:
+        await claim_in_database(sessions, approval, record)
+    if shared is not None:
+        from src.solana.live.sharedguard import claim_token
+        from src.solana.providerbudget.ledger import BudgetRefused
+
+        try:
+            await shared.budget.claim(
+                approval.key, run_token=claim_token(run_id), actor="discovery-live"
+            )
+        except BudgetRefused as refused:
+            raise Refused(f"shared ledger: {refused.code}") from None
+    crashed = True
+    helius: Any = None
+    try:
+        from src.solana.live import net  # the only network import, after the approval
+
+        helius = net.HttpxPort()
+        port: Any = helius
+        if shared is not None:
+            from src.solana.live.sharedguard import SharedLedgerPort, claim_token
+
+            assert shared.attestation is not None
+            port = SharedLedgerPort(
+                helius,
+                shared.budget,
+                approval_id=approval.key,
+                claim=claim_token(run_id),
+                allowed_methods=approval.allowed_methods,
+                attested_until=float(shared.attestation["attested_until"]),
+            )
+        combined = CombinedObserver(
+            CombinedConfig(
+                mode=CombinedMode.LIVE_OBSERVE,
+                # Its own key: a run budget (and any billing) belongs to one approval.
+                approval_key=approval.key,
+                duration_seconds=args.duration,
+                run_limits=dict(approval.run_limits),
+                stop_on_helius_exhausted=True,
+                allowed_methods=approval.allowed_methods,
+                helius_attempts_per_second=approval.helius_attempts_per_second,
+                helius_credit_rate=approval.helius_credit_rate,
+                single_run=True,
+                run_scope=True,
+                stop_on_rate_limited=approval.stop_on_rate_limited,
+                depth=approval.depth,
+            ),
+            sessions=sessions,
+            ws_port=net.WebsocketsPort(),
+            ws_url=PUMPPORTAL_URL,
+            http_port=port,
+            http_url=helius_url,
+            provider_hosts=hosts,
+            on_deadlines=None
+            if args.identity_file is None
+            else identity_hook(args.identity_file, approval.key),
+            run_id=run_id,
+        )
+        if shared is not None:
+            port.closed = combined.window_closed
+        code_exit = await _observe_combined(
+            combined,
+            extra=None
+            if shared is None
+            else lambda: {
+                "shared_ledger": port.stats(),
+                "host_clock_attestation": {
+                    k: v
+                    for k, v in (shared.attestation or {}).items()
+                    if k in ("event_id", "attested_at", "age_seconds")
+                },
+            },
+        )
+        crashed = False
+        return code_exit
+    finally:
+        try:
+            if shared is not None:
+                state = await close_shared_run(shared, approval.key, crashed=crashed)
+                print(json.dumps({"shared_ledger_approval_state": state}), file=sys.stderr)
+        finally:
+            if helius is not None:
+                await helius.aclose()
+
+
 async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     if args.command == "live":  # refused before any database or network is touched
         approve_live(environ)
@@ -1148,111 +1266,13 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
             if approval.shared_ledger
             else None
         )
-        run_id = uuid4()
-        hosts = f"{provider_host(PUMPPORTAL_URL)}+{provider_host(helius_url)}"
-        record: dict[str, Any] | None = None
-        if approval.bind_claim:
-            record = {
-                "approval_key": approval.key,
-                "run_id": str(run_id),
-                "claimed_at": datetime.now(UTC).isoformat(),
-                "code_version": code,
-                "database_identity": await database_identity(sessions),
-                "provider_hosts": hosts,
-                "limits_digest": limits_digest(approval),
-                "limits": limits_document(approval),
-                "duration_seconds": int(args.duration),
-            }
-        # The account's own home (from the password database), not $HOME: a
-        # changed environment never finds a fresh marker directory.
         try:
-            claim_approval(Path(pwd.getpwuid(os.getuid()).pw_dir), approval.key, record)
-            if record is not None:
-                await claim_in_database(sessions, approval, record)
-            if shared is not None:
-                from src.solana.live.sharedguard import claim_token
-                from src.solana.providerbudget.ledger import BudgetRefused
-
-                try:
-                    await shared.budget.claim(
-                        approval.key, run_token=claim_token(run_id), actor="discovery-live"
-                    )
-                except BudgetRefused as refused:
-                    raise Refused(f"shared ledger: {refused.code}") from None
-        except BaseException:
+            return await _discovery_live(
+                args, sessions, approval, helius_url=helius_url, code=code, shared=shared
+            )
+        finally:
             if shared is not None:
                 await shared.engine.dispose()
-            raise
-        from src.solana.live import net  # the only network import, after the approval
-
-        helius = net.HttpxPort()
-        port: Any = helius
-        if shared is not None:
-            from src.solana.live.sharedguard import SharedLedgerPort, claim_token
-
-            assert shared.attestation is not None
-            port = SharedLedgerPort(
-                helius,
-                shared.budget,
-                approval_id=approval.key,
-                claim=claim_token(run_id),
-                allowed_methods=approval.allowed_methods,
-                attested_until=float(shared.attestation["attested_until"]),
-            )
-        crashed = True
-        try:
-            combined = CombinedObserver(
-                CombinedConfig(
-                    mode=CombinedMode.LIVE_OBSERVE,
-                    # Its own key: a run budget (and any billing) belongs to one approval.
-                    approval_key=approval.key,
-                    duration_seconds=args.duration,
-                    run_limits=dict(approval.run_limits),
-                    stop_on_helius_exhausted=True,
-                    allowed_methods=approval.allowed_methods,
-                    helius_attempts_per_second=approval.helius_attempts_per_second,
-                    helius_credit_rate=approval.helius_credit_rate,
-                    single_run=True,
-                    run_scope=True,
-                    stop_on_rate_limited=approval.stop_on_rate_limited,
-                    depth=approval.depth,
-                ),
-                sessions=sessions,
-                ws_port=net.WebsocketsPort(),
-                ws_url=PUMPPORTAL_URL,
-                http_port=port,
-                http_url=helius_url,
-                provider_hosts=hosts,
-                on_deadlines=None
-                if args.identity_file is None
-                else identity_hook(args.identity_file, approval.key),
-                run_id=run_id,
-            )
-            if shared is not None:
-                port.closed = combined.window_closed
-            code_exit = await _observe_combined(
-                combined,
-                extra=None
-                if shared is None
-                else lambda: {
-                    "shared_ledger": port.stats(),
-                    "host_clock_attestation": {
-                        k: v
-                        for k, v in (shared.attestation or {}).items()
-                        if k in ("event_id", "attested_at", "age_seconds")
-                    },
-                },
-            )
-            crashed = False
-            return code_exit
-        finally:
-            await helius.aclose()
-            if shared is not None:
-                try:
-                    state = await close_shared_run(shared, approval.key, crashed=crashed)
-                    print(json.dumps({"shared_ledger_approval_state": state}), file=sys.stderr)
-                finally:
-                    await shared.engine.dispose()
     if args.command == "fixture":
         scenario = build_scenario(started, speed=args.speed)
         ws = FixtureWsPort(scenario)

@@ -30,6 +30,7 @@ guards (allow-list, per-second pace, credit rate, run budget, window) still
 come first and nothing here sends anything on its own.
 """
 
+import asyncio
 import json
 import time
 from collections import Counter
@@ -178,14 +179,22 @@ class SharedLedgerPort:
             # Not proven unsent: settled as sent (its credits stay spent).
             await self._settle(reservation.id, "TRANSPORT_ERROR")
             raise
-        await self._settle(reservation.id, _outcome(reply.status))
+        try:
+            await self._settle(reservation.id, _outcome(reply.status))
+        except asyncio.CancelledError:
+            # The caller's exchange timeout fired after the answer arrived: the
+            # caller would count it a transport error and send again. The
+            # answer was received and billed, so nothing more is sent.
+            self.halted = "SHARED_LEDGER_EXCHANGE_INTERRUPTED"
+            raise
         if reply.status == 200:
             self._judge_clock(reply)
         return reply
 
     async def _settle(self, reservation_id: UUID, outcome: str) -> None:
         try:
-            await self._budget.settle(reservation_id, sent=True, outcome=outcome)
+            # Shielded: a cancelled caller still leaves the reservation settled.
+            await asyncio.shield(self._budget.settle(reservation_id, sent=True, outcome=outcome))
             self.settled[outcome] += 1
         except Exception:  # noqa: BLE001 - a ledger that cannot settle ends the run
             self.settle_failures += 1

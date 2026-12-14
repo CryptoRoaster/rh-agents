@@ -217,7 +217,11 @@ def test_discovery_live_hands_every_guard_of_its_approval_to_the_observer():
 
     source = inspect.getsource(run.command)
     branch = source[source.index('if args.command == "discovery-live":\n        helius_url') :]
-    branch = branch[: branch.index("finally:")]
+    branch = branch[: branch.index("return await _discovery_live(")]
+    # The run after its checks lives in one helper; read in sequence it is the
+    # same branch (checks first, then claim, then the network).
+    helper = inspect.getsource(run._discovery_live)
+    branch += helper[: helper.index("    finally:")]
     for item in (
         "approval_key=approval.key",
         "run_limits=dict(approval.run_limits)",
@@ -241,6 +245,7 @@ def test_discovery_live_hands_every_guard_of_its_approval_to_the_observer():
         "check_exclusive(os.getpid())",
         "claim_approval(",
         "await claim_in_database(sessions, approval, record)",
+        "await shared.budget.claim(",
         "from src.solana.live import net",
     ]
     positions = [branch.index(item) for item in order]
