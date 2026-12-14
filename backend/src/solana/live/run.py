@@ -345,16 +345,15 @@ def provider_url(environ: Mapping[str, str], name: str, scheme: str) -> str:
 # further run may start under it, whatever database is configured (a fresh
 # database would otherwise open a fresh budget for the same key).
 # Approval 02 (LIVE02), approval 03 (LIVE03, 2026-12-11) and approval 04
-# (LIVE04, 2026-12-12, run 0dd37948-a6c7-4018-a141-f2511183bdee) likewise:
+# (LIVE04, 2026-12-12, run 0dd37948-a6c7-4018-a141-f2511183bdee) and approval
+# 05 (LIVE05, 2026-12-14, run 39c9cd7c-3d51-4af0-b6ca-18c21ddf8d0c) likewise:
 # each had its one run.
 CONSUMED_APPROVALS: Final = frozenset(
-    {APPROVED_ORDER, DISCOVERY_APPROVED_ORDER, LIVE03_APPROVAL, LIVE04_APPROVAL}
+    {APPROVED_ORDER, DISCOVERY_APPROVED_ORDER, LIVE03_APPROVAL, LIVE04_APPROVAL, LIVE05_APPROVAL}
 )
-# Approvals `discovery-live` accepts now: LIVE05 only (one run). LIVE03 and
-# LIVE04 stay defined above as the record of what their runs were allowed to do.
-DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType(
-    {LIVE05_APPROVAL: LIVE05}
-)
+# No approval is open: LIVE05 ran its one run on 2026-12-14. LIVE03, LIVE04 and
+# LIVE05 stay defined above as the record of what their runs were allowed to do.
+DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType({})
 
 
 def approve_live(environ: Mapping[str, str]) -> tuple[str, str]:
