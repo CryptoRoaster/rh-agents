@@ -853,6 +853,40 @@ select {
   text-overflow: ellipsis;
   font-size: 8px;
 }
+.agent-analysis {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--border, #e5e7eb);
+}
+.agent-analysis-facts {
+  margin: 0;
+  font-size: 7px;
+  display: grid;
+  gap: 4px;
+}
+.agent-analysis-facts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+.agent-analysis-facts dt {
+  color: var(--text-secondary);
+  flex: none;
+}
+.agent-analysis-facts dd {
+  margin: 0;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+}
+.agent-analysis-empty {
+  margin: 8px 0 0;
+  font-size: 7px;
+  color: var(--text-secondary);
+}
 .lower-grid {
   display: grid;
   grid-template-columns:

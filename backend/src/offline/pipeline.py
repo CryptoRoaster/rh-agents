@@ -31,6 +31,15 @@ why nothing went further. None of it is filed as workflow evidence, so the
 workflow, COMMANDER's decision and SENTINEL's admission see exactly what they
 saw before: an analytical setup cannot unblock a case.
 
+Since v5 every decision also carries `analysis` (`src.offline.analysis`): each
+role's analytical judgement or abstention, kept apart from the operational
+verdicts and never filed as workflow evidence. The replay can also follow an
+event schedule (`src.offline.events`) instead of fixed offsets: per decision
+only the specialists an event affected are recomputed, every other specialist
+finding is carried from the case's previous decision (and marked so), except
+PULSE, whose setup expiry depends on the clock alone; FUSE, COMMANDER,
+SENTINEL and LEDGER always run.
+
 The process ends there. There is no executor, order, signature, transaction or
 simulated fill anywhere downstream; `execution` is recorded as NOT_FORWARDED and
 `tests/offline/test_boundary.py` keeps it impossible to import one.
@@ -39,7 +48,7 @@ simulated fill anywhere downstream; `execution` is recorded as NOT_FORWARDED and
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -60,6 +69,7 @@ from src.agents.vector import offline as vector
 from src.core.models import AgentRole, RiskContext, RiskLimits, SafetyStatus, TradingMode
 from src.ledger.decisions import DecisionLog
 from src.markets.models import MarketIdentity
+from src.offline import analysis as analytical
 from src.offline import analytical_request, consistency
 from src.offline.contract import Bundle, Launch
 from src.offline.findings import AgentFinding
@@ -86,7 +96,7 @@ from src.orchestration.workflow.models import (
 from src.orchestration.workflow.policy import TRADE_CASE_V2
 from src.risk.admission import AdmissionRequest, admit
 
-PIPELINE_VERSION: Final = "offline-pipeline-v4"
+PIPELINE_VERSION: Final = "offline-pipeline-v5"
 CHAIN: Final = "solana"
 WORKFLOW: Final = TRADE_CASE_V2
 # The live intake policy, with Solana enabled for this replay only. Everything
@@ -124,6 +134,19 @@ Disposition = Literal[
 ]
 
 
+SPECIALISTS: Final = ("ORBIT", "ATLAS", "SIGNAL", "VECTOR", "PULSE", "ANCHOR")
+
+
+@dataclass(frozen=True)
+class Trigger:
+    """One decision of an event schedule: when, and which specialists to recompute."""
+
+    offset: timedelta
+    # None: every specialist (the case's first decision always is).
+    roles: frozenset[str] | None = None
+    events: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True)
 class ReplayConfig:
     mode: KnowledgeMode = KnowledgeMode.STRICT
@@ -132,12 +155,37 @@ class ReplayConfig:
     # The instants each open case is evaluated at, after first detection.
     evaluations: tuple[timedelta, ...] = (timedelta(seconds=60), timedelta(seconds=360))
     kill_switch: bool = False
+    # v5: the analytical layer (on by default; off only to isolate it in tests).
+    analysis: bool = True
+    # v5: an event schedule per launch id (`src.offline.events`); replaces the
+    # fixed offsets for the launches it names. A launch it does not name gets
+    # no decision after intake.
+    schedule: Mapping[str, tuple[Trigger, ...]] | None = None
+    schedule_digest: str | None = None
 
     def __post_init__(self) -> None:
         if not self.evaluations or any(item < self.open_after for item in self.evaluations):
             raise ValueError("Every evaluation must follow the case's opening")
         if list(self.evaluations) != sorted(set(self.evaluations)):
             raise ValueError("Evaluations must be distinct and ascending")
+        for triggers in (self.schedule or {}).values():
+            offsets = [item.offset for item in triggers]
+            if not offsets or any(item < self.open_after for item in offsets):
+                raise ValueError("Every scheduled decision must follow the case's opening")
+            if offsets != sorted(set(offsets)):
+                raise ValueError("Scheduled decisions must be distinct and ascending")
+            if triggers[0].roles is not None:
+                raise ValueError("A case's first scheduled decision recomputes every role")
+            for item in triggers:
+                if item.roles is not None and not item.roles <= set(SPECIALISTS):
+                    raise ValueError("A trigger names an unknown role")
+        if self.schedule is not None and self.schedule_digest is None:
+            raise ValueError("A schedule needs its digest")
+
+    def triggers(self, launch_id: str) -> tuple[Trigger, ...]:
+        if self.schedule is None:
+            return tuple(Trigger(offset) for offset in self.evaluations)
+        return self.schedule.get(launch_id, ())
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -145,6 +193,15 @@ class ReplayConfig:
             "open_after_seconds": self.open_after.total_seconds(),
             "evaluation_offsets_seconds": [item.total_seconds() for item in self.evaluations],
             "kill_switch": self.kill_switch,
+            "analysis": analytical.ANALYSIS_VERSION if self.analysis else None,
+            "schedule": None
+            if self.schedule is None
+            else {
+                "kind": "EVENTS",
+                "digest": self.schedule_digest,
+                "cases": len(self.schedule),
+                "decisions": sum(len(items) for items in self.schedule.values()),
+            },
             "trading_mode": "OBSERVE",
             "workflow": WORKFLOW.version,
             "intake_policy": COMMANDER_OFFLINE_REPLAY_V1.version,
@@ -570,14 +627,30 @@ def run(
         # VECTOR's newest analytical setup from an earlier instant of this case:
         # the only setup PULSE may watch.
         pending: dict[str, Any] | None = None
-        for offset in config.evaluations:
+        earlier_phase: dict[str, Any] | None = None
+        carried: dict[str, AgentFinding] = {}
+        carried_at: dict[str, str] = {}
+        carried_analysis: dict[str, dict[str, Any]] = {}
+        for trigger in config.triggers(launch.launch_id):
+            offset = trigger.offset
             at = launch.first_detected_at + offset
             view = index.view(launch, at, config.mode)
+            fresh = set(SPECIALISTS) if trigger.roles is None else set(trigger.roles)
+            if "VECTOR" in fresh:
+                fresh |= {"PULSE", "ANCHOR"}
+            # PULSE expires a setup by the clock alone (no event marks it), so it
+            # is re-read at every decision; it is cheap and never carried.
+            fresh.add("PULSE")
+            fresh |= {role for role in SPECIALISTS if role not in carried}
+            assess_now: dict[str, Callable[[CaseView], AgentFinding]] = {
+                "ORBIT": orbit.assess,
+                "ATLAS": atlas.assess,
+                "SIGNAL": signal.assess,
+                "VECTOR": vector.assess,
+            }
             found = {
-                "ORBIT": orbit.assess(view),
-                "ATLAS": atlas.assess(view),
-                "SIGNAL": signal.assess(view),
-                "VECTOR": vector.assess(view),
+                role: make(view) if role in fresh else carried[role]
+                for role, make in assess_now.items()
             }
             evidence = _evidence(case, view, found)
             evaluation = evaluator.evaluate(case, evidence, None, at)
@@ -587,11 +660,21 @@ def run(
                 TradeCaseStatus.BLOCKED,
                 TradeCaseStatus.READY_FOR_TRIGGER,
             }
-            found["PULSE"] = pulse.assess(view, setup=pending)
+            found["PULSE"] = (
+                pulse.assess(view, setup=pending) if "PULSE" in fresh else carried["PULSE"]
+            )
             analytical_trigger = found["PULSE"].verdict == "TRIGGERED"
-            found["ANCHOR"] = anchor.assess(view, triggered=triggered or analytical_trigger)
+            found["ANCHOR"] = (
+                anchor.assess(view, triggered=triggered or analytical_trigger)
+                if "ANCHOR" in fresh
+                else carried["ANCHOR"]
+            )
             if found["VECTOR"].detail.get("setup") is not None:
                 pending = found["VECTOR"].detail["setup"]
+            for role in SPECIALISTS:
+                if role in fresh:
+                    carried[role] = found[role]
+                    carried_at[role] = at.isoformat()
 
             task_id = _id(case.id, "fuse", at.isoformat())
             fuse_input = fuse_task_input(
@@ -683,6 +766,24 @@ def run(
                 update={"detail": {**found["FUSE"].detail, **_fuse_annotation(found, checked, at)}}
             )
             request = analytical_request.build(view, found["ATLAS"], decided_at=at)
+            analysed: dict[str, Any] | None = None
+            if config.analysis:
+                analysed = analytical.analyse(
+                    view,
+                    found,
+                    checked,
+                    admission=admission.reason_codes,
+                    operational=actual.reason_code.value,
+                    earlier=earlier_phase,
+                    reuse={
+                        role: carried_analysis[role]
+                        for role in SPECIALISTS
+                        if role not in fresh and role in carried_analysis
+                    },
+                )
+                earlier_phase = analytical.next_phase(analysed, earlier_phase)
+                for role in SPECIALISTS:
+                    carried_analysis[role] = analysed["roles"][role]
             blockers = tuple(item.code for item in evaluation.blockers)
             disposition, reason = _final(
                 kill_switch=config.kill_switch,
@@ -752,6 +853,16 @@ def run(
                 ),
                 "execution": "NOT_FORWARDED",
             }
+            if analysed is not None:
+                record["analysis"] = analysed
+            if config.schedule is not None:
+                record["trigger"] = {
+                    "events": list(trigger.events),
+                    "recomputed": sorted(fresh),
+                    "carried": {
+                        role: carried_at[role] for role in SPECIALISTS if role not in fresh
+                    },
+                }
             log.append(record)
             result.records.append(record)
         if on_progress is not None:
@@ -865,6 +976,7 @@ def summary(records: list[dict[str, Any]]) -> dict[str, Any]:
         "conflict_origins": dict(origins.most_common()),
         "curve_model": dict(sorted(curve_models.items())),
         "curve_variants": dict(sorted(variants.items())),
+        "analysis": analytical.summary(records),
     }
 
 

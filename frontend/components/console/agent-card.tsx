@@ -5,9 +5,12 @@ import { ArrowUpRight } from "lucide-react";
 import { consoleAgents, type ConsoleAgent } from "@/lib/console-data";
 import {
   VALIDATION_LABEL,
+  blockingReasons,
+  replayKind,
   share,
   topEntries,
   type AgentEntry,
+  type RoleAnalysis,
   type RunDetail,
 } from "@/lib/agents-api";
 import { useAgents } from "./use-agents";
@@ -45,6 +48,73 @@ function stageFacts(entry: AgentEntry, run: RunDetail | null) {
     top: ["Hash-Kette verifiziert", verified] as [string, number],
     unit: "Einträge protokolliert",
   };
+}
+
+// The analytical layer (pipeline v5): what the role could judge, what blocked
+// it, and its newest judgement. Analytical only: never a trade release.
+function AnalysisFacts({
+  item,
+  tone,
+}: {
+  item: RoleAnalysis | undefined;
+  tone: string;
+}) {
+  if (!item) {
+    return (
+      <p className="agent-analysis-empty" data-analysis="absent">
+        Analyse-Schicht: in diesem Lauf nicht enthalten (vor Pipeline v5).
+      </p>
+    );
+  }
+  const judging = item.judging !== false;
+  const percent = share(item.assessed, item.evaluated);
+  const blocked = blockingReasons(item, 1)[0];
+  const latest = item.latest_assessed;
+  const missing = latest?.evidence_missing ?? item.capabilities?.needs ?? [];
+  return (
+    <div className="agent-analysis" data-analysis="present">
+      {judging ? (
+        <>
+          <div className="agent-meter">
+            <div className={`meter tone-${tone}`}>
+              <i style={{ width: `${percent}%` }} />
+            </div>
+            <span>{percent}%</span>
+          </div>
+          <div className="metric-caption">
+            Analytisch beurteilt ({item.assessed}/{item.evaluated}) · keine
+            Handelsfreigabe
+          </div>
+        </>
+      ) : (
+        <div className="metric-caption">
+          {item.capabilities?.analyses[0] ?? "zeichnet auf"} · beurteilt nicht
+        </div>
+      )}
+      <dl className="agent-analysis-facts">
+        <div>
+          <dt>Letzte belegte Analyse</dt>
+          <dd title={latest?.as_of}>
+            {latest ? `${latest.judgement} (${latest.basis ?? "—"})` : "—"}
+          </dd>
+        </div>
+        {judging ? (
+          <div>
+            <dt>Häufigste Enthaltung</dt>
+            <dd title={blocked?.[0]}>
+              {blocked ? `${blocked[0]} (${blocked[1]})` : "—"}
+            </dd>
+          </div>
+        ) : null}
+        <div>
+          <dt>Fehlende Evidenz</dt>
+          <dd title={missing.join(", ")}>
+            {missing.length ? missing.slice(0, 2).join(", ") : "—"}
+          </dd>
+        </div>
+      </dl>
+    </div>
+  );
 }
 
 export function AgentCard({
@@ -118,6 +188,10 @@ export function AgentCard({
               {facts.top ? `${facts.top[0]} (${facts.top[1]})` : "—"}
             </strong>
           </div>
+          <AnalysisFacts
+            item={summary?.analysis?.roles?.[entry.name]}
+            tone={agent.tone}
+          />
         </>
       ) : (
         <p className="agent-card-empty">
@@ -147,7 +221,23 @@ export function AgentOverview() {
         <span className="agent-overview-subtitle">
           10 Spezialisten- und Dienstrollen
         </span>
-        <span className="offline-label">OFFLINE-REPLAY</span>
+        <span className="offline-label">
+          {loaded.state === "ready"
+            ? replayKind(loaded.run?.manifest.config)
+            : "OFFLINE-REPLAY"}
+        </span>
+        {loaded.state === "ready" && loaded.run?.summary?.analysis ? (
+          <span
+            className="agents-notice"
+            title={loaded.run.summary.analysis.model?.reason}
+          >
+            Modelle: {loaded.run.summary.analysis.model?.state ?? "NOT_RUN"} ·
+            Provider-Aufrufe{" "}
+            {loaded.run.summary.analysis.resources?.provider_calls ?? 0} ·
+            Credits{" "}
+            {loaded.run.summary.analysis.resources?.reserved_credits ?? 0}
+          </span>
+        ) : null}
         <span className="agents-notice">
           aufgezeichnete Daten · keine Live-Aktivität · kein Agent läuft
         </span>

@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import {
   DISPOSITION_LABEL,
+  offsetRows,
   readAgents,
   topEntries,
   type CaseItem,
@@ -74,9 +75,9 @@ export function OfflineSection({ run }: { run: RunDetail | null }) {
       </section>
     );
   const { manifest, integrity, summary, evaluation } = run;
-  const offsets = Object.entries(summary?.dispositions_by_offset ?? {});
+  const offsets = offsetRows(summary?.dispositions_by_offset);
   const dispositions = Array.from(
-    new Set(offsets.flatMap(([, counts]) => Object.keys(counts))),
+    new Set(offsets.flatMap((row) => Object.keys(row.counts))),
   ).sort();
   return (
     <section
@@ -156,11 +157,11 @@ export function OfflineSection({ run }: { run: RunDetail | null }) {
             </tr>
           </thead>
           <tbody>
-            {offsets.map(([offset, counts]) => (
-              <tr key={offset}>
-                <th scope="row">+{offset} s</th>
+            {offsets.map((row) => (
+              <tr key={row.label}>
+                <th scope="row">{row.label}</th>
                 {dispositions.map((item) => (
-                  <td key={item}>{counts[item] ?? 0}</td>
+                  <td key={item}>{row.counts[item] ?? 0}</td>
                 ))}
               </tr>
             ))}

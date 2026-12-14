@@ -33,6 +33,8 @@ def execute(
         summary = pipeline.summary(result.records)
         described = evaluation.evaluate(bundle, result.records, sealed_head=head)
         tag = "KILL_SWITCH" if config.kill_switch else config.mode.value
+        if config.schedule is not None:
+            tag = f"{tag}_EVENTS"
         run_id = f"{started:%Y%m%dT%H%M%SZ}-{tag}-{head[:8]}"
         manifest = {
             "format": "rh-agent-offline-run-v1",
