@@ -439,8 +439,8 @@ PILOT02: Final = replace(
 #   outcome snapshots, followed curves); a mint older than 240 s rides along
 #   for free, so ATLAS sees a fresh mint; finality batches every 120 s as a
 #   routine read; evidence snapshots every 15 s.
-# NOT OPEN: it is defined here for review only. It opens in its own activation
-# commit after the operator's concrete start approval.
+# OPEN for its one run after the operator's concrete start approval of
+# 2026-12-15: in DISCOVERY_APPROVALS below.
 PILOT03_APPROVAL: Final = "RH_SOLANA_CONTINUOUS_PILOT_03"
 PILOT03_DEPTH: Final = DepthConfig(
     max_followed=30,
@@ -618,10 +618,12 @@ CONSUMED_APPROVALS: Final = frozenset(
         PILOT02_APPROVAL,
     }
 )
-# No approval is open: PILOT02 ran its one run on 2026-12-15. LIVE03, LIVE04,
-# LIVE05, PILOT01 and PILOT02 stay defined above as the record of what their
-# runs were allowed to do.
-DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType({})
+# Approvals `discovery-live` accepts now: PILOT03 only (one run). LIVE03,
+# LIVE04, LIVE05, PILOT01 and PILOT02 stay defined above as the record of what
+# their runs were allowed to do.
+DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType(
+    {PILOT03_APPROVAL: PILOT03}
+)
 
 
 def approve_live(environ: Mapping[str, str]) -> tuple[str, str]:

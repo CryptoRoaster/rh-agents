@@ -25,6 +25,8 @@ from src.solana.live.run import (
     PILOT01,
     PILOT02,
     PILOT03,
+    Refused,
+    approve_discovery,
     limits_digest,
     limits_document,
 )
@@ -275,11 +277,30 @@ def test_merged_calls_counts_keys_in_hundreds() -> None:
 # -- the approval -------------------------------------------------------------------
 
 
-def test_pilot03_is_defined_closed_and_bound_to_its_own_database() -> None:
+def test_pilot03_is_open_for_its_own_database_only() -> None:
     assert PILOT03.key == "RH_SOLANA_CONTINUOUS_PILOT_03"
     assert PILOT03.database == "solana_continuous_pilot03"
-    assert PILOT03.key not in DISCOVERY_APPROVALS  # opens only in its activation commit
+    # Opened by its activation commit (operator's start approval of 2026-12-15).
+    assert dict(DISCOVERY_APPROVALS) == {PILOT03.key: PILOT03}
     assert PILOT03.key not in CONSUMED_APPROVALS
+    environ = {
+        "SOLANA_LIVE_OBSERVATION_APPROVAL": PILOT03.key,
+        "SOLANA_RPC_HTTP_URL": "https://rpc.invalid/?api-key=never-sent",
+    }
+    _, approval = approve_discovery(
+        environ
+        | {"SOLANA_DISCOVERY_DATABASE_URL": "postgresql+asyncpg://u@/solana_continuous_pilot03"}
+    )
+    assert approval is PILOT03
+    for other in ("solana_continuous_pilot02", "solana_continuous_pilot01"):
+        with pytest.raises(Refused):
+            approve_discovery(
+                environ | {"SOLANA_DISCOVERY_DATABASE_URL": f"postgresql+asyncpg://u@/{other}"}
+            )
+    # The rules frozen before any outcome: the digest the start approval names.
+    assert limits_digest(PILOT03) == (
+        "0cd774c9e20b17dea7354041c65de5236e3389e6416cb4cf5d82e31382e4e553"
+    )
     assert PILOT03.database in APPROVED_RUN_DATABASES
     # The limits of PILOT02, unchanged.
     assert PILOT03.run_limits == PILOT02.run_limits

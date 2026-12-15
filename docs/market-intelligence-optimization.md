@@ -1,9 +1,12 @@
 # Market intelligence optimization (RH-MARKET-INTELLIGENCE-OPTIMIZATION-01)
 
-Status: **implemented, validated offline; PILOT03 defined but not open.**
-No provider was called for this work. `RH_SOLANA_CONTINUOUS_PILOT_03` is not in
-`DISCOVERY_APPROVALS`; it opens only in its own activation commit after the
-operator's concrete start approval (section 7).
+Status: **implemented, validated offline; PILOT03 open for its one run.**
+The operator gave the concrete start approval on 2026-12-15:
+`RH_SOLANA_CONTINUOUS_PILOT_03` is the only approval in `DISCOVERY_APPROVALS`,
+for the database `solana_continuous_pilot03` only, with the limits digest
+below (pinned by a test). The run still needs green main CI for exactly the
+activation commit and a ledger approval activated at most 300 s before the
+start (section 7).
 
 Every number below carries its origin:
 
@@ -202,7 +205,7 @@ The PILOT02 database was re-exported read-only with the new export
 The live run adds the poll (≤ 1 s) and the computation (cycle max 2.3 s in
 PILOT02). PILOT02's live p50 was 53.5 s.
 
-## 6. PILOT03 (defined, not open)
+## 6. PILOT03 (open for its one run)
 
 `PILOT03` in `src/solana/live/run.py`: approval
 `RH_SOLANA_CONTINUOUS_PILOT_03`, database `solana_continuous_pilot03`, PILOT02's
