@@ -314,8 +314,9 @@ LIVE05: Final = DiscoveryApproval(
 # is probed, watched and followed deeply (at most 10 at once), 2 000 reserved
 # Helius credits and 1 500 requests for the whole run, 5 attempts a second, at
 # most 2 000 reserved credits in any 300 s, and the shared ledger's day plan on
-# top. OPEN for its one run after the operator's start approval of 2026-12-14
-# (order RH-CONTINUOUS-OBSERVATION-PILOT-01): in DISCOVERY_APPROVALS below.
+# top. CONSUMED: it had its one run on 2026-12-14 (run
+# eb531452-d344-42e1-ad2b-7e461ef63b49, BUDGET_EXHAUSTED:RECONNECTS_EXHAUSTED:
+# PumpPortal never connected, no Helius request was sent).
 PILOT01_APPROVAL: Final = "RH_SOLANA_CONTINUOUS_PILOT_01"
 MAX_PILOT_DURATION: Final = 6_900
 PILOT01_DEPTH: Final = DepthConfig(
@@ -462,16 +463,22 @@ def provider_url(environ: Mapping[str, str], name: str, scheme: str) -> str:
 # Approval 02 (LIVE02), approval 03 (LIVE03, 2026-12-11) and approval 04
 # (LIVE04, 2026-12-12, run 0dd37948-a6c7-4018-a141-f2511183bdee) and approval
 # 05 (LIVE05, 2026-12-14, run 39c9cd7c-3d51-4af0-b6ca-18c21ddf8d0c) likewise:
-# each had its one run.
+# each had its one run, and so had the continuous pilot (2026-12-14, run
+# eb531452-d344-42e1-ad2b-7e461ef63b49).
 CONSUMED_APPROVALS: Final = frozenset(
-    {APPROVED_ORDER, DISCOVERY_APPROVED_ORDER, LIVE03_APPROVAL, LIVE04_APPROVAL, LIVE05_APPROVAL}
+    {
+        APPROVED_ORDER,
+        DISCOVERY_APPROVED_ORDER,
+        LIVE03_APPROVAL,
+        LIVE04_APPROVAL,
+        LIVE05_APPROVAL,
+        PILOT01_APPROVAL,
+    }
 )
-# Approvals `discovery-live` accepts now: the continuous pilot only (one run).
-# LIVE03, LIVE04 and LIVE05 stay defined above as the record of what their
-# runs were allowed to do.
-DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType(
-    {PILOT01_APPROVAL: PILOT01}
-)
+# No approval is open: the continuous pilot ran its one run on 2026-12-14.
+# LIVE03, LIVE04, LIVE05 and the pilot stay defined above as the record of
+# what their runs were allowed to do.
+DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType({})
 
 
 def approve_live(environ: Mapping[str, str]) -> tuple[str, str]:

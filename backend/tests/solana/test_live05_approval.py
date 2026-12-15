@@ -120,7 +120,7 @@ def _body(method: str) -> bytes:
 
 
 def test_live05_is_consumed_and_its_ordered_limits_stay_on_record():
-    assert dict(run.DISCOVERY_APPROVALS) == {run.PILOT01_APPROVAL: run.PILOT01}
+    assert dict(run.DISCOVERY_APPROVALS) == {}
     assert LIVE05 in run.CONSUMED_APPROVALS and LIVE05 in RETIRED_APPROVALS
     with pytest.raises(run.Refused, match="is consumed"):
         run.approve_discovery(URLS | {"SOLANA_DISCOVERY_DATABASE_URL": DB05})

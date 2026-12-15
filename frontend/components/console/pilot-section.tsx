@@ -217,11 +217,13 @@ export function PilotSection({ pilot }: { pilot: PilotReport | null }) {
         {pilot.hypotheses?.registered ?? 0} Hypothesen vor Kenntnis der Outcomes
         versiegelt (unkalibriert, hypothetisch, nicht ausführbar).
         {pilot.hypotheses?.evaluation
-          ? ` Ausgewertet: ${Object.entries(
-              pilot.hypotheses.evaluation.evaluated,
-            )
-              .map(([key, value]) => `${key} ${value}`)
-              .join(", ")}.`
+          ? Object.keys(pilot.hypotheses.evaluation.evaluated).length > 0
+            ? ` Ausgewertet: ${Object.entries(
+                pilot.hypotheses.evaluation.evaluated,
+              )
+                .map(([key, value]) => `${key} ${value}`)
+                .join(", ")}.`
+            : " Ausgewertet: keine Hypothese (nichts zu bewerten)."
           : " Outcome-Auswertung erst nach Laufende."}
       </p>
       <p className="pilot-note">

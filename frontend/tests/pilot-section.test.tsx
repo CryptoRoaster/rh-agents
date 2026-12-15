@@ -122,6 +122,24 @@ describe("PilotSection", () => {
     expect(text).toContain("NOT_TRIGGERED");
   });
 
+  it("says so when a finished pilot had nothing to evaluate", () => {
+    const base = report("LIVE_OBSERVATION");
+    const pilot: PilotReport = {
+      ...base,
+      hypotheses: {
+        registered: 0,
+        by_signal: {},
+        recent: [],
+        evaluation: { evaluated: {}, missing_outcomes: {} },
+      },
+    };
+    const text = render(<PilotSection pilot={pilot} />).container.textContent;
+    expect(text).toContain(
+      "Ausgewertet: keine Hypothese (nichts zu bewerten).",
+    );
+    expect(text).not.toContain("Ausgewertet: .");
+  });
+
   it("never shows a pilot of unknown origin as live", () => {
     const view = render(<PilotSection pilot={report("UNKNOWN")} />);
     const text = view.container.textContent ?? "";
