@@ -140,6 +140,68 @@ describe("PilotSection", () => {
     expect(text).not.toContain("Ausgewertet: .");
   });
 
+  it("shows the data connection and keeps earlier pilots in the history", () => {
+    const base = report("LIVE_OBSERVATION");
+    const pilot: PilotReport = {
+      ...base,
+      pilot_id: "pilot02",
+      observer: {
+        ...base.observer!,
+        pumpportal: {
+          ws_state: "SUBSCRIBED",
+          stream_started_at: "2026-12-15T10:00:30+00:00",
+          failed_starts: 0,
+          start_attempts: 3,
+          last_frame_at: "2026-12-15T10:05:00+00:00",
+          guard: {
+            ws_messages: 42,
+            ws_bytes: 9000,
+            ws_connections: 1,
+            reconnects: 0,
+          },
+        },
+      },
+      history: [
+        {
+          pilot_id: "pilot02",
+          kind: "LIVE_OBSERVATION",
+          final: false,
+          launches: 7,
+        },
+        {
+          pilot_id: "pilot01",
+          kind: "LIVE_OBSERVATION",
+          final: true,
+          stop_reason: "BUDGET_EXHAUSTED:RECONNECTS_EXHAUSTED",
+          launches: 0,
+          ws_messages: 0,
+          helius_reserved_credits: 0,
+          decisions: 0,
+        },
+      ],
+    };
+    const view = render(<PilotSection pilot={pilot} />);
+    const stream = view.getByTestId("pilot-stream").textContent ?? "";
+    expect(stream).toContain("SUBSCRIBED");
+    expect(stream).toContain("0 / 3");
+    expect(stream).toContain("42 / 1");
+    const history = view.getByTestId("pilot-history");
+    expect(
+      history.querySelector('[data-pilot="pilot01"]')?.textContent,
+    ).toContain("BUDGET_EXHAUSTED:RECONNECTS_EXHAUSTED");
+    expect(
+      history.querySelector('[data-pilot="pilot02"]')?.textContent,
+    ).toContain("läuft / offen");
+  });
+
+  it("says plainly when the stream has not delivered an event yet", () => {
+    const view = render(<PilotSection pilot={report("LIVE_OBSERVATION")} />);
+    expect(view.getByTestId("pilot-stream").textContent).toContain(
+      "noch keines",
+    );
+    expect(view.queryByTestId("pilot-history")).toBeNull();
+  });
+
   it("never shows a pilot of unknown origin as live", () => {
     const view = render(<PilotSection pilot={report("UNKNOWN")} />);
     const text = view.container.textContent ?? "";

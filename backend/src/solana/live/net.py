@@ -4,19 +4,21 @@ Imported lazily, and only by `src.solana.live.run live` after its approval
 check; no other module imports it (enforced by `tests/solana`). It adapts
 httpx and websockets to the `HttpPort` and `WsPort` the bounded clients use:
 responses are read up to a cap, frames are limited to 1 MiB, no redirects
-are followed, no compression is negotiated (so the counted bytes are the
-billed, uncompressed bytes), and the WebSocket pings every 20 s (providers
-close idle connections).
+are followed (neither by httpx nor by the WebSocket handshake: a 3xx answer
+is reported, not obeyed), no compression is negotiated (so the counted bytes
+are the billed, uncompressed bytes), and the WebSocket pings every 20 s
+(providers close idle connections).
 """
 
+import logging
 from typing import Final
 
 import httpx
 from websockets.asyncio.client import ClientConnection, connect
-from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidURI
+from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus, InvalidURI
 
 from src.solana.live.rpc import MAX_RESPONSE_BYTES, HttpReply, HttpTransportError
-from src.solana.live.ws import WsClosed
+from src.solana.live.ws import WsClosed, WsHandshakeRefused
 
 MAX_FRAME_BYTES: Final = 1024 * 1024
 USER_AGENT: Final = "rh-agents-solana-observer/0.3"
@@ -79,10 +81,40 @@ class _Connection:
         await self._inner.close()
 
 
+class _NoRedirect(connect):
+    """`websockets` follows up to ten redirects on its own; here a redirect is
+    an answer to report (and stop on), never a hop to make."""
+
+    def process_redirect(self, exc: Exception) -> Exception | str:
+        return exc
+
+
+class _Trace(logging.Handler):
+    def __init__(self, lines: list[str]) -> None:
+        super().__init__(logging.DEBUG)
+        self._lines = lines
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if len(self._lines) < 200:
+            self._lines.append(record.getMessage()[:300])
+
+
 class WebsocketsPort:
+    """`trace`, when given, collects the handshake's debug lines (request
+    line, status line, headers: the URL carries no key) for a diagnosis."""
+
+    def __init__(self, *, trace: list[str] | None = None) -> None:
+        self._logger: logging.Logger | None = None
+        if trace is not None:
+            logger = logging.getLogger(f"rh.solana.ws.trace.{id(trace)}")
+            logger.setLevel(logging.DEBUG)
+            logger.propagate = False
+            logger.addHandler(_Trace(trace))
+            self._logger = logger
+
     async def connect(self, url: str, *, timeout_seconds: float) -> _Connection:
         try:
-            inner = await connect(
+            inner = await _NoRedirect(
                 url,
                 open_timeout=timeout_seconds,
                 max_size=MAX_FRAME_BYTES,
@@ -92,7 +124,10 @@ class WebsocketsPort:
                 compression=None,
                 user_agent_header=USER_AGENT,
                 proxy=None,  # no proxy from the environment
+                logger=self._logger,  # None: the library's own (quiet) logger
             )
+        except InvalidStatus as error:
+            raise WsHandshakeRefused(error.response.status_code) from None
         except (InvalidHandshake, InvalidURI) as error:
             raise WsClosed(type(error).__name__) from None
         return _Connection(inner)

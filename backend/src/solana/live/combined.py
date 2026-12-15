@@ -87,7 +87,7 @@ from src.solana.live.ladder import LADDER_RULE, Ladder, LadderConfig
 from src.solana.live.ledger import ProviderLedger, Spend
 from src.solana.live.passes import Passes
 from src.solana.live.pilot import STATUS_VERSION, LadderDriver, PilotOutput, snapshot_bundle
-from src.solana.live.pumpportal import Claim, PumpPortalSubscriber
+from src.solana.live.pumpportal import Claim, PumpPortalStop, PumpPortalSubscriber
 from src.solana.live.rpc import HttpPort, ProviderWindowClosed, RpcClient, RpcError
 from src.solana.live.state import ObserverState, RunRecord
 from src.solana.live.ws import WsPort, WsState
@@ -156,6 +156,9 @@ class CombinedConfig:
     pass_seconds: float = 30.0
     idle_timeout: float = 120.0
     min_reconnect_seconds: float = 5.0
+    # At most this many consecutive PumpPortal connections before the first
+    # protocol-conformant event; then the run stops (None: no start gate).
+    start_attempts: int | None = None
     # The hard guards of an approved live run (see the module docstring).
     stop_on_helius_exhausted: bool = False
     allowed_methods: frozenset[str] | None = None
@@ -359,7 +362,9 @@ class CombinedObserver:
         return 10**9 if cap is None else cap - self.helius_attempts
 
     def _fail(self, error: BaseException) -> None:
-        if isinstance(error, BudgetExhausted):
+        if isinstance(error, PumpPortalStop):
+            self._stop(error.reason)
+        elif isinstance(error, BudgetExhausted):
             self._stop(f"BUDGET_EXHAUSTED:{error.code}")
         elif isinstance(error, RpcError) and error.fatal:
             self._stop(f"PROVIDER_FATAL:{error.code}")
@@ -645,6 +650,17 @@ class CombinedObserver:
             },
             "pumpportal": {
                 "ws_state": self.subscriber.state.value,
+                # The stream's start: the first protocol-conformant event (None:
+                # not yet), the connections that ended before it, the gate.
+                "stream_started_at": None
+                if self.subscriber.started_at is None
+                else self.subscriber.started_at.isoformat(),
+                "failed_starts": self.subscriber.failed_starts,
+                "start_attempts": self.config.start_attempts,
+                "last_frame_at": None
+                if self.subscriber.last_frame_at is None
+                else self.subscriber.last_frame_at.isoformat(),
+                "events": dict(sorted(self.subscriber.stats.events.items())),
                 "guard": None
                 if self.discovery_budget is None
                 else self.discovery_budget.counters().model_dump(mode="json"),
@@ -904,6 +920,7 @@ class CombinedObserver:
             monotonic=self._monotonic,
             sleep=self._sleep,
             closed=self.discovery_closed if self.config.depth is not None else self.window_closed,
+            start_attempts=self.config.start_attempts,
         )
         subscriber = asyncio.create_task(
             self.subscriber.run(self._halt, self._on_claim, self._on_gap)

@@ -116,6 +116,50 @@ export function PilotSection({ pilot }: { pilot: PilotReport | null }) {
           </dd>
         </div>
       </dl>
+      <h3>Datenverbindung (PumpPortal)</h3>
+      <dl className="offline-facts" data-testid="pilot-stream">
+        <div>
+          <dt>Verbindung</dt>
+          <dd>{observer.pumpportal.ws_state}</dd>
+        </div>
+        <div>
+          <dt>Erstes Marktereignis</dt>
+          <dd>
+            {observer.pumpportal.stream_started_at
+              ? time(observer.pumpportal.stream_started_at)
+              : "noch keines"}
+          </dd>
+        </div>
+        <div>
+          <dt>Startversuche ohne Ereignis</dt>
+          <dd>
+            {observer.pumpportal.failed_starts ?? "—"}
+            {observer.pumpportal.start_attempts
+              ? ` / ${observer.pumpportal.start_attempts}`
+              : ""}
+          </dd>
+        </div>
+        <div>
+          <dt>Nachrichten / Verbindungen</dt>
+          <dd>
+            {observer.pumpportal.guard
+              ? `${observer.pumpportal.guard.ws_messages} / ${observer.pumpportal.guard.ws_connections}`
+              : "—"}
+          </dd>
+        </div>
+        <div>
+          <dt>Reconnects</dt>
+          <dd>{observer.pumpportal.guard?.reconnects ?? "—"}</dd>
+        </div>
+        <div>
+          <dt>Letzte Nachricht</dt>
+          <dd>
+            {observer.pumpportal.last_frame_at
+              ? time(observer.pumpportal.last_frame_at)
+              : "—"}
+          </dd>
+        </div>
+      </dl>
       <h3>Beobachtungsstufen</h3>
       <table className="pilot-stages">
         <thead>
@@ -230,6 +274,49 @@ export function PilotSection({ pilot }: { pilot: PilotReport | null }) {
         Integrität: Entscheidungskette {pilot.integrity?.decisions_chain},
         Hypothesenkette {pilot.integrity?.hypotheses_chain}.
       </p>
+      {pilot.history && pilot.history.length > 1 ? (
+        <>
+          <h3>Bisherige Pilotläufe</h3>
+          <table className="pilot-stages" data-testid="pilot-history">
+            <thead>
+              <tr>
+                <th scope="col">Lauf</th>
+                <th scope="col">Herkunft</th>
+                <th scope="col">Ende</th>
+                <th scope="col">Launches</th>
+                <th scope="col">Nachrichten</th>
+                <th scope="col">Credits</th>
+                <th scope="col">Entscheidungen</th>
+              </tr>
+            </thead>
+            <tbody>
+              {pilot.history.map((item) => (
+                <tr key={item.pilot_id} data-pilot={item.pilot_id}>
+                  <td>{item.pilot_id}</td>
+                  <td>
+                    {item.kind === "LIVE_OBSERVATION"
+                      ? "live"
+                      : item.kind === "SYNTHETIC_FIXTURE"
+                        ? "synthetisch"
+                        : "unbekannt"}
+                  </td>
+                  <td>
+                    {item.state === "UNREADABLE"
+                      ? "unlesbar"
+                      : item.final
+                        ? (item.stop_reason ?? "beendet")
+                        : "läuft / offen"}
+                  </td>
+                  <td>{item.launches ?? "—"}</td>
+                  <td>{item.ws_messages ?? "—"}</td>
+                  <td>{item.helius_reserved_credits ?? "—"}</td>
+                  <td>{item.decisions ?? "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      ) : null}
     </section>
   );
 }

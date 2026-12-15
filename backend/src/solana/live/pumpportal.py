@@ -53,7 +53,7 @@ from src.solana.live.diagnostics import (
     SchemaTracker,
     schema_observations,
 )
-from src.solana.live.ws import WsClosed, WsPort, WsState
+from src.solana.live.ws import WsClosed, WsHandshakeRefused, WsPort, WsState
 
 PROVIDER: Final = "PUMPPORTAL"
 PUMPPORTAL_URL: Final = "wss://pumpportal.fun/api/data"
@@ -296,8 +296,36 @@ class GuardedConnection:
         await self._inner.close()
 
 
+# Handshake answers that end a run at once (no reconnect): rate limited,
+# unauthorised, forbidden. Any redirect (3xx) likewise: it is never followed.
+FATAL_HANDSHAKE_STATUSES: Final = frozenset({401, 403, 429})
+
+
+class PumpPortalStop(Exception):
+    """The discovery stream ends the run: `reason` is the run's stop reason."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def handshake_stop(error: WsHandshakeRefused) -> PumpPortalStop | None:
+    if error.redirect:
+        return PumpPortalStop(f"PROVIDER_FATAL:PUMPPORTAL_REDIRECT_{error.status}")
+    if error.status in FATAL_HANDSHAKE_STATUSES:
+        return PumpPortalStop(f"PROVIDER_FATAL:PUMPPORTAL_HTTP_{error.status}")
+    return None
+
+
 class PumpPortalSubscriber:
-    """One connection, the two free subscriptions, bounded reconnects."""
+    """One connection, the two free subscriptions, bounded reconnects.
+
+    `start_attempts`, when set: until the first protocol-conformant event (a
+    parsed claim; PumpPortal documents no subscription acknowledgement, so an
+    acknowledgement is not taken as proof) at most that many consecutive
+    connections are made; then the run stops (`START_CONNECTION_FAILED`)
+    instead of spending its reconnects on a stream that never started.
+    """
 
     def __init__(
         self,
@@ -314,8 +342,14 @@ class PumpPortalSubscriber:
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         closed: Callable[[], bool] | None = None,
+        start_attempts: int | None = None,
     ) -> None:
+        if start_attempts is not None and not 1 <= start_attempts <= 20:
+            raise ValueError("start_attempts must be 1..20")
         self._port, self._url, self.budget = port, checked_url(url), budget
+        self._start_attempts = start_attempts
+        self.started_at: datetime | None = None  # the first protocol-conformant event
+        self.failed_starts = 0
         # `closed()`: the approved window is over. No connection, subscription
         # or further receive happens after it; the open socket is closed.
         self._closed = closed or (lambda: False)
@@ -357,9 +391,23 @@ class PumpPortalSubscriber:
                 self.state = WsState.CONNECTING
                 try:
                     delivered = await self._session(stop, on_claim, on_gap)
+                except WsHandshakeRefused as error:
+                    self.stats.events[f"handshake:HTTP_{error.status}"] += 1
+                    fatal = handshake_stop(error)
+                    if fatal is not None:
+                        raise fatal from None
+                    delivered = False
                 except (WsClosed, TimeoutError, OSError) as error:
                     self.stats.events[f"disconnect:{type(error).__name__}"] += 1
                     delivered = False
+                if self.started_at is None and not stop.is_set() and not self._closed():
+                    self.failed_starts += 1
+                    if (
+                        self._start_attempts is not None
+                        and self.failed_starts >= self._start_attempts
+                    ):
+                        self.stats.events["start_connection_failed"] += 1
+                        raise PumpPortalStop("START_CONNECTION_FAILED")
                 if self._down_since is None:
                     self._down_since = self._wall()  # a gap opens when the line drops
                 self.state = WsState.DISCONNECTED
@@ -429,6 +477,8 @@ class PumpPortalSubscriber:
                     # a bounded sample, the claim itself is unaffected.
                     self.samples.offer("schema_deviation", frame, now)
                 delivered = True
+                if self.started_at is None:
+                    self.started_at = now
                 self.stats.events[f"claim:{outcome.claim.kind.value}"] += 1
                 await on_claim(outcome.claim)
             return delivered
@@ -442,6 +492,8 @@ class PumpPortalSubscriber:
 
 __all__ = [
     "ALLOWED_METHODS",
+    "FATAL_HANDSHAKE_STATUSES",
+    "PumpPortalStop",
     "PAID_METHODS",
     "PROVIDER",
     "PUMPPORTAL_URL",

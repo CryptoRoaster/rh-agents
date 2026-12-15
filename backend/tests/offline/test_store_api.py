@@ -418,3 +418,33 @@ def test_a_foreign_directory_never_hides_the_pilot(tmp_path, monkeypatch):
     (foreign / "observer-status.json").write_text("{}")
     monkeypatch.setenv(agents_api.PILOT_ENV, str(tmp_path / "pilots"))
     assert agents_api.pilot_report()["pilot_id"] == "pilot-1"
+
+
+def test_an_earlier_pilot_stays_in_the_history_beside_the_newest(tmp_path, monkeypatch):
+    import os
+
+    first = _pilot(tmp_path / "pilots", "pilot01")
+    status = first / "observer-status.json"
+    status.write_text(
+        json.dumps(
+            {
+                "mode": "LIVE_OBSERVE",
+                "final": True,
+                "approval_key": "RH_SOLANA_CONTINUOUS_PILOT_01",
+                "stop_reason": "BUDGET_EXHAUSTED:RECONNECTS_EXHAUSTED",
+                "ladder": {"launches": 0},
+                "pumpportal": {"guard": {"ws_messages": 0, "ws_connections": 21}},
+            }
+        )
+    )
+    os.utime(status, (1_000, 1_000))
+    second = _pilot(tmp_path / "pilots", "pilot02", final=False)
+    monkeypatch.setenv(agents_api.PILOT_ENV, str(tmp_path / "pilots"))
+    data = agents_api.pilot_report()
+    assert data["pilot_id"] == "pilot02"  # the newest in detail
+    assert [item["pilot_id"] for item in data["history"]] == ["pilot02", "pilot01"]
+    earlier = data["history"][1]
+    assert earlier["kind"] == "LIVE_OBSERVATION" and earlier["final"]
+    assert earlier["stop_reason"] == "BUDGET_EXHAUSTED:RECONNECTS_EXHAUSTED"
+    assert (earlier["launches"], earlier["ws_messages"], earlier["ws_connections"]) == (0, 0, 21)
+    assert second.exists()
