@@ -1,10 +1,12 @@
 # Continuous observation pilot 02 (RH-CONTINUOUS-OBSERVATION-PILOT-02)
 
-Status: **implemented, disabled**.
+Status: **open for its one run**.
 
-The approval `RH_SOLANA_CONTINUOUS_PILOT_02` is defined in `src/solana/live/run.py`
-(`PILOT02`), but it is not in `DISCOVERY_APPROVALS`. It opens only through a
-separate activation commit, made after the operator's concrete start approval.
+The operator gave the concrete start approval on 2026-12-15. The approval
+`RH_SOLANA_CONTINUOUS_PILOT_02` (`PILOT02` in `src/solana/live/run.py`) is now
+the only entry in `DISCOVERY_APPROVALS`, and it is accepted only for the
+database `solana_continuous_pilot02`. The run starts only on the main CI of
+this activation commit being green.
 
 The pilot itself is unchanged from
 [PILOT01](continuous-observation-pilot.md). It keeps the same frugal ladder,
