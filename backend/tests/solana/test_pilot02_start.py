@@ -462,22 +462,22 @@ def test_the_ledger_approval_must_be_activated_right_before_the_run():
     )
 
 
-def test_pilot02_is_open_for_its_own_database_only_with_pilot01s_limits():
-    assert dict(DISCOVERY_APPROVALS) == {PILOT02_APPROVAL: PILOT02}
-    assert PILOT02_APPROVAL not in CONSUMED_APPROVALS
+def test_pilot02_is_consumed_after_its_one_run_and_keeps_pilot01s_limits():
+    # It ran once (2026-12-15): no database reopens it, in code or in a ledger.
+    from src.solana.providerbudget.ledger import CONSUMED_APPROVALS as LEDGER_CONSUMED
+    from src.solana.providerbudget.ledger import RETIRED_APPROVALS
+
+    assert dict(DISCOVERY_APPROVALS) == {}
+    assert PILOT02_APPROVAL in CONSUMED_APPROVALS
+    assert PILOT02_APPROVAL in LEDGER_CONSUMED and PILOT02_APPROVAL in RETIRED_APPROVALS
     environ = {
         "SOLANA_LIVE_OBSERVATION_APPROVAL": PILOT02_APPROVAL,
         "SOLANA_RPC_HTTP_URL": "https://rpc.invalid/?api-key=never-sent",
     }
-    _, approval = approve_discovery(
-        environ
-        | {"SOLANA_DISCOVERY_DATABASE_URL": "postgresql+asyncpg://u@/solana_continuous_pilot02"}
-    )
-    assert approval is PILOT02
-    for other in ("solana_continuous_pilot01", "solana_discovery_live05"):
-        with pytest.raises(Refused):
+    for database in ("solana_continuous_pilot02", "solana_continuous_pilot03"):
+        with pytest.raises(Refused, match="is consumed"):
             approve_discovery(
-                environ | {"SOLANA_DISCOVERY_DATABASE_URL": f"postgresql+asyncpg://u@/{other}"}
+                environ | {"SOLANA_DISCOVERY_DATABASE_URL": f"postgresql+asyncpg://u@/{database}"}
             )
     assert PILOT02.database == "solana_continuous_pilot02" in APPROVED_RUN_DATABASES
     assert PILOT02.run_limits == PILOT01.run_limits

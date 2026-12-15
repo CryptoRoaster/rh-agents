@@ -85,11 +85,12 @@ from src.solana.providerbudget.sql import (
     reservations,
 )
 
-# The approvals LIVE01 to LIVE05 and the continuous pilot ran under: consumed
+# The approvals LIVE01 to LIVE05 and the continuous pilots ran under: consumed
 # for good, refused by code.
 CONSUMED_APPROVALS: Final = frozenset(
     {
         "RH_SOLANA_CONTINUOUS_PILOT_01",
+        "RH_SOLANA_CONTINUOUS_PILOT_02",
         "RH_SOLANA_LIVE_OBSERVATION_01",
         "RH_SOLANA_LIVE_OBSERVATION_02",
         "RH_SOLANA_LIVE_OBSERVATION_03",
@@ -293,6 +294,7 @@ _HISTORICAL: Final = (
     ("RH_SOLANA_LIVE_OBSERVATION_04", "DISCOVERY_LIVE_OBSERVATION", 6_000, 18_000),
     ("RH_SOLANA_LIVE_OBSERVATION_05", "DISCOVERY_LIVE_OBSERVATION", 3_500, 12_500),
     ("RH_SOLANA_CONTINUOUS_PILOT_01", "DISCOVERY_LIVE_OBSERVATION", 1_500, 2_000),
+    ("RH_SOLANA_CONTINUOUS_PILOT_02", "DISCOVERY_LIVE_OBSERVATION", 1_500, 2_000),
 )
 
 
