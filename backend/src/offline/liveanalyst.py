@@ -159,6 +159,13 @@ class Analyst:
     last_snapshot: dict[str, Any] | None = None
     last_cutoff: datetime | None = None
     last_known: int = 0
+    # Latency components (seconds): settle (fixed), cadence (a snapshot covering
+    # the settled instant did not exist yet), pickup (export to the analyst
+    # taking the file: write and poll), compute (taking it to recording).
+    components: dict[str, list[float]] = field(default_factory=dict)
+    capture: list[float] = field(default_factory=list)
+    _bundle_at: datetime | None = None
+    _picked_at: datetime | None = None
 
     @property
     def out(self) -> Path:
@@ -172,9 +179,24 @@ class Analyst:
 
     # -- one snapshot ---------------------------------------------------------------
 
-    def cycle(self, bundle: Bundle, seq: int, *, wall: datetime | None = None) -> None:
+    def cycle(
+        self,
+        bundle: Bundle,
+        seq: int,
+        *,
+        wall: datetime | None = None,
+        picked_at: datetime | None = None,
+    ) -> None:
         started = time.perf_counter()
         instant = bundle.exported_at
+        self._bundle_at, self._picked_at = instant, picked_at or wall
+        # Capture latency: a trade's receipt after its own on-chain time.
+        self.capture = sorted(
+            (item.known_at - item.event_time).total_seconds()
+            for launch in bundle.launches
+            for item in launch.observations
+            if item.kind == "TRADE" and item.event_time is not None
+        )
         cutoff = instant - self.settle
         schedule = events.build(bundle, self.plan)
         # Evidence that arrived after an earlier snapshot although it was known
@@ -255,10 +277,30 @@ class Analyst:
             "schedule_digest": schedule.digest,
         }
 
+    def _breakdown(self, decided: datetime, now: datetime) -> dict[str, float] | None:
+        if self._bundle_at is None:
+            return None
+        settle = self.settle.total_seconds()
+        parts = {
+            "settle": settle,
+            "cadence": max(0.0, (self._bundle_at - decided).total_seconds() - settle),
+            "pickup": None
+            if self._picked_at is None
+            else max(0.0, (self._picked_at - self._bundle_at).total_seconds()),
+            "compute": None
+            if self._picked_at is None
+            else max(0.0, (now - self._picked_at).total_seconds()),
+        }
+        out = {key: round(value, 3) for key, value in parts.items() if value is not None}
+        for key, value in out.items():
+            self.components.setdefault(key, []).append(value)
+        return out
+
     def _record(self, record: dict[str, Any], seq: int, now: datetime) -> None:
         decided = datetime.fromisoformat(record["decision_at"])
         latency = (now - decided).total_seconds()
         self.latencies.append(latency)
+        breakdown = self._breakdown(decided, now)
         self.counts["decisions"] += 1
         trigger = record.get("trigger") or {}
         self.counts["specialists_recomputed"] += len(trigger.get("recomputed") or [])
@@ -276,6 +318,7 @@ class Analyst:
             "snapshot_seq": seq,
             "processed_at": now.isoformat(),
             "analysis_latency_seconds": round(latency, 3),
+            "latency_breakdown_seconds": breakdown,
             "decision_digest": decision_digest(record),
             "withheld_later_observations": record.get("withheld_later_observations"),
         }
@@ -408,6 +451,13 @@ class Analyst:
                 "max": round(latencies[-1], 3),
                 "label": "decision instant to recorded analysis (settle, snapshot cadence)",
             },
+            "latency_components_seconds": {
+                key: _spread(values) for key, values in sorted(self.components.items())
+            },
+            "capture_latency_seconds": None
+            if not self.capture
+            else _spread(self.capture)
+            | {"label": "TRADE: receipt after its on-chain time (MEASURED trades only)"},
             "cycle_seconds": None
             if not self.cycles
             else {"last": round(self.cycles[-1], 3), "max": round(max(self.cycles), 3)},
@@ -421,6 +471,16 @@ class Analyst:
             "hypotheses_head": self.hypotheses_head,
             "trade_release": "NOT_GRANTED",
         }
+
+
+def _spread(values: Sequence[float]) -> dict[str, float]:
+    ordered = sorted(values)
+    return {
+        "n": len(ordered),
+        "p50": round(median(ordered), 3),
+        "p90": round(quantiles(ordered, n=10)[-1], 3) if len(ordered) > 1 else ordered[0],
+        "max": round(ordered[-1], 3),
+    }
 
 
 def _snapshots(root: Path) -> list[tuple[int, Path]]:
@@ -462,6 +522,7 @@ def run(
             fresh = [(seq, path) for seq, path in _snapshots(root) if seq not in analyst.snapshots]
             if fresh:
                 seq, path = fresh[-1]  # the newest holds everything the older ones did
+                picked = datetime.now(UTC)
                 try:
                     bundle = load(path)
                 except (BundleRefused, OSError):
@@ -473,7 +534,7 @@ def run(
                         given_up.add(seq)
                         analyst.snapshots.append(seq)
                 else:
-                    analyst.cycle(bundle, seq)
+                    analyst.cycle(bundle, seq, picked_at=picked)
                     analyst.snapshots.extend(s for s, _ in fresh[:-1])
                 _write(analyst.out / "status.json", analyst.status(final=False))
                 idle_since = time.monotonic()
@@ -510,30 +571,69 @@ def evaluate(root: Path) -> dict[str, Any]:
         )
         results: Counter[str] = Counter()
         excluded: Counter[str] = Counter()
-        economics: dict[str, list[str]] = {}
+        economics: dict[str, dict[str, list[str]]] = {}
         per_signal: dict[str, Counter[str]] = {}
+        # One record per (hypothesis, horizon): which sealed hypothesis (its
+        # ledger line hash), which token, which instant, which horizon, which
+        # result. A hypothesis is evaluated once per horizon, and one token
+        # carries hypotheses at several instants: both are counted openly.
+        evaluations: list[dict[str, Any]] = []
+        per_hypothesis: Counter[str] = Counter()
+        per_launch: dict[str, set[str]] = {}
         for line in lines:
             item = line["record"]
+            hypothesis = str(line.get("hash"))
             launch = launches.get(item["launch_id"])
             if launch is None:
                 excluded["LAUNCH_NOT_IN_FINAL_SNAPSHOT"] += 1
                 continue
+            per_launch.setdefault(item["launch_id"], set()).add(hypothesis)
             case = strategy.read_case(index, launch, int(item["offset_seconds"]))
             for window in item["horizons_seconds"]:
                 unit = strategy.forward(case, window, outcomes.get((launch.launch_id, window)))
                 key = f"{item['signal']}->{item['expected']}@{item['offset_seconds']}/{window}"
                 tally = per_signal.setdefault(key, Counter())
+                entry: dict[str, Any] = {
+                    "hypothesis_hash": hypothesis,
+                    "launch_id": item["launch_id"],
+                    "signal": item["signal"],
+                    "expected": item["expected"],
+                    "decision_at": item["decision_at"],
+                    "offset_seconds": item["offset_seconds"],
+                    "horizon_seconds": window,
+                    "label": strategy.LABEL,
+                }
                 if unit.excluded is not None:
                     excluded[unit.excluded] += 1
                     tally["MISSING_OUTCOME"] += 1
+                    evaluations.append(entry | {"result": "EXCLUDED", "reason": unit.excluded})
                     continue
                 hit = unit.hit(item["expected"])
                 results["HIT" if hit else "MISS"] += 1
                 tally["HIT" if hit else "MISS"] += 1
+                per_hypothesis[hypothesis] += 1
+                trips: dict[str, str] = {}
                 if strategy.exit_state(unit) is None:
-                    economics.setdefault(key, []).extend(
-                        str(strategy.round_trip(unit, fee)) for fee in strategy.FEE_LEVELS[:1]
-                    )
+                    # Fees as an ASSUMPTION grid per side; the entry and exit
+                    # move the curve (constant-product impact of ENTRY_SOL).
+                    for fee in strategy.FEE_LEVELS:
+                        trip = str(strategy.round_trip(unit, fee))
+                        trips[str(fee)] = trip
+                        economics.setdefault(key, {}).setdefault(str(fee), []).append(trip)
+                evaluations.append(
+                    entry
+                    | {
+                        "result": "HIT" if hit else "MISS",
+                        "forward_change": None if unit.change is None else str(unit.change),
+                        "round_trip_by_fee": trips or None,
+                        "economics": "VALUED" if trips else strategy.exit_state(unit),
+                    }
+                )
+        evaluation_path = root / "analysis" / "evaluations.jsonl"
+        descriptor = os.open(evaluation_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w") as handle:
+            for entry in evaluations:
+                handle.write(json.dumps(entry, sort_keys=True) + "\n")
     content = {
         "version": VERSION,
         "label": strategy.LABEL,
@@ -541,10 +641,30 @@ def evaluate(root: Path) -> dict[str, Any]:
         "evaluated": dict(results),
         "missing_outcomes": dict(sorted(excluded.items())),
         "per_hypothesis": {key: dict(value) for key, value in sorted(per_signal.items())},
-        "hypothetical_round_trips_zero_fee": {
-            key: {"n": len(values), "median": str(sorted(values, key=float)[len(values) // 2])}
-            for key, values in sorted(economics.items())
+        "evaluations": {
+            "records": len(evaluations),
+            "file": "analysis/evaluations.jsonl",
+            "evaluated_hypotheses": len(per_hypothesis),
+            "evaluations_per_hypothesis": dict(sorted(Counter(per_hypothesis.values()).items())),
+            "launches_with_hypotheses": len(per_launch),
+            "launches_with_several_hypotheses": sum(
+                1 for hashes in per_launch.values() if len(hashes) > 1
+            ),
+            "note": "a hypothesis is evaluated once per horizon and a token carries "
+            "hypotheses at several instants: evaluations are not independent samples",
         },
+        "hypothetical_round_trips": {
+            key: {
+                fee: {
+                    "n": len(values),
+                    "median": str(sorted(values, key=float)[len(values) // 2]),
+                }
+                for fee, values in sorted(by_fee.items())
+            }
+            for key, by_fee in sorted(economics.items())
+        },
+        "economics_basis": "constant-product entry of ENTRY_SOL on the decision state and "
+        "exit on the end state (impact included), fees per side as an ASSUMPTION grid",
         "economics_missing": list(strategy.ECONOMICS_MISSING),
         "selection_bias": list(strategy.SELECTION_BIAS),
         "notes": [
@@ -575,6 +695,8 @@ def truncate(bundle: Bundle, at: datetime) -> Bundle:
     )
     wallet = bundle.wallet.model_copy(
         update={
+            "available": bundle.wallet.available
+            and (bundle.wallet.available_since is None or bundle.wallet.available_since <= at),
             "funding_edges": tuple(
                 e for e in bundle.wallet.funding_edges if e.known_at is None or e.known_at <= at
             ),
@@ -698,6 +820,7 @@ def simulate(
         if analyst.cycles
         else None,
         "latency_seconds": status["latency_seconds"],
+        "latency_components_seconds": status["latency_components_seconds"],
         "process": status["process"],
         "hypotheses": status["hypotheses"],
     }

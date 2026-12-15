@@ -85,6 +85,7 @@ from src.solana.live.depth import DepthCollector, DepthConfig
 from src.solana.live.enrichment import Enricher, EnrichmentCaps
 from src.solana.live.ladder import LADDER_RULE, Ladder, LadderConfig
 from src.solana.live.ledger import ProviderLedger, Spend
+from src.solana.live.pacing import PacedBudget, Priority
 from src.solana.live.passes import Passes
 from src.solana.live.pilot import STATUS_VERSION, LadderDriver, PilotOutput, snapshot_bundle
 from src.solana.live.pumpportal import Claim, PumpPortalStop, PumpPortalSubscriber
@@ -172,6 +173,15 @@ class CombinedConfig:
     ladder: LadderConfig | None = None
     status_seconds: float = 15.0
     snapshot_seconds: float = 60.0
+    # PILOT03 (`merged-pass-read-v1`, `paced-budget-v1`); the defaults keep
+    # every earlier run exactly as it ran.
+    merged_reads: bool = False
+    mint_refresh_seconds: float | None = None
+    # Finality batches are routine reads: at most every `finality_seconds`
+    # (None: every pass, as before), and with a paced budget only on headroom.
+    finality_seconds: float | None = None
+    baseline_credits_per_hour: float = 0.0
+    routine_floor_credits: int = 0
 
     def __post_init__(self) -> None:
         if not 0 < self.duration_seconds <= 24 * 3600:
@@ -202,6 +212,17 @@ class CombinedConfig:
                 raise CombinedRefused("the ladder releases a follow when the collection ends it")
             if self.ladder.max_deep_total > self.depth.max_followed:
                 raise CombinedRefused("the ladder promotes no more than the collection can follow")
+        late = self.depth is not None and self.depth.late_plan
+        if late and (self.ladder is None or not self.ladder.v2):
+            raise CombinedRefused("the late depth plan spends from the v2 ladder's paced budget")
+        if (self.merged_reads or self.mint_refresh_seconds is not None) and not late:
+            raise CombinedRefused("merged pass reads belong to the paced (v3) pilot")
+        if self.depth is not None and self.depth.curve_in_pass and not self.merged_reads:
+            raise CombinedRefused("followed curves are read in the pass only with merged reads")
+        if self.mint_refresh_seconds is not None and not 0 < self.mint_refresh_seconds <= 600:
+            raise CombinedRefused("a mint refresh within the ATLAS snapshot validity (600 s)")
+        if self.finality_seconds is not None and not self.pass_seconds <= self.finality_seconds:
+            raise CombinedRefused("finality batches at most once a pass")
 
     @property
     def is_fixture(self) -> bool:
@@ -296,6 +317,9 @@ class CombinedObserver:
         # Baseline passes and depth tasks take turns on the provider.
         self.helius_lock = asyncio.Lock()
         self.depth: DepthCollector | None = None
+        # PILOT03: the run's one paced budget (src.solana.live.pacing).
+        self.budget: PacedBudget | None = None
+        self._last_finality: float | None = None
         self._discovery_end: float | None = None
         self._discovery_wall_end: datetime | None = None
         self.diagnostics_errors: dict[str, int] = {}
@@ -326,6 +350,9 @@ class CombinedObserver:
             "local_drain_seconds": None,
             "drain_within_deadline": None,
         }
+        # The run's state for the cockpit: RUNNING, DRAINING, then STOPPED once
+        # every stop field above is set (the final status is written after).
+        self.run_state = "STARTING"
 
     # -- stopping -------------------------------------------------------------------
 
@@ -464,6 +491,26 @@ class CombinedObserver:
         async with self.helius_lock:
             await self._helius_pass_locked()
 
+    def _extra_reads(self, now: datetime) -> list[tuple[UUID, str]]:
+        """Merged reads: the ladder's due check/watch reads and the followed curves."""
+        out: list[tuple[UUID, str]] = []
+        if self.ladder is not None:
+            out += [(launch_id, "LADDER_CHECK") for launch_id in self.ladder.due_reads(now)]
+        if self.depth is not None and self.depth.config.curve_in_pass:
+            out += [(launch_id, "DEPTH_CURVE") for launch_id in self.depth.curve_due(now)]
+        return out
+
+    def _finality_due(self, now: datetime) -> bool:
+        seconds = self.config.finality_seconds
+        if seconds is not None and self._last_finality is not None:
+            if self._monotonic() - self._last_finality < seconds:
+                return False
+        if self.budget is not None and not self.budget.admits(
+            now, 1, priority=Priority.ROUTINE, reason="FINALITY_DEFERRED"
+        ):
+            return False
+        return True
+
     async def _helius_pass_locked(self) -> None:
         # Re-checked every pass: a new UTC day (or month) resumes Helius work;
         # an exhausted run guard or run budget never does.
@@ -480,7 +527,8 @@ class CombinedObserver:
             await self.driver.tick(now, self.helius_reserved)
         try:
             room = self._rate_room()
-            if room is None or room > RATE_RESERVE_CREDITS:  # a status batch costs one credit
+            if (room is None or room > RATE_RESERVE_CREDITS) and self._finality_due(now):
+                self._last_finality = self._monotonic()
                 finality = await check_finality(
                     rpc=self._rpc,
                     state=self.state,
@@ -494,11 +542,25 @@ class CombinedObserver:
             # The plan fits what the rate window still admits: the rate cap stays
             # a backstop (retries), not the normal end of a run.
             room = self._rate_room()
-            report = await self.enricher.run_pass(
-                max_credits=None if room is None else max(0, room - RATE_RESERVE_CREDITS)
-            )
+            limit = None if room is None else max(0, room - RATE_RESERVE_CREDITS)
+            if self.budget is not None:
+                # The baseline reads decide the ladder: bounded by the pace,
+                # not by later reservations (their headroom keeps the baseline
+                # rate free for them).
+                paced = max(0, self.budget.paced(now) - self.helius_reserved)
+                limit = paced if limit is None else min(limit, paced)
+            report = await self.enricher.run_pass(max_credits=limit)
             self.reports["enrichment"].append({"at": now.isoformat(), **report.__dict__})
-            if self.ladder is not None:
+            if self.config.merged_reads:
+                followed = [
+                    item for item in self.enricher.last_merged if item.purpose == "DEPTH_CURVE"
+                ]
+                if followed and self.depth is not None:
+                    self.depth.curve_read(now, len(followed), 1)
+                self.pilot_report["merged_reads"] = self.pilot_report.get("merged_reads", 0) + (
+                    1 if self.enricher.last_merged else 0
+                )
+            elif self.ladder is not None:
                 await self._ladder_reads(now)
         except BudgetExhausted as error:
             # Helius ran out: enrichment pauses and discovery goes on, unless
@@ -639,6 +701,10 @@ class CombinedObserver:
             "ladder": self.ladder.summary(),
             "ladder_config": self.ladder.config.document(),
             "paced_credits_now": self.ladder.paced(self._wall()),
+            "run_state": self.run_state,
+            "pacing": None
+            if self.budget is None
+            else self.budget.document() | self.budget.status(self._wall()),
             "depth": depth,
             "helius": {
                 "reserved_credits": self.helius_reserved,
@@ -878,6 +944,24 @@ class CombinedObserver:
         )
         self.enricher = Enricher(self.sessions, self._rpc, caps=self.config.caps, wall=self._wall)
         self.enricher.scope_since = self.scope_since
+        cap = self.config.run_limits.get(Provider.HELIUS_FREE, PeriodLimits())
+        if self.config.depth is not None and self.config.depth.late_plan:
+            assert self.config.ladder is not None and cap.credits is not None
+            ladder_config = self.config.ladder
+            self.budget = PacedBudget(
+                cap_credits=min(cap.credits, ladder_config.budget_credits),
+                started_at=began,
+                burst_credits=ladder_config.burst_credits,
+                pace_credits_per_day=ladder_config.pace_credits_per_day,
+                horizon_seconds=None
+                if ladder_config.pace_credits_per_day is not None
+                else ladder_config.horizon_seconds,
+                cap_requests=cap.requests,
+                routine_floor=self.config.routine_floor_credits,
+                baseline_per_second=self.config.baseline_credits_per_hour / 3600,
+                spent=lambda: self.helius_reserved,
+                spent_requests=lambda: self.helius_attempts,
+            )
         if self.config.depth is not None:
             assert self.scope_since is not None and self._wall_end is not None
             self.depth = DepthCollector(
@@ -895,11 +979,18 @@ class CombinedObserver:
                 lock=self.helius_lock,
                 wall=self._wall,
                 rate_reserve=RATE_RESERVE_CREDITS,
+                budget=self.budget,
             )
         if self.config.ladder is not None:
             assert self.pilot is not None and self.depth is not None
             assert self.scope_since is not None
-            self.ladder = Ladder(self.config.ladder, started_at=began, journal=self.pilot.journal)
+            self.ladder = Ladder(
+                self.config.ladder,
+                started_at=began,
+                journal=self.pilot.journal,
+                budget=self.budget,
+                deep_plan=None if self.budget is None else self.depth.plan_costs,
+            )
             self.driver = LadderDriver(
                 self.ladder,
                 self.sessions,
@@ -908,6 +999,10 @@ class CombinedObserver:
             )
             self.enricher.admit = self.ladder.admitted
             self.depth.chooser = self.ladder.to_follow
+            if self.config.merged_reads:
+                self.enricher.extra_reads = self._extra_reads
+                if self.config.mint_refresh_seconds is not None:
+                    self.enricher.mint_refresh = timedelta(seconds=self.config.mint_refresh_seconds)
         self.subscriber = PumpPortalSubscriber(
             self._ws[0],
             self._ws[1],
@@ -938,6 +1033,7 @@ class CombinedObserver:
         if self.pilot is not None:
             pilot_task = asyncio.create_task(self._pilot_loop())
             tasks.add(pilot_task)
+        self.run_state = "RUNNING"
         try:
             waiting = set(tasks)
             while True:
@@ -971,6 +1067,7 @@ class CombinedObserver:
                 if failure is not None:
                     self._fail(failure)
             self._stop("STOPPED")
+            self.run_state = "DRAINING"
             self.timeline["drain_started_at"] = self._wall().isoformat()
             draining = (
                 {subscriber, maintenance}
@@ -1008,7 +1105,6 @@ class CombinedObserver:
             # Whatever is still observed ends unknown; claims stay claims.
             self.ladder.close(self._wall())
             await self._snapshot()
-            await self._write_status(final=True)
         stopped = self._wall()
         self.timeline["stopped_at"] = stopped.isoformat()
         closed_at = min(
@@ -1019,6 +1115,13 @@ class CombinedObserver:
             max(0.0, (stopped - closed_at).total_seconds()), 3
         )
         self.timeline["drain_within_deadline"] = stopped <= deadlines.drain_deadline_at
+        if self.subscriber is not None and self.subscriber.socket_closed_at is not None:
+            self.timeline["socket_closed_at"] = self.subscriber.socket_closed_at.isoformat()
+        self.run_state = "STOPPED"
+        if self.ladder is not None:
+            # Written once every stop field is set (PILOT02's final status was
+            # written before `stopped_at` and the drain fields): one atomic file.
+            await self._write_status(final=True)
         await self.state.save_budget(
             self.config.approval_key, self.discovery_budget, now=self._wall()
         )

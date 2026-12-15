@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from src.solana.address import b58decode, b58encode
 from src.solana.programs import SPL_TOKEN_PROGRAM, TOKEN_2022_PROGRAM
 from src.solana.providerbudget.ledger import BudgetRefused, Consumer, LedgerPlan, SharedBudget
+from src.solana.wallets import graph
 from src.solana.wallets import views as views_module
 from src.solana.wallets.analysis import BudgetedPort, WalletAnalyzer
 from src.solana.wallets.decoder import (
@@ -25,7 +26,7 @@ from src.solana.wallets.decoder import (
     decode,
     wallet_edges,
 )
-from src.solana.wallets.graph import common_counterparties, neighbourhood
+from src.solana.wallets.graph import GraphLimits, common_counterparties, neighbourhood
 from src.solana.wallets.history import (
     DEEP,
     LEAN_PILOT,
@@ -682,7 +683,9 @@ async def test_new_signatures_beyond_one_page_leave_a_known_gap(wallet_sessions,
     assert state.coverage == Coverage.HISTORY_PARTIAL.value
 
 
-async def test_one_transaction_is_fetched_once_for_every_wallet_in_it(wallet_sessions, ledger_db):
+async def test_one_transaction_is_fetched_once_for_every_wallet_in_it(
+    wallet_sessions, ledger_db, monkeypatch
+):
     clock = Clock()
     funder, first, second = key("cache-funder"), key("cache-a"), key("cache-b")
     keys = [funder, first, second, SYSTEM_PROGRAM]
@@ -703,7 +706,16 @@ async def test_one_transaction_is_fetched_once_for_every_wallet_in_it(wallet_ses
     hits = {item.address: item.cache_hits for item in report.results}
     assert hits[second] == 1
     assert len(await _rows(wallet_sessions, tx_cache)) == 1
-    common = await common_counterparties(wallet_sessions, [first, second], role="funders")
+    # The graph's time bounds (1 s setup, 2 s work; tested in
+    # test_wallet_graph_bounds) answered "unread" on a loaded CI runner (main
+    # push run 49563153307: `common == []`). This test is about the relation,
+    # so it reads without them; the assertion is unchanged.
+    relaxed = GraphLimits(timeout_seconds=30.0, setup_seconds=30.0)
+    monkeypatch.setattr(graph, "HARD_LIMITS", relaxed)
+    common = await common_counterparties(
+        wallet_sessions, [first, second], role="funders", limits=relaxed
+    )
+    assert common["truncation_reasons"] == []
     assert common["common"] == [funder]  # a shared funder: a relation, not common control
 
 

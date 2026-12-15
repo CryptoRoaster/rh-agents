@@ -54,6 +54,30 @@ Kept apart everywhere: provider claims (PumpPortal, `solana_provider_claims`),
 MEASURED trade observations and funding edges (decoded here from confirmed
 transactions), and DERIVED window metrics (`solana_trade_windows`).
 
+**depth-runner-v3** (PILOT03, `DepthConfig.late_plan`): the ladder promotes a
+launch minutes after its detection, so PILOT02's plan (built for first-come
+selection at detection) asked for windows that had passed before the launch
+was chosen: all 30 `EARLY_OBSERVATION` tasks (due +5 s, deadline +35 s) were
+planned for launches selected on average 330 s after detection and missed.
+v3 plans only what can still be read:
+
+- a task whose deadline lies before the selection is recorded `WINDOW_CLOSED`
+  (`WINDOW_PASSED_BEFORE_SELECTION`), never run late and never counted as
+  missed by the scheduler or as captured;
+- a **catch-up trade window** at the selection reads the curve's signatures
+  since its creation (one page) and decodes the oldest of them first, so the
+  early trades are captured (MEASURED, known at their receipt); a holder
+  capture whose offset passed becomes one capture at the selection;
+- the budget is the run's paced budget (`src.solana.live.pacing`): each
+  planned task reserves its minimum cost at its due time, released when it
+  ends; nothing is reserved for launches not followed yet, and no fixed
+  baseline share is kept apart. A task the budget cannot admit yet waits
+  until its deadline (the pace accrues) and only then is `NOT_RUN_BUDGET`;
+- wallet deepening reserves nothing: it runs only on headroom left over;
+- the curves of followed launches are read in the pass's own batched read
+  (`curve_in_pass`), and a trade window reuses a curve read at most
+  `window_curve_max_age_seconds` old instead of a read of its own.
+
 Nothing here trades, signs, scores for a decision or calls a model.
 """
 
@@ -92,6 +116,7 @@ from src.solana.live.enrichment import (
     holder_facts,
 )
 from src.solana.live.ladder import LADDER_RULE
+from src.solana.live.pacing import PacedBudget
 from src.solana.live.rpc import ProviderWindowClosed, RpcClient, RpcError
 from src.solana.programs import PUMP_FUN_PROGRAM
 from src.solana.transactions import PayloadError, extract_events, from_get_transaction
@@ -103,6 +128,9 @@ RUNNER_VERSION: Final = "depth-runner-v1"
 # before every trade window, decoded event details, and mayhem launches
 # followed on purpose (`DepthConfig.v2`).
 RUNNER_VERSION_V2: Final = "depth-runner-v2"
+# PILOT03: plans only what is still reachable at a late (ladder) selection.
+RUNNER_VERSION_V3: Final = "depth-runner-v3"
+CATCH_UP: Final = "CATCH_UP"
 SELECTION_RULE: Final = "paced-first-come-v1"
 # The continuous pilot's discovery window may run 90 minutes (two hours with
 # its follow-ups and shutdown); every other bound stays.
@@ -141,6 +169,11 @@ FINAL_START_SLACK: Final = timedelta(seconds=30)
 WALLET_CALLS: Final = {"getSignaturesForAddress": 1, "getTransaction": 2}
 
 
+# v3 plan entries: (need, due, useful, offset, label) and (need, offset, reason).
+PlannedTask = tuple[planner.Need, datetime, timedelta, int | None, str | None]
+DroppedTask = tuple[planner.Need, int | None, str]
+
+
 class DepthRefused(ValueError):
     """A depth configuration outside the plan's hard limits."""
 
@@ -174,6 +207,14 @@ class DepthConfig:
     # The continuous pilot: launches are chosen by its ladder
     # (`src.solana.live.ladder`, rule `frugal-ladder-v1`), not first come.
     selection: str = SELECTION_RULE
+    # depth-runner-v3 (PILOT03); the defaults keep v1/v2 exactly as they ran.
+    late_plan: bool = False
+    catch_up_min_gap_seconds: float = 60.0
+    reserve_transactions: int = 1
+    curve_in_pass: bool = False
+    window_curve_max_age_seconds: float = 0.0
+    # Credits of headroom a depth task leaves free for the baseline reads.
+    task_floor_credits: int = 0
 
     def __post_init__(self) -> None:
         if self.selection not in {SELECTION_RULE, LADDER_RULE}:
@@ -208,6 +249,16 @@ class DepthConfig:
             raise DepthRefused("a mayhem launch is taken at most 300 s after its detection")
         if not 0 < self.creator_due_seconds <= self.follow_seconds:
             raise DepthRefused("the creator read lies within the follow-up of its launch")
+        if self.late_plan and not ladder:
+            raise DepthRefused("the late plan follows the ladder's promotions")
+        if not 0 <= self.reserve_transactions <= self.max_transactions:
+            raise DepthRefused("a window reserves at most its transaction bound")
+        if not 0 < self.catch_up_min_gap_seconds <= 600:
+            raise DepthRefused("a catch-up gap within 10 minutes")
+        if not 0 <= self.window_curve_max_age_seconds <= 60 or self.task_floor_credits < 0:
+            raise DepthRefused("a reused window curve is at most 60 s old; floor not negative")
+        if (self.curve_in_pass or self.window_curve_max_age_seconds) and not self.late_plan:
+            raise DepthRefused("pass curve reads and reused window curves belong to the late plan")
 
     @property
     def v2(self) -> bool:
@@ -220,6 +271,8 @@ class DepthConfig:
 
     @property
     def runner(self) -> str:
+        if self.late_plan:
+            return RUNNER_VERSION_V3
         return RUNNER_VERSION_V2 if self.v2 else RUNNER_VERSION
 
     def document(self) -> dict[str, Any]:
@@ -235,23 +288,39 @@ class DepthConfig:
             if self.v2
             else {}
         )
-        return v2 | {
-            "runner": self.runner,
-            "selection_rule": self.selection,
-            "max_followed": self.max_followed,
-            "discovery_seconds": self.discovery_seconds,
-            "follow_seconds": self.follow_seconds,
-            "holder_offsets": list(self.holder_offsets),
-            "trade_offsets": list(self.trade_offsets),
-            "curve_seconds": self.curve_seconds,
-            "max_transactions": self.max_transactions,
-            "max_queue": self.max_queue,
-            "signature_page": self.signature_page,
-            "creator_depth": self.creator_depth,
-            "funding_transactions": self.funding_transactions,
-            "reserve_credits": self.reserve_credits,
-            "reserve_requests": self.reserve_requests,
-        }
+        v3 = (
+            {
+                "late_plan": True,
+                "catch_up_min_gap_seconds": self.catch_up_min_gap_seconds,
+                "reserve_transactions": self.reserve_transactions,
+                "curve_in_pass": self.curve_in_pass,
+                "window_curve_max_age_seconds": self.window_curve_max_age_seconds,
+                "task_floor_credits": self.task_floor_credits,
+            }
+            if self.late_plan
+            else {}
+        )
+        return (
+            v2
+            | v3
+            | {
+                "runner": self.runner,
+                "selection_rule": self.selection,
+                "max_followed": self.max_followed,
+                "discovery_seconds": self.discovery_seconds,
+                "follow_seconds": self.follow_seconds,
+                "holder_offsets": list(self.holder_offsets),
+                "trade_offsets": list(self.trade_offsets),
+                "curve_seconds": self.curve_seconds,
+                "max_transactions": self.max_transactions,
+                "max_queue": self.max_queue,
+                "signature_page": self.signature_page,
+                "creator_depth": self.creator_depth,
+                "funding_transactions": self.funding_transactions,
+                "reserve_credits": self.reserve_credits,
+                "reserve_requests": self.reserve_requests,
+            }
+        )
 
 
 def reserved_cost(calls: dict[str, int]) -> int:
@@ -268,6 +337,7 @@ class DepthTask:
     subject: str | None = None
     depth: int | None = None
     offset: int | None = None
+    label: str | None = None
 
     @property
     def priority(self) -> tuple[int, datetime, datetime, str]:
@@ -300,6 +370,21 @@ class DepthTask:
         if self.need == "WALLET_DEEPENING":
             return dict(WALLET_CALLS)
         return self.worst_case(DepthConfig())
+
+    def reservation(self, config: DepthConfig) -> dict[str, int]:
+        """v3: what the task reserves at its due time (a window: its page, its
+        own curve read unless reused, and `reserve_transactions`); wallet
+        deepening reserves nothing and runs on headroom left over."""
+        if self.need == "WALLET_DEEPENING":
+            return {}
+        if self.need == "TRADE_ACTIVITY":
+            calls = {"getSignaturesForAddress": 1}
+            if config.window_curve_reads and not config.window_curve_max_age_seconds:
+                calls["getMultipleAccounts"] = 1
+            if config.reserve_transactions:
+                calls["getTransaction"] = config.reserve_transactions
+            return calls
+        return self.minimum(config)
 
 
 @dataclass
@@ -343,32 +428,39 @@ class DepthReport:
     def mark(self, need: str, state: str) -> None:
         self.tasks.setdefault(need, Counter())[state] += 1
 
+    # depth-runner-v3: tasks waiting for the paced budget (counted once each).
+    budget_waits: int = 0
+
     def as_dict(self) -> dict[str, Any]:
-        return {
-            "runner": self.runner,
-            "seen": self.seen,
-            "followed": self.followed,
-            "not_followed": dict(sorted(self.not_followed.items())),
-            "tasks": {need: dict(sorted(c.items())) for need, c in sorted(self.tasks.items())},
-            "requests": dict(sorted(self.requests.items())),
-            "reserved_credits": self.reserved_credits,
-            "trades_stored": self.trades_stored,
-            "trade_decode": dict(sorted(self.trade_decode.items())),
-            "windows": dict(sorted(self.windows.items())),
-            "holder_reads": self.holder_reads,
-            "curve_batches": self.curve_batches,
-            "funding": dict(sorted(self.funding.items())),
-            "shed": self.shed,
-            "errors": dict(sorted(self.errors.items())),
-            "last_tick_at": self.last_tick_at,
-        } | (
-            # depth-runner-v2 only: a v1 report keeps its earlier keys exactly
+        return (
             {
-                "window_curve_reads": dict(sorted(self.window_curve_reads.items())),
-                "mayhem_targeted": self.mayhem_targeted,
+                "runner": self.runner,
+                "seen": self.seen,
+                "followed": self.followed,
+                "not_followed": dict(sorted(self.not_followed.items())),
+                "tasks": {need: dict(sorted(c.items())) for need, c in sorted(self.tasks.items())},
+                "requests": dict(sorted(self.requests.items())),
+                "reserved_credits": self.reserved_credits,
+                "trades_stored": self.trades_stored,
+                "trade_decode": dict(sorted(self.trade_decode.items())),
+                "windows": dict(sorted(self.windows.items())),
+                "holder_reads": self.holder_reads,
+                "curve_batches": self.curve_batches,
+                "funding": dict(sorted(self.funding.items())),
+                "shed": self.shed,
+                "errors": dict(sorted(self.errors.items())),
+                "last_tick_at": self.last_tick_at,
             }
-            if self.runner == RUNNER_VERSION_V2
-            else {}
+            | (
+                # depth-runner-v2 only: a v1 report keeps its earlier keys exactly
+                {
+                    "window_curve_reads": dict(sorted(self.window_curve_reads.items())),
+                    "mayhem_targeted": self.mayhem_targeted,
+                }
+                if self.runner in (RUNNER_VERSION_V2, RUNNER_VERSION_V3)
+                else {}
+            )
+            | ({"budget_waits": self.budget_waits} if self.runner == RUNNER_VERSION_V3 else {})
         )
 
 
@@ -655,7 +747,11 @@ class DepthCollector:
         lock: asyncio.Lock,
         wall: Callable[[], datetime] = lambda: datetime.now(UTC),
         rate_reserve: int = 10,
+        budget: PacedBudget | None = None,
     ) -> None:
+        if config.late_plan and budget is None:
+            raise DepthRefused("the late plan spends from the run's paced budget")
+        self.budget = budget
         self.config = config
         self.sessions, self.rpc, self.enricher = sessions, rpc, enricher
         self.run_id, self.is_fixture = run_id, is_fixture
@@ -679,6 +775,11 @@ class DepthCollector:
         self._task_costs: dict[UUID, tuple[int, int]] = {}
         # The ladder's promotions (rule `frugal-ladder-v1`): launch ids, in order.
         self.chooser: Callable[[], list[UUID]] | None = None
+        # v3: tasks already counted as waiting for the budget; the last curve
+        # read the pass made for the followed launches.
+        self._waiting: set[UUID] = set()
+        self._curve_refused_at: datetime | None = None
+        self._windows_recorded: set[tuple[UUID, datetime, datetime]] = set()
 
     # -- selection ----------------------------------------------------------------
 
@@ -795,7 +896,7 @@ class DepthCollector:
                     follow_until=follow_until,
                 )
             )
-        await self._plan_launch(item)
+        await self._plan_launch(item, now)
         return item
 
     async def _select_mayhem(self, now: datetime) -> list["Followed"]:
@@ -861,7 +962,119 @@ class DepthCollector:
             self.report.mayhem_targeted += 1
         return chosen
 
-    async def _plan_launch(self, item: Followed) -> None:
+    def late_plan(
+        self, detected: datetime, now: datetime, follow_until: datetime
+    ) -> tuple[list[PlannedTask], list[DroppedTask]]:
+        """v3: the reachable tasks of a launch selected at `now`, and those not planned.
+
+        Each planned entry: (need, due, useful, offset, label); each not planned:
+        (need, offset, reason). Pure: the same inputs give the same plan."""
+        planned: list[PlannedTask] = []
+        dropped: list[DroppedTask] = []
+        gap = timedelta(seconds=self.config.catch_up_min_gap_seconds)
+        early_deadline = detected + EARLY_DELAY + EARLY_USEFUL
+        if early_deadline < now:
+            dropped.append(("EARLY_OBSERVATION", None, "WINDOW_PASSED_BEFORE_SELECTION"))
+        else:
+            planned.append(("EARLY_OBSERVATION", detected + EARLY_DELAY, EARLY_USEFUL, None, None))
+        kinds: tuple[tuple[planner.Need, tuple[int, ...], timedelta], ...] = (
+            ("HOLDER_CAPTURE", self.config.holder_offsets, HOLDER_USEFUL),
+            ("TRADE_ACTIVITY", self.config.trade_offsets, TRADE_USEFUL),
+        )
+        for need, offsets, useful in kinds:
+            # A trade window always starts at the selection: its page reaches
+            # back to the curve's creation, so the early trades are read now.
+            caught_up = False
+            if need == "TRADE_ACTIVITY":
+                planned.append((need, now, useful, None, CATCH_UP))
+                caught_up = True
+            for offset in offsets:
+                due = detected + timedelta(seconds=offset)
+                if due - FINAL_START_SLACK > follow_until:
+                    dropped.append((need, offset, "AFTER_FOLLOW_UP"))
+                elif due < now + gap:
+                    # Passed, or due within the catch-up gap: one catch-up read
+                    # at the selection stands for all of them.
+                    if not caught_up:
+                        planned.append((need, now, useful, offset, CATCH_UP))
+                        caught_up = True
+                    else:
+                        dropped.append(
+                            (
+                                need,
+                                offset,
+                                "WINDOW_PASSED_BEFORE_SELECTION"
+                                if due + useful < now
+                                else "COVERED_BY_CATCH_UP",
+                            )
+                        )
+                else:
+                    planned.append((need, due, useful, offset, None))
+        return planned, dropped
+
+    def plan_costs(self, detected: datetime, now: datetime) -> tuple[tuple[datetime, int], ...]:
+        """What a promotion at `now` would reserve, at each due time (for the ladder)."""
+        follow_until = min(
+            detected + timedelta(seconds=self.config.follow_seconds), self.window_end
+        )
+        planned, _ = self.late_plan(detected, now, follow_until)
+        out = []
+        for need, due, _, offset, label in planned:
+            task = DepthTask(uuid4(), UUID(int=0), need, due, due, offset=offset, label=label)
+            out.append(
+                (
+                    min(due, follow_until - FINAL_START_SLACK),
+                    reserved_cost(task.reservation(self.config)),
+                )
+            )
+        return tuple(sorted(out))
+
+    async def _not_planned(
+        self, item: Followed, need: str, offset: int | None, reason: str
+    ) -> None:
+        # The window as it would have been planned at the detection: the row
+        # records when it was due and that it closed before the selection.
+        if offset is None:
+            due, useful = item.detected_at + EARLY_DELAY, EARLY_USEFUL
+        else:
+            due = item.detected_at + timedelta(seconds=offset)
+            useful = HOLDER_USEFUL if need == "HOLDER_CAPTURE" else TRADE_USEFUL
+        async with self.sessions.begin() as session:
+            await session.execute(
+                insert(schema_v4.depth_tasks).values(
+                    id=uuid4(),
+                    run_id=self.run_id,
+                    launch_id=item.launch_id,
+                    need=need,
+                    subject=None,
+                    depth=None,
+                    due_at=due,
+                    deadline=due + useful,
+                    state="WINDOW_CLOSED",
+                    reason=reason,
+                    requests=0,
+                    reserved_credits=0,
+                    finished_at=self._wall(),
+                    detail={"offset": offset, "selected_at": self._wall().isoformat()},
+                )
+            )
+        self.report.mark(need, "WINDOW_CLOSED")
+
+    async def _plan_launch(self, item: Followed, now: datetime | None = None) -> None:
+        if self.config.late_plan:
+            selected = now or self._wall()
+            planned, dropped = self.late_plan(item.detected_at, selected, item.follow_until)
+            for need, offset, reason in dropped:
+                await self._not_planned(item, need, offset, reason)
+            late = [
+                self._task(item, need, due, useful, offset=offset, label=label)
+                for need, due, useful, offset, label in planned
+            ]
+            if item.creator is not None:
+                late.append(self._wallet_task(item, item.creator, 0))
+            for task in late:
+                await self._enqueue(task)
+            return
         tasks = [
             self._task(item, "EARLY_OBSERVATION", item.detected_at + EARLY_DELAY, EARLY_USEFUL)
         ]
@@ -898,6 +1111,7 @@ class DepthCollector:
         useful: timedelta,
         *,
         offset: int | None = None,
+        label: str | None = None,
     ) -> DepthTask:
         # Never after the follow-up ends; at least FINAL_START_SLACK to start in.
         due = min(due, item.follow_until - FINAL_START_SLACK)
@@ -908,6 +1122,7 @@ class DepthCollector:
             due_at=due,
             deadline=min(due + useful, item.follow_until),
             offset=offset,
+            label=label,
         )
 
     def _wallet_task(self, item: Followed, wallet: str, depth: int) -> DepthTask:
@@ -941,8 +1156,14 @@ class DepthCollector:
                     reason=None,
                     requests=0,
                     reserved_credits=0,
-                    detail={"offset": task.offset},
+                    detail={"offset": task.offset}
+                    | ({"label": task.label} if task.label is not None else {}),
                 )
+            )
+        if self.budget is not None:
+            calls = task.reservation(self.config)
+            self.budget.reserve(
+                str(task.id), task.due_at, reserved_cost(calls), sum(calls.values())
             )
         self.queue.append(task)
         self.report.mark(task.need, "PLANNED")
@@ -958,6 +1179,9 @@ class DepthCollector:
         self, task: DepthTask, state: str, reason: str | None, detail: dict[str, Any]
     ) -> None:
         requests, credits = self._task_costs.pop(task.id, (0, 0))
+        if self.budget is not None:
+            self.budget.release(str(task.id))
+        self._waiting.discard(task.id)
         now = self._wall()
         async with self.sessions.begin() as session:
             await session.execute(
@@ -972,6 +1196,7 @@ class DepthCollector:
                     requests=requests,
                     reserved_credits=credits,
                     detail={"offset": task.offset, **detail}
+                    | ({"label": task.label} if task.label is not None else {})
                     | ({"reason": reason} if reason is not None and len(reason) > 80 else {}),
                 )
             )
@@ -1010,6 +1235,14 @@ class DepthCollector:
         return credits, requests
 
     def available(self, task: DepthTask) -> tuple[int, int]:
+        if self.budget is not None:
+            # v3: the paced headroom, this task's own reservation included; the
+            # run's hard caps stay the backstop.
+            headroom = self.budget.headroom(self._wall(), excluding=str(task.id))
+            return (
+                min(headroom - self.config.task_floor_credits, self._credits_left()),
+                self._requests_left() - self.config.reserve_requests,
+            )
         credits, requests = self.committed(excluding=task)
         return (
             self._credits_left() - self.config.reserve_credits - credits,
@@ -1025,8 +1258,16 @@ class DepthCollector:
         if self.config.window_curve_reads:  # already spent when this is asked, or about to be
             credits -= HELIUS_RESERVED_CREDITS["getMultipleAccounts"]
             requests -= 1
-        windows = 1 + sum(1 for item in self.queue if item.need == "TRADE_ACTIVITY")
         per_tx = HELIUS_RESERVED_CREDITS["getTransaction"]
+        if self.budget is not None:
+            # v3: later windows hold their own reservations; this one may use
+            # what the paced headroom leaves after them.
+            if self.config.window_curve_max_age_seconds and self.config.window_curve_reads:
+                credits += HELIUS_RESERVED_CREDITS["getMultipleAccounts"]  # reused, not read
+                requests += 1
+            share = max(0, credits) // per_tx
+            return max(0, min(self.config.max_transactions, share, max(0, requests)))
+        windows = 1 + sum(1 for item in self.queue if item.need == "TRADE_ACTIVITY")
         share = max(0, credits) // (per_tx * windows)
         return max(0, min(self.config.max_transactions, share, max(0, requests)))
 
@@ -1079,8 +1320,19 @@ class DepthCollector:
             calls = task.worst_case(self.config)
             if task.need == "TRADE_ACTIVITY":
                 calls = task.minimum(self.config)
+                if self.config.window_curve_max_age_seconds:
+                    calls = {"getSignaturesForAddress": 1}  # its curve read may be reused
             credits, requests = self.available(task)
             if reserved_cost(calls) > credits or sum(calls.values()) > requests:
+                if (
+                    self.budget is not None
+                    and now + timedelta(seconds=self.config.tick_seconds) < task.deadline
+                ):
+                    # v3: the pace accrues; wait until the deadline, counted once.
+                    if task.id not in self._waiting:
+                        self._waiting.add(task.id)
+                        self.report.budget_waits += 1
+                    continue
                 self.queue.remove(task)
                 await self._finish(task, "NOT_RUN_BUDGET", "RUN_BUDGET_PACING", {})
                 continue
@@ -1159,7 +1411,28 @@ class DepthCollector:
             {"statuses": report.statuses},
         )
 
+    def curve_due(self, now: datetime) -> list[UUID]:
+        """v3: the followed launches whose curve the pass reads now (curve_in_pass)."""
+        if (
+            self._last_curve_batch is not None
+            and (now - self._last_curve_batch).total_seconds() < self.config.curve_seconds - 1
+        ):
+            return []
+        return [
+            item.launch_id
+            for item in sorted(self.followed.values(), key=lambda entry: entry.rank)
+            if item.detected_at + EARLY_DELAY <= now <= item.follow_until
+        ]
+
+    def curve_read(self, now: datetime, launches: int, calls: int) -> None:
+        """v3: the pass read the followed curves (in its own batched call)."""
+        self._last_curve_batch = now
+        self.report.curve_batches += calls
+        self.report.window_curve_reads["PASS_CURVE_LAUNCHES"] += launches
+
     async def _curve_batch(self, now: datetime) -> None:
+        if self.config.curve_in_pass:
+            return  # v3: the pass reads the followed curves in its batched read
         if (
             self._last_curve_batch is not None
             and (now - self._last_curve_batch).total_seconds() < self.config.curve_seconds
@@ -1299,12 +1572,51 @@ class DepthCollector:
         except (KeyError, TypeError, ValueError):
             return None
 
+    async def _recent_curve(self, item: Followed) -> dict[str, Any] | None:
+        """v3: a decoded curve read at most `window_curve_max_age_seconds` old."""
+        limit = self.config.window_curve_max_age_seconds
+        if not limit:
+            return None
+        query = (
+            select(
+                account_snapshots.c.status,
+                account_snapshots.c.slot,
+                account_snapshots.c.read_at,
+                account_snapshots.c.facts,
+            )
+            .where(account_snapshots.c.launch_id == item.launch_id)
+            .where(account_snapshots.c.kind == "CURVE")
+            .where(account_snapshots.c.status == "DECODED")
+            .order_by(account_snapshots.c.read_at.desc())
+            .limit(1)
+        )
+        async with self.sessions() as session:
+            row = (await session.execute(query)).first()
+        if row is None or (self._wall() - _aware(row.read_at)).total_seconds() > limit:
+            return None
+        facts = row.facts or {}
+        self.report.window_curve_reads["REUSED"] += 1
+        return {
+            "status": row.status,
+            "reused": True,
+            "slot": row.slot,
+            "read_at": _aware(row.read_at).isoformat(),
+            "is_mayhem_mode": facts.get("is_mayhem_mode"),
+            "virtual_quote_reserves": facts.get("virtual_quote_reserves"),
+            "virtual_token_reserves": facts.get("virtual_token_reserves"),
+            "real_quote_reserves": facts.get("real_quote_reserves"),
+            "real_token_reserves": facts.get("real_token_reserves"),
+        }
+
     async def _window_curve(self, task: DepthTask, item: Followed) -> dict[str, Any]:
         """v2: the curve read right before a trade window's signature page.
 
         It is the observed state between the previous window's trades and this
         one's: the post-state of the one, a pre-state candidate of the other.
         A failed read is recorded as such; it never stands for "unchanged"."""
+        recent = await self._recent_curve(item)
+        if recent is not None:
+            return recent
         record = await self._launch(item.launch_id)
         if record is None:
             self.report.window_curve_reads["NO_LAUNCH"] += 1
@@ -1608,6 +1920,15 @@ class DepthCollector:
         complete: bool,
         metrics: dict[str, Any],
     ) -> None:
+        # Two windows of one launch run in the same second (a deferred window
+        # and the next one due) derive the same unchanged window: it is one
+        # window, recorded once. (Under PILOT02's rules the second insert broke
+        # the unique key and ended the run; found by the load simulation.)
+        identity = (item.launch_id, start, end)
+        if identity in self._windows_recorded:
+            self.report.windows["SAME_WINDOW_ONCE"] += 1
+            return
+        self._windows_recorded.add(identity)
         async with self.sessions.begin() as session:
             await session.execute(
                 insert(schema_v4.trade_windows).values(

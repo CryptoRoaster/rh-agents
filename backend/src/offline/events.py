@@ -224,6 +224,14 @@ def events_of(launch: Launch, index: Index, mode: KnowledgeMode) -> tuple[list[E
             add(item.known_at + SNAPSHOT_VALIDITY + TICK, "SNAPSHOT_EXPIRED", key)
     # Creator funding evidence, as admissible in the mode (STRICT: when we knew it).
     end = launch.first_detected_at + timedelta(days=1)
+    # The wallet memory itself became available mid-run (a schema-4 database's
+    # first funding history): ATLAS's gap changes then, so that instant is an
+    # event of every launch observed across it. Without it, a decision after
+    # the onset carried ATLAS's earlier "not exported" (PILOT02: 17 decisions).
+    since = index.bundle.wallet.available_since
+    if index.bundle.wallet.available and since is not None:
+        if launch.first_detected_at < since <= end:
+            add(since, "FUNDING_EVIDENCE", digest({"wallet_memory_since": since.isoformat()}))
     view = index.view(launch, end, mode)
     if view.creator is not None:
         for edge in index.incoming.get(view.creator.address, []):

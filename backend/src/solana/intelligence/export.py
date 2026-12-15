@@ -609,6 +609,12 @@ def build(rows: Rows, *, exported_at: datetime) -> dict[str, Any]:
             "export it without the wallet memory (two funding sources are never mixed)"
         )
     wallet: dict[str, Any] = {"available": rows.wallet_schema is not None or bool(rows.funding)}
+    if rows.funding and rows.wallet_schema is None:
+        # A schema-4 database's own funding histories exist only from the first
+        # one recorded: before it, no wallet memory was available. A bundle-wide
+        # flag made earlier decisions name a later state (PILOT02: 3 508
+        # reproduction mismatches, all `ATLAS.data_gaps`).
+        wallet["available_since"] = _text(min(item["recorded_at"] for item in rows.funding))
     if rows.funding:
         wallet["funding_edges"] = sorted(
             (

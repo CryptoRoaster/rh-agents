@@ -148,8 +148,13 @@ class Index:
             )
         return address in self.creator_roles
 
+    def wallet_available(self, at: datetime) -> bool:
+        """Whether a wallet memory was available at `at` (point in time, not bundle-wide)."""
+        wallet = self.bundle.wallet
+        return wallet.available and (wallet.available_since is None or wallet.available_since <= at)
+
     def funding(self, creator: str | None, at: datetime, mode: KnowledgeMode) -> FundingView:
-        available = self.bundle.wallet.available
+        available = self.wallet_available(at)
         if creator is None or not available:
             return FundingView(available, None, (), ())
         checkpoints = [

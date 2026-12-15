@@ -1,9 +1,26 @@
 import {
   PILOT_STAGE_LABEL,
   PILOT_STATE_LABEL,
+  RUN_STATE_LABEL,
+  TASK_STATE_LABEL,
   latestVerdicts,
+  missingEvidence,
   type PilotReport,
 } from "@/lib/agents-api";
+
+const NEEDS: Record<string, string> = {
+  EARLY_OBSERVATION: "Frühbeobachtung",
+  HOLDER_CAPTURE: "Holder-Erfassung",
+  TRADE_ACTIVITY: "Trade-Fenster",
+  WALLET_DEEPENING: "Wallet-Vertiefung",
+};
+
+const LATENCY_PARTS: Record<string, string> = {
+  settle: "Settle (fest)",
+  cadence: "Snapshot-Takt",
+  pickup: "Übernahme/Polling",
+  compute: "Berechnung",
+};
 
 const STAGES = [
   "CLAIM_ONLY",
@@ -51,6 +68,9 @@ export function PilotSection({ pilot }: { pilot: PilotReport | null }) {
   const ladder = observer.ladder;
   const synthetic = pilot.kind === "SYNTHETIC_FIXTURE";
   const verdicts = latestVerdicts(pilot.recent_decisions ?? []);
+  const gaps = missingEvidence(pilot.recent_decisions ?? []);
+  const report = observer.depth?.report;
+  const pacing = observer.pacing;
   return (
     <section
       className="panel offline-section"
@@ -71,8 +91,11 @@ export function PilotSection({ pilot }: { pilot: PilotReport | null }) {
                   : "HERKUNFT UNBEKANNT (nicht als live gewertet)"}
             </strong>{" "}
             · {PILOT_STATE_LABEL[pilot.state]}
-            {observer.stop_reason ? ` (${observer.stop_reason})` : ""} · Status{" "}
-            {time(observer.written_at)} · keine Handelsfreigabe
+            {observer.stop_reason ? ` (${observer.stop_reason})` : ""}
+            {observer.run_state
+              ? ` · Lauf ${RUN_STATE_LABEL[observer.run_state] ?? observer.run_state}`
+              : ""}{" "}
+            · Status {time(observer.written_at)} · keine Handelsfreigabe
           </p>
         </div>
       </header>
@@ -116,6 +139,89 @@ export function PilotSection({ pilot }: { pilot: PilotReport | null }) {
           </dd>
         </div>
       </dl>
+      {pacing ? (
+        <>
+          <h3>Budget und Takt</h3>
+          <dl className="offline-facts" data-testid="pilot-pacing">
+            <div>
+              <dt>Tagesplan</dt>
+              <dd>
+                {pacing.pace_credits_per_day
+                  ? `${pacing.pace_credits_per_day} Credits/24 h (${Math.round(pacing.rate_credits_per_hour)}/h)`
+                  : `${Math.round(pacing.rate_credits_per_hour)} Credits/h`}
+              </dd>
+            </div>
+            <div>
+              <dt>Freigegeben / verbraucht</dt>
+              <dd>
+                {pacing.paced_now} / {pacing.spent} von {pacing.cap_credits}
+              </dd>
+            </div>
+            <div>
+              <dt>Reserviert für spätere Fenster</dt>
+              <dd>
+                {pacing.reserved} ({pacing.reservations} Fenster)
+              </dd>
+            </div>
+            <div>
+              <dt>Spielraum jetzt</dt>
+              <dd>{pacing.headroom}</dd>
+            </div>
+            <div>
+              <dt>Zurückgestellt</dt>
+              <dd>
+                {Object.entries(pacing.refusals)
+                  .map(([reason, count]) => `${count} ${reason}`)
+                  .join(", ") || "0"}
+              </dd>
+            </div>
+          </dl>
+        </>
+      ) : null}
+      <h3>Handelsfluss</h3>
+      {report ? (
+        <>
+          <dl className="offline-facts" data-testid="pilot-trades">
+            <div>
+              <dt>Dekodierte Trades</dt>
+              <dd>{report.trades_stored}</dd>
+            </div>
+            <div>
+              <dt>Verfolgte Launches</dt>
+              <dd>{report.followed}</dd>
+            </div>
+            <div>
+              <dt>Trade-Fenster</dt>
+              <dd>
+                {Object.entries(report.windows)
+                  .map(([kind, count]) => `${count} ${kind}`)
+                  .join(", ") || "keine"}
+              </dd>
+            </div>
+          </dl>
+          <dl className="offline-facts pilot-tasks" data-testid="pilot-tasks">
+            {Object.entries(report.tasks).map(([need, states]) => (
+              <div key={need} data-need={need}>
+                <dt>{NEEDS[need] ?? need}</dt>
+                <dd className="pilot-task-states">
+                  {Object.entries(states)
+                    .map(
+                      ([state, count]) =>
+                        `${count} ${TASK_STATE_LABEL[state] ?? state}`,
+                    )
+                    .join(", ")}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <p className="pilot-note">
+            Ein Fenster ohne gelesene Trades heißt „unbekannt“, nie „null
+            Trades“. Gesampelte Fenster sind Untergrenzen.
+          </p>
+        </>
+      ) : (
+        <p>Keine Trade-Erfassung in diesem Lauf berichtet.</p>
+      )}
       <h3>Datenverbindung (PumpPortal)</h3>
       <dl className="offline-facts" data-testid="pilot-stream">
         <div>
@@ -231,6 +337,16 @@ export function PilotSection({ pilot }: { pilot: PilotReport | null }) {
             <dt>Reproduktionsabweichungen</dt>
             <dd>{analysis.reproduction_mismatches}</dd>
           </div>
+          {analysis.latency_components_seconds
+            ? Object.entries(analysis.latency_components_seconds).map(
+                ([part, spread]) => (
+                  <div key={part} data-latency-part={part}>
+                    <dt>Latenz {LATENCY_PARTS[part] ?? part} p50</dt>
+                    <dd>{spread.p50} s</dd>
+                  </div>
+                ),
+              )
+            : null}
         </dl>
       ) : (
         <p>Keine Analyse dieses Laufs gefunden.</p>
@@ -258,6 +374,18 @@ export function PilotSection({ pilot }: { pilot: PilotReport | null }) {
               </tbody>
             </table>
           </div>
+        </>
+      )}
+      {gaps.length > 0 && (
+        <>
+          <h3>Fehlende Evidenz (letzte Entscheidungen)</h3>
+          <ul className="pilot-gaps" data-testid="pilot-gaps">
+            {gaps.map((item) => (
+              <li key={item.gap}>
+                <code>{item.gap}</code> · {item.count}
+              </li>
+            ))}
+          </ul>
         </>
       )}
       <h3>Strategiehypothesen</h3>
@@ -291,6 +419,7 @@ export function PilotSection({ pilot }: { pilot: PilotReport | null }) {
                   <th scope="col">Launches</th>
                   <th scope="col">Nachrichten</th>
                   <th scope="col">Credits</th>
+                  <th scope="col">Trades</th>
                   <th scope="col">Entscheidungen</th>
                 </tr>
               </thead>
@@ -315,6 +444,7 @@ export function PilotSection({ pilot }: { pilot: PilotReport | null }) {
                     <td>{item.launches ?? "—"}</td>
                     <td>{item.ws_messages ?? "—"}</td>
                     <td>{item.helius_reserved_credits ?? "—"}</td>
+                    <td>{item.trades ?? "—"}</td>
                     <td>{item.decisions ?? "—"}</td>
                   </tr>
                 ))}

@@ -181,6 +181,29 @@ ATTESTATION_START_MARGIN_SECONDS: Final = 300
 
 
 @dataclass(frozen=True)
+class PilotOptions:
+    """How a continuous pilot reads and reports (PILOT03 onwards; part of its digest).
+
+    The defaults are what PILOT01 and PILOT02 ran with (their digests carry no
+    such document)."""
+
+    snapshot_seconds: float = 60.0
+    status_seconds: float = 15.0
+    merged_reads: bool = False
+    mint_refresh_seconds: float | None = None
+    finality_seconds: float | None = None
+    baseline_credits_per_hour: float = 0.0
+    routine_floor_credits: int = 0
+
+    def document(self) -> dict[str, Any]:
+        return {name: getattr(self, name) for name in sorted(self.__dataclass_fields__)}
+
+    def combined(self) -> dict[str, Any]:
+        """As CombinedConfig fields (the same names)."""
+        return self.document()
+
+
+@dataclass(frozen=True)
 class DiscoveryApproval:
     """One approved live discovery run, and everything it may do."""
 
@@ -228,6 +251,8 @@ class DiscoveryApproval:
     require_main_ci: bool = False
     # The order the shared-ledger approval names in its provenance.
     order: str = "RH-LIVE05-AGENT-VALIDATION-01"
+    # PILOT03 onwards: snapshot cadence, merged reads, refreshes, pacing shares.
+    pilot_options: PilotOptions | None = None
 
 
 LIVE03: Final = DiscoveryApproval(
@@ -400,6 +425,68 @@ PILOT02: Final = replace(
     require_main_ci=True,
     order="RH-CONTINUOUS-OBSERVATION-PILOT-02",
 )
+# Order RH-MARKET-INTELLIGENCE-OPTIMIZATION-01 (docs/market-intelligence-
+# optimization.md): the continuous pilot after PILOT02's findings, on a fresh
+# database, with PILOT02's limits and start contract unchanged. What changes:
+# - the ladder (frugal-ladder-v2) paces by the DISCOVERY day plan (10 400
+#   credits a day, not the run cap over the run), reads every probe early
+#   (90 s) and promotes against the run's paced budget with reservations;
+# - the depth collection (depth-runner-v3) plans only what is still reachable
+#   at the promotion, with a catch-up trade window at once, and reserves each
+#   later window's minimum at its due time (no fixed baseline share, nothing
+#   for launches not followed yet);
+# - every curve and mint read of a pass is one batched call (ladder checks,
+#   outcome snapshots, followed curves); a mint older than 240 s rides along
+#   for free, so ATLAS sees a fresh mint; finality batches every 120 s as a
+#   routine read; evidence snapshots every 15 s.
+# NOT OPEN: it is defined here for review only. It opens in its own activation
+# commit after the operator's concrete start approval.
+PILOT03_APPROVAL: Final = "RH_SOLANA_CONTINUOUS_PILOT_03"
+PILOT03_DEPTH: Final = DepthConfig(
+    max_followed=30,
+    discovery_seconds=5_400,
+    follow_seconds=1_200,
+    holder_offsets=(300, 900),
+    trade_offsets=(600, 1_200),
+    max_transactions=10,
+    creator_depth=1,
+    window_curve_reads=True,
+    event_details=True,
+    creator_due_seconds=330,
+    reserve_credits=0,
+    reserve_requests=50,
+    selection=LADDER_RULE,
+    late_plan=True,
+    catch_up_min_gap_seconds=60,
+    reserve_transactions=1,
+    curve_in_pass=True,
+    window_curve_max_age_seconds=35,
+    task_floor_credits=5,
+)
+PILOT03_LADDER: Final = replace(
+    PILOT01_LADDER,
+    pace_credits_per_day=10_400,
+    early_check_at_seconds=90,
+    promote_floor_credits=20,
+)
+PILOT03_OPTIONS: Final = PilotOptions(
+    snapshot_seconds=15,
+    status_seconds=10,
+    merged_reads=True,
+    mint_refresh_seconds=240,
+    finality_seconds=120,
+    baseline_credits_per_hour=150,
+    routine_floor_credits=10,
+)
+PILOT03: Final = replace(
+    PILOT02,
+    key=PILOT03_APPROVAL,
+    database="solana_continuous_pilot03",
+    depth=PILOT03_DEPTH,
+    ladder=PILOT03_LADDER,
+    order="RH-MARKET-INTELLIGENCE-OPTIMIZATION-01",
+    pilot_options=PILOT03_OPTIONS,
+)
 # Every database an approved run is (or was) bound to: no fixture writes there.
 APPROVED_RUN_DATABASES: Final = frozenset(
     {
@@ -409,6 +496,7 @@ APPROVED_RUN_DATABASES: Final = frozenset(
         LIVE05.database,
         PILOT01.database,
         PILOT02.database,
+        PILOT03.database,
     }
 )
 # Only these URL parameters may accompany an approved run's database: one
@@ -463,6 +551,32 @@ FIXTURE_PILOT_LADDER: Final = LadderConfig(
     max_concurrent_deep=3,
     max_deep_total=6,
     deep_promote_growth=Decimal("0.0001"),
+)
+
+# PILOT03's rules on the synthetic stream (minutes, not hours): the same
+# late plan, catch-up window, merged reads and paced budget, by a horizon.
+FIXTURE_PILOT03_DEPTH: Final = replace(
+    FIXTURE_PILOT_DEPTH,
+    max_transactions=10,
+    reserve_credits=0,
+    late_plan=True,
+    catch_up_min_gap_seconds=15,
+    reserve_transactions=1,
+    curve_in_pass=True,
+    window_curve_max_age_seconds=10,
+    task_floor_credits=2,
+)
+FIXTURE_PILOT03_LADDER: Final = replace(
+    FIXTURE_PILOT_LADDER, early_check_at_seconds=20, promote_floor_credits=5
+)
+FIXTURE_PILOT03_OPTIONS: Final = PilotOptions(
+    snapshot_seconds=10,
+    status_seconds=5,
+    merged_reads=True,
+    mint_refresh_seconds=60,
+    finality_seconds=30,
+    baseline_credits_per_hour=60,
+    routine_floor_credits=5,
 )
 
 
@@ -831,6 +945,11 @@ def limits_document(approval: DiscoveryApproval) -> dict[str, Any]:
         )
         | (
             {}
+            if approval.pilot_options is None
+            else {"pilot_options": approval.pilot_options.document()}
+        )
+        | (
+            {}
             if approval.start_attempts is None
             and approval.max_activation_age_seconds is None
             and not approval.require_main_ci
@@ -852,6 +971,11 @@ def _caps_document(caps: EnrichmentCaps) -> dict[str, Any]:
         else getattr(caps, name).total_seconds()
         for name in sorted(caps.__dataclass_fields__)
     }
+
+
+def _pilot_kwargs(approval: DiscoveryApproval) -> dict[str, Any]:
+    """The pilot options as CombinedConfig fields (none: CombinedConfig's defaults)."""
+    return {} if approval.pilot_options is None else approval.pilot_options.combined()
 
 
 def limits_digest(approval: DiscoveryApproval) -> str:
@@ -1378,6 +1502,7 @@ async def _discovery_live(
                 ladder=approval.ladder,
                 caps=approval.caps or EnrichmentCaps(),
                 start_attempts=approval.start_attempts,
+                **_pilot_kwargs(approval),
             ),
             sessions=sessions,
             pilot=pilot,

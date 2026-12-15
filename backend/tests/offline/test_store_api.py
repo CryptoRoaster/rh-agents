@@ -448,3 +448,27 @@ def test_an_earlier_pilot_stays_in_the_history_beside_the_newest(tmp_path, monke
     assert earlier["stop_reason"] == "BUDGET_EXHAUSTED:RECONNECTS_EXHAUSTED"
     assert (earlier["launches"], earlier["ws_messages"], earlier["ws_connections"]) == (0, 0, 21)
     assert second.exists()
+
+
+def test_the_history_names_decoded_trades_and_none_when_unreported(tmp_path, monkeypatch):
+    import os
+
+    first = _pilot(tmp_path / "pilots", "pilot02")
+    status = first / "observer-status.json"
+    status.write_text(
+        json.dumps(
+            {
+                "mode": "LIVE_OBSERVE",
+                "final": True,
+                "ladder": {"launches": 391},
+                "depth": {"report": {"trades_stored": 0}},
+            }
+        )
+    )
+    os.utime(status, (1_000, 1_000))
+    second = _pilot(tmp_path / "pilots", "pilot03")
+    os.utime(second / "observer-status.json", (2_000, 2_000))
+    monkeypatch.setenv(agents_api.PILOT_ENV, str(tmp_path / "pilots"))
+    history = {item["pilot_id"]: item for item in agents_api.pilot_report()["history"]}
+    assert history["pilot02"]["trades"] == 0  # reported: zero decoded trades
+    assert history["pilot03"]["trades"] is None  # no depth report: unknown, never zero

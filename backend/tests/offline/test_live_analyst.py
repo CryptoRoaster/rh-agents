@@ -209,3 +209,51 @@ def test_evidence_that_arrives_after_its_settled_instant_is_counted(tmp_path):
     analyst.cycle(thinned, 1, wall=thinned.exported_at)
     analyst.cycle(liveanalyst.truncate(full, start + timedelta(seconds=210)), 2)
     assert analyst.counts["late_evidence"] == 1
+
+
+def _wallet_bundle(tmp_path: Path, since: float | None) -> Path:
+    wallet: dict[str, Any] = {"available": True, "checkpoints": [], "funding_edges": []}
+    if since is not None:
+        wallet["available_since"] = b.at(since)
+    path = tmp_path / f"wallet-{since}.json"
+    path.write_text(json.dumps(b.raw(_launches(), wallet=wallet)))
+    return path
+
+
+def test_a_wallet_memory_is_available_only_from_its_first_record(tmp_path):
+    from src.offline.contract import load
+    from src.offline.pointintime import Index
+
+    bundle = load(_wallet_bundle(tmp_path, 300.0))
+    index = Index(bundle)
+    detected = min(item.first_detected_at for item in bundle.launches)
+    assert not index.wallet_available(detected + timedelta(seconds=200))
+    assert index.wallet_available(detected + timedelta(seconds=300))
+    # A cut before it says the wallet memory was not there yet.
+    assert not liveanalyst.truncate(bundle, detected + timedelta(seconds=299)).wallet.available
+    assert liveanalyst.truncate(bundle, detected + timedelta(seconds=301)).wallet.available
+    # A bundle without the field keeps its bundle-wide meaning (earlier exports).
+    legacy = load(_wallet_bundle(tmp_path, None))
+    assert Index(legacy).wallet_available(detected)
+
+
+def test_decisions_before_the_wallet_memory_reproduce_after_it_arrives(tmp_path):
+    """PILOT02's 3 508 mismatches: a wallet memory recorded mid-run changed every
+    earlier decision on recompute. With its instant exported, they reproduce."""
+    result = liveanalyst.simulate(_wallet_bundle(tmp_path, 300.0), _root(tmp_path), every=30.0)
+    assert result["reproduction_mismatches"] == 0
+    assert result["posthoc_decisions_reproduced"] == result["posthoc_decisions"] > 0
+
+
+def test_the_latency_is_broken_down_by_its_parts(tmp_path):
+    root = _root(tmp_path)
+    result = liveanalyst.simulate(_bundle_file(tmp_path), root, every=30.0, settle=10.0)
+    parts = result["latency_components_seconds"]
+    assert {"settle", "cadence", "pickup", "compute"} <= set(parts)
+    assert parts["settle"]["max"] == 10.0
+    # The cadence part is bounded by the snapshot interval.
+    assert parts["cadence"]["max"] <= 30.0
+    decisions = _lines(root / "analysis" / "decisions.jsonl")
+    breakdown = decisions[0]["record"]["latency_breakdown_seconds"]
+    total = decisions[0]["record"]["analysis_latency_seconds"]
+    assert abs(sum(breakdown.values()) - total) < 0.01
