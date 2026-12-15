@@ -388,8 +388,8 @@ PILOT01: Final = DiscoveryApproval(
 # consecutive PumpPortal connections before the first protocol-conformant
 # event, the shared-ledger approval activated at most 300 s before the start,
 # and the start only on code whose main CI run finished green. The limits are
-# PILOT01's. DEFINED, NOT OPEN: it is not in DISCOVERY_APPROVALS until a
-# separate activation commit after the operator's concrete start approval.
+# PILOT01's. OPEN for its one run after the operator's concrete start approval
+# of 2026-12-15: in DISCOVERY_APPROVALS below.
 PILOT02_APPROVAL: Final = "RH_SOLANA_CONTINUOUS_PILOT_02"
 PILOT02: Final = replace(
     PILOT01,
@@ -502,10 +502,12 @@ CONSUMED_APPROVALS: Final = frozenset(
         PILOT01_APPROVAL,
     }
 )
-# No approval is open: the continuous pilot ran its one run on 2026-12-14.
-# LIVE03, LIVE04, LIVE05 and the pilot stay defined above as the record of
-# what their runs were allowed to do.
-DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType({})
+# Approvals `discovery-live` accepts now: PILOT02 only (one run). LIVE03,
+# LIVE04, LIVE05 and PILOT01 stay defined above as the record of what their
+# runs were allowed to do.
+DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType(
+    {PILOT02_APPROVAL: PILOT02}
+)
 
 
 def approve_live(environ: Mapping[str, str]) -> tuple[str, str]:

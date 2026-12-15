@@ -51,6 +51,7 @@ from src.solana.live.run import (
     PILOT02,
     PILOT02_APPROVAL,
     Refused,
+    approve_discovery,
     check_ledger_approval,
     check_main_ci,
     limits_digest,
@@ -461,9 +462,23 @@ def test_the_ledger_approval_must_be_activated_right_before_the_run():
     )
 
 
-def test_pilot02_is_defined_with_pilot01s_limits_and_not_open():
-    assert PILOT02_APPROVAL not in DISCOVERY_APPROVALS
+def test_pilot02_is_open_for_its_own_database_only_with_pilot01s_limits():
+    assert dict(DISCOVERY_APPROVALS) == {PILOT02_APPROVAL: PILOT02}
     assert PILOT02_APPROVAL not in CONSUMED_APPROVALS
+    environ = {
+        "SOLANA_LIVE_OBSERVATION_APPROVAL": PILOT02_APPROVAL,
+        "SOLANA_RPC_HTTP_URL": "https://rpc.invalid/?api-key=never-sent",
+    }
+    _, approval = approve_discovery(
+        environ
+        | {"SOLANA_DISCOVERY_DATABASE_URL": "postgresql+asyncpg://u@/solana_continuous_pilot02"}
+    )
+    assert approval is PILOT02
+    for other in ("solana_continuous_pilot01", "solana_discovery_live05"):
+        with pytest.raises(Refused):
+            approve_discovery(
+                environ | {"SOLANA_DISCOVERY_DATABASE_URL": f"postgresql+asyncpg://u@/{other}"}
+            )
     assert PILOT02.database == "solana_continuous_pilot02" in APPROVED_RUN_DATABASES
     assert PILOT02.run_limits == PILOT01.run_limits
     assert PILOT02.ladder == PILOT01.ladder and PILOT02.depth == PILOT01.depth

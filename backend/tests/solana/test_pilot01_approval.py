@@ -37,7 +37,7 @@ ORDER_TOTAL_SECONDS = 7_200
 
 def test_the_pilot_approval_is_consumed_after_its_one_run():
     # It ran once (2026-12-14, run eb531452): no database reopens it.
-    assert dict(DISCOVERY_APPROVALS) == {}
+    assert PILOT01_APPROVAL not in DISCOVERY_APPROVALS
     assert PILOT01_APPROVAL in CONSUMED_APPROVALS
     assert PILOT01_APPROVAL in LEDGER_CONSUMED and PILOT01_APPROVAL in RETIRED_APPROVALS
     environ = {
