@@ -1,12 +1,13 @@
 # Continuous observation pilot 02 (RH-CONTINUOUS-OBSERVATION-PILOT-02)
 
-Status: **open for its one run**.
+Status: **consumed**. The run took place on 2026-12-15 (section 6); the
+approval is closed in code and in the shared ledger, and
+`DISCOVERY_APPROVALS` is empty again.
 
 The operator gave the concrete start approval on 2026-12-15. The approval
-`RH_SOLANA_CONTINUOUS_PILOT_02` (`PILOT02` in `src/solana/live/run.py`) is now
-the only entry in `DISCOVERY_APPROVALS`, and it is accepted only for the
-database `solana_continuous_pilot02`. The run starts only on the main CI of
-this activation commit being green.
+`RH_SOLANA_CONTINUOUS_PILOT_02` (`PILOT02` in `src/solana/live/run.py`) was
+accepted only for the database `solana_continuous_pilot02`, and the run
+started only after the main CI of its activation commit was green.
 
 The pilot itself is unchanged from
 [PILOT01](continuous-observation-pilot.md). It keeps the same frugal ladder,
@@ -160,7 +161,155 @@ across runs.
 - the start gate: alone, after the first event, and in a combined run;
 - fatal handshakes, and that redirects are not followed;
 - the main-CI evidence and the activation age;
-- that PILOT02 is defined but not open.
+- that PILOT02 is consumed after its one run and keeps PILOT01's limits.
 
 `tests/solana/test_isolation.py` admits the probe as the network module's
 fifth importer, after all of its checks.
+
+## 6. The run (2026-12-15)
+
+Run `58bb9e15-6ecc-48f9-bf04-238a01b4ca71`, runtime `c66bee9`, database
+`solana_continuous_pilot02`. The approval was activated in the shared ledger
+at 08:10:15Z, after an SNTP clock confirmation (the ledger watermark was
+hours old and refused the first activation as `CLOCK_FORWARD_JUMP`, before
+any provider contact). Main CI 49490707869 on `c66bee9` was green before the
+start.
+
+| | |
+| --- | --- |
+| Window | 08:10:16Z – 10:05:16Z (6900 s): discovery until 09:40:16Z, then deep follows only |
+| Stop | `STOPPED` at 10:05:18.5Z; local drain 2.5 s of 30 s; watchdog saw the observer exit at 10:05:19Z |
+| PumpPortal | 1 connection, subscribed on the first attempt, first event 08:10:28Z; 474 messages, 277 kB, 0 reconnects, 0 failed starts |
+| Claims | 391 `NEW_TOKEN` (≈ 261 / h), 31 `MIGRATION` (11 matched, 20 for tokens created before the run), 0 duplicates, 0 gaps |
+| Helius | 977 requests, 1436 reserved credits (caps 1500 / 2000); 0 refused, 0 after the window, 0 rate limited |
+| Shared ledger | day 1436 / 20 000, month 8599 / 600 000; approval `CONSUMED`, 0 open reservations |
+| Deep follows | 30 of 30 (the cap was reached; 23 more were held at `WATCH` by it) |
+| trade_release | `NOT_GRANTED` for every decision |
+
+### Stages (frugal-ladder-v1)
+
+| Stage reached | Launches |
+| --- | --- |
+| CLAIM_ONLY → PROBE | 391 (none stayed claim-only: the run's budget was not tight) |
+| WATCH | 293 (277 active at the 300 s check, 16 explore draws) |
+| DEEP_FOLLOW | 30 |
+| RELEASED | 384 (326 inactive, 30 follow complete, 19 watch complete, 9 curve complete) |
+| STATE_UNKNOWN | 7 (still watched when the run ended) |
+
+1436 credits for 391 launches is 3.67 credits per launch, against the
+simulation's 3.55–4.23 at 100 launches / h and about 1.87 at 228 / h. The
+simulation's lower figure at high rates came from leaving half of the
+launches claim-only once the budget binds; with 2000 credits for 391
+launches it never bound, so every launch was probed.
+
+### Depth
+
+- 194 `getMultipleAccounts`, 42 `getSignaturesForAddress`, 19
+  `getTokenLargestAccounts` and 9 `getTransaction`: 723 credits.
+- All 30 `EARLY_OBSERVATION` tasks missed their deadline. 134 curve batches
+  ran; 170 were refused by the curve batch budget (`CURVE_BATCH_BUDGET`).
+- Holder capture: 19 done, 37 not run (budget), 4 missed.
+- Wallet deepening: 6 done, 7 partial, 22 not run (budget). Funding was found
+  for 6 creators.
+- Trade activity: 29 windows partial, 12 skipped unchanged, 75 not run
+  (budget). **No trade was stored**, so every specialist that needs trade
+  flow abstained.
+
+### Analysis
+
+The live analyst processed 115 snapshots and recorded 4485 decisions for all
+391 launches, with 0 pending, 0 refused at intake and 0 late evidence.
+
+- Latency from decision instant to recorded analysis: p50 53.5 s, p90 76.8 s,
+  max 86.2 s. The simulation gave p50 50 s and p90 74 s; settle (20 s) and
+  snapshot cadence dominate.
+- Cycle time: max 2.27 s.
+- Analyst: 51.8 CPU s, RSS ≤ 223 MiB.
+- Observer: mean CPU 2.0 %, RSS ≤ 139 MiB.
+
+Dispositions:
+
+- 4412 `BLOCKED_INSUFFICIENT_EVIDENCE`:
+  - 2285 `ATLAS_STALE`, where the mint read was older than its freshness
+    bound;
+  - 2127 `ATLAS_INSUFFICIENT`.
+- 73 `DEFERRED` (`VECTOR_TRADE_SETUP_EVIDENCE_MISSING`, where ATLAS was
+  `CLEAR`).
+
+| Role | What it did |
+| --- | --- |
+| COMMANDER | 3707 assessed, 778 abstained (no specialist usable) |
+| SENTINEL | gate recorded for all 4485; `MODE_NOT_EXECUTABLE` and the unknown market, sizing, routing and accounting inputs every time |
+| ORBIT | 3233 assessed, 1252 abstained; always `INSUFFICIENT_DATA` (no trade flow, creation time unknown) |
+| ATLAS | 4485 assessed: 73 `CLEAR`, 4412 `INSUFFICIENT_DATA` (holders not read yet, mint read stale) |
+| SIGNAL | abstained for all 4485 (no social data, no trade flow) |
+| VECTOR | 983 assessed, 3502 abstained; always `INSUFFICIENT_MARKET_HISTORY` (no trades) |
+| PULSE | 731 assessed, 3754 abstained; always `NOT_TRIGGERED` (no setup) |
+| ANCHOR | 2180 assessed, 2305 abstained; always `QUOTE_UNKNOWN` (no executable quote source) |
+| FUSE | 3707 assessed, 778 abstained; `INSUFFICIENT` 4483, `NOT_SYNTHESIZED` 2 |
+| LEDGER | 4485 decisions and 315 hypotheses recorded in hash chains |
+
+Hash-chain heads:
+
+- decisions: `416928dd…709ade`;
+- hypotheses: `a105930e…cdf9d`.
+
+The FUSE, ATLAS and PULSE review is a model reference
+(`MODEL_REFERENCE_NOT_HUMAN`), not a human judgement.
+
+### Strategy hypotheses (HYPOTHETICAL_NOT_EXECUTABLE)
+
+`strategy-hypotheses-v1` registered and sealed 315 hypotheses during the run,
+at the 60, 120 and 300 s decision instants:
+
+- 272 `early_inflow:HIGH->UP`;
+- 31 `price_move:DOWN->DOWN`;
+- 12 `price_move:UP->UP`.
+
+Outcomes were read only afterwards by `liveanalyst evaluate`:
+
+- 70 hit, 511 missed;
+- the rest had no comparable outcome: 196 incomplete observations, 121
+  elapsed before the decision, 34 pending, 9 curves closed, 4 not
+  comparable.
+
+The zero-fee medians of `early_inflow:HIGH->UP` on the curve's own reserves
+are negative at every horizon, for example -13.7 % at 120/300 (n = 95) and
+-28.9 % at 120/900 (n = 89).
+
+This is not evidence of any edge or loss. The sample is two hours long.
+There were no executable quotes, fees, latency or exit liquidity beyond the
+curve, and the selection is biased toward followed launches. Nothing here is
+a profit or a loss figure, and no parameter was tuned on it.
+
+### Findings
+
+1. **The connection works.** It subscribed on the first attempt, with no
+   reconnect and no gap. PILOT01's failure did not recur.
+2. **The trade flow is missing.** No trade was stored, all early observations
+   missed their deadline, and the depth tasks ran out of curve batches.
+   SIGNAL, VECTOR, PULSE and ORBIT therefore had nothing to assess, and no
+   decision got past `BLOCKED_INSUFFICIENT_EVIDENCE` or `DEFERRED`.
+3. **Freshness binds ATLAS.** Half of all blocks were `ATLAS_STALE`: mint
+   reads aged out between the ladder's reads.
+4. **Reproduction check.** The analyst counted 3508 reproduction mismatches,
+   where 0 was expected.
+   - Cause: `wallet.available` is a bundle-wide flag, not a point-in-time
+     one. It was false in snapshots 2–51 and true from snapshot 52
+     (09:02Z).
+   - Effect: an earlier decision recomputed from a later snapshot names the
+     ATLAS gap `CREATOR_HISTORY_NOT_ANALYSED` instead of
+     `WALLET_MEMORY_NOT_EXPORTED`.
+   - Scope: 1809 of the 4485 recorded decisions in 194 launches, checked
+     against a replay of the final snapshot. Only `ATLAS.data_gaps` differs;
+     every verdict, disposition, SENTINEL code and hypothesis is unchanged.
+   - The recorded decision keeps the label that was true at its instant.
+     Making the flag point-in-time is left open.
+
+The evidence is held outside the repository, read-only:
+
+- the pilot directory;
+- the database dump, restore-verified on 24 tables;
+- the SHA-256 sums.
+
+The digests of the earlier pilot and live databases are unchanged.

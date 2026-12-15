@@ -161,24 +161,26 @@ export function PilotSection({ pilot }: { pilot: PilotReport | null }) {
         </div>
       </dl>
       <h3>Beobachtungsstufen</h3>
-      <table className="pilot-stages">
-        <thead>
-          <tr>
-            <th scope="col">Stufe</th>
-            <th scope="col">jetzt</th>
-            <th scope="col">erreicht</th>
-          </tr>
-        </thead>
-        <tbody>
-          {STAGES.map((stage) => (
-            <tr key={stage} data-stage={stage}>
-              <th scope="row">{PILOT_STAGE_LABEL[stage]}</th>
-              <td>{ladder.stages[stage] ?? 0}</td>
-              <td>{ladder.reached[stage] ?? 0}</td>
+      <div className="table-scroll">
+        <table className="pilot-stages">
+          <thead>
+            <tr>
+              <th scope="col">Stufe</th>
+              <th scope="col">jetzt</th>
+              <th scope="col">erreicht</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {STAGES.map((stage) => (
+              <tr key={stage} data-stage={stage}>
+                <th scope="row">{PILOT_STAGE_LABEL[stage]}</th>
+                <td>{ladder.stages[stage] ?? 0}</td>
+                <td>{ladder.reached[stage] ?? 0}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <p className="pilot-note">
         „Nur Claim“ heißt nicht beobachtet: nie inaktiv, unauffällig oder
         sicher. Fehlt eine fällige Beobachtung, gilt „Zustand unbekannt“.
@@ -236,24 +238,26 @@ export function PilotSection({ pilot }: { pilot: PilotReport | null }) {
       {verdicts.length > 0 && (
         <>
           <h3>Letzte belegte Agentenanalyse</h3>
-          <table className="pilot-verdicts">
-            <thead>
-              <tr>
-                <th scope="col">Agent</th>
-                <th scope="col">Urteil</th>
-                <th scope="col">Zeitpunkt</th>
-              </tr>
-            </thead>
-            <tbody>
-              {verdicts.map((item) => (
-                <tr key={item.role}>
-                  <th scope="row">{item.role}</th>
-                  <td>{item.verdict ?? "—"}</td>
-                  <td>{time(item.at)}</td>
+          <div className="table-scroll">
+            <table className="pilot-verdicts">
+              <thead>
+                <tr>
+                  <th scope="col">Agent</th>
+                  <th scope="col">Urteil</th>
+                  <th scope="col">Zeitpunkt</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {verdicts.map((item) => (
+                  <tr key={item.role}>
+                    <th scope="row">{item.role}</th>
+                    <td>{item.verdict ?? "—"}</td>
+                    <td>{time(item.at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </>
       )}
       <h3>Strategiehypothesen</h3>
@@ -277,44 +281,46 @@ export function PilotSection({ pilot }: { pilot: PilotReport | null }) {
       {pilot.history && pilot.history.length > 1 ? (
         <>
           <h3>Bisherige Pilotläufe</h3>
-          <table className="pilot-stages" data-testid="pilot-history">
-            <thead>
-              <tr>
-                <th scope="col">Lauf</th>
-                <th scope="col">Herkunft</th>
-                <th scope="col">Ende</th>
-                <th scope="col">Launches</th>
-                <th scope="col">Nachrichten</th>
-                <th scope="col">Credits</th>
-                <th scope="col">Entscheidungen</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pilot.history.map((item) => (
-                <tr key={item.pilot_id} data-pilot={item.pilot_id}>
-                  <td>{item.pilot_id}</td>
-                  <td>
-                    {item.kind === "LIVE_OBSERVATION"
-                      ? "live"
-                      : item.kind === "SYNTHETIC_FIXTURE"
-                        ? "synthetisch"
-                        : "unbekannt"}
-                  </td>
-                  <td>
-                    {item.state === "UNREADABLE"
-                      ? "unlesbar"
-                      : item.final
-                        ? (item.stop_reason ?? "beendet")
-                        : "läuft / offen"}
-                  </td>
-                  <td>{item.launches ?? "—"}</td>
-                  <td>{item.ws_messages ?? "—"}</td>
-                  <td>{item.helius_reserved_credits ?? "—"}</td>
-                  <td>{item.decisions ?? "—"}</td>
+          <div className="table-scroll">
+            <table className="pilot-history" data-testid="pilot-history">
+              <thead>
+                <tr>
+                  <th scope="col">Lauf</th>
+                  <th scope="col">Herkunft</th>
+                  <th scope="col">Ende</th>
+                  <th scope="col">Launches</th>
+                  <th scope="col">Nachrichten</th>
+                  <th scope="col">Credits</th>
+                  <th scope="col">Entscheidungen</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {pilot.history.map((item) => (
+                  <tr key={item.pilot_id} data-pilot={item.pilot_id}>
+                    <td>{item.pilot_id}</td>
+                    <td>
+                      {item.kind === "LIVE_OBSERVATION"
+                        ? "live"
+                        : item.kind === "SYNTHETIC_FIXTURE"
+                          ? "synthetisch"
+                          : "unbekannt"}
+                    </td>
+                    <td>
+                      {item.state === "UNREADABLE"
+                        ? "unlesbar"
+                        : item.final
+                          ? (item.stop_reason ?? "beendet")
+                          : "läuft / offen"}
+                    </td>
+                    <td>{item.launches ?? "—"}</td>
+                    <td>{item.ws_messages ?? "—"}</td>
+                    <td>{item.helius_reserved_credits ?? "—"}</td>
+                    <td>{item.decisions ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </>
       ) : null}
     </section>

@@ -186,12 +186,23 @@ describe("PilotSection", () => {
     expect(stream).toContain("0 / 3");
     expect(stream).toContain("42 / 1");
     const history = view.getByTestId("pilot-history");
+    // Scrolls on its own on a narrow screen instead of widening the section.
+    expect(history.parentElement?.className).toBe("table-scroll");
     expect(
       history.querySelector('[data-pilot="pilot01"]')?.textContent,
     ).toContain("BUDGET_EXHAUSTED:RECONNECTS_EXHAUSTED");
     expect(
       history.querySelector('[data-pilot="pilot02"]')?.textContent,
     ).toContain("läuft / offen");
+  });
+
+  it("lets every pilot table scroll on its own", () => {
+    const view = render(<PilotSection pilot={report("LIVE_OBSERVATION")} />);
+    const tables = view.container.querySelectorAll("#continuous-pilot table");
+    expect(tables.length).toBeGreaterThan(0);
+    tables.forEach((table) =>
+      expect(table.parentElement?.className).toBe("table-scroll"),
+    );
   });
 
   it("says plainly when the stream has not delivered an event yet", () => {

@@ -3185,8 +3185,16 @@ main {
   width: 100%;
   max-width: 640px;
 }
+.pilot-history {
+  width: 100%;
+}
+/* Live verdicts are long tokens: a table scrolls, the section never widens. */
+.offline-section > .table-scroll {
+  min-width: 0;
+}
 .pilot-stages td,
-.pilot-verdicts td {
+.pilot-verdicts td,
+.pilot-history td {
   font-variant-numeric: tabular-nums;
 }
 .pilot-note {
