@@ -92,7 +92,7 @@ import stat
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -217,6 +217,15 @@ class DiscoveryApproval:
     # and the run writes its pilot directory (`src.solana.live.pilot`).
     ladder: LadderConfig | None = None
     caps: EnrichmentCaps | None = None
+    # At most this many consecutive PumpPortal connections before the first
+    # protocol-conformant event (None: no start gate, the reconnect cap only).
+    start_attempts: int | None = None
+    # The shared-ledger approval must have been activated at most this many
+    # seconds before the run starts (None: no bound).
+    max_activation_age_seconds: int | None = None
+    # The run starts only on code whose main CI run finished green: the
+    # launcher saves `gh run view` JSON for that run, `--main-ci-evidence`.
+    require_main_ci: bool = False
     # The order the shared-ledger approval names in its provenance.
     order: str = "RH-LIVE05-AGENT-VALIDATION-01"
 
@@ -374,6 +383,23 @@ PILOT01: Final = DiscoveryApproval(
     caps=PILOT01_CAPS,
     order="RH-CONTINUOUS-OBSERVATION-PILOT-01",
 )
+# Order RH-CONTINUOUS-OBSERVATION-PILOT-02: the same pilot on a fresh database,
+# with the start corrected after PILOT01 (which never connected): at most 3
+# consecutive PumpPortal connections before the first protocol-conformant
+# event, the shared-ledger approval activated at most 300 s before the start,
+# and the start only on code whose main CI run finished green. The limits are
+# PILOT01's. DEFINED, NOT OPEN: it is not in DISCOVERY_APPROVALS until a
+# separate activation commit after the operator's concrete start approval.
+PILOT02_APPROVAL: Final = "RH_SOLANA_CONTINUOUS_PILOT_02"
+PILOT02: Final = replace(
+    PILOT01,
+    key=PILOT02_APPROVAL,
+    database="solana_continuous_pilot02",
+    start_attempts=3,
+    max_activation_age_seconds=300,
+    require_main_ci=True,
+    order="RH-CONTINUOUS-OBSERVATION-PILOT-02",
+)
 # Every database an approved run is (or was) bound to: no fixture writes there.
 APPROVED_RUN_DATABASES: Final = frozenset(
     {
@@ -382,6 +408,7 @@ APPROVED_RUN_DATABASES: Final = frozenset(
         LIVE04.database,
         LIVE05.database,
         PILOT01.database,
+        PILOT02.database,
     }
 )
 # Only these URL parameters may accompany an approved run's database: one
@@ -712,6 +739,56 @@ def claim_approval(home: Path, key: str, record: Mapping[str, Any] | None = None
     return path
 
 
+# The jobs of the CI workflow: every one must have succeeded on main.
+MAIN_CI_JOBS: Final = frozenset(
+    {"backend (PostgreSQL)", "backend (SQLite)", "backend (ruff, mypy)", "frontend"}
+)
+MAX_CI_EVIDENCE_BYTES: Final = 256 * 1024
+
+
+def check_main_ci(path: Path | None, code: str) -> dict[str, Any]:
+    """The main CI run of exactly this code finished, every job green, or Refused.
+
+    `path` holds `gh run view RUN --json databaseId,headSha,headBranch,event,
+    status,conclusion,jobs`, saved by the launcher. Identical trees on another
+    commit do not count: the run must be for this commit, on main, a push.
+    """
+    if path is None:
+        raise Refused("this approval starts only after a green main CI: --main-ci-evidence")
+    try:
+        status = path.lstat()
+    except OSError:
+        raise Refused(f"main CI evidence {path} cannot be read") from None
+    if (
+        not stat.S_ISREG(status.st_mode)
+        or status.st_uid != os.getuid()
+        or status.st_size > MAX_CI_EVIDENCE_BYTES
+    ):
+        raise Refused(f"main CI evidence {path} must be a small regular file of this user")
+    try:
+        run = json.loads(path.read_text())
+    except (OSError, ValueError):
+        raise Refused(f"main CI evidence {path} is not JSON") from None
+    if not isinstance(run, dict):
+        raise Refused("main CI evidence is not one run")
+    jobs = run.get("jobs")
+    if (
+        run.get("headSha") != code
+        or run.get("headBranch") != "main"
+        or run.get("event") != "push"
+        or run.get("status") != "completed"
+        or run.get("conclusion") != "success"
+        or not isinstance(jobs, list)
+    ):
+        raise Refused(f"main CI evidence: no completed, green push run on main for {code}")
+    finished = {item.get("name"): item.get("conclusion") for item in jobs if isinstance(item, dict)}
+    if not MAIN_CI_JOBS <= set(finished) or any(
+        finished[name] != "success" for name in MAIN_CI_JOBS
+    ):
+        raise Refused("main CI evidence: not every CI job succeeded")
+    return {"run_id": run.get("databaseId"), "head_sha": code, "jobs": sorted(MAIN_CI_JOBS)}
+
+
 def code_version(environ: Mapping[str, str]) -> str:
     try:
         return _code_version(environ)
@@ -748,6 +825,19 @@ def limits_document(approval: DiscoveryApproval) -> dict[str, Any]:
                 "ladder": approval.ladder.document(),
                 "caps": None if approval.caps is None else _caps_document(approval.caps),
                 "order": approval.order,
+            }
+        )
+        | (
+            {}
+            if approval.start_attempts is None
+            and approval.max_activation_age_seconds is None
+            and not approval.require_main_ci
+            else {
+                "start": {
+                    "attempts_before_first_event": approval.start_attempts,
+                    "max_activation_age_seconds": approval.max_activation_age_seconds,
+                    "main_ci_required": approval.require_main_ci,
+                }
             }
         )
     )
@@ -1042,6 +1132,19 @@ def check_ledger_approval(
         end = info.get("effective_end")
         if end is None or end < now + timedelta(seconds=duration):
             raise Refused(f"shared ledger: {approval.key} ends before the run would end")
+        if approval.max_activation_age_seconds is not None:
+            # Activated right before the start: the run's window is not spent
+            # while the run is still being prepared.
+            activated = info.get("activated_at")
+            if activated is None or not (
+                now - timedelta(seconds=approval.max_activation_age_seconds)
+                <= activated
+                <= now + timedelta(seconds=60)
+            ):
+                raise Refused(
+                    f"shared ledger: {approval.key} was not activated within "
+                    f"{approval.max_activation_age_seconds} s before the run"
+                )
 
 
 async def ledger_provenance(shared: SharedLedger, approval_id: str) -> dict[str, Any]:
@@ -1272,6 +1375,7 @@ async def _discovery_live(
                 depth=approval.depth,
                 ladder=approval.ladder,
                 caps=approval.caps or EnrichmentCaps(),
+                start_attempts=approval.start_attempts,
             ),
             sessions=sessions,
             pilot=pilot,
@@ -1326,6 +1430,8 @@ async def command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
             raise Refused(f"{approval.key} writes its pilot directory: --pilot-dir is required")
         if approval.bind_claim:
             code_version(environ)
+        if approval.require_main_ci:
+            check_main_ci(args.main_ci_evidence, code_version(environ))
         if approval.shared_ledger:
             clock_statement(args)
         if args.identity_file is not None:
@@ -1573,6 +1679,12 @@ def parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="write this run's identity for the watchdog (a new file, mode 0600)",
+    )
+    discovery_live.add_argument(
+        "--main-ci-evidence",
+        type=Path,
+        default=None,
+        help="`gh run view --json` of the green main CI run of this code",
     )
     # A run on the shared ledger attests the host clock itself (independent source).
     discovery_live.add_argument("--stated-utc", default=None)

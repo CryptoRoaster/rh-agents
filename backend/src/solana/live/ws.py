@@ -29,6 +29,19 @@ class WsClosed(Exception):
     """The connection ended (closed by either side or broken)."""
 
 
+class WsHandshakeRefused(WsClosed):
+    """The server answered the opening handshake with an HTTP status other
+    than 101 (a redirect is one: it is never followed)."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"HTTP_{status}")
+        self.status = status
+
+    @property
+    def redirect(self) -> bool:
+        return 300 <= self.status < 400
+
+
 class WsConnection(Protocol):
     async def send(self, text: str) -> None: ...
 

@@ -1034,6 +1034,7 @@ class SharedBudget:
             "starts_at": _stored(row.starts_at),
             "ends_at": _stored(row.ends_at),
             "effective_end": None if row.effective_end is None else _stored(row.effective_end),
+            "activated_at": None if row.activated_at is None else _stored(row.activated_at),
             "claimed": claimed is not None,
             "claimed_by": claimed,  # the run token (not a secret): who may close it
         }

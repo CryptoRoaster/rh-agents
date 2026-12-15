@@ -654,12 +654,34 @@ export interface PilotHypothesis {
   horizons_seconds: number[];
 }
 
+export interface PilotSummary {
+  pilot_id: string;
+  state?: "UNREADABLE";
+  kind?: "SYNTHETIC_FIXTURE" | "LIVE_OBSERVATION" | "UNKNOWN";
+  final?: boolean;
+  approval_key?: string | null;
+  run_id?: string | null;
+  stop_reason?: string | null;
+  written_at?: string | null;
+  launches?: number;
+  helius_reserved_credits?: number;
+  helius_attempts?: number;
+  ws_messages?: number;
+  ws_connections?: number;
+  reconnects?: number;
+  stream_started_at?: string | null;
+  decisions?: number;
+  hypotheses?: number;
+}
+
 export interface PilotReport {
   state: PilotState;
   configured: boolean;
   detail?: string;
   kind?: "SYNTHETIC_FIXTURE" | "LIVE_OBSERVATION" | "UNKNOWN";
   pilot_id?: string;
+  /** Every pilot directory, newest first (earlier runs stay visible). */
+  history?: PilotSummary[];
   status_age_seconds?: number;
   observer?: {
     run_id: string;
@@ -691,7 +713,20 @@ export interface PilotReport {
       run_request_cap: number | null;
       rate_window_room: number | null;
     };
-    pumpportal: { ws_state: string };
+    pumpportal: {
+      ws_state: string;
+      /** First protocol-conformant event (absent in runs before PILOT02). */
+      stream_started_at?: string | null;
+      failed_starts?: number;
+      start_attempts?: number | null;
+      last_frame_at?: string | null;
+      guard?: {
+        ws_messages: number;
+        ws_bytes: number;
+        ws_connections: number;
+        reconnects: number;
+      } | null;
+    };
     pilot: { snapshots: number; ladder_reads: number };
     trade_release: "NOT_GRANTED";
   };

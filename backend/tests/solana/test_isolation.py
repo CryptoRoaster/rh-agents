@@ -57,6 +57,9 @@ NETWORK_MODULE = SOLANA / "live" / "net.py"
 # and only `ps` and `lsof` (its exclusivity scan), with fixed argument lists.
 PILOT_LAUNCHER = SOLANA / "wallets" / "live.py"
 CALIBRATION_LAUNCHER = SOLANA / "live" / "calibration.py"
+# The PumpPortal connection probe: imports the network module once, inside its
+# one authorised series, after every check.
+PROBE = SOLANA / "live" / "probe.py"
 # The observer watchdog: it may start `ps` only (the observer's identity check).
 WATCHDOG = SOLANA / "live" / "watchdog.py"
 # The code-version proof of a live run: it may start `git` only (read-only).
@@ -112,10 +115,31 @@ def test_only_the_approved_live_command_imports_the_network_module():
         SOLANA / "live" / "run.py",
         PILOT_LAUNCHER,
         CALIBRATION_LAUNCHER,
+        PROBE,
     }
     assert sum(1 for path, _ in importers if path == PILOT_LAUNCHER) == 1
     assert sum(1 for path, _ in importers if path == CALIBRATION_LAUNCHER) == 1
-    assert len(importers) == 4
+    assert sum(1 for path, _ in importers if path == PROBE) == 1
+    assert len(importers) == 5
+    probe = PROBE.read_text()
+    probe_tree = ast.parse(probe)
+    for path, node in importers:
+        if path == PROBE:
+            assert ast.dump(node) not in {ast.dump(item) for item in probe_tree.body}
+    probe_series = probe[probe.index("async def series(") :]
+    probe_series = probe_series[: probe_series.index("\ndef ")]
+    probe_import = probe_series.index("from src.solana.live import net")
+    assert all(
+        probe_series.index(item) < probe_import
+        for item in (
+            "PROBE_AUTHORIZATIONS.get(",
+            "--confirm-authorization",
+            "report_directory(",
+            "check_exclusive(",
+            "claim_approval(",
+        )
+    )
+    importers = [item for item in importers if item[0] != PROBE]
     calibration = CALIBRATION_LAUNCHER.read_text()
     calibration_tree = ast.parse(calibration)
     for path, node in importers:

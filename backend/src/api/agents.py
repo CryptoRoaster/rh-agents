@@ -39,6 +39,7 @@ PILOT_NONE: Final = {
     "trade_release": "NOT_GRANTED",
 }
 PILOT_STALE_SECONDS: Final = 60
+PILOT_HISTORY: Final = 10
 PILOT_RECENT: Final = 25
 REFERENCE_RULE: Final = (
     "the newest data first (highest discovery schema, then the newest export), then the "
@@ -355,6 +356,42 @@ def _integrity_label(records: list[dict[str, Any]], ok: bool) -> str:
     return "UNVERIFIED" if not ok else "VERIFIED" if records else "EMPTY"
 
 
+def _pilot_kind(observer: dict[str, Any]) -> str:
+    return {"FIXTURE": "SYNTHETIC_FIXTURE", "LIVE_OBSERVE": "LIVE_OBSERVATION"}.get(
+        str(observer.get("mode")), "UNKNOWN"
+    )
+
+
+def _pilot_summary(directory: Path) -> dict[str, Any]:
+    """One pilot, as its own final or latest status says (history: never merged)."""
+    observer = _json(directory / "observer-status.json")
+    if observer is None:
+        return {"pilot_id": directory.name, "state": "UNREADABLE"}
+    ladder = observer.get("ladder") or {}
+    helius = observer.get("helius") or {}
+    stream = observer.get("pumpportal") or {}
+    guard = stream.get("guard") or {}
+    analysis = _json(directory / "analysis" / "status.json") or {}
+    return {
+        "pilot_id": directory.name,
+        "kind": _pilot_kind(observer),
+        "final": bool(observer.get("final")),
+        "approval_key": observer.get("approval_key"),
+        "run_id": observer.get("run_id"),
+        "stop_reason": observer.get("stop_reason"),
+        "written_at": observer.get("written_at"),
+        "launches": int(ladder.get("launches") or 0),
+        "helius_reserved_credits": int(helius.get("reserved_credits") or 0),
+        "helius_attempts": int(helius.get("attempts") or 0),
+        "ws_messages": int(guard.get("ws_messages") or 0),
+        "ws_connections": int(guard.get("ws_connections") or 0),
+        "reconnects": int(guard.get("reconnects") or 0),
+        "stream_started_at": stream.get("stream_started_at"),
+        "decisions": int(analysis.get("decisions") or 0),
+        "hypotheses": int(analysis.get("hypotheses") or 0),
+    }
+
+
 def pilot_report(now: float | None = None) -> dict[str, Any]:
     """The newest continuous pilot, as its own files say; never a substitute."""
     value = os.environ.get(PILOT_ENV, "").strip()
@@ -373,7 +410,9 @@ def pilot_report(now: float | None = None) -> dict[str, Any]:
     ]
     if not runs:
         return {**PILOT_NONE, "configured": True}
-    newest = max(runs, key=lambda item: (item / "observer-status.json").stat().st_mtime)
+    runs.sort(key=lambda item: (item / "observer-status.json").stat().st_mtime, reverse=True)
+    newest = runs[0]
+    history = [_pilot_summary(item) for item in runs[:PILOT_HISTORY]]
     observer = _json(newest / "observer-status.json")
     if observer is None:
         return {**PILOT_NONE, "configured": True, "state": "UNREADABLE"}
@@ -407,10 +446,9 @@ def pilot_report(now: float | None = None) -> dict[str, Any]:
     return {
         "state": state,
         "configured": True,
-        "kind": {"FIXTURE": "SYNTHETIC_FIXTURE", "LIVE_OBSERVE": "LIVE_OBSERVATION"}.get(
-            str(observer.get("mode")), "UNKNOWN"
-        ),
+        "kind": _pilot_kind(observer),
         "pilot_id": newest.name,
+        "history": history,
         "status_age_seconds": round(age, 1),
         "observer": observer,
         "analysis": analysis,
