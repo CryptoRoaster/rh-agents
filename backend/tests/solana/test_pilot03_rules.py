@@ -277,25 +277,25 @@ def test_merged_calls_counts_keys_in_hundreds() -> None:
 # -- the approval -------------------------------------------------------------------
 
 
-def test_pilot03_is_open_for_its_own_database_only() -> None:
+def test_pilot03_is_consumed_after_its_one_run_and_keeps_its_limits() -> None:
+    # It ran once (2026-12-15, run 649a1dfb): no database reopens it, in code
+    # or in a ledger.
+    from src.solana.providerbudget.ledger import CONSUMED_APPROVALS as LEDGER_CONSUMED
+    from src.solana.providerbudget.ledger import RETIRED_APPROVALS
+
     assert PILOT03.key == "RH_SOLANA_CONTINUOUS_PILOT_03"
     assert PILOT03.database == "solana_continuous_pilot03"
-    # Opened by its activation commit (operator's start approval of 2026-12-15).
-    assert dict(DISCOVERY_APPROVALS) == {PILOT03.key: PILOT03}
-    assert PILOT03.key not in CONSUMED_APPROVALS
+    assert dict(DISCOVERY_APPROVALS) == {}
+    assert PILOT03.key in CONSUMED_APPROVALS
+    assert PILOT03.key in LEDGER_CONSUMED and PILOT03.key in RETIRED_APPROVALS
     environ = {
         "SOLANA_LIVE_OBSERVATION_APPROVAL": PILOT03.key,
         "SOLANA_RPC_HTTP_URL": "https://rpc.invalid/?api-key=never-sent",
     }
-    _, approval = approve_discovery(
-        environ
-        | {"SOLANA_DISCOVERY_DATABASE_URL": "postgresql+asyncpg://u@/solana_continuous_pilot03"}
-    )
-    assert approval is PILOT03
-    for other in ("solana_continuous_pilot02", "solana_continuous_pilot01"):
-        with pytest.raises(Refused):
+    for database in ("solana_continuous_pilot03", "solana_continuous_pilot02"):
+        with pytest.raises(Refused, match="is consumed"):
             approve_discovery(
-                environ | {"SOLANA_DISCOVERY_DATABASE_URL": f"postgresql+asyncpg://u@/{other}"}
+                environ | {"SOLANA_DISCOVERY_DATABASE_URL": f"postgresql+asyncpg://u@/{database}"}
             )
     # The rules frozen before any outcome: the digest the start approval names.
     assert limits_digest(PILOT03) == (

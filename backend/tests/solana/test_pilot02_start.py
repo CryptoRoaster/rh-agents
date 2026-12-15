@@ -467,7 +467,7 @@ def test_pilot02_is_consumed_after_its_one_run_and_keeps_pilot01s_limits():
     from src.solana.providerbudget.ledger import CONSUMED_APPROVALS as LEDGER_CONSUMED
     from src.solana.providerbudget.ledger import RETIRED_APPROVALS
 
-    assert PILOT02_APPROVAL not in DISCOVERY_APPROVALS
+    assert dict(DISCOVERY_APPROVALS) == {}
     assert PILOT02_APPROVAL in CONSUMED_APPROVALS
     assert PILOT02_APPROVAL in LEDGER_CONSUMED and PILOT02_APPROVAL in RETIRED_APPROVALS
     environ = {

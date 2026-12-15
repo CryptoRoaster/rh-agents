@@ -1,17 +1,16 @@
 # Market intelligence optimization (RH-MARKET-INTELLIGENCE-OPTIMIZATION-01)
 
-Status: **implemented, validated offline; PILOT03 open for its one run.**
-The operator gave the concrete start approval on 2026-12-15:
-`RH_SOLANA_CONTINUOUS_PILOT_03` is the only approval in `DISCOVERY_APPROVALS`,
-for the database `solana_continuous_pilot03` only, with the limits digest
-below (pinned by a test). The run still needs green main CI for exactly the
-activation commit and a ledger approval activated at most 300 s before the
-start (section 7).
+Status: **consumed.** PILOT03 had its one run on 2026-12-15 (section 8); the
+approval is closed in code and in the shared ledger, and `DISCOVERY_APPROVALS`
+is empty again. The limits digest
+`0cd774c9e20b17dea7354041c65de5236e3389e6416cb4cf5d82e31382e4e553` stays
+pinned by a test as the record of what the run was allowed to do.
 
 Every number below carries its origin:
 
 - **HISTORICAL**: read (read-only) from the PILOT02 database
   `solana_continuous_pilot02`, its pilot directory or its analyst files;
+- **LIVE**: measured by PILOT03 itself (section 8);
 - **SIMULATED**: the real observer run in virtual time on a labelled synthetic
   stream (`src/solana/live/load_fixture.py`), no provider;
 - **REPLAYED**: the live analyst replaying a recorded bundle offline.
@@ -205,7 +204,7 @@ The PILOT02 database was re-exported read-only with the new export
 The live run adds the poll (≤ 1 s) and the computation (cycle max 2.3 s in
 PILOT02). PILOT02's live p50 was 53.5 s.
 
-## 6. PILOT03 (open for its one run)
+## 6. PILOT03 (consumed after its one run)
 
 `PILOT03` in `src/solana/live/run.py`: approval
 `RH_SOLANA_CONTINUOUS_PILOT_03`, database `solana_continuous_pilot03`, PILOT02's
@@ -238,3 +237,141 @@ It stops at the first 429, 401, 403 or redirect, at a hard budget refusal, at
 its deadline or on any safety issue. Afterwards the approval is closed and a
 deactivated closing version is made. `trade_release` stays `NOT_GRANTED`; no
 order, signature, fill or executable trade intent exists anywhere in this path.
+
+## 8. The run (LIVE, 2026-12-15)
+
+Run `649a1dfb-04c9-4cf7-bfb3-77ea3a3c1ff2`, runtime `0833f79` (activation
+merge of #160; main CI 49597209437 green before the start), database
+`solana_continuous_pilot03` (fresh, schema 4). The ledger approval was issued
+at 17:04:14Z, the clock confirmed by SNTP (offset +0.0005 s) and the approval
+activated at 17:29:14.7Z, 0.7 s before the start.
+
+| | |
+| --- | --- |
+| Window | 17:29:15Z – 19:24:15Z (6 900 s): discovery until 18:59:15Z, then deep follows only |
+| Stop | `DURATION_REACHED`, `STOPPED` at 19:24:19.5Z; local drain 4.1 s of 30 s; watchdog saw the observer exit at 19:24:20Z (no TERM, no KILL) |
+| PumpPortal | 1 connection, subscribed on the first attempt, 0 failed starts, 0 reconnects; 3 244 messages, 1.9 MB |
+| Claims | 2 777 `NEW_TOKEN` (≈ 1 850 / h, about 7 × PILOT02's rate), 77 `MIGRATION` (20 matched), 0 duplicates, 0 gaps |
+| Helius | 426 attempts: 424 answered, 2 transport errors (retried); 858 reserved credits (caps 1 500 / 2 000); 0 × 429, 0 refused, 0 after the window |
+| Billing | Helius dashboard (operator) 5 983 → 6 407 = **+424**, exactly the 424 answered requests: 1 credit each, `getTransaction` and the 14 `-32015` answers included |
+| Shared ledger | approval `CONSUMED`, 0 open reservations; day 2 294 / 20 000, DISCOVERY day 2 294 / 13 000 (PILOT02 + PILOT03) |
+| trade_release | `NOT_GRANTED` for all 29 160 decisions; `execution: NOT_FORWARDED` throughout |
+
+By method: `getMultipleAccounts` 277, `getTokenLargestAccounts` 56,
+`getSignatureStatuses` 43, `getTransaction` 27, `getSignaturesForAddress` 21.
+
+### Pacing and ladder (`paced-budget-v1`, `frugal-ladder-v2`)
+
+The day plan bound the run as intended: 858 credits spent against 981
+released at the end (433 credits/h), one refusal (`FINALITY_DEFERRED`), no
+`CURVE_BATCH_BUDGET` refusal. Every one of the 2 777 launches was probed
+(merged reads: 202 batched passes); 876 reached `WATCH`, 12 `DEEP_FOLLOW`
+(of 30 allowed), 2 695 were released inactive, 3 ended `STATE_UNKNOWN`
+(`RUN_ENDED`).
+
+### Trades captured (LIVE)
+
+| | PILOT02 | PILOT03 | Simulation, PILOT03 rules |
+| --- | ---: | ---: | ---: |
+| Decoded trades stored | 0 | **9** (9 buys, 0 sells) | 20 |
+| of which the creator's own first buy | – | 8 | – |
+| Launches with a trade | 0 | 8 | – |
+| Trade windows | 0 stored (75 not run) | 25 (12 incomplete, 13 unchanged); 0 complete | 1 complete / 15 sampled |
+| `EARLY_OBSERVATION` missed | 30 | 0 (12 `WINDOW_CLOSED` before selection) | 0 |
+| `TRADE_ACTIVITY` `NOT_RUN_BUDGET` | 75 | 0 (2 missed, 9 closed) | 0 |
+| `getTransaction` answered `-32015` | – | 14 of 27 | – |
+
+Trades were captured, but almost only the creation transaction: the
+catch-up window reads oldest first, and its first transaction is the
+creator's buy. Of the later transactions, about half were refused by the
+provider as a transaction version newer than `maxSupportedTransactionVersion:
+0` (`RPC_-32015`, a window gap, `SAMPLED`). Capture latency (receipt after
+on-chain time) p50 285 s, max 627 s (n = 9). Trade flow therefore stayed
+`UNKNOWN` for the market: no sell was observed, and nothing here says there
+was none.
+
+### Analysis during the run (LIVE)
+
+The analyst processed 329 snapshots (every 15 s) and recorded 29 160
+decisions for 2 777 launches (0 refused at intake, 0 late evidence, 2 pending
+at the end, 91 folded later). Hash-chain heads: decisions `9365bdcb…c428`,
+hypotheses `9ba0a854…481a`.
+
+| | PILOT02 (live) | PILOT03 (live) | Replay, PILOT03 cadence |
+| --- | ---: | ---: | ---: |
+| Latency p50 | 53.5 s | **23.8 s** | 16.7 s |
+| Latency p90 | 76.8 s | **32.2 s** | 23.2 s |
+| Latency max | 86.2 s | 296.7 s | 25.0 s |
+| Parts p50: settle / cadence / pickup / compute | – | 10.0 / 10.6 / 1.1 / 2.0 s | – |
+| Cycle max | 2.27 s | 8.54 s | – |
+| Analyst CPU / RSS | 51.8 s / 223 MiB | 618.6 s / 870 MiB | 88.1 s / – |
+| Reproduction mismatches | 3 508 | 36 | 0 |
+| `ATLAS_STALE` (share of blocks) | 2 285 (51 %) | 5 540 (20 %) | – |
+
+The p50/p90 improvement is the cadence change (60 s → 15 s, settle 20 s →
+10 s). The live figures stay above the replay because the run had about 7 ×
+PILOT02's launches: computation (p90 3.1 s) and occasional cadence spikes
+(max 283 s) set the tail.
+
+| Role | What it did (29 160 decisions) |
+| --- | --- |
+| COMMANDER | 17 954 assessed (8 558 `WATCH`, 5 495 `REJECT_ANALYTICAL`, 3 884 release, 17 `WATCH_HYPOTHESIS`), 11 206 deferred |
+| SENTINEL | gate recorded for all; hard gates unchanged |
+| ORBIT | 11 300 assessed (6 946 `NET_OUTFLOW`, 3 570 `INACTIVE`, 784 `NET_INFLOW`, curve flow), 17 860 abstained; trade-flow evidence for 10 launches only |
+| ATLAS | 29 052 assessed: 431 `CLEAR`, the rest `INSUFFICIENT_DATA` (holders not read for unfollowed launches, creator history) |
+| SIGNAL | 260 assessed (226 `CREATOR_ONLY_ACTIVITY`), 28 900 abstained (`TRADE_FLOW_NOT_CAPTURED`) |
+| VECTOR | 3 235 assessed (reserve-adjusted price path, dormant), 25 925 abstained; verdict always `INSUFFICIENT_MARKET_HISTORY` |
+| PULSE | 1 282 assessed (phase held dormant/fading, transitions), 27 878 abstained; always `NOT_TRIGGERED` |
+| ANCHOR | 12 353 assessed (curve liquidity bounds), 16 807 abstained (state stale); always `QUOTE_UNKNOWN` |
+| FUSE | 17 954 assessed (9 337 convergent adverse, 7 312 single-source adverse, 26 divergent) |
+| LEDGER | 29 160 decisions and 616 hypotheses in hash chains |
+
+Dispositions: 28 055 `BLOCKED_INSUFFICIENT_EVIDENCE` (22 515
+`ATLAS_INSUFFICIENT`, 5 540 `ATLAS_STALE`), 1 105 `DEFERRED` (431
+`VECTOR_TRADE_SETUP_EVIDENCE_MISSING`, 404 `ORBIT_UNKNOWN`, 270
+`ATLAS_ONCHAIN_EVIDENCE_MISSING`).
+
+### Strategy hypotheses (HYPOTHETICAL_NOT_EXECUTABLE)
+
+`strategy-hypotheses-v1` (unchanged, frozen) sealed 616 hypotheses during the
+run: 338 `early_inflow:HIGH->UP`, 214 `price_move:DOWN->DOWN`, 63
+`price_move:UP->UP`, 1 `top10:CONCENTRATED->DOWN`. `evaluate` read the
+outcomes afterwards: 1 848 evaluation records for 563 hypotheses (not
+independent), 94 hit, 1 055 missed; no comparable outcome for 375 incomplete
+observations, 229 elapsed before the decision, 45 closed curves, 28 not
+comparable, 22 pending.
+
+| Rule | Hit | Miss | Excluded |
+| --- | ---: | ---: | ---: |
+| `early_inflow:HIGH->UP` | 57 | 603 | 354 |
+| `price_move:DOWN->DOWN` | 21 | 350 | 271 |
+| `price_move:UP->UP` | 16 | 102 | 71 |
+
+Zero-fee medians on the curve's own reserves, e.g. `early_inflow:HIGH->UP`
+−12.7 % at 120/300 (n = 93) and −40.1 % at 60/900 (n = 133);
+`price_move:DOWN->DOWN` about 0 % at 300/900 (n = 115). As in PILOT02 this
+is no evidence of an edge or a loss: two hours, no executable quote, fee,
+latency or exit liquidity, selection biased. Nothing was tuned on it.
+
+### Findings
+
+1. **The pacing works.** The day plan held the run at 433 credits/h with no
+   batch refusal and no unrun trade window, at 7 × PILOT02's launch rate.
+2. **Trades are captured, but not the market.** 9 trades, 8 of them the
+   creator's first buy; 0 sells. ORBIT, VECTOR, PULSE and SIGNAL stayed
+   without trade flow for all but 10 launches.
+3. **`-32015` is the next limit.** 14 of 27 `getTransaction` calls were
+   refused as a newer transaction version; with `maxSupportedTransactionVersion:
+   0` those transactions cannot be decoded. A fix needs its own order.
+4. **Freshness improved.** `ATLAS_STALE` fell from 51 % to 20 % of the
+   blocks; the remaining ATLAS gaps are holders not read for unfollowed
+   launches.
+5. **Reproduction.** 36 mismatches against 3 508 in PILOT02, where 0 was
+   expected; their cause is not yet traced.
+6. **Billing.** 1 credit per answered request again, this time exactly
+   (+424 for 424).
+
+The evidence is held outside the repository, read-only: the pilot directory
+(10 files with SHA-256 sums), the database dump (restore-verified on 24
+tables) and the launcher artefacts.
+

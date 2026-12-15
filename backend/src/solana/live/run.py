@@ -439,8 +439,8 @@ PILOT02: Final = replace(
 #   outcome snapshots, followed curves); a mint older than 240 s rides along
 #   for free, so ATLAS sees a fresh mint; finality batches every 120 s as a
 #   routine read; evidence snapshots every 15 s.
-# OPEN for its one run after the operator's concrete start approval of
-# 2026-12-15: in DISCOVERY_APPROVALS below.
+# CONSUMED: it had its one run on 2026-12-15 (run
+# 649a1dfb-04c9-4cf7-bfb3-77ea3a3c1ff2).
 PILOT03_APPROVAL: Final = "RH_SOLANA_CONTINUOUS_PILOT_03"
 PILOT03_DEPTH: Final = DepthConfig(
     max_followed=30,
@@ -605,8 +605,9 @@ def provider_url(environ: Mapping[str, str], name: str, scheme: str) -> str:
 # (LIVE04, 2026-12-12, run 0dd37948-a6c7-4018-a141-f2511183bdee) and approval
 # 05 (LIVE05, 2026-12-14, run 39c9cd7c-3d51-4af0-b6ca-18c21ddf8d0c) likewise:
 # each had its one run, and so had the continuous pilots PILOT01 (2026-12-14,
-# run eb531452-d344-42e1-ad2b-7e461ef63b49) and PILOT02 (2026-12-15, run
-# 58bb9e15-6ecc-48f9-bf04-238a01b4ca71).
+# run eb531452-d344-42e1-ad2b-7e461ef63b49), PILOT02 (2026-12-15, run
+# 58bb9e15-6ecc-48f9-bf04-238a01b4ca71) and PILOT03 (2026-12-15, run
+# 649a1dfb-04c9-4cf7-bfb3-77ea3a3c1ff2).
 CONSUMED_APPROVALS: Final = frozenset(
     {
         APPROVED_ORDER,
@@ -616,14 +617,13 @@ CONSUMED_APPROVALS: Final = frozenset(
         LIVE05_APPROVAL,
         PILOT01_APPROVAL,
         PILOT02_APPROVAL,
+        PILOT03_APPROVAL,
     }
 )
-# Approvals `discovery-live` accepts now: PILOT03 only (one run). LIVE03,
-# LIVE04, LIVE05, PILOT01 and PILOT02 stay defined above as the record of what
+# No approval is open: PILOT03 ran its one run on 2026-12-15. LIVE03, LIVE04,
+# LIVE05, PILOT01, PILOT02 and PILOT03 stay defined above as the record of what
 # their runs were allowed to do.
-DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType(
-    {PILOT03_APPROVAL: PILOT03}
-)
+DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType({})
 
 
 def approve_live(environ: Mapping[str, str]) -> tuple[str, str]:
