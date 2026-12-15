@@ -634,7 +634,7 @@ export interface PilotDecision {
   processed_at: string;
   analysis_latency_seconds: number;
   trigger?: { events?: string[]; recomputed?: string[] } | null;
-  agents: Record<string, { verdict: string | null }>;
+  agents: Record<string, { verdict: string | null; data_gaps?: string[] }>;
   analysis: Record<string, { status: string | null; judgement: string | null }>;
   disposition: string | null;
   primary_reason: string | null;
@@ -672,6 +672,31 @@ export interface PilotSummary {
   stream_started_at?: string | null;
   decisions?: number;
   hypotheses?: number;
+  /** Decoded trades stored (null: the run reported none, never zero). */
+  trades?: number | null;
+}
+
+export interface PilotPacing {
+  version: string;
+  pace_credits_per_day: number | null;
+  rate_credits_per_hour: number;
+  cap_credits: number;
+  paced_now: number;
+  spent: number;
+  reserved: number;
+  reservations: number;
+  headroom: number;
+  refusals: Record<string, number>;
+}
+
+export interface PilotDepthReport {
+  runner: string;
+  followed: number;
+  trades_stored: number;
+  trade_decode: Record<string, number>;
+  windows: Record<string, number>;
+  tasks: Record<string, Record<string, number>>;
+  requests: Record<string, number>;
 }
 
 export interface PilotReport {
@@ -698,13 +723,22 @@ export interface PilotReport {
       observed_active: number;
       transitions: number;
     };
-    ladder_config: { max_concurrent_deep: number; budget_credits: number };
+    ladder_config: {
+      max_concurrent_deep: number;
+      budget_credits: number;
+      version?: string;
+    };
     paced_credits_now: number;
+    /** STARTING, RUNNING, DRAINING, STOPPED (absent before PILOT03). */
+    run_state?: string;
+    /** The run's paced budget (PILOT03 onwards; null before). */
+    pacing?: PilotPacing | null;
     depth: {
       followed: number;
       following_now: number;
       queued: number;
       max_queue: number;
+      report?: PilotDepthReport;
     } | null;
     helius: {
       reserved_credits: number;
@@ -743,6 +777,11 @@ export interface PilotReport {
     refused_at_intake?: Record<string, number>;
     hypotheses: number;
     latency_seconds: { p50: number; p90: number; max: number } | null;
+    /** settle, cadence, pickup, compute (absent before PILOT03). */
+    latency_components_seconds?: Record<
+      string,
+      { p50: number; p90: number; max: number; n: number }
+    >;
     cycle_seconds: { last: number; max: number } | null;
     process: { cpu_seconds: number; max_rss_bytes: number };
   } | null;
@@ -777,6 +816,47 @@ export const PILOT_STATE_LABEL: Record<PilotState, string> = {
   UNVERIFIED: "nicht verifizierbar",
   UNREADABLE: "nicht lesbar",
 };
+
+export const RUN_STATE_LABEL: Record<string, string> = {
+  STARTING: "startet",
+  RUNNING: "läuft",
+  DRAINING: "wird beendet (Drain)",
+  STOPPED: "gestoppt",
+};
+
+export const TASK_STATE_LABEL: Record<string, string> = {
+  DONE: "erledigt",
+  PARTIAL: "teilweise",
+  SKIPPED_NO_CHANGE: "ohne Änderung übersprungen",
+  NOT_RUN_BUDGET: "Budget: nicht ausgeführt",
+  NOT_RUN_RATE: "Rate: nicht ausgeführt",
+  SHED_BACKPRESSURE: "Rückstau verworfen",
+  MISSED_DEADLINE: "Frist verpasst",
+  PROVIDER_ERROR: "Providerfehler",
+  WINDOW_CLOSED: "Fenster geschlossen",
+  NOT_APPLICABLE: "nicht anwendbar",
+  PLANNED: "geplant (gesamt)",
+};
+
+// The data gaps the recent decisions name, most frequent first: the missing
+// evidence, never filled with a substitute.
+export function missingEvidence(
+  decisions: PilotDecision[],
+  limit = 8,
+): { gap: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const item of decisions) {
+    for (const finding of Object.values(item.agents)) {
+      for (const gap of finding.data_gaps ?? []) {
+        counts.set(gap, (counts.get(gap) ?? 0) + 1);
+      }
+    }
+  }
+  return [...counts.entries()]
+    .map(([gap, count]) => ({ gap, count }))
+    .sort((a, b) => b.count - a.count || a.gap.localeCompare(b.gap))
+    .slice(0, limit);
+}
 
 // The newest recorded verdict per role across the recent decisions.
 export function latestVerdicts(

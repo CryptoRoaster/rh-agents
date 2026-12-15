@@ -195,9 +195,15 @@ async def test_a_claim_that_times_out_still_spends_its_place(risk_db, now, trace
 
     _, sessions = risk_db
     opened = await claimable_cases(sessions, now, trace, 2)
+    # The step timeout bounds the claim as well as the handler (`_step` wraps
+    # `run_once`). At 1 s a claim slowed by a loaded database (reproduced with
+    # a 1.1 s delay injected into `claim_next_task`) timed out before the
+    # handler was reached, so no case was attributable and the test failed
+    # for the wrong reason. 5 s leaves the claim room; the handler still hangs
+    # until the timeout, and every assertion below is unchanged.
     settings = runner_settings(
         paper_runner_max_cases=1,
-        paper_runner_step_timeout_seconds=1,
+        paper_runner_step_timeout_seconds=5,
         paper_runner_max_seconds=30,
         orbit_worker_enabled=True,
         reasoning_provider="anthropic",

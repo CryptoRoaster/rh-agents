@@ -87,7 +87,105 @@ function report(kind: PilotReport["kind"]): PilotReport {
 
 afterEach(cleanup);
 
+function pilot03(): PilotReport {
+  const base = report("SYNTHETIC_FIXTURE");
+  const observer = base.observer!;
+  return {
+    ...base,
+    pilot_id: "fixture-pilot03",
+    observer: {
+      ...observer,
+      run_state: "STOPPED",
+      pacing: {
+        version: "paced-budget-v1",
+        pace_credits_per_day: 10400,
+        rate_credits_per_hour: 433.333,
+        cap_credits: 2000,
+        paced_now: 980,
+        spent: 955,
+        reserved: 0,
+        reservations: 0,
+        headroom: 25,
+        refusals: { FINALITY_DEFERRED: 15 },
+      },
+      depth: {
+        followed: 10,
+        following_now: 0,
+        queued: 0,
+        max_queue: 400,
+        report: {
+          runner: "depth-runner-v3",
+          followed: 10,
+          trades_stored: 20,
+          trade_decode: { TRADES: 20 },
+          windows: { COMPLETE: 1, INCOMPLETE: 15 },
+          tasks: {
+            EARLY_OBSERVATION: { WINDOW_CLOSED: 10 },
+            TRADE_ACTIVITY: { DONE: 1, PARTIAL: 15 },
+          },
+          requests: { getTransaction: 39 },
+        },
+      },
+    },
+    analysis: {
+      ...base.analysis!,
+      latency_components_seconds: {
+        settle: { p50: 10, p90: 10, max: 10, n: 40 },
+        cadence: { p50: 6.7, p90: 13.2, max: 15, n: 40 },
+      },
+    },
+    recent_decisions: [
+      {
+        ...decision("ATLAS", "INSUFFICIENT_DATA", "2026-12-15T09:59:00+00:00"),
+        agents: {
+          ATLAS: {
+            verdict: "INSUFFICIENT_DATA",
+            data_gaps: ["HOLDERS_NOT_READ_YET", "MINT_READ_STALE"],
+          },
+          VECTOR: {
+            verdict: "INSUFFICIENT_DATA",
+            data_gaps: ["HOLDERS_NOT_READ_YET"],
+          },
+        },
+      },
+    ],
+  };
+}
+
 describe("PilotSection", () => {
+  it("shows a paced pilot's budget, trade flow, task states and missing evidence", () => {
+    const view = render(<PilotSection pilot={pilot03()} />);
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("SYNTHETISCH");
+    expect(text).not.toContain("LIVE-BEOBACHTUNG");
+    expect(text).toContain("Lauf gestoppt");
+    expect(view.getByTestId("pilot-pacing").textContent).toContain(
+      "10400 Credits/24 h (433/h)",
+    );
+    expect(view.getByTestId("pilot-trades").textContent).toContain("20");
+    expect(
+      view.container.querySelector('[data-need="EARLY_OBSERVATION"]')
+        ?.textContent,
+    ).toContain("10 Fenster geschlossen");
+    const gaps = view.getByTestId("pilot-gaps").textContent ?? "";
+    expect(gaps.indexOf("HOLDERS_NOT_READ_YET")).toBeLessThan(
+      gaps.indexOf("MINT_READ_STALE"),
+    );
+    expect(text).toContain("nie „null");
+    expect(
+      view.container.querySelector('[data-latency-part="cadence"]')
+        ?.textContent,
+    ).toContain("6.7 s");
+  });
+
+  it("says a run without a depth report reported no trades, never zero", () => {
+    const view = render(<PilotSection pilot={report("LIVE_OBSERVATION")} />);
+    expect(view.container.textContent).toContain(
+      "Keine Trade-Erfassung in diesem Lauf berichtet.",
+    );
+    expect(view.queryByTestId("pilot-pacing")).toBeNull();
+  });
+
   it("says plainly that no pilot ran and shows nothing live", () => {
     const view = render(
       <PilotSection

@@ -224,6 +224,7 @@ class Candidate:
     total: int | None
     due_windows: tuple[datetime, ...]
     last_curve_read: datetime | None
+    last_mint_read: datetime | None = None
 
 
 @dataclass
@@ -443,6 +444,62 @@ def sample_from_snapshot(read_at: datetime, slot: int | None, facts: dict[str, A
     )
 
 
+@dataclass(frozen=True)
+class ReadItem:
+    """One launch in a merged pass read (`merged-pass-read-v1`)."""
+
+    record: LaunchRecord
+    purpose: str
+    mint: bool  # the mint account rides in the same call
+
+
+def merged_keys(items: Sequence[ReadItem]) -> int:
+    return sum(2 if item.mint else 1 for item in items)
+
+
+def merged_calls(items: Sequence[ReadItem]) -> int:
+    """`getMultipleAccounts` calls a merged read needs (≤ 100 accounts each)."""
+    return -(-merged_keys(items) // MAX_MULTIPLE_ACCOUNTS)
+
+
+def merge_plan(
+    work: "Plan",
+    extras: Sequence[tuple[LaunchRecord, str]],
+    *,
+    stale_mints: set[UUID],
+) -> list[ReadItem]:
+    """One read list for the pass, most decisive first; mints refreshed for free.
+
+    Outcome snapshots and the ladder's and the depth collection's due reads
+    come first (they decide or measure now), then the probes of newly admitted
+    launches (mint and curve). A launch due twice is read once, under the
+    first purpose. A stale mint is added to a launch's curve read only while it
+    does not add a call: a refresh never costs a credit of its own."""
+    items: list[ReadItem] = []
+    seen: set[UUID] = set()
+    for record in work.snapshots:
+        if record.id not in seen:
+            seen.add(record.id)
+            items.append(ReadItem(record, "OUTCOME", False))
+    for record, purpose in extras:
+        if record.id not in seen:
+            seen.add(record.id)
+            items.append(ReadItem(record, purpose, False))
+    for record in work.accounts:
+        if record.id not in seen:
+            seen.add(record.id)
+            items.append(ReadItem(record, "DISCOVERY", True))
+    calls = merged_calls(items)
+    for index, item in enumerate(items):
+        if item.mint or item.record.id not in stale_mints or item.record.mint is None:
+            continue
+        refreshed = ReadItem(item.record, item.purpose, True)
+        trial = [*items[:index], refreshed, *items[index + 1 :]]
+        if merged_calls(trial) <= calls:
+            items = trial
+    return items
+
+
 @dataclass
 class EnrichmentReport:
     planned_credits: int = 0
@@ -483,6 +540,13 @@ class Enricher:
         # The continuous pilot's ladder: only admitted launches are read at all
         # (src.solana.live.ladder); None reads every launch in scope.
         self.admit: Callable[[UUID], bool] | None = None
+        # PILOT03 (`merged-pass-read-v1`): every curve and mint read of a pass
+        # in one batched call; `extra_reads` adds the ladder's and the depth
+        # collection's due reads, and a mint older than `mint_refresh` rides
+        # along when it adds no call. None keeps the earlier separate reads.
+        self.extra_reads: Callable[[datetime], list[tuple[UUID, str]]] | None = None
+        self.mint_refresh: timedelta | None = None
+        self.last_merged: list[ReadItem] = []
 
     # -- candidates --------------------------------------------------------------
 
@@ -498,6 +562,7 @@ class Enricher:
             not_found: dict[UUID, int] = {}
             attempts: dict[UUID, dict[str, int]] = {}
             last_curve: dict[UUID, datetime] = {}
+            last_mint: dict[UUID, datetime] = {}
             rows = await session.execute(
                 select(
                     account_snapshots.c.launch_id,
@@ -518,6 +583,8 @@ class Enricher:
                     reads.setdefault(launch_id, {})[kind] = int(count)
                     if kind == "CURVE":
                         last_curve[launch_id] = _aware(latest)  # type: ignore[assignment]
+                    elif kind == "MINT":
+                        last_mint[launch_id] = _aware(latest)  # type: ignore[assignment]
                 elif status == ReadStatus.NOT_FOUND and kind == "CURVE":
                     not_found[launch_id] = not_found.get(launch_id, 0) + int(count)
             totals: dict[UUID, int | None] = {}
@@ -543,6 +610,7 @@ class Enricher:
                 total=totals.get(record.id),
                 due_windows=tuple(due.get(record.id, ())),
                 last_curve_read=last_curve.get(record.id),
+                last_mint_read=last_mint.get(record.id),
             )
             for record in records
         ]
@@ -553,7 +621,10 @@ class Enricher:
         """One planned pass, within `max_credits` when given. BudgetExhausted
         propagates (the caller pauses enrichment or stops the run)."""
         now = self._wall()
-        full = plan(await self.candidates(now), now=now, caps=self.caps)
+        candidates = await self.candidates(now)
+        full = plan(candidates, now=now, caps=self.caps)
+        if self.extra_reads is not None:
+            return await self._merged_pass(candidates, full, now, max_credits)
         work = full if max_credits is None else full.within(max_credits)
         report = EnrichmentReport(
             planned_credits=work.credits(), deferred_credits=full.credits() - work.credits()
@@ -567,6 +638,101 @@ class Enricher:
         for record in work.latency:
             await self._latency(record, report)
         return report
+
+    async def _merged_pass(
+        self,
+        candidates: Sequence[Candidate],
+        full: Plan,
+        now: datetime,
+        max_credits: int | None,
+    ) -> EnrichmentReport:
+        assert self.extra_reads is not None
+        by_id = {c.record.id: c for c in candidates}
+        extras = [
+            (by_id[launch_id].record, purpose)
+            for launch_id, purpose in self.extra_reads(now)
+            if launch_id in by_id
+        ]
+        refresh = self.mint_refresh
+        stale = {
+            c.record.id
+            for c in candidates
+            if refresh is not None
+            and (c.last_mint_read is None or now - c.last_mint_read >= refresh)
+        }
+        items = merge_plan(full, extras, stale_mints=stale)
+        budget = None if max_credits is None else max(0, max_credits)
+        holders, latency = list(full.holders), list(full.latency)
+        while (
+            budget is not None
+            and items
+            and (merged_calls(items) + 2 * len(holders) + 10 * len(latency) > budget)
+        ):
+            if latency:
+                latency.pop()
+            elif holders:
+                holders.pop()
+            else:
+                items.pop()  # the probes go first, then the latest due reads
+        planned = merged_calls(items) + 2 * len(holders) + 10 * len(latency)
+        report = EnrichmentReport(
+            planned_credits=planned,
+            deferred_credits=max(
+                0,
+                merged_calls(merge_plan(full, extras, stale_mints=set()))
+                + 2 * len(full.holders)
+                + 10 * len(full.latency)
+                - planned,
+            ),
+        )
+        self.last_merged = []
+        chunk: list[ReadItem] = []
+        for item in items:
+            if merged_keys([*chunk, item]) > MAX_MULTIPLE_ACCOUNTS:
+                await self._combined(chunk, report)
+                chunk = []
+            chunk.append(item)
+        if chunk:
+            await self._combined(chunk, report)
+        for record, was_sampled in holders:
+            await self._holders(record, was_sampled, report)
+        for record in latency:
+            await self._latency(record, report)
+        return report
+
+    async def _combined(self, batch: Sequence[ReadItem], report: EnrichmentReport) -> None:
+        keys: list[str] = []
+        for item in batch:
+            if item.mint:
+                assert item.record.mint is not None
+                keys.append(item.record.mint)
+            keys.append(item.record.curve_account)
+        answer = await self._call(
+            report, self.rpc.get_multiple_accounts(keys, commitment=READ_COMMITMENT)
+        )
+        if answer is None:
+            return
+        slot = _context_slot(answer)
+        try:
+            values = _values(answer, len(keys))
+        except ValueError:
+            report.errors.append("ACCOUNTS_MALFORMED")
+            return
+        self.last_merged.extend(batch)
+        at = 0
+        for item in batch:
+            mint: MintFacts | None = None
+            if item.mint:
+                mint = await self._decode_mint(item.record, values[at], slot, item.purpose, report)
+                at += 1
+            curve = await self._decode_curve(item.record, values[at], slot, item.purpose, report)
+            at += 1
+            if item.purpose == "DISCOVERY":
+                report.accounts_read += 1
+            else:
+                report.snapshots_read += 1
+            if mint is not None or curve is not None:
+                await self._apply(item.record.id, mint, curve, slot)
 
     async def _save(
         self,

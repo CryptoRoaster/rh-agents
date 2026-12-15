@@ -102,6 +102,10 @@ class Checkpoint(Frozen):
 
 class Wallet(Frozen):
     available: bool
+    # When the wallet memory became available (a schema-4 database's first
+    # recorded funding history); None: for the whole bundle (a wallet memory
+    # export, or a bundle written before the field existed).
+    available_since: AwareDatetime | None = None
     schema_version: int | None = None
     funding_edges: tuple[FundingEdge, ...] = ()
     creator_roles: tuple[CreatorRole, ...] = ()

@@ -362,6 +362,12 @@ def _pilot_kind(observer: dict[str, Any]) -> str:
     )
 
 
+def _trades_stored(observer: dict[str, Any]) -> int | None:
+    report = (observer.get("depth") or {}).get("report") or {}
+    value = report.get("trades_stored")
+    return int(value) if isinstance(value, int) else None
+
+
 def _pilot_summary(directory: Path) -> dict[str, Any]:
     """One pilot, as its own final or latest status says (history: never merged)."""
     observer = _json(directory / "observer-status.json")
@@ -389,6 +395,9 @@ def _pilot_summary(directory: Path) -> dict[str, Any]:
         "stream_started_at": stream.get("stream_started_at"),
         "decisions": int(analysis.get("decisions") or 0),
         "hypotheses": int(analysis.get("hypotheses") or 0),
+        # Decoded trades the depth collection stored (None: no depth report,
+        # never zero for a run that could not say).
+        "trades": _trades_stored(observer),
     }
 
 

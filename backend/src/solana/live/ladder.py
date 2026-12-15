@@ -33,6 +33,23 @@ admitted that would put the run's spend above it. The run's hard caps (run
 credits and requests, the 5-minute credit rate, the day and month ledger)
 are enforced elsewhere and stay the backstop.
 
+`frugal-ladder-v2` (PILOT03, after PILOT02's findings) changes three rules and
+nothing else; v1 stays exactly as PILOT01 and PILOT02 ran:
+
+- **Paced by the day plan.** With `pace_credits_per_day`, the rate is the
+  DISCOVERY plan (10 400 credits a day) per second, not the run cap over the
+  run: PILOT02 spent at 1 200 credits an hour, about 2.8 times a rate the day
+  plan could carry for 24 hours.
+- **An early activity check.** With `early_check_at_seconds`, a probed launch
+  is read once more early (90 s); a price that moved by `unchanged` or more
+  makes it WATCH at once (`ACTIVE_EARLY`), so a strong early mover can be
+  promoted minutes before the 300 s check. A quiet early read releases
+  nothing: the 300 s check still decides.
+- **Promotion against the paced budget with reservations** (`src.solana.live
+  .pacing`): a launch is promoted only if its whole depth plan (each task's
+  minimum cost at its due time) still fits; probes are admitted only within
+  the headroom those reservations leave.
+
 Every transition is journalled once, in order, with the evidence it used.
 """
 
@@ -46,7 +63,11 @@ from enum import StrEnum
 from typing import Any, Final
 from uuid import UUID
 
+from src.solana.live.pacing import DAY_SECONDS, PacedBudget
+
 VERSION: Final = "frugal-ladder-v1"
+VERSION_V2: Final = "frugal-ladder-v2"
+# The depth collection's selection rule: the ladder chooses (both versions).
 LADDER_RULE: Final = "frugal-ladder-v1"
 # A read due at an instant counts from this long before it (the outcome
 # snapshot's own early bound, src.solana.outcomes.SNAPSHOT_EARLY).
@@ -91,6 +112,23 @@ class LadderConfig:
     deep_promote_growth: Decimal = Decimal("0.10")
     explore_share: Decimal = Decimal("0.10")
     seed: str = VERSION
+    # frugal-ladder-v2 (PILOT03); the defaults keep v1 exactly as PILOT02 ran.
+    pace_credits_per_day: int | None = None
+    early_check_at_seconds: int | None = None
+    # Credits of headroom a promotion leaves free (v2, with a paced budget).
+    promote_floor_credits: int = 0
+
+    @property
+    def v2(self) -> bool:
+        return (
+            self.pace_credits_per_day is not None
+            or self.early_check_at_seconds is not None
+            or self.promote_floor_credits != 0
+        )
+
+    @property
+    def version(self) -> str:
+        return VERSION_V2 if self.v2 else VERSION
 
     def __post_init__(self) -> None:
         if self.budget_credits <= 0 or self.horizon_seconds <= 0:
@@ -113,10 +151,27 @@ class LadderConfig:
             raise LadderRefused("read estimates are positive")
         if not self.check_at_seconds < self.deep_follow_seconds <= 1_800:
             raise LadderRefused("a deep follow ends after the check, within 30 minutes")
+        if self.pace_credits_per_day is not None and not 0 < self.pace_credits_per_day <= 20_000:
+            raise LadderRefused("a daily pace within the shared ledger's day cap")
+        if self.early_check_at_seconds is not None and not (
+            0 < self.early_check_at_seconds < self.check_at_seconds
+        ):
+            raise LadderRefused("the early check lies before the check")
+        if self.promote_floor_credits < 0:
+            raise LadderRefused("a non-negative promotion floor")
 
     def document(self) -> dict[str, Any]:
-        return {
-            "version": VERSION,
+        v2 = (
+            {
+                "pace_credits_per_day": self.pace_credits_per_day,
+                "early_check_at_seconds": self.early_check_at_seconds,
+                "promote_floor_credits": self.promote_floor_credits,
+            }
+            if self.v2
+            else {}
+        )
+        return v2 | {
+            "version": self.version,
             "budget_credits": self.budget_credits,
             "horizon_seconds": self.horizon_seconds,
             "deep_follow_seconds": self.deep_follow_seconds,
@@ -189,6 +244,7 @@ class Track:
     handed_to_depth: bool = False
     waiting_reason: str | None = None
     reached: set[Stage] = field(default_factory=set)
+    early_judged: bool = False
 
     def growth(self) -> Decimal | None:
         if self.probe is None or not self.reads or self.probe.quote <= 0:
@@ -212,10 +268,17 @@ class Ladder:
         *,
         started_at: datetime,
         journal: Callable[[Transition], None] | None = None,
+        budget: "PacedBudget | None" = None,
+        deep_plan: Callable[[datetime, datetime], tuple[tuple[datetime, int], ...]] | None = None,
     ) -> None:
+        if (budget is None) != (deep_plan is None):
+            raise LadderRefused("a paced budget and the depth plan it reserves go together")
         self.config = config
         self.started_at = started_at
         self._journal = journal
+        # v2 with the run's paced budget: reservations for planned depth work.
+        self.budget = budget
+        self.deep_plan = deep_plan
         self.tracks: dict[UUID, Track] = {}
         self.seen_reads: set[tuple[UUID, datetime]] = set()
         self.seq = 0
@@ -248,7 +311,15 @@ class Ladder:
     # -- pacing -----------------------------------------------------------------------
 
     def paced(self, now: datetime) -> int:
+        if self.budget is not None:
+            return self.budget.paced(now)
         elapsed = max(0.0, (now - self.started_at).total_seconds())
+        if self.config.pace_credits_per_day is not None:
+            return min(
+                self.config.budget_credits,
+                self.config.burst_credits
+                + int(self.config.pace_credits_per_day * elapsed / DAY_SECONDS),
+            )
         share = min(1.0, elapsed / self.config.horizon_seconds)
         return min(
             self.config.budget_credits,
@@ -342,11 +413,53 @@ class Ladder:
         found = [item for item in track.reads if due - READ_EARLY <= item.read_at <= due + grace]
         return found[0] if found else None
 
+    def _early_offset(self, track: Track) -> int | None:
+        """The early check still to judge for this probe (v2), else None."""
+        early = self.config.early_check_at_seconds
+        if early is None or track.early_judged or track.probe is None:
+            return None
+        if track.probe.read_at >= self._due(track, early) - READ_EARLY:
+            track.early_judged = True  # probed late: the probe is the early read
+            return None
+        return early
+
+    def _judge_early(self, track: Track, now: datetime) -> bool:
+        """v2: an early move makes the launch WATCH at once; True when it moved."""
+        early = self._early_offset(track)
+        if early is None:
+            return False
+        read = self._read_for(track, early)
+        if read is None or read is track.probe:
+            if now > self._due(track, early) + timedelta(seconds=self.config.read_grace_seconds):
+                track.early_judged = True  # not read in time: the check still decides
+            return False
+        track.early_judged = True
+        assert track.probe is not None
+        change = _change(track.probe, read)
+        if read.complete:
+            self._move(track, Stage.RELEASED, "CURVE_COMPLETE", now, read_at=read.read_at)
+            return True
+        if change is not None and change >= self.config.unchanged:
+            track.watched_through = early
+            self._move(
+                track,
+                Stage.WATCH,
+                "ACTIVE_EARLY",
+                now,
+                read_at=read.read_at,
+                change=change,
+                growth=track.growth(),
+            )
+            return True
+        return False  # quiet early: never released on it, the check decides
+
     def _judge_probe(self, track: Track, now: datetime) -> None:
         if track.probe is None and track.reads:
             track.probe = track.reads[0]
         if track.probe is not None and track.probe.complete:
             self._move(track, Stage.RELEASED, "CURVE_COMPLETE", now, read_at=track.probe.read_at)
+            return
+        if self._judge_early(track, now):
             return
         check = self.config.check_at_seconds
         overdue = now > self._due(track, check) + timedelta(seconds=self.config.read_grace_seconds)
@@ -423,6 +536,7 @@ class Ladder:
             key=lambda item: (item.detected_at, str(item.launch_id)),
         )
         committed = spent
+        admitted = 0
         for track in waiting:
             if track.detected_at > now:
                 continue  # not yet known at this instant
@@ -431,6 +545,22 @@ class Ladder:
                 continue
             if self.active() + self.deep_active() >= self.config.max_active:
                 self._move(track, Stage.CLAIM_ONLY, "BACKPRESSURE", now)
+                continue
+            if self.budget is not None:
+                cost = (admitted + 1) * self.config.probe_credits
+                if not self.budget.admits(now, cost):
+                    self._move(
+                        track,
+                        Stage.CLAIM_ONLY,
+                        "PACED",
+                        now,
+                        paced=self.paced(now),
+                        spent=spent,
+                        headroom=self.budget.headroom(now),
+                    )
+                    continue
+                admitted += 1
+                self._move(track, Stage.PROBE, "ADMITTED", now, paced=self.paced(now), spent=spent)
                 continue
             if committed + self.config.probe_credits > self.paced(now):
                 self._move(
@@ -450,16 +580,27 @@ class Ladder:
         ]
         candidates.sort(key=lambda pair: (-pair[0], pair[1].detected_at, str(pair[1].launch_id)))
         committed = spent
+        planned: tuple[tuple[datetime, int], ...] = ()
         promoted = sum(1 for track in self.tracks.values() if Stage.DEEP_FOLLOW in track.reached)
         for growth, track in candidates:
+            plan: tuple[tuple[datetime, int], ...] = ()
+            if self.budget is not None and self.deep_plan is not None:
+                plan = self.deep_plan(track.detected_at, now)
             if promoted >= self.config.max_deep_total:
                 reason = "DEEP_TOTAL_REACHED"
             elif self.deep_active() >= self.config.max_concurrent_deep:
                 reason = "DEEP_SLOTS_FULL"
-            elif committed + self.config.deep_estimate_credits > self.paced(now):
+            elif self.budget is not None and not self.budget.admits(
+                now, 0, extra=planned + plan, floor=self.config.promote_floor_credits
+            ):
+                reason = "DEEP_PACED"
+            elif self.budget is None and committed + self.config.deep_estimate_credits > self.paced(
+                now
+            ):
                 reason = "DEEP_PACED"
             else:
                 committed += self.config.deep_estimate_credits
+                planned += plan
                 promoted += 1
                 track.deep_since = now
                 self._move(
@@ -493,7 +634,10 @@ class Ladder:
         grace = timedelta(seconds=self.config.read_grace_seconds)
         for track in self.tracks.values():
             if track.stage == Stage.PROBE and track.probe is not None:
-                offsets: tuple[int, ...] = (self.config.check_at_seconds,)
+                early = self._early_offset(track)
+                offsets: tuple[int, ...] = (
+                    (early,) if early is not None else (self.config.check_at_seconds,)
+                )
             elif track.stage == Stage.WATCH:
                 offsets = tuple(
                     o for o in self.config.watch_at_seconds if o > track.watched_through
@@ -537,7 +681,7 @@ class Ladder:
         reasons = Counter(f"{track.stage.value}:{track.reason}" for track in self.tracks.values())
         reached = Counter(stage.value for track in self.tracks.values() for stage in track.reached)
         return {
-            "version": VERSION,
+            "version": self.config.version,
             "launches": len(self.tracks),
             "stages": dict(sorted(stages.items())),
             "stage_reasons": dict(sorted(reasons.items())),
