@@ -43,7 +43,9 @@ from src.offline.findings import AgentFinding
 from src.offline.pointintime import CaseView
 from src.offline.protected import digest
 
-ANALYSIS_VERSION: Final = "agent-analysis-v2"
+# v3 (RH-TRADE-FLOW-RECOVERY-01): SIGNAL's CREATOR_ONLY_ACTIVITY only on
+# complete or net-zero coverage; on partial coverage it abstains.
+ANALYSIS_VERSION: Final = "agent-analysis-v3"
 ROLES: Final = (
     "ORBIT",
     "ATLAS",
@@ -284,11 +286,21 @@ def signal(view: CaseView) -> dict[str, Any]:
         return _abstain("SIGNAL", "TRADE_FLOW_NOT_CAPTURED", missing=[*missing, "TRADE_FLOW"])
     others = [e for e in events if e.facts.get("trader") != creator]
     if not others:
+        # "Only the creator traded" is a claim about the trades NOT seen: it
+        # holds only on complete (or net-zero) coverage. On partial coverage it
+        # was a selection artefact (v2, PILOT03: 226 such judgements, all from
+        # a catch-up window that read the creation and nothing else).
+        if not complete:
+            return _abstain(
+                "SIGNAL",
+                "CREATOR_ONLY_SEEN_COVERAGE_PARTIAL",
+                missing=[*missing, "TRADE_FLOW_COMPLETE"],
+            )
         return _out(
             "SIGNAL",
             "ASSESSED",
             "CREATOR_ONLY_ACTIVITY",
-            basis="TOTAL" if complete else "LOWER_BOUND",
+            basis="TOTAL",
             direction="ADVERSE",
             available=["TRADE_FLOW"],
             missing=missing,

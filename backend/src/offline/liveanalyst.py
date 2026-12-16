@@ -54,7 +54,11 @@ from src.offline.contract import Bundle, BundleRefused, load
 from src.offline.pointintime import Index, KnowledgeMode
 from src.offline.protected import digest
 
-VERSION: Final = "live-analyst-v1"
+# v2 (RH-TRADE-FLOW-RECOVERY-01): the event schedule's queue decides from what
+# each instant knows (`events.Plan.causal`). v1's queue read the future
+# (whether a batch was a case's last), which PILOT03's 36 reproduction
+# mismatches and its 283 s cadence spikes came from (docs/trade-flow-recovery.md).
+VERSION: Final = "live-analyst-v2"
 UNREADABLE_ATTEMPTS: Final = 3
 LABEL: Final = "PILOT_ANALYSIS: decided during the run, analytical only, no trade release"
 HYPOTHESIS_OFFSETS: Final = strategy.OFFSETS
@@ -137,7 +141,7 @@ def _compact(record: dict[str, Any]) -> dict[str, Any]:
 class Analyst:
     root: Path
     code_version: str
-    plan: events.Plan = field(default_factory=events.Plan)
+    plan: events.Plan = field(default_factory=lambda: events.Plan(causal=True))
     settle: timedelta = timedelta(seconds=20)
     # launch -> decision offset (seconds) -> decision digest. Keyed by instant, not
     # by position: the post-hoc queue may fold a low-priority batch into a later

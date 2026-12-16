@@ -42,7 +42,9 @@ Basis = Literal["PROVIDER_STATED", "MEASURED"]
 Side = Literal["BUY", "SELL"]
 # SAMPLED: only some of the window's transactions were fetched (a transaction
 # cap or the budget); PAGE_TRUNCATED: the signature page was full, so earlier
-# signatures of the window may be missing. Both make every count a lower bound.
+# signatures of the window may be missing; UNSUPPORTED_VERSION: a fetched
+# transaction was in a version the decoder does not read (provider -32015).
+# Each makes every count a lower bound.
 GapReason = Literal[
     "DISCONNECTED",
     "RECONNECTING",
@@ -51,6 +53,7 @@ GapReason = Literal[
     "PROVIDER_ERROR",
     "SAMPLED",
     "PAGE_TRUNCATED",
+    "UNSUPPORTED_VERSION",
 ]
 _BASIS_RANK: Final = {"PROVIDER_STATED": 0, "MEASURED": 1}
 
