@@ -90,7 +90,11 @@ PROBE_AUTHORIZATIONS: Final[Mapping[str, ProbeLimits]] = {
 # Series already made: refused by code too, not only by this machine's marker.
 # RH_PUMPPORTAL_DIAGNOSIS_PILOT02 ran on 2026-12-15 (06:04:59Z): one connection,
 # HTTP 101 after 0.28 s, the first `create` event 34.7 s after the subscription.
-CONSUMED_PROBES: Final = frozenset({"RH_PUMPPORTAL_DIAGNOSIS_PILOT02"})
+# RH_PUMPPORTAL_PRECHECK_PILOT04 ran on 2026-12-16 (15:58Z): one connection,
+# SUBSCRIPTION_PROVEN after 1.7 s, no Helius request.
+CONSUMED_PROBES: Final = frozenset(
+    {"RH_PUMPPORTAL_DIAGNOSIS_PILOT02", "RH_PUMPPORTAL_PRECHECK_PILOT04"}
+)
 
 
 def _now() -> datetime:
