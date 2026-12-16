@@ -1,9 +1,13 @@
 # Trade flow recovery (RH-TRADE-FLOW-RECOVERY-01)
 
-Status: **PILOT04 PREPARED, NOT APPROVED.** `run.PILOT04` exists so that its
-limits can be reviewed and tested; `DISCOVERY_APPROVALS` stays empty, no
-approval is opened, no run was made. The budget limits are PILOT03's,
-unchanged. No provider was called for RH-TRADE-FLOW-RECOVERY-01; the
+Status: **PILOT04 open for its one run.** The operator gave the concrete
+start approval on 2026-12-16 (order RH-CONTINUOUS-OBSERVATION-PILOT-04):
+`RH_SOLANA_CONTINUOUS_PILOT_04` is the only approval in `DISCOVERY_APPROVALS`,
+for the database `solana_continuous_pilot04` only, with the limits digest
+`b4adf273eb78634bf5ef38deb284962a5ce0007d2affe270ce1a99520a73cd6e` (pinned by
+a test). The run still needs green main CI for exactly the activation commit
+and a ledger approval activated at most 300 s before the start. The budget
+limits are PILOT03's, unchanged. No provider was called for RH-TRADE-FLOW-RECOVERY-01; the
 follow-up RH-TRANSACTION-VERSION-RECOVERY-01 made one approved diagnostic of
 six `getTransaction` requests (section 2).
 
@@ -321,8 +325,16 @@ per-method cost proof; no recalibration was made.
 1. A separate order approves `RH_SOLANA_CONTINUOUS_PILOT_04` (database
    `solana_continuous_pilot04`) and opens it in `DISCOVERY_APPROVALS`.
 2. Pre-check the PumpPortal WebSocket and confirm the clock before the ledger
-   is activated (PILOT01/02 lessons).
+   is activated (PILOT01/02 lessons). The pre-check is one series of
+   `src.solana.live.probe` under `RH_PUMPPORTAL_PRECHECK_PILOT04` (PILOT02's
+   diagnosis limits: at most 3 connections, 300 s, 10 messages, no Helius
+   request); it is used once and then consumed.
 3. Version 1 is asked for and decoded in PILOT04's trade windows (section 2).
    Read the run's `versions` metrics: `REFUSED_VERSION_2` or later, or
    `UNSUPPORTED_VERSION_IN_ANSWER`, means a newer format, to be probed again
    before it is decoded; never a blanket release.
+
+The cockpit's pilot section shows a depth-runner-v4 run's decoded trades split
+into the creator's first buy, later creator trades and market buys/sells, and
+the transaction versions read and refused (`trade_mix`, `trade_decode` of the
+status file); nothing else of the UI changes.

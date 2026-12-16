@@ -68,6 +68,8 @@ from src.solana.live.run import (
     PILOT01_CAPS,
     PILOT03,
     PILOT04,
+    Refused,
+    approve_discovery,
     limits_digest,
     limits_document,
 )
@@ -348,10 +350,10 @@ def test_a_version_gap_is_partial_coverage_never_inactivity():
     assert "never zero" in missing["note"]
 
 
-# --- PILOT04: prepared on PILOT03's limits, not approved --------------------------------------
+# --- PILOT04: PILOT03's limits, open for its one run ------------------------------------------
 
 
-def test_pilot04_changes_only_the_trade_selection_and_version_and_is_not_approved():
+def test_pilot04_changes_only_the_trade_selection_and_version():
     assert PILOT04.depth is not None and PILOT03.depth is not None
     # RH-TRANSACTION-VERSION-RECOVERY-01: the trade windows also ask for version 1.
     assert PILOT04.depth == replace(
@@ -370,7 +372,8 @@ def test_pilot04_changes_only_the_trade_selection_and_version_and_is_not_approve
         "max_transaction_version": 1,
     }
     assert limits_digest(PILOT04) != limits_digest(PILOT03)
-    assert PILOT04.key not in DISCOVERY_APPROVALS and not DISCOVERY_APPROVALS
+    # Opened by its activation commit (operator's start approval of 2026-12-16).
+    assert dict(DISCOVERY_APPROVALS) == {PILOT04.key: PILOT04}
     # getTransaction stays reserved at 10 credits; the budget rules are PILOT03's.
     assert HELIUS_RESERVED_CREDITS["getTransaction"] == 10
     assert PILOT04.run_limits == PILOT03.run_limits and PILOT04.ladder == PILOT03.ladder
@@ -546,3 +549,33 @@ def test_the_fixture_creator_buy_is_a_real_decoder_input():
         == []
     )
     assert key("pp-creator:" + launch.label) == launch.creator
+
+
+def test_pilot04_is_open_for_its_own_database_only() -> None:
+    from src.solana.live.run import CONSUMED_APPROVALS
+
+    assert PILOT04.key == "RH_SOLANA_CONTINUOUS_PILOT_04"
+    assert PILOT04.database == "solana_continuous_pilot04"
+    assert PILOT04.key not in CONSUMED_APPROVALS
+    environ = {
+        "SOLANA_LIVE_OBSERVATION_APPROVAL": PILOT04.key,
+        "SOLANA_RPC_HTTP_URL": "https://rpc.invalid/?api-key=never-sent",
+    }
+    _, approval = approve_discovery(
+        environ
+        | {"SOLANA_DISCOVERY_DATABASE_URL": "postgresql+asyncpg://u@/solana_continuous_pilot04"}
+    )
+    assert approval is PILOT04
+    for other in (
+        "solana_continuous_pilot03",
+        "solana_continuous_pilot02",
+        "solana_continuous_pilot01",
+    ):
+        with pytest.raises(Refused):
+            approve_discovery(
+                environ | {"SOLANA_DISCOVERY_DATABASE_URL": f"postgresql+asyncpg://u@/{other}"}
+            )
+    # The rules frozen before any outcome: the digest the start approval names.
+    assert limits_digest(PILOT04) == (
+        "b4adf273eb78634bf5ef38deb284962a5ce0007d2affe270ce1a99520a73cd6e"
+    )

@@ -178,6 +178,40 @@ describe("PilotSection", () => {
     ).toContain("6.7 s");
   });
 
+  it("splits a v4 run's trades by creator and market and shows the transaction versions", () => {
+    const pilot = pilot03();
+    pilot.observer!.depth!.report = {
+      ...pilot.observer!.depth!.report!,
+      runner: "depth-runner-v4",
+      trade_decode: {
+        TRADES: 14,
+        TX_VERSION_0: 5,
+        TX_VERSION_1: 7,
+        TX_VERSION_LEGACY: 2,
+        REFUSED_VERSION_2: 1,
+      },
+      trade_mix: {
+        "MAYHEM:MARKET_SELL": 1,
+        "STANDARD:CREATOR_FIRST_BUY": 3,
+        "STANDARD:CREATOR_SELL": 2,
+        "STANDARD:MARKET_BUY": 6,
+        "STANDARD:MARKET_SELL": 2,
+      },
+    };
+    const view = render(<PilotSection pilot={pilot} />);
+    const mix = view.getByTestId("pilot-trade-mix").textContent ?? "";
+    expect(mix).toContain("Creator-Erstkauf3");
+    expect(mix).toContain("Spätere Creator-Trades2 (0 Käufe, 2 Verkäufe)");
+    expect(mix).toContain("Markt-Käufe / -Verkäufe6 / 3");
+    expect(mix).toContain("v0: 5, v1: 7, legacy: 2");
+    expect(mix).toContain("verweigert: v2: 1");
+  });
+
+  it("shows no trade split for a runner that does not report one", () => {
+    const view = render(<PilotSection pilot={pilot03()} />);
+    expect(view.queryByTestId("pilot-trade-mix")).toBeNull();
+  });
+
   it("says a run without a depth report reported no trades, never zero", () => {
     const view = render(<PilotSection pilot={report("LIVE_OBSERVATION")} />);
     expect(view.container.textContent).toContain(
