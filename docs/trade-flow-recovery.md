@@ -3,7 +3,9 @@
 Status: **PILOT04 PREPARED, NOT APPROVED.** `run.PILOT04` exists so that its
 limits can be reviewed and tested; `DISCOVERY_APPROVALS` stays empty, no
 approval is opened, no run was made. The budget limits are PILOT03's,
-unchanged. No provider was called for this work.
+unchanged. No provider was called for RH-TRADE-FLOW-RECOVERY-01; the
+follow-up RH-TRANSACTION-VERSION-RECOVERY-01 made one approved diagnostic of
+six `getTransaction` requests (section 2).
 
 Every number below carries its origin:
 
@@ -13,7 +15,10 @@ Every number below carries its origin:
 - **REPLAYED**: the live analyst replaying PILOT03's final bundle offline
   (`liveanalyst.simulate`, 15 s cadence, 10 s settle, as the run);
 - **SIMULATED**: the real observer in virtual time on the labelled synthetic
-  stream (`src/solana/live/load_fixture.py`), no provider.
+  stream (`src/solana/live/load_fixture.py`), no provider;
+- **PROBED**: the answers of the one-time diagnostic `RH_SOLANA_VERSION_PROBE_01`
+  (2026-12-16, six historical signatures, recorded in
+  `backend/tests/solana/fixtures/transaction_version_probe_01.json`).
 
 ## 1. What PILOT03 captured (HISTORICAL)
 
@@ -42,41 +47,78 @@ The one read per window therefore duplicated what the claim already stated.
 
 **Cause 2, versions.** 14 of PILOT03's 27 `getTransaction` calls answered
 `-32015` (12 in trade windows, all on the two STANDARD curves; 0 of 9 on
-MAYHEM curves). The share rose over the runs: PILOT02 1/9, LIVE04 69/534,
+MAYHEM curves; the other 2 in the funding search of launch 88224cfb's
+creator wallet, whose two oldest history entries were both refused:
+`solana_wallet_funding.coverage = FUNDING_UNREADABLE`, `transactions_refused =
+[RPC_-32015, RPC_-32015]`; the observer's total `RPC_-32015 = 14` is the sum). The share rose over the runs: PILOT02 1/9, LIVE04 69/534,
 LIVE05 150/413, PILOT03 14/27.
 
 ## 2. Transaction versions
 
-`RpcClient.get_transaction` sends `{"encoding": "json", "commitment": …,
-"maxSupportedTransactionVersion": 0}`. `-32015` is the node refusing a
-transaction newer than the requested maximum. No database kept the error
-text: `RpcClient` recorded only `RPC_-32015`, so **the refused version is not
-recoverable for any past run**.
+`RpcClient.get_transaction` sent `{"encoding": "json", "commitment": …,
+"maxSupportedTransactionVersion": 0}` in every run so far. `-32015` is the node
+refusing a transaction newer than the requested maximum. No database kept the
+error text (`RpcClient` recorded only `RPC_-32015`) and no refused signature
+of a trade window was stored, so the version could not be read back from
+PILOT03 itself.
 
-The decoder reads pump.fun's TradeEvent from the `Program data` log or from
-the Anchor self-CPI inner instruction, and resolves v0 address-table accounts
-from `meta.loadedAddresses`; token and SOL balances are not decoder input.
-That is proven for `legacy` and `0` (tests with ALT and inner-CPI carriers).
-A version-1 (SIMD-0385) transaction has never been seen in an answer, so its
-envelope is **not verified** and version 1 is **not requested**: requesting it
-without a recorded answer would accept an unverified layout.
+**Documentation (no request).** Transaction v1 (SIMD-0385, version byte
+0x81, up to 4 096 bytes, no address lookup tables, compute budget in the
+message header) is active on mainnet since epoch 1035 (2026-09-15, Chainstack;
+feature `txv1aq4pp281K9um3tnPgkfX8UqtFT6wcVW3hNezGLL`). Helius documents that
+a request with `maxSupportedTransactionVersion` 0 or absent fails with
+`-32015` on a v1 transaction. Agave refuses exactly the versions above the
+requested maximum, so at 0 only version 1 can have been refused; the docs did
+not show a complete `json` answer (`header`, `loadedAddresses`).
 
-What changed:
+**Diagnostic (PROBED, `RH_SOLANA_VERSION_PROBE_01`).** One approval in the
+shared provider ledger (scope `TRANSACTION_VERSION_DIAGNOSTIC`,
+`getTransaction` only, 6 requests, 60 reserved credits, consumer MONITORING),
+run by `src.solana.live.version_probe` under the cost calibration's guards
+(guarded transport, no retries, ≥ 1 s between requests, exclusivity, host
+clock attested by SNTP, external watchdog, approval locked on any halt).
+Targets were historical signatures only:
 
-- `RpcError.refused_version`: the number in the node's message
-  (`Transaction version (N) is not supported …`), parsed from the first 512
-  characters only; nothing else of the message is kept. `-32015` windows now
-  note `REFUSED_VERSION_<N>` or `REFUSED_VERSION_UNKNOWN`.
-- `DECODABLE_TRANSACTION_VERSIONS = ("legacy", 0)`: an answer carrying any
-  other version is refused before decoding (`UNSUPPORTED_VERSION_IN_ANSWER`),
-  never decoded on hope. Decoded answers note `TX_VERSION_LEGACY` / `TX_VERSION_0`.
+| # | Target | Asked | Answer |
+| --- | --- | --- | --- |
+| 1 | `5DcU4P…7doo`: the oldest entry of 88224cfb's creator wallet, refused by PILOT03 | version 0, as PILOT03 | `-32015`, **version 1** named |
+| 2 | the same signature | version 1 | `version: 1` (a Jupiter USDC→SOL swap funding the wallet) |
+| 3–6 | four pump.fun trades the LIVE observation logged on 2026-12-06 (version-blind `logsSubscribe`), seeded order | version 1 | `1`, `0`, `0`, `legacy` |
+
+6 requests sent, 6 answered, 60 credits reserved, 0 retries, approval
+`CONSUMED`. **The refused version is 1.**
+
+The real version-1 answer in `json`: `version: 1` (integer); `transaction.message`
+keeps `accountKeys`, `header`, `instructions`, `recentBlockhash`; it has no
+`addressTableLookups` and a new `transactionConfig` (`computeUnitLimit`,
+`heapSize`, `loadedAccountsDataSizeLimit`, `priorityFee`); `meta` keeps
+`innerInstructions`, `logMessages` and `loadedAddresses` (empty). The decoder
+reads none of the new fields. Decoded with version 1 allowed, the v1 trade
+(`3VVrS9w6…`) gives exactly the TradeEvent its log recorded (side, trader,
+token and SOL amounts, slot); so do the v0 (one with a lookup table) and
+legacy ones, unchanged.
+
+What changed (RH-TRADE-FLOW-RECOVERY-01, then RH-TRANSACTION-VERSION-RECOVERY-01):
+
+- `RpcError.refused_version`: the number in the node's message, parsed from
+  the first 512 characters only. `-32015` windows note `REFUSED_VERSION_<N>`
+  or `REFUSED_VERSION_UNKNOWN`.
+- `DECODABLE_TRANSACTION_VERSIONS = ("legacy", 0)` stays what every runner
+  up to v3 asks for and decodes. `VERIFIED_TRANSACTION_VERSIONS = ("legacy",
+  0, 1)`; `DepthConfig.max_transaction_version` (0 or 1, 1 only in
+  depth-runner-v4) sets both the request's `maxSupportedTransactionVersion`
+  and what the trade decoder accepts. An answer above the asked version, or
+  one claiming version 1 with lookup tables or loaded addresses, is not
+  decoded (`UNSUPPORTED_VERSION_IN_ANSWER`). Version 2 or later is refused by
+  the node and stays a labelled gap.
 - depth-runner-v4 gives refused transactions their own gap reason,
   `UNSUPPORTED_VERSION`, which `market.py` classes as SAMPLED: partial, never
   inactivity.
-
-The first PILOT04 window that meets `-32015` will record which version was
-refused; only with that recorded answer can a later order decide whether to
-request version 1.
+- The wallet funding search keeps asking at version 0 in every runner: the
+  wallet decoder (funding edges) is not verified for version 1, so a v1
+  funding stays `FUNDING_UNREADABLE`, never `NO_FUNDING_IN_OLDEST`.
+- `PILOT04.depth.max_transaction_version = 1`: the same requests at the same
+  reservation, now answered instead of refused.
 
 ## 3. Trade selection (`depth-runner-v4`, `market-first-v1`)
 
@@ -171,6 +213,22 @@ default since `live-analyst-v2`):
 | latency max (p50 / p90) | 291.7 s (17.9 / 23.6) | 25.0 s | **25.0 s** (17.9 / 23.6) |
 | live decisions / post-hoc / reproduced | 29 161 / 29 067 / 29 064 | 28 816 / 28 816 / 28 814 | 28 816 / 28 816 / **28 816** |
 
+**Decision counts: 29 160 live, 28 816 reproduced.** The 344 decisions are
+not lost evidence; they are the difference between two schedules of the same
+evidence:
+
+| Step | Decisions | Why |
+| --- | ---: | --- |
+| PILOT03 live analyst (HISTORICAL, v1) | 29 160 | 329 snapshots at irregular instants (cadence spikes to 283 s); 2 pending at the stop, 91 folded later |
+| v1 replay, decided live (REPLAYED) | 29 161 | 456 snapshots exactly every 15 s; under v1 the count depends on what each snapshot knew, so live and replay differ by one |
+| v1 replay, post-hoc on the final bundle | 29 067 | −94: decisions that existed only live; a case's last low-priority batch became a decision, then was folded once a successor appeared (the queue look-ahead) |
+| v2, live = post-hoc = reproduced | 28 816 | −251: v2 folds a low-priority batch meeting a full queue whether or not a successor exists (`deferred_low_priority_batches` 3 918 → 4 169 on the final bundle, 278 of them `deferred_without_successor`, −27 knock-on); the creator-period change moves triggers but no count (queue-only v2: also 28 816) |
+
+Under v2 the count no longer depends on snapshot timing: every decision a
+snapshot plans stays planned (`test_causal_schedule.py`). The final bundle
+planned directly gives 29 071 (v1) and 28 820 (v2); the replay's post-hoc
+counts stop 4 decisions earlier, at the replay's horizon.
+
 v1 stays the offline default (`Plan()`), so earlier replays keep their
 digests. `tests/offline/test_causal_schedule.py` reproduces both defects on
 synthetic bundles and checks that, under v2, no trigger already due changes
@@ -188,35 +246,35 @@ transaction carries the creator's first buy, as on chain, and a share of
 `getTransaction` calls is refused with `-32015` naming version 1.
 `--refused-share 0.52` is PILOT03's measured share (14/27).
 
-| SIMULATED | PILOT03, refused 0 | PILOT04, refused 0 | PILOT03, refused 0.52 | PILOT04, refused 0.52 |
-| --- | ---: | ---: | ---: | ---: |
-| Reserved credits / requests | 953 / 377 | 955 / 379 | 953 / 377 | 953 / 377 |
-| Deep follows | 9 | 10 | 9 | 9 |
-| Decoded trades | 28 | 27 | 14 | 11 |
-| Creator first buys among them | 7 | 0 | 7 | 0 |
-| **Market buys / sells** | 18 / 3 | **24 / 3** | 5 / 2 | **9 / 2** |
-| Launches with market trades | 6 | 7 | 3 | 5 |
-| Windows COMPLETE_NO_ACTIVITY / PARTIAL / NET_ZERO_NOT_READ | 1 / 15 / 2 | 1 / 15 / 2 | 1 / 15 / 2 | 1 / 15 / 2 |
-| Transactions refused (`-32015`) | 0 | 0 | 14 | 17 |
-| **Reserved credits per market trade** | 45.4 | **35.4** | 136.1 | **86.6** |
-| Requests per market trade | 18.0 | 14.0 | 53.9 | 34.3 |
-| Stop | `DURATION_REACHED` | `DURATION_REACHED` | `DURATION_REACHED` | `DURATION_REACHED` |
+| SIMULATED | PILOT03, refused 0 | PILOT04, refused 0 | PILOT03, refused 0.52 | PILOT04, refused 0.52 | PILOT04 + v1, refused 0.52 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reserved credits / requests | 953 / 377 | 955 / 379 | 953 / 377 | 953 / 377 | 953 / 377 |
+| Deep follows | 9 | 10 | 9 | 9 | 9 |
+| Decoded trades | 28 | 27 | 14 | 11 | 28 |
+| Creator first buys among them | 7 | 0 | 7 | 0 | 0 |
+| **Market buys / sells** | 18 / 3 | **24 / 3** | 5 / 2 | **9 / 2** | **25 / 3** |
+| Launches with market trades | 6 | 7 | 3 | 5 | 7 |
+| Windows COMPLETE_NO_ACTIVITY / PARTIAL / NET_ZERO_NOT_READ | 1 / 15 / 2 | 1 / 15 / 2 | 1 / 15 / 2 | 1 / 15 / 2 | 1 / 15 / 2 |
+| Transactions refused (`-32015`) | 0 | 0 | 14 | 17 | 0 (17 answered as version 1) |
+| **Reserved credits per market trade** | 45.4 | **35.4** | 136.1 | **86.6** | **34.0** |
+| Requests per market trade | 18.0 | 14.0 | 53.9 | 34.3 | 13.5 |
+| Stop | `DURATION_REACHED` | `DURATION_REACHED` | `DURATION_REACHED` | `DURATION_REACHED` | `DURATION_REACHED` |
 
 At PILOT03's own launch rate (`--launches 2777`, 2 772 detected), same
 stream per column pair:
 
-| SIMULATED, 2 777 launches | PILOT03, refused 0 | PILOT04, refused 0 | PILOT03, refused 0.52 | PILOT04, refused 0.52 |
-| --- | ---: | ---: | ---: | ---: |
-| Reserved credits / requests | 937 / 415 | 948 / 417 | 938 / 416 | 941 / 410 |
-| Deep follows | 17 | 16 | 14 | 10 |
-| Decoded trades (creator first buys) | 15 (5) | 16 (0) | 12 (6) | 12 (0) |
-| **Market buys / sells** | 9 / 1 | **13 / 3** | 5 / 1 | **11 / 1** |
-| Launches with market trades | 2 | 5 | 3 | 6 |
-| Windows PARTIAL / NET_ZERO_NOT_READ | 6 / 4 | 7 / 4 | 9 / 5 | 13 / 5 |
-| Transactions refused (`-32015`) | 0 | 0 | 6 | 11 |
-| **Reserved credits per market trade** | 93.7 | **59.2** | 156.3 | **78.4** |
-| Requests per market trade | 41.5 | 26.1 | 69.3 | 34.2 |
-| Stop | `DURATION_REACHED` | `DURATION_REACHED` | `DURATION_REACHED` | `DURATION_REACHED` |
+| SIMULATED, 2 777 launches | PILOT03, refused 0 | PILOT04, refused 0 | PILOT03, refused 0.52 | PILOT04, refused 0.52 | PILOT04 + v1, refused 0.52 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reserved credits / requests | 937 / 415 | 948 / 417 | 938 / 416 | 941 / 410 | 935 / 395 |
+| Deep follows | 17 | 16 | 14 | 10 | 16 |
+| Decoded trades (creator first buys) | 15 (5) | 16 (0) | 12 (6) | 12 (0) | 15 (0) |
+| **Market buys / sells** | 9 / 1 | **13 / 3** | 5 / 1 | **11 / 1** | **12 / 3** |
+| Launches with market trades | 2 | 5 | 3 | 6 | 3 |
+| Windows PARTIAL / NET_ZERO_NOT_READ | 6 / 4 | 7 / 4 | 9 / 5 | 13 / 5 | 5 / 4 |
+| Transactions refused (`-32015`) | 0 | 0 | 6 | 11 | 0 (8 answered as version 1) |
+| **Reserved credits per market trade** | 93.7 | **59.2** | 156.3 | **78.4** | **62.3** |
+| Requests per market trade | 41.5 | 26.1 | 69.3 | 34.2 | 26.3 |
+| Stop | `DURATION_REACHED` | `DURATION_REACHED` | `DURATION_REACHED` | `DURATION_REACHED` | `DURATION_REACHED` |
 
 (PILOT03 itself, HISTORICAL: 9 decoded trades, 8 creator first buys, 1 market
 buy, 858 reserved credits.) The deep follows differ between columns because
@@ -237,11 +295,23 @@ and reproducibility by the replay of section 6.
 These are synthetic streams: they show the selection's effect at equal cost,
 not PILOT04's yield.
 
+**With version 1 (RH-TRANSACTION-VERSION-RECOVERY-01, last column).** The
+fixture answers a request for version 1 with the transactions it otherwise
+refuses (`served_v1`). At the same budget and PILOT03's refusal share, every
+refusal becomes a read: 0 transactions refused; on the reference stream 28
+market trades instead of 11 (34.0 instead of 86.6 reserved credits per
+market trade, the level of no refusals at all), at PILOT03's rate 15 instead
+of 12 (62.3 instead of 78.4). The rate stream's launches with market trades
+fell (3 vs 6): a different read result changes which launches the ladder
+follows later (16 vs 10 deep follows), and the counts are small. Direction,
+not yield.
+
 ## 8. Budget and cost (unchanged)
 
 PILOT04's run limits, ladder, credit reservations and pacing are PILOT03's
 (`tests/solana/test_trade_flow_recovery.py` compares them field by field);
-only `depth.trade_selection` differs. `getTransaction` keeps its 10-credit
+only `depth.trade_selection` and `depth.max_transaction_version` differ (a
+version-1 answer is one request at the same 10-credit reservation). `getTransaction` keeps its 10-credit
 reservation. PILOT03 billed +424 credits for 424 answered requests
 (HISTORICAL): one credit per answered request in aggregate, **not** a
 per-method cost proof; no recalibration was made.
@@ -252,5 +322,7 @@ per-method cost proof; no recalibration was made.
    `solana_continuous_pilot04`) and opens it in `DISCOVERY_APPROVALS`.
 2. Pre-check the PumpPortal WebSocket and confirm the clock before the ledger
    is activated (PILOT01/02 lessons).
-3. Read the refused versions the run records before deciding anything about
-   version 1.
+3. Version 1 is asked for and decoded in PILOT04's trade windows (section 2).
+   Read the run's `versions` metrics: `REFUSED_VERSION_2` or later, or
+   `UNSUPPORTED_VERSION_IN_ANSWER`, means a newer format, to be probed again
+   before it is decoded; never a blanket release.

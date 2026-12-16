@@ -150,8 +150,20 @@ TRADE_SELECTIONS: Final = frozenset({TRADE_SELECTION_OLDEST_FIRST, TRADE_SELECTI
 # provider (-32015) and labelled with the version it names (`REFUSED_VERSION_n`,
 # or `REFUSED_VERSION_UNKNOWN` when the answer does not say); an answer that
 # carries any other version is never decoded (`UNSUPPORTED_VERSION_IN_ANSWER`).
-# Version 1 (SIMD-0385) is NOT_VERIFIED: no recorded answer proves how it reads.
 DECODABLE_TRANSACTION_VERSIONS: Final = ("legacy", 0)
+# Version 1 (SIMD-0385, on mainnet since epoch 1035) is VERIFIED for this
+# decoder by RH_SOLANA_VERSION_PROBE_01 (RH-TRANSACTION-VERSION-RECOVERY-01):
+# the node named version 1 in the -32015 PILOT03 met, and a real version-1
+# pump.fun trade read at `maxSupportedTransactionVersion: 1` decoded to exactly
+# the TradeEvent its program log recorded. In `json` a version-1 message keeps
+# `accountKeys`, `header`, `instructions` and the meta's inner instructions and
+# logs; it has no `addressTableLookups` (version 1 has no lookup tables) and
+# its `meta.loadedAddresses` are empty. An answer claiming version 1 that does
+# not have that shape is not decoded. Only a runner that asks for version 1
+# (`DepthConfig.max_transaction_version`, depth-runner-v4) reads it; version 2
+# or later stays refused and PARTIAL.
+VERIFIED_TRANSACTION_VERSIONS: Final = ("legacy", 0, 1)
+MAX_TRANSACTION_VERSIONS: Final = frozenset({0, 1})
 # What one trade window observed (`metrics.observation`), kept apart:
 # COMPLETE: every successful signature of a page that was not full was fetched
 # and decoded; COMPLETE_NO_ACTIVITY: the same, with no successful signature
@@ -252,6 +264,9 @@ class DepthConfig:
     # depth-runner-v4 (PILOT04, prepared): the trade selection rule; the
     # default keeps v1–v3 exactly as they ran.
     trade_selection: str = TRADE_SELECTION_OLDEST_FIRST
+    # depth-runner-v4: the highest transaction version asked for and decoded
+    # (`maxSupportedTransactionVersion`); 0 keeps v1–v3 exactly as they ran.
+    max_transaction_version: int = 0
 
     def __post_init__(self) -> None:
         if self.selection not in {SELECTION_RULE, LADDER_RULE}:
@@ -300,6 +315,13 @@ class DepthConfig:
             raise DepthRefused(f"unknown trade selection {self.trade_selection}")
         if self.market_first and not self.late_plan:
             raise DepthRefused("the market-first selection belongs to the late plan")
+        if (
+            isinstance(self.max_transaction_version, bool)
+            or self.max_transaction_version not in MAX_TRANSACTION_VERSIONS
+        ):
+            raise DepthRefused("transaction versions 0 or 1 only (verified decoders)")
+        if self.max_transaction_version and not self.market_first:
+            raise DepthRefused("version-1 transactions belong to depth-runner-v4")
 
     @property
     def v2(self) -> bool:
@@ -348,7 +370,14 @@ class DepthConfig:
             else {}
         )
         # Only a v4 document names its selection: v1–v3 digests stay as pinned.
-        v4 = {"trade_selection": self.trade_selection} if self.market_first else {}
+        v4 = (
+            {
+                "trade_selection": self.trade_selection,
+                "max_transaction_version": self.max_transaction_version,
+            }
+            if self.market_first
+            else {}
+        )
         return (
             v2
             | v3
@@ -605,14 +634,39 @@ def choose_signatures(
     return spread(market, count, oldest_first=False), len(market) < len(items)
 
 
-def _transaction_version(result: Any) -> str | None:
-    """`legacy`, `0`, or None when the answer carries a version not decoded here."""
+def decodable_versions(max_version: int) -> tuple[str | int, ...]:
+    """What a runner asking `maxSupportedTransactionVersion: max_version` decodes."""
+    if isinstance(max_version, bool) or max_version not in MAX_TRANSACTION_VERSIONS:
+        raise DepthRefused(f"no verified decoder for transaction version {max_version}")
+    return VERIFIED_TRANSACTION_VERSIONS[: max_version + 2]
+
+
+def _transaction_version(
+    result: Any, decodable: Sequence[str | int] = DECODABLE_TRANSACTION_VERSIONS
+) -> str | None:
+    """`legacy`, `0`, `1`, or None when the answer carries a version not decoded here."""
     version = result.get("version", "legacy") if isinstance(result, dict) else None
     if version == "legacy":
         return "legacy"
-    if type(version) is int and version in DECODABLE_TRANSACTION_VERSIONS:
-        return str(version)
-    return None
+    if type(version) is not int or version not in decodable:
+        return None
+    if version == 1 and not _version_one_shape(result):
+        return None  # claims version 1 without its verified shape
+    return str(version)
+
+
+def _version_one_shape(result: dict[str, Any]) -> bool:
+    """A version-1 answer as verified: no lookup tables, nothing loaded through one."""
+    transaction, meta = result.get("transaction"), result.get("meta")
+    message = transaction.get("message") if isinstance(transaction, dict) else None
+    if not isinstance(message, dict) or not isinstance(meta, dict):
+        return False
+    if "addressTableLookups" in message:
+        return False
+    loaded = meta.get("loadedAddresses")
+    if loaded is None:
+        return True
+    return isinstance(loaded, dict) and not any(loaded.get(key) for key in loaded)
 
 
 def trade_mix(
@@ -672,11 +726,19 @@ def _prefix_trade(body: bytes) -> dict[str, Any]:
 
 
 def trades_from_transaction(
-    result: Any, *, mint: str, received_at: datetime, is_fixture: bool
+    result: Any,
+    *,
+    mint: str,
+    received_at: datetime,
+    is_fixture: bool,
+    max_version: int = 0,
 ) -> tuple[list[tradeflow.TradeEvent], Counter[str]]:
-    """The pump.fun trades of `mint` in a `getTransaction` (json) answer, MEASURED."""
+    """The pump.fun trades of `mint` in a `getTransaction` (json) answer, MEASURED.
+
+    `max_version` is the `maxSupportedTransactionVersion` the answer was asked
+    with: a version above it is never decoded, even if the provider sent it."""
     notes: Counter[str] = Counter()
-    version = _transaction_version(result)
+    version = _transaction_version(result, decodable_versions(max_version))
     if version is None:
         # Never read as if it were legacy or version 0: a gap, labelled.
         notes["UNSUPPORTED_VERSION_IN_ANSWER"] += 1
@@ -1887,7 +1949,11 @@ class DepthCollector:
                 result = await self._call(
                     task,
                     "getTransaction",
-                    self.rpc.get_transaction(entry.signature, commitment=READ_COMMITMENT),
+                    self.rpc.get_transaction(
+                        entry.signature,
+                        commitment=READ_COMMITMENT,
+                        max_supported_version=self.config.max_transaction_version,
+                    ),
                 )
             except RpcError as error:
                 if error.fatal:
@@ -1911,7 +1977,11 @@ class DepthCollector:
                 not_found += 1
                 continue
             found, decoded_notes = trades_from_transaction(
-                result, mint=item.mint, received_at=self._wall(), is_fixture=self.is_fixture
+                result,
+                mint=item.mint,
+                received_at=self._wall(),
+                is_fixture=self.is_fixture,
+                max_version=self.config.max_transaction_version,
             )
             notes.update(decoded_notes)
             events.extend(found)
@@ -1989,7 +2059,9 @@ class DepthCollector:
                 "chosen": len(chosen),
             },
             "versions": {
-                "decodable": [str(item) for item in DECODABLE_TRANSACTION_VERSIONS],
+                "decodable": [
+                    str(item) for item in decodable_versions(self.config.max_transaction_version)
+                ],
                 "decoded": {
                     key.removeprefix("TX_VERSION_"): value
                     for key, value in sorted(notes.items())
@@ -2186,6 +2258,10 @@ class DepthCollector:
                     result = await self._call(
                         task,
                         "getTransaction",
+                        # Version 0 here in every runner: the wallet decoder
+                        # (funding edges) is not verified for version 1, so a
+                        # version-1 funding stays FUNDING_UNREADABLE, never
+                        # NO_FUNDING_IN_OLDEST.
                         self.rpc.get_transaction(entry.signature, commitment=READ_COMMITMENT),
                     )
                 except RpcError as error:
@@ -2263,6 +2339,8 @@ class DepthCollector:
 
 __all__ = [
     "DECODABLE_TRANSACTION_VERSIONS",
+    "VERIFIED_TRANSACTION_VERSIONS",
+    "decodable_versions",
     "OBSERVATION_COMPLETE",
     "OBSERVATION_NET_ZERO",
     "OBSERVATION_NO_ACTIVITY",

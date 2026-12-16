@@ -496,7 +496,12 @@ PILOT03: Final = replace(
 # analyst for it is live-analyst-v2 (causal event queue). It is in no approval
 # mapping: opening it needs its own activation commit, CI and start approval.
 PILOT04_APPROVAL: Final = "RH_SOLANA_CONTINUOUS_PILOT_04"
-PILOT04_DEPTH: Final = replace(PILOT03_DEPTH, trade_selection=TRADE_SELECTION_MARKET_FIRST)
+# RH-TRANSACTION-VERSION-RECOVERY-01: trade windows ask for and decode
+# version-1 transactions (verified by RH_SOLANA_VERSION_PROBE_01); the same
+# requests, the same credits.
+PILOT04_DEPTH: Final = replace(
+    PILOT03_DEPTH, trade_selection=TRADE_SELECTION_MARKET_FIRST, max_transaction_version=1
+)
 PILOT04: Final = replace(
     PILOT03,
     key=PILOT04_APPROVAL,
@@ -589,7 +594,7 @@ FIXTURE_PILOT03_LADDER: Final = replace(
 )
 # PILOT04's rules on the synthetic stream: PILOT03's with the market-first selection.
 FIXTURE_PILOT04_DEPTH: Final = replace(
-    FIXTURE_PILOT03_DEPTH, trade_selection=TRADE_SELECTION_MARKET_FIRST
+    FIXTURE_PILOT03_DEPTH, trade_selection=TRADE_SELECTION_MARKET_FIRST, max_transaction_version=1
 )
 FIXTURE_PILOT03_OPTIONS: Final = PilotOptions(
     snapshot_seconds=10,

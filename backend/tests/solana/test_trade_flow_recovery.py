@@ -351,9 +351,13 @@ def test_a_version_gap_is_partial_coverage_never_inactivity():
 # --- PILOT04: prepared on PILOT03's limits, not approved --------------------------------------
 
 
-def test_pilot04_changes_only_the_trade_selection_and_is_not_approved():
+def test_pilot04_changes_only_the_trade_selection_and_version_and_is_not_approved():
     assert PILOT04.depth is not None and PILOT03.depth is not None
-    assert PILOT04.depth == replace(PILOT03.depth, trade_selection=TRADE_SELECTION_MARKET_FIRST)
+    # RH-TRANSACTION-VERSION-RECOVERY-01: the trade windows also ask for version 1.
+    assert PILOT04.depth == replace(
+        PILOT03.depth, trade_selection=TRADE_SELECTION_MARKET_FIRST, max_transaction_version=1
+    )
+    assert PILOT03.depth.max_transaction_version == 0
     assert PILOT04.depth.runner == RUNNER_VERSION_V4 and PILOT03.depth.runner == RUNNER_VERSION_V3
     same = {"key", "database", "depth", "order"}
     for name in PILOT03.__dataclass_fields__:
@@ -363,6 +367,7 @@ def test_pilot04_changes_only_the_trade_selection_and_is_not_approved():
     assert ours["depth"] == theirs["depth"] | {
         "runner": RUNNER_VERSION_V4,
         "trade_selection": TRADE_SELECTION_MARKET_FIRST,
+        "max_transaction_version": 1,
     }
     assert limits_digest(PILOT04) != limits_digest(PILOT03)
     assert PILOT04.key not in DISCOVERY_APPROVALS and not DISCOVERY_APPROVALS
@@ -417,8 +422,9 @@ async def _rows(sessions: Any, table: Any) -> list[Any]:
         return list((await session.execute(select(table))).mappings())
 
 
+@pytest.mark.parametrize("max_version", [1, 0])
 async def test_pilot04_rules_fetch_market_trades_and_label_every_version_gap(
-    live_sessions, tmp_path
+    live_sessions, tmp_path, max_version
 ):
     clock = SimulatedClock()
     scenario = build_scenario(clock.start)
@@ -426,7 +432,10 @@ async def test_pilot04_rules_fetch_market_trades_and_label_every_version_gap(
     http = LoadHeliusFixturePort(scenario, ws, creation_trade=True, refused_share=0.5)
     parent = tmp_path / "pilots"
     parent.mkdir(mode=0o700)
-    run = _observer(live_sessions, clock, parent / "run", FIXTURE_PILOT04_DEPTH, http, ws)
+    # PILOT04 asks for version 1; the same runner at version 0 still labels the gaps.
+    depth = replace(FIXTURE_PILOT04_DEPTH, max_transaction_version=max_version)
+    assert FIXTURE_PILOT04_DEPTH.max_transaction_version == 1
+    run = _observer(live_sessions, clock, parent / "run", depth, http, ws)
     result = await asyncio.wait_for(run.run(asyncio.Event()), 240)
     assert result.stop_reason == "DURATION_REACHED"
     assert run.depth is not None and run.depth.report.runner == RUNNER_VERSION_V4
@@ -466,16 +475,27 @@ async def test_pilot04_rules_fetch_market_trades_and_label_every_version_gap(
     fetched_creations = [row for row in trades if row["signature"] in creations]
     assert len(fetched_creations) <= by_window_reads[False]
 
-    # Every refused transaction is labelled with the version it named; none decoded.
-    refused = Counter()
+    refused, decoded = Counter(), Counter()
     for window in read:
-        refused.update(window["metrics"]["versions"]["refused"])
-        if window["metrics"]["versions"]["refused"]:
+        versions = window["metrics"]["versions"]
+        refused.update(versions["refused"])
+        decoded.update(versions["decoded"])
+        assert versions["decodable"] == ["legacy", "0", "1"][: max_version + 2]
+        if versions["refused"]:
             assert not window["complete"]
             assert "GAP_UNSUPPORTED_VERSION" in window["metrics"]["incomplete_reasons"]
-    assert refused == Counter({"1": len(http.refused)}) and http.refused
-    assert not {row["signature"] for row in trades} & set(http.refused)
-    assert run.depth.report.trade_decode["REFUSED_VERSION_1"] == len(http.refused)
+    if max_version == 1:
+        # Version-1 transactions are asked for, served and decoded: no version gap.
+        assert http.served_v1 and not http.refused and not refused
+        assert decoded["1"] == len(http.served_v1)
+        assert set(http.served_v1) & {row["signature"] for row in trades}
+        assert run.depth.report.trade_decode["TX_VERSION_1"] == len(http.served_v1)
+    else:
+        # Every refused transaction is labelled with the version it named; none decoded.
+        assert refused == Counter({"1": len(http.refused)}) and http.refused
+        assert not http.served_v1 and "1" not in decoded
+        assert not {row["signature"] for row in trades} & set(http.refused)
+        assert run.depth.report.trade_decode["REFUSED_VERSION_1"] == len(http.refused)
     # The budget: within the pace and PILOT03's caps.
     assert run.budget is not None
     assert run.helius_reserved <= run.budget.paced(clock.wall()) <= 2_000

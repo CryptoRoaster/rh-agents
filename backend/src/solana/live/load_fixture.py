@@ -27,7 +27,11 @@ What it imitates, and from where (stated, not fitted to any outcome):
   transactions is refused with JSON-RPC -32015 (`refused_share`, picked by a
   hash of the signature; PILOT03 got 14 of 27, LIVE05 150 of 413, LIVE04 69
   of 534). The refusal's message is Agave's wording for version 1. Both are
-  ASSUMPTIONS for comparing rules, never a measurement.
+  ASSUMPTIONS for comparing rules, never a measurement. A request that asks
+  for version 1 (`maxSupportedTransactionVersion: 1`, depth-runner-v4 since
+  RH-TRANSACTION-VERSION-RECOVERY-01) gets those transactions as version-1
+  answers instead (`served_v1`), shaped as RH_SOLANA_VERSION_PROBE_01 recorded
+  them.
 
 Nothing here is evidence about pump.fun. It exists to compare scheduler and
 budget rules on one identical stream (SIMULATED), before any live run.
@@ -177,6 +181,7 @@ class LoadHeliusFixturePort(DepthHeliusFixturePort):
             raise ValueError("a refused share lies within 0..1")
         self.seed, self.creation_trade, self.refused_share = seed, creation_trade, refused_share
         self.refused: list[str] = []
+        self.served_v1: list[str] = []
         self.trades = {launch.label: load_trades(launch, seed) for launch in scenario.launches}
         self._market = {trade.signature for trades in self.trades.values() for trade in trades}
         self.by_label = {launch.label: launch for launch in scenario.launches}
@@ -235,6 +240,12 @@ class LoadHeliusFixturePort(DepthHeliusFixturePort):
             await self._sleep(self.delay_seconds)
         request = json.loads(body)
         if request.get("method") == "getTransaction" and self.is_refused(request["params"][0]):
+            options = request["params"][1] if len(request["params"]) > 1 else {}
+            if int(options.get("maxSupportedTransactionVersion", -1)) >= 1:
+                # Asked for version 1: the same transaction, as a version-1 answer
+                # (no lookup tables, nothing loaded), as the probe recorded them.
+                reply = await super().post(url, body, timeout_seconds=timeout_seconds)
+                return self._as_version_one(reply, request["params"][0])
             self.calls.append("getTransaction")
             self.refused.append(request["params"][0])
             error = {"code": -32015, "message": REFUSED_V1_MESSAGE}
@@ -243,6 +254,19 @@ class LoadHeliusFixturePort(DepthHeliusFixturePort):
                 json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": error}).encode(),
             )
         return await super().post(url, body, timeout_seconds=timeout_seconds)
+
+    def _as_version_one(self, reply: HttpReply, signature: str) -> HttpReply:
+        answer = json.loads(reply.body)
+        result = answer.get("result")
+        if not isinstance(result, dict):
+            return reply
+        loaded = (result.get("meta") or {}).get("loadedAddresses") or {}
+        if any(loaded.get(key) for key in loaded):
+            return reply  # loads through a lookup table: not a version-1 transaction
+        result["version"] = 1
+        result.get("transaction", {}).get("message", {}).pop("addressTableLookups", None)
+        self.served_v1.append(signature)
+        return HttpReply(reply.status, json.dumps(answer).encode(), reply.headers)
 
 
 __all__ = [
