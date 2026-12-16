@@ -487,14 +487,15 @@ PILOT03: Final = replace(
     order="RH-MARKET-INTELLIGENCE-OPTIMIZATION-01",
     pilot_options=PILOT03_OPTIONS,
 )
-# Order RH-TRADE-FLOW-RECOVERY-01 (docs/trade-flow-recovery.md): PREPARED,
-# NOT APPROVED. PILOT03's limits, start contract, ladder and pilot options
-# unchanged; one change in the depth collection (depth-runner-v4): a trade
-# window whose budget does not cover every signature of its page spends it on
-# market transactions (newest included, spread evenly) instead of the curve's
-# creation, whose creator buy the NEW_TOKEN claim already states. The live
-# analyst for it is live-analyst-v2 (causal event queue). It is in no approval
-# mapping: opening it needs its own activation commit, CI and start approval.
+# Order RH-TRADE-FLOW-RECOVERY-01 (docs/trade-flow-recovery.md). OPEN for its
+# one run after the operator's concrete start approval of 2026-12-16
+# (RH-CONTINUOUS-OBSERVATION-PILOT-04): in DISCOVERY_APPROVALS below. PILOT03's
+# limits, start contract, ladder and pilot options unchanged; one change in the
+# depth collection (depth-runner-v4): a trade window whose budget does not
+# cover every signature of its page spends it on market transactions (newest
+# included, spread evenly) instead of the curve's creation, whose creator buy
+# the NEW_TOKEN claim already states. The live analyst for it is
+# live-analyst-v2 (causal event queue).
 PILOT04_APPROVAL: Final = "RH_SOLANA_CONTINUOUS_PILOT_04"
 # RH-TRANSACTION-VERSION-RECOVERY-01: trade windows ask for and decode
 # version-1 transactions (verified by RH_SOLANA_VERSION_PROBE_01); the same
@@ -519,7 +520,7 @@ APPROVED_RUN_DATABASES: Final = frozenset(
         PILOT01.database,
         PILOT02.database,
         PILOT03.database,
-        PILOT04.database,  # prepared, not approved: protected all the same
+        PILOT04.database,
     }
 )
 # Only these URL parameters may accompany an approved run's database: one
@@ -647,10 +648,12 @@ CONSUMED_APPROVALS: Final = frozenset(
         PILOT03_APPROVAL,
     }
 )
-# No approval is open: PILOT03 ran its one run on 2026-12-15. LIVE03, LIVE04,
-# LIVE05, PILOT01, PILOT02 and PILOT03 stay defined above as the record of what
-# their runs were allowed to do.
-DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType({})
+# Approvals `discovery-live` accepts now: PILOT04 only (one run). LIVE03,
+# LIVE04, LIVE05, PILOT01, PILOT02 and PILOT03 stay defined above as the record
+# of what their runs were allowed to do.
+DISCOVERY_APPROVALS: Final[Mapping[str, DiscoveryApproval]] = MappingProxyType(
+    {PILOT04_APPROVAL: PILOT04}
+)
 
 
 def approve_live(environ: Mapping[str, str]) -> tuple[str, str]:

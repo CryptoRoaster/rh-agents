@@ -82,6 +82,10 @@ class ProbeLimits:
 # One series per authorisation, ever (the order names it and its limits).
 PROBE_AUTHORIZATIONS: Final[Mapping[str, ProbeLimits]] = {
     "RH_PUMPPORTAL_DIAGNOSIS_PILOT02": ProbeLimits(),
+    # RH-CONTINUOUS-OBSERVATION-PILOT-04: the bounded WebSocket reachability
+    # pre-check before PILOT04's ledger activation (operator approval C of
+    # 2026-12-16), with the same limits.
+    "RH_PUMPPORTAL_PRECHECK_PILOT04": ProbeLimits(),
 }
 # Series already made: refused by code too, not only by this machine's marker.
 # RH_PUMPPORTAL_DIAGNOSIS_PILOT02 ran on 2026-12-15 (06:04:59Z): one connection,

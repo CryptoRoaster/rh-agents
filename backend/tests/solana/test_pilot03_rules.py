@@ -285,7 +285,7 @@ def test_pilot03_is_consumed_after_its_one_run_and_keeps_its_limits() -> None:
 
     assert PILOT03.key == "RH_SOLANA_CONTINUOUS_PILOT_03"
     assert PILOT03.database == "solana_continuous_pilot03"
-    assert dict(DISCOVERY_APPROVALS) == {}
+    assert PILOT03.key not in DISCOVERY_APPROVALS
     assert PILOT03.key in CONSUMED_APPROVALS
     assert PILOT03.key in LEDGER_CONSUMED and PILOT03.key in RETIRED_APPROVALS
     environ = {

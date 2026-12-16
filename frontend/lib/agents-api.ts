@@ -697,6 +697,8 @@ export interface PilotDepthReport {
   windows: Record<string, number>;
   tasks: Record<string, Record<string, number>>;
   requests: Record<string, number>;
+  /** depth-runner-v4 only: decoded trades by `<curve variant>:<kind>`. */
+  trade_mix?: Record<string, number>;
 }
 
 export interface PilotReport {

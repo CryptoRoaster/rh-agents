@@ -15,6 +15,36 @@ const NEEDS: Record<string, string> = {
   WALLET_DEEPENING: "Wallet-Vertiefung",
 };
 
+/** Sum a v4 trade mix (`<variant>:<kind>`) by kind, over every curve variant. */
+function mixByKind(mix: Record<string, number>): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [key, count] of Object.entries(mix)) {
+    const kind = key.slice(key.indexOf(":") + 1);
+    out[kind] = (out[kind] ?? 0) + count;
+  }
+  return out;
+}
+
+/** `TX_VERSION_1: 7` → `v1: 7`; refused and unsupported versions apart. */
+function versionText(decode: Record<string, number>): string {
+  const label = (v: string) =>
+    v.toLowerCase() === "legacy" ? "legacy" : `v${v}`;
+  const read = Object.entries(decode)
+    .filter(([key]) => key.startsWith("TX_VERSION_"))
+    .map(([key, n]) => `${label(key.slice("TX_VERSION_".length))}: ${n}`);
+  const refused = Object.entries(decode)
+    .filter(([key]) => key.startsWith("REFUSED_VERSION_"))
+    .map(([key, n]) => `${label(key.slice("REFUSED_VERSION_".length))}: ${n}`);
+  const unsupported = decode.UNSUPPORTED_VERSION_IN_ANSWER ?? 0;
+  return [
+    read.join(", ") || "keine gelesen",
+    refused.length ? `verweigert: ${refused.join(", ")}` : null,
+    unsupported ? `nicht unterstützt in Antwort: ${unsupported}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 const LATENCY_PARTS: Record<string, string> = {
   settle: "Settle (fest)",
   cadence: "Snapshot-Takt",
@@ -199,6 +229,9 @@ export function PilotSection({ pilot }: { pilot: PilotReport | null }) {
               </dd>
             </div>
           </dl>
+          {report.trade_mix ? (
+            <TradeMix mix={report.trade_mix} decode={report.trade_decode} />
+          ) : null}
           <dl className="offline-facts pilot-tasks" data-testid="pilot-tasks">
             {Object.entries(report.tasks).map(([need, states]) => (
               <div key={need} data-need={need}>
@@ -454,5 +487,41 @@ export function PilotSection({ pilot }: { pilot: PilotReport | null }) {
         </>
       ) : null}
     </section>
+  );
+}
+
+function TradeMix({
+  mix,
+  decode,
+}: {
+  mix: Record<string, number>;
+  decode: Record<string, number>;
+}) {
+  const kind = mixByKind(mix);
+  const n = (key: string) => kind[key] ?? 0;
+  return (
+    <dl className="offline-facts" data-testid="pilot-trade-mix">
+      <div>
+        <dt>Creator-Erstkauf</dt>
+        <dd>{n("CREATOR_FIRST_BUY") + n("CREATOR_FIRST_SELL")}</dd>
+      </div>
+      <div>
+        <dt>Spätere Creator-Trades</dt>
+        <dd>
+          {n("CREATOR_BUY") + n("CREATOR_SELL")} ({n("CREATOR_BUY")} Käufe,{" "}
+          {n("CREATOR_SELL")} Verkäufe)
+        </dd>
+      </div>
+      <div>
+        <dt>Markt-Käufe / -Verkäufe</dt>
+        <dd>
+          {n("MARKET_BUY")} / {n("MARKET_SELL")}
+        </dd>
+      </div>
+      <div>
+        <dt>Transaktionsversionen</dt>
+        <dd>{versionText(decode)}</dd>
+      </div>
+    </dl>
   );
 }
