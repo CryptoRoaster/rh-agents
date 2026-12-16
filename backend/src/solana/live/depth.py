@@ -130,6 +130,52 @@ RUNNER_VERSION: Final = "depth-runner-v1"
 RUNNER_VERSION_V2: Final = "depth-runner-v2"
 # PILOT03: plans only what is still reachable at a late (ladder) selection.
 RUNNER_VERSION_V3: Final = "depth-runner-v3"
+# PILOT04 (prepared, not approved): v3 with the market-first trade selection.
+RUNNER_VERSION_V4: Final = "depth-runner-v4"
+# Which signatures of a window's page are fetched when the budget does not
+# cover all of them (`DepthConfig.trade_selection`):
+# - oldest-first-v1 (v1–v3): a catch-up window the oldest, a later window an
+#   even spread. PILOT03: the oldest signature of a catch-up page is the
+#   curve's creation, so 8 of its 9 decoded trades were the creator's first
+#   buy, which the NEW_TOKEN claim already states (PROVIDER_STATED).
+# - market-first-v1 (v4): the creation is fetched only when every signature
+#   of the page is; otherwise the budget goes to market transactions, spread
+#   evenly over the page with the newest always included (one transaction:
+#   the newest). Nothing is fetched beyond the window's budget.
+TRADE_SELECTION_OLDEST_FIRST: Final = "oldest-first-v1"
+TRADE_SELECTION_MARKET_FIRST: Final = "market-first-v1"
+TRADE_SELECTIONS: Final = frozenset({TRADE_SELECTION_OLDEST_FIRST, TRADE_SELECTION_MARKET_FIRST})
+# The transaction versions the trade decoder reads: what a request with
+# `maxSupportedTransactionVersion: 0` can return. A newer one is refused by the
+# provider (-32015) and labelled with the version it names (`REFUSED_VERSION_n`,
+# or `REFUSED_VERSION_UNKNOWN` when the answer does not say); an answer that
+# carries any other version is never decoded (`UNSUPPORTED_VERSION_IN_ANSWER`).
+DECODABLE_TRANSACTION_VERSIONS: Final = ("legacy", 0)
+# Version 1 (SIMD-0385, on mainnet since epoch 1035) is VERIFIED for this
+# decoder by RH_SOLANA_VERSION_PROBE_01 (RH-TRANSACTION-VERSION-RECOVERY-01):
+# the node named version 1 in the -32015 PILOT03 met, and a real version-1
+# pump.fun trade read at `maxSupportedTransactionVersion: 1` decoded to exactly
+# the TradeEvent its program log recorded. In `json` a version-1 message keeps
+# `accountKeys`, `header`, `instructions` and the meta's inner instructions and
+# logs; it has no `addressTableLookups` (version 1 has no lookup tables) and
+# its `meta.loadedAddresses` are empty. An answer claiming version 1 that does
+# not have that shape is not decoded. Only a runner that asks for version 1
+# (`DepthConfig.max_transaction_version`, depth-runner-v4) reads it; version 2
+# or later stays refused and PARTIAL.
+VERIFIED_TRANSACTION_VERSIONS: Final = ("legacy", 0, 1)
+MAX_TRANSACTION_VERSIONS: Final = frozenset({0, 1})
+# What one trade window observed (`metrics.observation`), kept apart:
+# COMPLETE: every successful signature of a page that was not full was fetched
+# and decoded; COMPLETE_NO_ACTIVITY: the same, with no successful signature
+# (verified inactivity); PARTIAL: sampled, truncated, version or decode gaps
+# (counts are lower bounds); NET_ZERO_NOT_READ: the curve's reserves did not
+# change, the page was not read (net flow zero, the trade count UNKNOWN). A
+# window that was not run leaves no window row: its time is UNCOVERED
+# (missing), never inactive.
+OBSERVATION_COMPLETE: Final = "COMPLETE"
+OBSERVATION_NO_ACTIVITY: Final = "COMPLETE_NO_ACTIVITY"
+OBSERVATION_PARTIAL: Final = "PARTIAL"
+OBSERVATION_NET_ZERO: Final = "NET_ZERO_NOT_READ"
 CATCH_UP: Final = "CATCH_UP"
 SELECTION_RULE: Final = "paced-first-come-v1"
 # The continuous pilot's discovery window may run 90 minutes (two hours with
@@ -215,6 +261,12 @@ class DepthConfig:
     window_curve_max_age_seconds: float = 0.0
     # Credits of headroom a depth task leaves free for the baseline reads.
     task_floor_credits: int = 0
+    # depth-runner-v4 (PILOT04, prepared): the trade selection rule; the
+    # default keeps v1–v3 exactly as they ran.
+    trade_selection: str = TRADE_SELECTION_OLDEST_FIRST
+    # depth-runner-v4: the highest transaction version asked for and decoded
+    # (`maxSupportedTransactionVersion`); 0 keeps v1–v3 exactly as they ran.
+    max_transaction_version: int = 0
 
     def __post_init__(self) -> None:
         if self.selection not in {SELECTION_RULE, LADDER_RULE}:
@@ -259,6 +311,17 @@ class DepthConfig:
             raise DepthRefused("a reused window curve is at most 60 s old; floor not negative")
         if (self.curve_in_pass or self.window_curve_max_age_seconds) and not self.late_plan:
             raise DepthRefused("pass curve reads and reused window curves belong to the late plan")
+        if self.trade_selection not in TRADE_SELECTIONS:
+            raise DepthRefused(f"unknown trade selection {self.trade_selection}")
+        if self.market_first and not self.late_plan:
+            raise DepthRefused("the market-first selection belongs to the late plan")
+        if (
+            isinstance(self.max_transaction_version, bool)
+            or self.max_transaction_version not in MAX_TRANSACTION_VERSIONS
+        ):
+            raise DepthRefused("transaction versions 0 or 1 only (verified decoders)")
+        if self.max_transaction_version and not self.market_first:
+            raise DepthRefused("version-1 transactions belong to depth-runner-v4")
 
     @property
     def v2(self) -> bool:
@@ -270,7 +333,13 @@ class DepthConfig:
         )
 
     @property
+    def market_first(self) -> bool:
+        return self.trade_selection == TRADE_SELECTION_MARKET_FIRST
+
+    @property
     def runner(self) -> str:
+        if self.market_first:
+            return RUNNER_VERSION_V4
         if self.late_plan:
             return RUNNER_VERSION_V3
         return RUNNER_VERSION_V2 if self.v2 else RUNNER_VERSION
@@ -300,9 +369,19 @@ class DepthConfig:
             if self.late_plan
             else {}
         )
+        # Only a v4 document names its selection: v1–v3 digests stay as pinned.
+        v4 = (
+            {
+                "trade_selection": self.trade_selection,
+                "max_transaction_version": self.max_transaction_version,
+            }
+            if self.market_first
+            else {}
+        )
         return (
             v2
             | v3
+            | v4
             | {
                 "runner": self.runner,
                 "selection_rule": self.selection,
@@ -430,6 +509,11 @@ class DepthReport:
 
     # depth-runner-v3: tasks waiting for the paced budget (counted once each).
     budget_waits: int = 0
+    # depth-runner-v4: decoded trades by curve variant and kind (creator's
+    # first buy, other creator trades, market buys and sells), and windows by
+    # what they observed (`OBSERVATION_*`).
+    trade_mix: Counter[str] = field(default_factory=Counter)
+    observations: Counter[str] = field(default_factory=Counter)
 
     def as_dict(self) -> dict[str, Any]:
         return (
@@ -460,7 +544,19 @@ class DepthReport:
                 if self.runner in (RUNNER_VERSION_V2, RUNNER_VERSION_V3)
                 else {}
             )
-            | ({"budget_waits": self.budget_waits} if self.runner == RUNNER_VERSION_V3 else {})
+            | (
+                {"budget_waits": self.budget_waits}
+                if self.runner in (RUNNER_VERSION_V3, RUNNER_VERSION_V4)
+                else {}
+            )
+            | (
+                {
+                    "trade_mix": dict(sorted(self.trade_mix.items())),
+                    "observations": dict(sorted(self.observations.items())),
+                }
+                if self.runner == RUNNER_VERSION_V4
+                else {}
+            )
         )
 
 
@@ -516,6 +612,98 @@ def spread(
     return [chronological[index] for index in picks]
 
 
+def choose_signatures(
+    items: Sequence[SignatureInfo],
+    count: int,
+    *,
+    rule: str,
+    catch_up: bool,
+    creation: str | None,
+) -> tuple[list[SignatureInfo], bool]:
+    """The signatures of a newest-first page to fetch, in chain order, and whether
+    the curve's creation was in the page but left out (market-first only)."""
+    if rule == TRADE_SELECTION_OLDEST_FIRST:
+        return spread(items, count, oldest_first=catch_up), False
+    if rule != TRADE_SELECTION_MARKET_FIRST:
+        raise ValueError(f"unknown trade selection {rule}")
+    if count <= 0 or not items:
+        return [], False
+    if count >= len(items):
+        return list(reversed(items)), False  # everything: the window can be complete
+    market = [entry for entry in items if entry.signature != creation]
+    return spread(market, count, oldest_first=False), len(market) < len(items)
+
+
+def decodable_versions(max_version: int) -> tuple[str | int, ...]:
+    """What a runner asking `maxSupportedTransactionVersion: max_version` decodes."""
+    if isinstance(max_version, bool) or max_version not in MAX_TRANSACTION_VERSIONS:
+        raise DepthRefused(f"no verified decoder for transaction version {max_version}")
+    return VERIFIED_TRANSACTION_VERSIONS[: max_version + 2]
+
+
+def _transaction_version(
+    result: Any, decodable: Sequence[str | int] = DECODABLE_TRANSACTION_VERSIONS
+) -> str | None:
+    """`legacy`, `0`, `1`, or None when the answer carries a version not decoded here."""
+    version = result.get("version", "legacy") if isinstance(result, dict) else None
+    if version == "legacy":
+        return "legacy"
+    if type(version) is not int or version not in decodable:
+        return None
+    if version == 1 and not _version_one_shape(result):
+        return None  # claims version 1 without its verified shape
+    return str(version)
+
+
+def _version_one_shape(result: dict[str, Any]) -> bool:
+    """A version-1 answer as verified: no lookup tables, nothing loaded through one."""
+    transaction, meta = result.get("transaction"), result.get("meta")
+    message = transaction.get("message") if isinstance(transaction, dict) else None
+    if not isinstance(message, dict) or not isinstance(meta, dict):
+        return False
+    if "addressTableLookups" in message:
+        return False
+    loaded = meta.get("loadedAddresses")
+    if loaded is None:
+        return True
+    return isinstance(loaded, dict) and not any(loaded.get(key) for key in loaded)
+
+
+def trade_mix(
+    events: Sequence[tradeflow.TradeEvent], *, creation: str | None, creator: str | None
+) -> Counter[str]:
+    """Decoded trades by kind: the creator's first buy (the creation itself),
+    other creator trades, and market buys and sells (anyone else)."""
+    out: Counter[str] = Counter()
+    for event in events:
+        if creation is not None and event.signature == creation:
+            out["CREATOR_FIRST_BUY" if event.side == "BUY" else "CREATOR_FIRST_SELL"] += 1
+        elif creator is not None and event.trader == creator:
+            out[f"CREATOR_{event.side}"] += 1
+        else:
+            out[f"MARKET_{event.side}"] += 1
+    return out
+
+
+def window_observation(*, complete: bool, successful: int) -> str:
+    """What a window that read its page observed (`OBSERVATION_*`)."""
+    if not complete:
+        return OBSERVATION_PARTIAL
+    return OBSERVATION_COMPLETE if successful else OBSERVATION_NO_ACTIVITY
+
+
+def curve_variant_of(curve: dict[str, Any] | None) -> str:
+    """STANDARD or MAYHEM from our decoded curve read, else UNKNOWN."""
+    flag = (
+        None if curve is None or curve.get("status") != "DECODED" else curve.get("is_mayhem_mode")
+    )
+    if flag is True:
+        return "MAYHEM"
+    if flag is False:
+        return "STANDARD"
+    return "UNKNOWN"
+
+
 def _u64(body: bytes, at: int) -> int:
     return int.from_bytes(body[at : at + 8], "little")
 
@@ -538,10 +726,24 @@ def _prefix_trade(body: bytes) -> dict[str, Any]:
 
 
 def trades_from_transaction(
-    result: Any, *, mint: str, received_at: datetime, is_fixture: bool
+    result: Any,
+    *,
+    mint: str,
+    received_at: datetime,
+    is_fixture: bool,
+    max_version: int = 0,
 ) -> tuple[list[tradeflow.TradeEvent], Counter[str]]:
-    """The pump.fun trades of `mint` in a `getTransaction` (json) answer, MEASURED."""
+    """The pump.fun trades of `mint` in a `getTransaction` (json) answer, MEASURED.
+
+    `max_version` is the `maxSupportedTransactionVersion` the answer was asked
+    with: a version above it is never decoded, even if the provider sent it."""
     notes: Counter[str] = Counter()
+    version = _transaction_version(result, decodable_versions(max_version))
+    if version is None:
+        # Never read as if it were legacy or version 0: a gap, labelled.
+        notes["UNSUPPORTED_VERSION_IN_ANSWER"] += 1
+        return [], notes
+    notes[f"TX_VERSION_{version.upper()}"] += 1
     try:
         envelope = from_get_transaction(result, received_at=received_at, is_fixture=is_fixture)
     except (PayloadError, TypeError, ValueError, OverflowError):
@@ -1693,6 +1895,7 @@ class DepthCollector:
                     "basis": "DERIVED",
                     "trades": None,
                     "curve_unchanged": True,
+                    "observation": OBSERVATION_NET_ZERO,
                     "note": "curve reserves unchanged since the previous window: no request; "
                     "trades UNKNOWN (not zero)",
                 }
@@ -1703,6 +1906,7 @@ class DepthCollector:
                 ),
             )
             self.report.windows["SKIPPED_NO_CHANGE"] += 1
+            self.report.observations[OBSERVATION_NET_ZERO] += 1
             return "SKIPPED_NO_CHANGE", "CURVE_RESERVES_UNCHANGED", {}
         answer = await self._call(
             task,
@@ -1724,7 +1928,15 @@ class DepthCollector:
             item.newest_signature = page[0].signature
         ok = [entry for entry in page if not entry.failed and entry.signature not in item.fetched]
         allowed = self.transactions_allowed(task)
-        chosen = spread(ok, allowed, oldest_first=item.last_trade_end is None)
+        record = await self._launch(item.launch_id)
+        creation = None if record is None else record.first_signature
+        chosen, creation_left = choose_signatures(
+            ok,
+            allowed,
+            rule=self.config.trade_selection,
+            catch_up=item.last_trade_end is None,
+            creation=creation,
+        )
         events: list[tradeflow.TradeEvent] = []
         notes: Counter[str] = Counter()
         details: list[dict[str, Any]] = []
@@ -1737,7 +1949,11 @@ class DepthCollector:
                 result = await self._call(
                     task,
                     "getTransaction",
-                    self.rpc.get_transaction(entry.signature, commitment=READ_COMMITMENT),
+                    self.rpc.get_transaction(
+                        entry.signature,
+                        commitment=READ_COMMITMENT,
+                        max_supported_version=self.config.max_transaction_version,
+                    ),
                 )
             except RpcError as error:
                 if error.fatal:
@@ -1749,18 +1965,23 @@ class DepthCollector:
                 # non-fatal refusal: that transaction is a gap of this window,
                 # never asked again; the rest of the window goes on.
                 item.fetched.add(entry.signature)
-                notes[
-                    "UNSUPPORTED_TRANSACTION_VERSION"
-                    if error.code == UNSUPPORTED_VERSION_CODE
-                    else "TRANSACTION_REFUSED"
-                ] += 1
+                if error.code == UNSUPPORTED_VERSION_CODE:
+                    notes["UNSUPPORTED_TRANSACTION_VERSION"] += 1
+                    named = error.refused_version
+                    notes[f"REFUSED_VERSION_{'UNKNOWN' if named is None else named}"] += 1
+                else:
+                    notes["TRANSACTION_REFUSED"] += 1
                 continue
             item.fetched.add(entry.signature)
             if result is None:
                 not_found += 1
                 continue
             found, decoded_notes = trades_from_transaction(
-                result, mint=item.mint, received_at=self._wall(), is_fixture=self.is_fixture
+                result,
+                mint=item.mint,
+                received_at=self._wall(),
+                is_fixture=self.is_fixture,
+                max_version=self.config.max_transaction_version,
             )
             notes.update(decoded_notes)
             events.extend(found)
@@ -1779,7 +2000,11 @@ class DepthCollector:
             and notes["DECODE_ERROR"] == 0
             and notes["TRANSACTION_MALFORMED"] == 0
             and notes["UNSUPPORTED_TRANSACTION_VERSION"] == 0
+            and notes["UNSUPPORTED_VERSION_IN_ANSWER"] == 0
             and notes["TRANSACTION_REFUSED"] == 0
+        )
+        version_gaps = (
+            notes["UNSUPPORTED_TRANSACTION_VERSION"] + notes["UNSUPPORTED_VERSION_IN_ANSWER"]
         )
         end = self._wall()
         gaps = []
@@ -1787,10 +2012,12 @@ class DepthCollector:
             gaps.append(tradeflow.CoverageGap(start, end, "PAGE_TRUNCATED"))
         if not complete and not truncated:
             gaps.append(tradeflow.CoverageGap(start, end, "SAMPLED"))
+        if version_gaps and self.config.market_first:
+            # v4: the version gap is named apart (a v1–v3 window keeps its gaps).
+            gaps.append(tradeflow.CoverageGap(start, end, "UNSUPPORTED_VERSION"))
         flow = tradeflow.normalize(
             await self._trade_events(item.launch_id), covered_from=start, covered_to=end, gaps=gaps
         )
-        record = await self._launch(item.launch_id)
         metrics = tradeflow.window_metrics(
             flow, start, end, known_at=end, creator=None if record is None else record.creator
         )
@@ -1814,6 +2041,44 @@ class DepthCollector:
             },
             "window_offset_seconds": task.offset,
         }
+        observation = window_observation(complete=complete, successful=len(ok))
+        mix = trade_mix(
+            events, creation=creation, creator=None if record is None else record.creator
+        )
+        variant = curve_variant_of(curve_before)
+        metrics |= {
+            "observation": observation,
+            "curve_variant": variant,
+            "trade_mix": dict(sorted(mix.items())),
+            "selection": {
+                "rule": self.config.trade_selection,
+                "catch_up": task.label == CATCH_UP,
+                "creation_in_page": creation is not None
+                and any(entry.signature == creation for entry in ok),
+                "creation_left_out": creation_left,
+                "chosen": len(chosen),
+            },
+            "versions": {
+                "decodable": [
+                    str(item) for item in decodable_versions(self.config.max_transaction_version)
+                ],
+                "decoded": {
+                    key.removeprefix("TX_VERSION_"): value
+                    for key, value in sorted(notes.items())
+                    if key.startswith("TX_VERSION_")
+                },
+                "refused": {
+                    key.removeprefix("REFUSED_VERSION_"): value
+                    for key, value in sorted(notes.items())
+                    if key.startswith("REFUSED_VERSION_")
+                },
+                "unsupported_in_answer": notes["UNSUPPORTED_VERSION_IN_ANSWER"],
+            },
+        }
+        self.report.observations[observation] += 1
+        self.report.trade_mix.update(
+            f"{variant}:{kind}" for kind, n in mix.items() for _ in range(n)
+        )
         if curve_before is not None:
             metrics["curve_before"] = curve_before
         if self.config.event_details:
@@ -1835,7 +2100,13 @@ class DepthCollector:
         reason = None
         if not complete:
             reason = (
-                "PAGE_TRUNCATED" if truncated else ("SAMPLED" if fetched < len(ok) else "DECODE")
+                "PAGE_TRUNCATED"
+                if truncated
+                else "SAMPLED"
+                if fetched < len(ok)
+                else "UNSUPPORTED_VERSION"
+                if version_gaps and self.config.market_first
+                else "DECODE"
             )
         return state, reason, {"signatures": len(page), "fetched": fetched, "trades": stored}
 
@@ -1987,6 +2258,10 @@ class DepthCollector:
                     result = await self._call(
                         task,
                         "getTransaction",
+                        # Version 0 here in every runner: the wallet decoder
+                        # (funding edges) is not verified for version 1, so a
+                        # version-1 funding stays FUNDING_UNREADABLE, never
+                        # NO_FUNDING_IN_OLDEST.
                         self.rpc.get_transaction(entry.signature, commitment=READ_COMMITMENT),
                     )
                 except RpcError as error:
@@ -2063,9 +2338,19 @@ class DepthCollector:
 
 
 __all__ = [
+    "DECODABLE_TRANSACTION_VERSIONS",
+    "VERIFIED_TRANSACTION_VERSIONS",
+    "decodable_versions",
+    "OBSERVATION_COMPLETE",
+    "OBSERVATION_NET_ZERO",
+    "OBSERVATION_NO_ACTIVITY",
+    "OBSERVATION_PARTIAL",
     "RUNNER_VERSION",
+    "RUNNER_VERSION_V4",
     "SELECTION_RULE",
     "TRADE_DISCRIMINATOR",
+    "TRADE_SELECTION_MARKET_FIRST",
+    "TRADE_SELECTION_OLDEST_FIRST",
     "DepthCollector",
     "DepthConfig",
     "DepthRefused",
@@ -2073,8 +2358,12 @@ __all__ = [
     "DepthTask",
     "Followed",
     "SignatureInfo",
+    "choose_signatures",
+    "curve_variant_of",
     "funding_from_transaction",
     "signature_page",
     "spread",
+    "trade_mix",
     "trades_from_transaction",
+    "window_observation",
 ]

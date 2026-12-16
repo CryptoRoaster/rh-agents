@@ -20,23 +20,37 @@ What it imitates, and from where (stated, not fitted to any outcome):
 - **Delays** (optional): every Helius answer can be held back by a fixed
   number of seconds (`delay_seconds`), to see that time-critical work still
   meets its windows when answers are slow.
+- **Creation and versions** (optional, `pilot-load-fixture-v2`,
+  RH-TRADE-FLOW-RECOVERY-01): the creation transaction carries the creator's
+  first buy as a `TradeEvent` (`creation_trade`; PILOT03 decoded one in each
+  of its 8 creation transactions), and a stated share of the market
+  transactions is refused with JSON-RPC -32015 (`refused_share`, picked by a
+  hash of the signature; PILOT03 got 14 of 27, LIVE05 150 of 413, LIVE04 69
+  of 534). The refusal's message is Agave's wording for version 1. Both are
+  ASSUMPTIONS for comparing rules, never a measurement. A request that asks
+  for version 1 (`maxSupportedTransactionVersion: 1`, depth-runner-v4 since
+  RH-TRANSACTION-VERSION-RECOVERY-01) gets those transactions as version-1
+  answers instead (`served_v1`), shaped as RH_SOLANA_VERSION_PROBE_01 recorded
+  them.
 
 Nothing here is evidence about pump.fun. It exists to compare scheduler and
 budget rules on one identical stream (SIMULATED), before any live run.
 """
 
+import base64
 import hashlib
 import json
 import math
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Final
+from typing import Any, Final
 
 from src.solana.live.depth_fixture import (
     START_QUOTE,
     START_TOKENS,
     DepthHeliusFixturePort,
     Trade,
+    trade_event,
 )
 from src.solana.live.fixture import key
 from src.solana.live.pumpportal_fixture import (
@@ -49,6 +63,12 @@ from src.solana.live.pumpportal_fixture import (
 from src.solana.live.rpc import HttpReply
 
 VERSION: Final = "pilot-load-fixture-v1"
+VERSION_V2: Final = "pilot-load-fixture-v2"
+# Agave's message for JSON-RPC -32015 (`UnsupportedTransactionVersion(1)`).
+REFUSED_V1_MESSAGE: Final = (
+    "Transaction version (1) is not supported by the requesting client. Please try the "
+    'request again with the following configuration parameter: "maxSupportedTransactionVersion": 1'
+)
 LABEL: Final = "SYNTHETIC LOAD FIXTURE - made-up launches and trades, never on any chain"
 PILOT02_LAUNCHES: Final = 391
 PILOT02_DISCOVERY_SECONDS: Final = 5_400.0
@@ -153,9 +173,17 @@ class LoadHeliusFixturePort(DepthHeliusFixturePort):
         seed: str = VERSION,
         delay_seconds: float = 0.0,
         sleep: Callable[[float], Awaitable[None]] | None = None,
+        creation_trade: bool = False,
+        refused_share: float = 0.0,
     ) -> None:
         super().__init__(scenario, ws)
+        if not 0.0 <= refused_share <= 1.0:
+            raise ValueError("a refused share lies within 0..1")
+        self.seed, self.creation_trade, self.refused_share = seed, creation_trade, refused_share
+        self.refused: list[str] = []
+        self.served_v1: list[str] = []
         self.trades = {launch.label: load_trades(launch, seed) for launch in scenario.launches}
+        self._market = {trade.signature for trades in self.trades.values() for trade in trades}
         self.by_label = {launch.label: launch for launch in scenario.launches}
         self._address = {
             address: launch
@@ -170,14 +198,81 @@ class LoadHeliusFixturePort(DepthHeliusFixturePort):
         launch = self._address.get(address)
         return launch if launch is not None and self._visible(launch) else None
 
+    def creator_buy(self, launch: Launch) -> Trade:
+        """The creator's first buy inside the creation (v2 only): 1 SOL at the start."""
+        sol = SOL
+        amount = START_TOKENS * sol // (START_QUOTE + sol)
+        return Trade(
+            launch=launch.label,
+            index=-1,
+            offset=launch.offset,
+            buy=True,
+            trader=launch.creator,
+            sol=sol,
+            tokens=amount,
+            virtual_quote=START_QUOTE + sol,
+            virtual_tokens=START_TOKENS - amount,
+        )
+
+    def _create_transaction(self, launch: Launch) -> dict[str, Any]:
+        found = super()._create_transaction(launch)
+        if not self.creation_trade:
+            return found
+        payload = trade_event(self.creator_buy(launch), launch, self._time(launch.offset) - 1)
+        logs = found["meta"]["logMessages"]
+        found["meta"]["logMessages"] = [
+            *logs[:-1],
+            "Program data: " + base64.b64encode(payload).decode(),
+            logs[-1],
+        ]
+        return found
+
+    def is_refused(self, value: str) -> bool:
+        """A market transaction the fixture answers with -32015 (v2 only)."""
+        return (
+            self.refused_share > 0
+            and value in self._market
+            and _unit(self.seed, "version", value) < self.refused_share
+        )
+
     async def post(self, url: str, body: bytes, *, timeout_seconds: float) -> HttpReply:
         if self.delay_seconds and self._sleep is not None:
             await self._sleep(self.delay_seconds)
+        request = json.loads(body)
+        if request.get("method") == "getTransaction" and self.is_refused(request["params"][0]):
+            options = request["params"][1] if len(request["params"]) > 1 else {}
+            if int(options.get("maxSupportedTransactionVersion", -1)) >= 1:
+                # Asked for version 1: the same transaction, as a version-1 answer
+                # (no lookup tables, nothing loaded), as the probe recorded them.
+                reply = await super().post(url, body, timeout_seconds=timeout_seconds)
+                return self._as_version_one(reply, request["params"][0])
+            self.calls.append("getTransaction")
+            self.refused.append(request["params"][0])
+            error = {"code": -32015, "message": REFUSED_V1_MESSAGE}
+            return HttpReply(
+                200,
+                json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": error}).encode(),
+            )
         return await super().post(url, body, timeout_seconds=timeout_seconds)
+
+    def _as_version_one(self, reply: HttpReply, signature: str) -> HttpReply:
+        answer = json.loads(reply.body)
+        result = answer.get("result")
+        if not isinstance(result, dict):
+            return reply
+        loaded = (result.get("meta") or {}).get("loadedAddresses") or {}
+        if any(loaded.get(key) for key in loaded):
+            return reply  # loads through a lookup table: not a version-1 transaction
+        result["version"] = 1
+        result.get("transaction", {}).get("message", {}).pop("addressTableLookups", None)
+        self.served_v1.append(signature)
+        return HttpReply(reply.status, json.dumps(answer).encode(), reply.headers)
 
 
 __all__ = [
     "LABEL",
+    "REFUSED_V1_MESSAGE",
+    "VERSION_V2",
     "PILOT02_DISCOVERY_SECONDS",
     "PILOT02_LAUNCHES",
     "VERSION",

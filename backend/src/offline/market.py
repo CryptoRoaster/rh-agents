@@ -57,6 +57,9 @@ GAP_CLASS: Final = {
     "CURVE_UNCHANGED_NOT_READ": QUIET,
     "SAMPLED": SAMPLED,
     "PAGE_TRUNCATED": TRUNCATED,
+    # A transaction the decoder could not read (newer version): partially
+    # observed exactly like a sampled window, never inactivity.
+    "UNSUPPORTED_VERSION": SAMPLED,
 }
 # Coverage of a case at its instant.
 FLOW_NOT_CAPTURED: Final = "NOT_CAPTURED"

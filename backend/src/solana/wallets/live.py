@@ -139,6 +139,8 @@ CONSUMER_PATTERNS: Final = {
     "WALLET_PILOT": re.compile(r"src[./]solana[./]wallets[./]live\b.*\brun\b"),
     # The one-time cost calibration's block (it scans with these patterns too).
     "COST_CALIBRATION": re.compile(r"src[./]solana[./]live[./]calibration\b.*\bblock\b"),
+    # The one-time transaction-version diagnostic's run (RH-TRANSACTION-VERSION-RECOVERY-01).
+    "VERSION_PROBE": re.compile(r"src[./]solana[./]live[./]version_probe\b.*\brun\b"),
     # The PumpPortal connection probe (one connection: never beside an observer).
     "PUMPPORTAL_PROBE": re.compile(r"src[./]solana[./]live[./]probe\b.*\bpumpportal\b"),
 }

@@ -12,6 +12,7 @@ There is no provider fallback: one configured endpoint, or none.
 
 import asyncio
 import json
+import re
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -29,6 +30,13 @@ FATAL_HTTP: Final = frozenset({401, 403})
 # (a provider limit that does not lift is a stop, not a reason to keep retrying
 # until the budget ends).
 MAX_RATE_LIMITED_STREAK: Final = 10
+# JSON-RPC -32015: the transaction's version is newer than the request's
+# `maxSupportedTransactionVersion`. A node names the version in the message
+# ("Transaction version (1) is not supported by the requesting client. ...").
+# Only the parsed integer is kept, never the provider's text; a message that
+# does not name it leaves the version UNKNOWN.
+UNSUPPORTED_TRANSACTION_VERSION: Final = -32015
+_REFUSED_VERSION: Final = re.compile(r"[Tt]ransaction version \((\d{1,3})\)")
 
 
 class HttpTransportError(Exception):
@@ -48,10 +56,26 @@ class ProviderWindowClosed(Exception):
 
 
 class RpcError(Exception):
-    def __init__(self, code: str, *, fatal: bool = False) -> None:
+    def __init__(
+        self, code: str, *, fatal: bool = False, refused_version: int | None = None
+    ) -> None:
         super().__init__(code)
         self.code = code
         self.fatal = fatal
+        # -32015 only: the transaction version the provider named, else None
+        # (not stated, or another error).
+        self.refused_version = refused_version
+
+
+def refused_version(error: Any) -> int | None:
+    """The version a -32015 answer names in its message, or None (UNKNOWN)."""
+    if not isinstance(error, dict):
+        return None
+    message = error.get("message")
+    if not isinstance(message, str):
+        return None
+    found = _REFUSED_VERSION.search(message[:512])
+    return None if found is None else int(found.group(1))
 
 
 @dataclass(frozen=True)
@@ -246,7 +270,12 @@ class RpcClient:
             if code in RETRYABLE_RPC_ERRORS:
                 return self.budget.backoff_seconds(attempt), f"RPC_{code}"
             self.budget.provider_error(f"RPC_{code}")
-            raise RpcError(f"RPC_{code}")
+            raise RpcError(
+                f"RPC_{code}",
+                refused_version=refused_version(error)
+                if code == UNSUPPORTED_TRANSACTION_VERSION
+                else None,
+            )
         if "result" not in message:
             self.budget.provider_error("RESPONSE_WITHOUT_RESULT")
             raise RpcError("RESPONSE_WITHOUT_RESULT")
@@ -254,7 +283,16 @@ class RpcClient:
 
     # -- the methods this stage uses ---------------------------------------------
 
-    async def get_transaction(self, signature: str, *, commitment: str) -> Any:
+    async def get_transaction(
+        self, signature: str, *, commitment: str, max_supported_version: int = 0
+    ) -> Any:
+        """`getTransaction` (json). `max_supported_version` is the highest
+        transaction version the caller can decode: 0 (legacy and v0, every
+        path that existed before) or 1 (SIMD-0385 transactions, only where the
+        decoder was verified for them). A newer transaction is refused by the
+        node with -32015 (`RpcError.refused_version`)."""
+        if isinstance(max_supported_version, bool) or max_supported_version not in (0, 1):
+            raise ValueError("maxSupportedTransactionVersion is 0 or 1")
         return await self.call(
             "getTransaction",
             [
@@ -262,7 +300,7 @@ class RpcClient:
                 {
                     "encoding": "json",
                     "commitment": commitment,
-                    "maxSupportedTransactionVersion": 0,
+                    "maxSupportedTransactionVersion": max_supported_version,
                 },
             ],
         )
@@ -304,10 +342,12 @@ class RpcClient:
 
 __all__ = [
     "RETRYABLE_RPC_ERRORS",
+    "UNSUPPORTED_TRANSACTION_VERSION",
     "HttpPort",
     "HttpReply",
     "HttpTransportError",
     "ProviderWindowClosed",
     "RpcClient",
     "RpcError",
+    "refused_version",
 ]

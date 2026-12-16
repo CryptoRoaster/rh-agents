@@ -27,6 +27,27 @@ one decision per debounced batch of events:
   full, a batch of only low-priority events (confirmations, timers) is folded
   into the case's next batch (`deferred`), a high-priority batch waits
   (`waited`). Nothing is dropped silently; every count is reported.
+- **Causal schedule** (`Plan.causal`, `offline-event-replay-v2`). Queue: v1 never
+  folds a case's *last* batch and merges every batch beyond the cap into the
+  then-last batch's instant. Both read the future: whether a batch is the
+  last one depends on events not known at its instant. A live analyst
+  rebuilds the schedule on every snapshot, so a batch decided as "last" could
+  later be folded, which freed queue places and made other cases' folded
+  batches reappear with an instant minutes in the past (PILOT03: latency up
+  to 297 s) and changed the triggers of decisions already recorded
+  (reproduction mismatches). v2 decides from what is known at the instant
+  only: a low-priority batch meeting a full queue is folded whether or not a
+  later batch exists yet; its events join the case's next batch when one
+  comes, and are counted as `deferred_without_successor` when none does. The
+  cap puts everything beyond it into one decision at the horizon's end, an
+  instant fixed in advance. Creator: v1 resolves the case's creator once,
+  with everything known a day after detection, and places that creator's
+  evidence (other launches, funding) on the whole case. When our own curve
+  read later names a different creator than the provider's claim, the
+  earlier evidence of the claimed creator vanished from triggers already
+  recorded (PILOT03: 10 reproduction mismatches, two cases, offset 60 s). v2
+  follows the creator as it was known: each identity's evidence is placed
+  within the interval in which that identity was the case's creator.
 
 Derived events (a setup emerging or being invalidated, a phase transition, a
 conflict) are produced *inside* a decision and run its downstream chain at
@@ -48,10 +69,11 @@ from src.agents.pulse.policy import PULSE_TRIGGER_V1
 from src.agents.vector.offline import MAX_FLOW_LAG
 from src.offline.contract import Bundle, Launch, Observation
 from src.offline.pipeline import SPECIALISTS, Trigger
-from src.offline.pointintime import Index, KnowledgeMode
+from src.offline.pointintime import Index, KnowledgeMode, admitted
 from src.offline.protected import digest
 
 EVENTS_VERSION: Final = "offline-event-replay-v1"
+EVENTS_VERSION_CAUSAL: Final = "offline-event-replay-v2"
 ALL: Final = frozenset(SPECIALISTS)
 DEPENDS: Final[dict[str, frozenset[str]]] = {
     "NEW_TRADES": frozenset({"ORBIT", "SIGNAL", "VECTOR", "PULSE", "ANCHOR", "ATLAS"}),
@@ -128,14 +150,19 @@ class Plan:
     # replay measured about 2 ms; a live system would be slower).
     service: timedelta = timedelta(milliseconds=50)
     mode: KnowledgeMode = KnowledgeMode.STRICT
+    # v2: fold, cap and attribute creator evidence from what is known at the
+    # instant only (see the module doc); False keeps v1 exactly as every
+    # earlier replay ran.
+    causal: bool = False
 
     def __post_init__(self) -> None:
         if self.debounce <= timedelta(0) or self.max_decisions < 1 or self.queue_capacity < 1:
             raise ValueError("debounce, decision cap and queue capacity must be positive")
 
     def as_json(self) -> dict[str, Any]:
-        return {
-            "version": EVENTS_VERSION,
+        causal = {"causal": True} if self.causal else {}
+        return causal | {
+            "version": EVENTS_VERSION_CAUSAL if self.causal else EVENTS_VERSION,
             "debounce_seconds": self.debounce.total_seconds(),
             "open_after_seconds": self.open_after.total_seconds(),
             "horizon_seconds": self.horizon.total_seconds(),
@@ -169,7 +196,54 @@ def _reserves(item: Observation) -> tuple[Decimal, Decimal] | None:
     return (quote, token) if quote > 0 and token > 0 else None
 
 
-def events_of(launch: Launch, index: Index, mode: KnowledgeMode) -> tuple[list[Event], int]:
+def creator_periods(launch: Launch, end: datetime) -> list[tuple[str, datetime, datetime | None]]:
+    """Each creator identity of a case with the interval it held (from, until).
+
+    `pointintime.creator_at` in time: the provider's claim names a creator
+    first; our own first decoded curve read overrides it from its instant on.
+    """
+    observations = admitted(launch.observations, end)
+    stated = next(
+        (
+            item
+            for item in observations
+            if item.kind == "NEW_TOKEN_CLAIM"
+            and isinstance(item.facts.get("creator"), str)
+            and item.facts["creator"]
+        ),
+        None,
+    )
+    measured = next(
+        (
+            item
+            for item in observations
+            if item.kind == "CURVE_READ"
+            and item.status == "DECODED"
+            and isinstance(item.facts.get("creator"), str)
+            and item.facts["creator"]
+        ),
+        None,
+    )
+    periods: list[tuple[str, datetime, datetime | None]] = []
+    if stated is not None and (measured is None or stated.known_at < measured.known_at):
+        if measured is None or measured.facts["creator"] != stated.facts["creator"]:
+            periods.append(
+                (
+                    stated.facts["creator"],
+                    stated.known_at,
+                    None if measured is None else measured.known_at,
+                )
+            )
+        else:
+            return [(stated.facts["creator"], stated.known_at, None)]
+    if measured is not None:
+        periods.append((measured.facts["creator"], measured.known_at, None))
+    return periods
+
+
+def events_of(
+    launch: Launch, index: Index, mode: KnowledgeMode, *, causal: bool = False
+) -> tuple[list[Event], int]:
     """Every event of one launch at the instant it was known; duplicates counted."""
     found: list[Event] = []
     seen: set[tuple[str, str]] = set()
@@ -232,46 +306,64 @@ def events_of(launch: Launch, index: Index, mode: KnowledgeMode) -> tuple[list[E
     if index.bundle.wallet.available and since is not None:
         if launch.first_detected_at < since <= end:
             add(since, "FUNDING_EVIDENCE", digest({"wallet_memory_since": since.isoformat()}))
-    view = index.view(launch, end, mode)
-    if view.creator is not None:
-        for edge in index.incoming.get(view.creator.address, []):
+    if causal:
+        periods = creator_periods(launch, end)
+    else:
+        creator = index.view(launch, end, mode).creator
+        periods = [] if creator is None else [(creator.address, launch.first_detected_at, None)]
+
+    def place(
+        period: tuple[str, datetime, datetime | None],
+        at: datetime,
+        kind: str,
+        payload: dict[str, Any],
+    ) -> None:
+        # v1: the case's final creator, on the whole case. v2: only while this
+        # identity was the case's creator, never before it was known.
+        address, since, until = period
+        at = max(at, launch.first_detected_at, since)
+        if until is not None and at >= until:
+            return
+        add(at, kind, digest({"creator": address} | payload) if causal else digest(payload))
+
+    for period in periods:
+        address = period[0]
+        for edge in index.incoming.get(address, []):
             at = edge.known_at if mode == KnowledgeMode.STRICT else edge.occurred_at
             if at is not None and not edge.is_fixture:
-                add(
-                    max(at, launch.first_detected_at),
-                    "FUNDING_EVIDENCE",
-                    digest({"edge": edge.model_dump(mode="json")}),
-                )
+                place(period, at, "FUNDING_EVIDENCE", {"edge": edge.model_dump(mode="json")})
         # The creator's history checkpoints (coverage of the funding analysis),
         # and the creator roles of other wallets the creator's funders funded
         # (ATLAS's shared-funder count), each when it was known.
-        for checkpoint in index.checkpoints.get(view.creator.address, []):
+        for checkpoint in index.checkpoints.get(address, []):
             if checkpoint.known_at is not None and not checkpoint.is_fixture:
-                add(
-                    max(checkpoint.known_at, launch.first_detected_at),
+                place(
+                    period,
+                    checkpoint.known_at,
                     "FUNDING_EVIDENCE",
-                    digest({"checkpoint": checkpoint.model_dump(mode="json")}),
+                    {"checkpoint": checkpoint.model_dump(mode="json")},
                 )
-        funders = {edge.source for edge in index.incoming.get(view.creator.address, [])}
+        funders = {edge.source for edge in index.incoming.get(address, [])}
         for funder in sorted(funders):
             for edge in index.outgoing.get(funder, []):
                 for known in index.creator_roles.get(edge.target, []):
-                    if known is not None and edge.target != view.creator.address:
-                        add(
-                            max(known, launch.first_detected_at),
+                    if known is not None and edge.target != address:
+                        place(
+                            period,
+                            known,
                             "FUNDING_EVIDENCE",
-                            digest({"role_of": edge.target, "known_at": known.isoformat()}),
+                            {"role_of": edge.target, "known_at": known.isoformat()},
                         )
         # Another launch attributed to the same creator (ATLAS's serial-creator
         # count): one event per other launch, when its first attribution and its
         # own detection were both known.
         first: dict[str, datetime] = {}
-        for other, known in index.by_creator.get(view.creator.address, []):
+        for other, known in index.by_creator.get(address, []):
             if other.launch_id != launch.launch_id:
                 at = max(known, other.first_detected_at + TICK)
                 first[other.launch_id] = min(first.get(other.launch_id, at), at)
         for other_id, at in sorted(first.items()):
-            add(max(at, launch.first_detected_at), "CREATOR_EVIDENCE", digest({"launch": other_id}))
+            place(period, at, "CREATOR_EVIDENCE", {"launch": other_id})
     found.sort(key=lambda event: (event.at, event.kind, event.key))
     return found, duplicates
 
@@ -279,6 +371,7 @@ def events_of(launch: Launch, index: Index, mode: KnowledgeMode) -> tuple[list[E
 def _batches(
     launch: Launch, events: Iterable[Event], plan: Plan
 ) -> list[tuple[timedelta, list[Event]]]:
+    """Debounced batches as (offset after detection, events), in order."""
     detected = launch.first_detected_at
     opening = detected + plan.open_after
     end = detected + plan.horizon
@@ -308,15 +401,19 @@ def build(bundle: Bundle, plan: Plan | None = None) -> Schedule:
     for launch in sorted(
         bundle.launches, key=lambda item: (item.first_detected_at, item.launch_id)
     ):
-        found, dropped = events_of(launch, index, plan.mode)
+        found, dropped = events_of(launch, index, plan.mode, causal=plan.causal)
         duplicates += dropped
         counts.update(event.kind for event in found)
         batches = _batches(launch, found, plan)
-        if len(batches) > plan.max_decisions:
+        if len(batches) > plan.max_decisions or (
+            plan.causal and len(batches) == plan.max_decisions
+        ):
             capped += len(batches) - plan.max_decisions
             keep = batches[: plan.max_decisions - 1]
             rest = [event for _, items in batches[plan.max_decisions - 1 :] for event in items]
-            keep.append((batches[-1][0], rest))
+            # v2: the instant of the merged decision is the horizon's end, known
+            # in advance; v1 took the then-last batch's, which moves as more come.
+            keep.append((plan.horizon if plan.causal else batches[-1][0], rest))
             batches = keep
         per_case[launch.launch_id] = batches
     # The queue: decisions in global due order, one worker at `service` each.
@@ -329,6 +426,7 @@ def build(bundle: Bundle, plan: Plan | None = None) -> Schedule:
         ),
     )
     folded: set[tuple[str, int]] = set()
+    orphaned = 0
     finished: list[datetime] = []
     depth_max = 0
     waited = 0
@@ -338,10 +436,16 @@ def build(bundle: Bundle, plan: Plan | None = None) -> Schedule:
         finished = [item for item in finished if item > due]
         items = per_case[case][number][1]
         is_last = number == len(per_case[case]) - 1
-        if len(finished) >= plan.queue_capacity and number > 0 and not is_last:
+        # v1 exempts a case's last batch, which only the future can tell; v2
+        # folds by what the instant knows (a successor, if any, takes the events).
+        foldable = plan.causal or not is_last
+        if len(finished) >= plan.queue_capacity and number > 0 and foldable:
             if items and all(event.kind in LOW for event in items):
                 folded.add((case, number))
-                per_case[case][number + 1][1].extend(items)
+                if is_last:
+                    orphaned += 1
+                else:
+                    per_case[case][number + 1][1].extend(items)
                 continue
             waited += 1
         start = due if free_at is None or free_at <= due else free_at
@@ -384,6 +488,7 @@ def build(bundle: Bundle, plan: Plan | None = None) -> Schedule:
             "queue": {
                 "max_depth": depth_max,
                 "deferred_low_priority_batches": len(folded),
+                **({"deferred_without_successor": orphaned} if plan.causal else {}),
                 "high_priority_batches_waited": waited,
                 "max_wait_seconds": wait_max.total_seconds(),
                 "label": "SIMULATION at the assumed per-decision cost",
@@ -422,4 +527,14 @@ def derived(records: list[dict[str, Any]]) -> dict[str, int]:
     return dict(sorted(found.items()))
 
 
-__all__ = ["DEPENDS", "EVENTS_VERSION", "Event", "Plan", "Schedule", "build", "derived", "full"]
+__all__ = [
+    "DEPENDS",
+    "EVENTS_VERSION",
+    "EVENTS_VERSION_CAUSAL",
+    "Event",
+    "Plan",
+    "Schedule",
+    "build",
+    "derived",
+    "full",
+]

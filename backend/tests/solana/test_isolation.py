@@ -57,6 +57,7 @@ NETWORK_MODULE = SOLANA / "live" / "net.py"
 # and only `ps` and `lsof` (its exclusivity scan), with fixed argument lists.
 PILOT_LAUNCHER = SOLANA / "wallets" / "live.py"
 CALIBRATION_LAUNCHER = SOLANA / "live" / "calibration.py"
+VERSION_PROBE_LAUNCHER = SOLANA / "live" / "version_probe.py"
 # The PumpPortal connection probe: imports the network module once, inside its
 # one authorised series, after every check.
 PROBE = SOLANA / "live" / "probe.py"
@@ -110,17 +111,46 @@ def test_only_the_approved_live_command_imports_the_network_module():
     # Two approved branches import it: `live` (approval 01) and
     # `discovery-live` (approval 02), each after its approval check; the
     # wallet pilot launcher once, on its real path after every check; and the
-    # one-time cost calibration's block once, likewise.
+    # one-time cost calibration's block once, likewise; the one-time
+    # transaction-version diagnostic's run once, likewise.
     assert {path for path, _ in importers} == {
         SOLANA / "live" / "run.py",
         PILOT_LAUNCHER,
         CALIBRATION_LAUNCHER,
+        VERSION_PROBE_LAUNCHER,
         PROBE,
     }
     assert sum(1 for path, _ in importers if path == PILOT_LAUNCHER) == 1
     assert sum(1 for path, _ in importers if path == CALIBRATION_LAUNCHER) == 1
     assert sum(1 for path, _ in importers if path == PROBE) == 1
-    assert len(importers) == 5
+    assert sum(1 for path, _ in importers if path == VERSION_PROBE_LAUNCHER) == 1
+    assert len(importers) == 6
+    version_probe = VERSION_PROBE_LAUNCHER.read_text()
+    version_tree = ast.parse(version_probe)
+    for path, node in importers:
+        if path == VERSION_PROBE_LAUNCHER:
+            assert ast.dump(node) not in {ast.dump(item) for item in version_tree.body}
+    live_run = version_probe[version_probe.index("async def run_live(") :]
+    live_run = live_run[: live_run.index("\n# -- ")]
+    version_checks = (
+        "SIMULATION_HOOKS_ON_A_REAL_RUN",
+        "code_version(environ)",
+        "info = check_approval(",
+        "NOT_EXCLUSIVE",
+        "host_clock_evidence(",
+        "take_lock(context.engine",
+        "await budget.claim(",
+        "WATCHDOG_IDENTITY_REQUIRED",
+        "endpoint = load_key(",
+        "_quiet_transport_logs()",
+    )
+    version_import = live_run.index("from src.solana.live import net")
+    assert all(live_run.index(item) < version_import for item in version_checks)
+    version_command = version_probe[version_probe.index("async def run(argv") :]
+    assert version_command.index("LIVE_CALLS_NOT_CONFIRMED") < version_command.index(
+        "await run_live("
+    )
+    importers = [item for item in importers if item[0] != VERSION_PROBE_LAUNCHER]
     probe = PROBE.read_text()
     probe_tree = ast.parse(probe)
     for path, node in importers:

@@ -117,7 +117,7 @@ from src.solana.live.combined import (
 )
 from src.solana.live.costs import PeriodLimits, Provider
 from src.solana.live.deadlines import RunDeadlines
-from src.solana.live.depth import DepthConfig
+from src.solana.live.depth import TRADE_SELECTION_MARKET_FIRST, DepthConfig
 from src.solana.live.depth_fixture import DepthHeliusFixturePort
 from src.solana.live.enrichment import EnrichmentCaps
 from src.solana.live.fixture import FixtureHttpPort, FixtureWsPort, build_scenario
@@ -487,6 +487,28 @@ PILOT03: Final = replace(
     order="RH-MARKET-INTELLIGENCE-OPTIMIZATION-01",
     pilot_options=PILOT03_OPTIONS,
 )
+# Order RH-TRADE-FLOW-RECOVERY-01 (docs/trade-flow-recovery.md): PREPARED,
+# NOT APPROVED. PILOT03's limits, start contract, ladder and pilot options
+# unchanged; one change in the depth collection (depth-runner-v4): a trade
+# window whose budget does not cover every signature of its page spends it on
+# market transactions (newest included, spread evenly) instead of the curve's
+# creation, whose creator buy the NEW_TOKEN claim already states. The live
+# analyst for it is live-analyst-v2 (causal event queue). It is in no approval
+# mapping: opening it needs its own activation commit, CI and start approval.
+PILOT04_APPROVAL: Final = "RH_SOLANA_CONTINUOUS_PILOT_04"
+# RH-TRANSACTION-VERSION-RECOVERY-01: trade windows ask for and decode
+# version-1 transactions (verified by RH_SOLANA_VERSION_PROBE_01); the same
+# requests, the same credits.
+PILOT04_DEPTH: Final = replace(
+    PILOT03_DEPTH, trade_selection=TRADE_SELECTION_MARKET_FIRST, max_transaction_version=1
+)
+PILOT04: Final = replace(
+    PILOT03,
+    key=PILOT04_APPROVAL,
+    database="solana_continuous_pilot04",
+    depth=PILOT04_DEPTH,
+    order="RH-TRADE-FLOW-RECOVERY-01",
+)
 # Every database an approved run is (or was) bound to: no fixture writes there.
 APPROVED_RUN_DATABASES: Final = frozenset(
     {
@@ -497,6 +519,7 @@ APPROVED_RUN_DATABASES: Final = frozenset(
         PILOT01.database,
         PILOT02.database,
         PILOT03.database,
+        PILOT04.database,  # prepared, not approved: protected all the same
     }
 )
 # Only these URL parameters may accompany an approved run's database: one
@@ -568,6 +591,10 @@ FIXTURE_PILOT03_DEPTH: Final = replace(
 )
 FIXTURE_PILOT03_LADDER: Final = replace(
     FIXTURE_PILOT_LADDER, early_check_at_seconds=20, promote_floor_credits=5
+)
+# PILOT04's rules on the synthetic stream: PILOT03's with the market-first selection.
+FIXTURE_PILOT04_DEPTH: Final = replace(
+    FIXTURE_PILOT03_DEPTH, trade_selection=TRADE_SELECTION_MARKET_FIRST, max_transaction_version=1
 )
 FIXTURE_PILOT03_OPTIONS: Final = PilotOptions(
     snapshot_seconds=10,

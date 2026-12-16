@@ -1,4 +1,10 @@
-"""Offline validation: PILOT02's rules against PILOT03's on one synthetic stream.
+"""Offline validation: pilot rule sets against each other on one synthetic stream.
+
+PILOT02 against PILOT03 (RH-MARKET-INTELLIGENCE-OPTIMIZATION-01), and PILOT03
+against PILOT04 (RH-TRADE-FLOW-RECOVERY-01, `--rules PILOT03,PILOT04` with
+`--creation-trade --refused-share 0.52`: the creation carries the creator's
+first buy and that share of market transactions is refused as version 1,
+both stated ASSUMPTIONS from PILOT03's own counts).
 
 SIMULATED (`load_fixture.LABEL`): the real observer (`CombinedObserver`, FIXTURE
 mode) runs both rule sets under PILOT02's run limits on the identical made-up
@@ -37,11 +43,11 @@ from src.solana.live.load_fixture import (
 )
 from src.solana.live.pilot import PilotOutput
 from src.solana.live.pumpportal import PUMPPORTAL_URL
-from src.solana.live.run import PILOT01_CAPS, PILOT02, PILOT03
+from src.solana.live.run import PILOT01_CAPS, PILOT02, PILOT03, PILOT04
 from src.solana.persistence import MIGRATIONS, migrate
 from tests.solana.live_support import SimulatedClock
 
-RULES = {"PILOT02": PILOT02, "PILOT03": PILOT03}
+RULES = {"PILOT02": PILOT02, "PILOT03": PILOT03, "PILOT04": PILOT04}
 
 
 def _config(name: str, duration: float, discovery: float) -> CombinedConfig:
@@ -101,12 +107,21 @@ async def simulate(
     discovery: float = PILOT02_DISCOVERY_SECONDS,
     duration: float = 6_900,
     delay_seconds: float = 0.0,
+    creation_trade: bool = False,
+    refused_share: float = 0.0,
 ) -> dict[str, Any]:
     clock = SimulatedClock()
     scenario = build_load_scenario(clock.start, launches=launches_n, discovery_seconds=discovery)
     engine, sessions = await _sessions(work / f"{name}.db")
     ws = LoadPumpPortalPort(scenario, monotonic=clock.monotonic, sleep=clock.sleep)
-    http = LoadHeliusFixturePort(scenario, ws, delay_seconds=delay_seconds, sleep=clock.sleep)
+    http = LoadHeliusFixturePort(
+        scenario,
+        ws,
+        delay_seconds=delay_seconds,
+        sleep=clock.sleep,
+        creation_trade=creation_trade,
+        refused_share=refused_share,
+    )
     (work / name).mkdir(mode=0o700)
     run = CombinedObserver(
         _config(name, duration, discovery),
@@ -189,6 +204,27 @@ async def _metrics(
             if pa != pb and b - a < timedelta(seconds=30)
         )
     early = [row for row in tasks if row["need"] == "EARLY_OBSERVATION"]
+    # Trades by kind (RH-TRADE-FLOW-RECOVERY-01): the creation's creator buy
+    # apart from the market's buys and sells; windows by what they observed.
+    first_signature = {row["id"]: row["first_signature"] for row in launch_rows}
+    creator_of = {row["id"]: row["creator"] for row in launch_rows}
+    mix: Counter[str] = Counter()
+    for row in decoded:
+        if row["signature"] == first_signature.get(row["launch_id"]):
+            mix["CREATOR_FIRST_BUY"] += 1
+        elif row["trader"] == creator_of.get(row["launch_id"]):
+            mix[f"CREATOR_{row['side']}"] += 1
+        else:
+            mix[f"MARKET_{row['side']}"] += 1
+    windows = await _rows(sessions, schema_v4.trade_windows)
+    observed = Counter(str((row["metrics"] or {}).get("observation")) for row in windows)
+    market = mix["MARKET_BUY"] + mix["MARKET_SELL"]
+    with_market = {
+        row["launch_id"]
+        for row in decoded
+        if row["signature"] != first_signature.get(row["launch_id"])
+        and row["trader"] != creator_of.get(row["launch_id"])
+    }
     depth_report = run.depth.report.as_dict() if run.depth is not None else {}
     ladder = run.ladder.summary() if run.ladder is not None else {}
     end = clock.wall()
@@ -211,6 +247,15 @@ async def _metrics(
         else round(
             sum(min(captured[k], v) for k, v in truth.items()) / max(1, sum(truth.values())), 3
         ),
+        "trade_mix": dict(sorted(mix.items())),
+        "market_trades": market,
+        "launches_with_market_trades": len(with_market),
+        "window_observations": dict(sorted(observed.items())),
+        "transactions_refused_unsupported_version": len(getattr(http, "refused", [])),
+        "reserved_credits_per_market_trade": None
+        if not market
+        else round(run.helius_reserved / market, 1),
+        "requests_per_market_trade": None if not market else round(run.helius_attempts / market, 1),
         "curve_batch_budget_refusals": depth_report.get("errors", {}).get("CURVE_BATCH_BUDGET", 0),
         "curve_reads": sum(1 for row in reads if row["kind"] == "CURVE"),
         "curve_reads_twice_within_30s": twice,
@@ -226,8 +271,10 @@ async def _metrics(
     }
 
 
-async def compare(work: Path, **kwargs: Any) -> dict[str, Any]:
-    out = {name: await simulate(name, work, **kwargs) for name in RULES}
+async def compare(
+    work: Path, *, rules: tuple[str, ...] = ("PILOT02", "PILOT03"), **kwargs: Any
+) -> dict[str, Any]:
+    out = {name: await simulate(name, work, **kwargs) for name in rules}
     return {
         "label": "SIMULATED: identical synthetic stream, PILOT02's run limits, virtual time",
         "parameters": kwargs,
@@ -242,6 +289,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--discovery", type=float, default=PILOT02_DISCOVERY_SECONDS)
     parser.add_argument("--duration", type=float, default=6_900)
     parser.add_argument("--delay", type=float, default=0.0)
+    parser.add_argument("--rules", default="PILOT02,PILOT03")
+    parser.add_argument("--creation-trade", action="store_true")
+    parser.add_argument("--refused-share", type=float, default=0.0)
     args = parser.parse_args(argv)
     with tempfile.TemporaryDirectory() as work:
         result = asyncio.run(
@@ -251,6 +301,9 @@ def main(argv: list[str] | None = None) -> int:
                 discovery=args.discovery,
                 duration=args.duration,
                 delay_seconds=args.delay,
+                rules=tuple(args.rules.split(",")),
+                creation_trade=args.creation_trade,
+                refused_share=args.refused_share,
             )
         )
     args.out.write_text(json.dumps(result, indent=2, sort_keys=True, default=str))
