@@ -226,13 +226,14 @@ def test_the_one_probe_authorisation_carries_the_orders_limits():
     assert (limits.max_attempts, limits.total_seconds, limits.max_messages) == (3, 300, 10)
 
 
-def test_the_pilot04_precheck_has_the_same_limits_and_is_not_used_yet():
+def test_the_pilot04_precheck_had_the_same_limits_and_is_consumed():
     assert set(PROBE_AUTHORIZATIONS) == {
         "RH_PUMPPORTAL_DIAGNOSIS_PILOT02",
         "RH_PUMPPORTAL_PRECHECK_PILOT04",
     }
     assert PROBE_AUTHORIZATIONS["RH_PUMPPORTAL_PRECHECK_PILOT04"] == ProbeLimits()
-    assert "RH_PUMPPORTAL_PRECHECK_PILOT04" not in CONSUMED_PROBES
+    # Used once before PILOT04's start (2026-12-16): refused by code from now on.
+    assert "RH_PUMPPORTAL_PRECHECK_PILOT04" in CONSUMED_PROBES
 
 
 def _probe_args(tmp_path: Path, authorization: str = "RH_PUMPPORTAL_DIAGNOSIS_PILOT02"):
