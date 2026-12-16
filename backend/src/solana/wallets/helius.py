@@ -608,6 +608,43 @@ class HeliusProviderPort:
             raise
         if result is None:
             return None
+        return self._checked_transaction(signature, result)
+
+    async def versioned_transaction(
+        self, signature: str, *, commitment: str, max_supported_version: int
+    ) -> tuple[str, Any]:
+        """The one-time version diagnostic's read (`src.solana.live.version_probe`).
+
+        Unlike `transaction`, a -32015 refusal is an answer here, not a fault:
+        the version the node names is the evidence. Returns `("ANSWERED",
+        result)`, `("NOT_FOUND", None)` or `("REFUSED", version)` (None: the
+        refusal named no version). Every other outcome maps exactly as in
+        `transaction` (halts and faults); nothing is retried."""
+        signature = _signature(signature)
+        if commitment not in COMMITMENTS:
+            raise ValueError("Transactions are read at confirmed or finalized only")
+        refused: list[int | None] = []
+
+        async def send() -> Any:
+            try:
+                return await self.client.get_transaction(
+                    signature, commitment=commitment, max_supported_version=max_supported_version
+                )
+            except RpcError as error:
+                if error.code == RPC_UNSUPPORTED_TRANSACTION_VERSION:
+                    refused.append(error.refused_version)
+                    return None
+                raise
+
+        result = await self._rpc(send)
+        if refused:
+            return "REFUSED", refused[0]
+        if result is None:
+            return "NOT_FOUND", None
+        return "ANSWERED", self._checked_transaction(signature, result)
+
+    @staticmethod
+    def _checked_transaction(signature: str, result: object) -> Mapping[str, Any]:
         if not isinstance(result, Mapping):
             raise _fault(ProviderUnavailable, "TRANSACTION_MALFORMED", "SENT_ANSWER_REFUSED")
         slot = result.get("slot")

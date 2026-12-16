@@ -56,7 +56,9 @@ from src.solana.live.procid import GuardUnavailable, SignalGuard, platform_guard
 COMMAND_MARKER: Final = "src.solana.live.run"
 # The one-time cost calibration's block process is watched the same way.
 CALIBRATION_MARKER: Final = "src.solana.live.calibration"
-COMMAND_MARKERS: Final = frozenset({COMMAND_MARKER, CALIBRATION_MARKER})
+# So is the one-time transaction-version diagnostic's run process.
+VERSION_PROBE_MARKER: Final = "src.solana.live.version_probe"
+COMMAND_MARKERS: Final = frozenset({COMMAND_MARKER, CALIBRATION_MARKER, VERSION_PROBE_MARKER})
 # Fixed absolute paths, never looked up in PATH (like the wallet pilot's scan).
 PS_BINARIES: Final = ("/bin/ps", "/usr/bin/ps")
 IDENTITY_SCHEMA: Final = "rh-solana-observer-identity/2"

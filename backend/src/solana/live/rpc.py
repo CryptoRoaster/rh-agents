@@ -283,7 +283,16 @@ class RpcClient:
 
     # -- the methods this stage uses ---------------------------------------------
 
-    async def get_transaction(self, signature: str, *, commitment: str) -> Any:
+    async def get_transaction(
+        self, signature: str, *, commitment: str, max_supported_version: int = 0
+    ) -> Any:
+        """`getTransaction` (json). `max_supported_version` is the highest
+        transaction version the caller can decode: 0 (legacy and v0, every
+        path that existed before) or 1 (SIMD-0385 transactions, only where the
+        decoder was verified for them). A newer transaction is refused by the
+        node with -32015 (`RpcError.refused_version`)."""
+        if isinstance(max_supported_version, bool) or max_supported_version not in (0, 1):
+            raise ValueError("maxSupportedTransactionVersion is 0 or 1")
         return await self.call(
             "getTransaction",
             [
@@ -291,7 +300,7 @@ class RpcClient:
                 {
                     "encoding": "json",
                     "commitment": commitment,
-                    "maxSupportedTransactionVersion": 0,
+                    "maxSupportedTransactionVersion": max_supported_version,
                 },
             ],
         )
