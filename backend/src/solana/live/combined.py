@@ -571,6 +571,11 @@ class CombinedObserver:
             # The approved window ended inside the pass: nothing more is sent.
             self.reports["enrichment"].append({"at": now.isoformat(), "window_closed": True})
 
+    def _release_deep(self, launch_id: UUID, reason: str) -> None:
+        """depth-runner-v5: a launch no longer read for trades frees its ladder slot."""
+        if self.ladder is not None:
+            self.ladder.release(launch_id, reason, self._wall())
+
     def _helius_exhausted(self, code: str) -> None:
         if self.config.stop_on_helius_exhausted:
             self._stop(f"BUDGET_EXHAUSTED:{code}")
@@ -649,6 +654,7 @@ class CombinedObserver:
         while not self._halt.is_set():
             remaining = self._remaining()
             if remaining <= 0:
+                self._stop("DURATION_REACHED")  # as in `_pilot_loop`
                 break
             await self._pause(min(self.config.depth.tick_seconds, remaining))
             if self._halt.is_set():
@@ -767,6 +773,10 @@ class CombinedObserver:
         while not self._halt.is_set():
             remaining = self._remaining()
             if remaining <= 0:
+                # The window ended: the same reason the deadline task would set,
+                # whichever of the two wakes first (PILOT02 and PILOT04 recorded
+                # STOPPED because this loop returned before the deadline task).
+                self._stop("DURATION_REACHED")
                 break
             await self._pause(min(self.config.status_seconds, remaining))
             if self._halt.is_set():
@@ -999,6 +1009,7 @@ class CombinedObserver:
             )
             self.enricher.admit = self.ladder.admitted
             self.depth.chooser = self.ladder.to_follow
+            self.depth.on_focus_drop = self._release_deep
             if self.config.merged_reads:
                 self.enricher.extra_reads = self._extra_reads
                 if self.config.mint_refresh_seconds is not None:
@@ -1066,6 +1077,9 @@ class CombinedObserver:
                 failure = task.exception() if task in done and not task.cancelled() else None
                 if failure is not None:
                     self._fail(failure)
+            if self._remaining() <= 0:
+                # Any loop that returned at the window end stopped for its duration.
+                self._stop("DURATION_REACHED")
             self._stop("STOPPED")
             self.run_state = "DRAINING"
             self.timeline["drain_started_at"] = self._wall().isoformat()

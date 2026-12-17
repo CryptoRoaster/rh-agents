@@ -132,6 +132,10 @@ RUNNER_VERSION_V2: Final = "depth-runner-v2"
 RUNNER_VERSION_V3: Final = "depth-runner-v3"
 # PILOT04 (prepared, not approved): v3 with the market-first trade selection.
 RUNNER_VERSION_V4: Final = "depth-runner-v4"
+# PILOT05 (prepared, not approved; RH-TRADE-WINDOW-COMPLETENESS-01): few
+# launches, read contiguously and completely or not at all (see
+# `DepthCollector._trades_contiguous`).
+RUNNER_VERSION_V5: Final = "depth-runner-v5"
 # Which signatures of a window's page are fetched when the budget does not
 # cover all of them (`DepthConfig.trade_selection`):
 # - oldest-first-v1 (v1–v3): a catch-up window the oldest, a later window an
@@ -144,7 +148,37 @@ RUNNER_VERSION_V4: Final = "depth-runner-v4"
 #   the newest). Nothing is fetched beyond the window's budget.
 TRADE_SELECTION_OLDEST_FIRST: Final = "oldest-first-v1"
 TRADE_SELECTION_MARKET_FIRST: Final = "market-first-v1"
-TRADE_SELECTIONS: Final = frozenset({TRADE_SELECTION_OLDEST_FIRST, TRADE_SELECTION_MARKET_FIRST})
+# - contiguous-complete-v1 (v5): nothing is sampled. The successful signatures
+#   of a followed curve are read in chain order, from where the proven coverage
+#   ends, as far as the budget allows; the part read is complete up to a slot
+#   boundary and the rest stays a BACKLOG that the next window reads first,
+#   without asking for the page again. A launch whose backlog could never be
+#   read within its bound (a full page, or more signatures than
+#   `focus_backlog_transactions`), or whose chain has a hole (a refused,
+#   missing or undecodable transaction), is no longer read for trades
+#   (`FOCUS_DROPPED_*`): its slot goes back to the ladder.
+TRADE_SELECTION_CONTIGUOUS: Final = "contiguous-complete-v1"
+TRADE_SELECTIONS: Final = frozenset(
+    {TRADE_SELECTION_OLDEST_FIRST, TRADE_SELECTION_MARKET_FIRST, TRADE_SELECTION_CONTIGUOUS}
+)
+# v5: a page that is not full lists every signature confirmed when it was
+# asked, except one confirmed only in the last moments before it (ASSUMPTION:
+# within this margin of the request). A fully read page therefore proves the
+# chain up to the request minus this margin, or up to (excluding) the newest
+# listed signature's block second, whichever is later. A later page that lists
+# a signature older than a proven end is counted (`late_confirmed`) and its
+# window starts that early again, so nothing listed is ever skipped.
+CONFIRMATION_MARGIN: Final = timedelta(seconds=10)
+# v5: why a launch is no longer read for trades (kept in the report and the
+# window that decided it).
+FOCUS_DROPPED_PAGE_TRUNCATED: Final = "FOCUS_DROPPED_PAGE_TRUNCATED"
+FOCUS_DROPPED_BACKLOG: Final = "FOCUS_DROPPED_BACKLOG_EXCEEDS_BOUND"
+FOCUS_DROPPED_HOLE: Final = "FOCUS_DROPPED_CHAIN_HOLE"
+# The gap reason of the part of a window that is listed but not read yet.
+GAP_BACKLOG: Final = "BACKLOG"
+# Decoder notes that make a read transaction a hole in v5's chain (a failed
+# transaction or one without a trade of this mint is read, not a hole).
+CHAIN_HOLE_NOTES: Final = ("UNSUPPORTED_VERSION_IN_ANSWER", "TRANSACTION_MALFORMED", "DECODE_ERROR")
 # The transaction versions the trade decoder reads: what a request with
 # `maxSupportedTransactionVersion: 0` can return. A newer one is refused by the
 # provider (-32015) and labelled with the version it names (`REFUSED_VERSION_n`,
@@ -267,6 +301,13 @@ class DepthConfig:
     # depth-runner-v4: the highest transaction version asked for and decoded
     # (`maxSupportedTransactionVersion`); 0 keeps v1–v3 exactly as they ran.
     max_transaction_version: int = 0
+    # depth-runner-v5 (contiguous-complete-v1): after the catch-up, one trade
+    # window every `window_cadence_seconds` until the follow-up ends (each
+    # planned when the previous one ended, so only the next one is reserved);
+    # a launch is read for trades only while its unread backlog stays within
+    # `focus_backlog_transactions`.
+    window_cadence_seconds: float = 0.0
+    focus_backlog_transactions: int = 0
 
     def __post_init__(self) -> None:
         if self.selection not in {SELECTION_RULE, LADDER_RULE}:
@@ -313,15 +354,24 @@ class DepthConfig:
             raise DepthRefused("pass curve reads and reused window curves belong to the late plan")
         if self.trade_selection not in TRADE_SELECTIONS:
             raise DepthRefused(f"unknown trade selection {self.trade_selection}")
-        if self.market_first and not self.late_plan:
+        if (self.market_first or self.contiguous) and not self.late_plan:
             raise DepthRefused("the market-first selection belongs to the late plan")
         if (
             isinstance(self.max_transaction_version, bool)
             or self.max_transaction_version not in MAX_TRANSACTION_VERSIONS
         ):
             raise DepthRefused("transaction versions 0 or 1 only (verified decoders)")
-        if self.max_transaction_version and not self.market_first:
+        if self.max_transaction_version and not (self.market_first or self.contiguous):
             raise DepthRefused("version-1 transactions belong to depth-runner-v4")
+        if self.contiguous:
+            if self.trade_offsets:
+                raise DepthRefused("v5 windows follow their cadence, not fixed offsets")
+            if not 30 <= self.window_cadence_seconds <= 600:
+                raise DepthRefused("a v5 window cadence within 30 s and 10 minutes")
+            if not 0 < self.focus_backlog_transactions <= 100:
+                raise DepthRefused("a v5 backlog bound of 1 to 100 transactions")
+        elif self.window_cadence_seconds or self.focus_backlog_transactions:
+            raise DepthRefused("a window cadence and a backlog bound belong to depth-runner-v5")
 
     @property
     def v2(self) -> bool:
@@ -337,7 +387,13 @@ class DepthConfig:
         return self.trade_selection == TRADE_SELECTION_MARKET_FIRST
 
     @property
+    def contiguous(self) -> bool:
+        return self.trade_selection == TRADE_SELECTION_CONTIGUOUS
+
+    @property
     def runner(self) -> str:
+        if self.contiguous:
+            return RUNNER_VERSION_V5
         if self.market_first:
             return RUNNER_VERSION_V4
         if self.late_plan:
@@ -375,13 +431,24 @@ class DepthConfig:
                 "trade_selection": self.trade_selection,
                 "max_transaction_version": self.max_transaction_version,
             }
-            if self.market_first
+            if self.market_first or self.contiguous
+            else {}
+        )
+        # Only a v5 document names its cadence and bound: v1–v4 digests stay as pinned.
+        v5 = (
+            {
+                "window_cadence_seconds": self.window_cadence_seconds,
+                "focus_backlog_transactions": self.focus_backlog_transactions,
+                "confirmation_margin_seconds": CONFIRMATION_MARGIN.total_seconds(),
+            }
+            if self.contiguous
             else {}
         )
         return (
             v2
             | v3
             | v4
+            | v5
             | {
                 "runner": self.runner,
                 "selection_rule": self.selection,
@@ -481,6 +548,13 @@ class Followed:
     last_trade_end: datetime | None = None
     reserves_at_last_trade: tuple[int, int] | None = None
     rule: str = SELECTION_RULE
+    # v5: signatures listed but not read yet (chain order), where the proven
+    # contiguous coverage ends, and why the launch is no longer read for trades.
+    backlog: list["SignatureInfo"] = field(default_factory=list)
+    covered_to: datetime | None = None
+    focus: str | None = None
+    # v5: what the page that listed the backlog proves once all of it is read.
+    backlog_bound: datetime | None = None
 
 
 @dataclass
@@ -514,6 +588,11 @@ class DepthReport:
     # what they observed (`OBSERVATION_*`).
     trade_mix: Counter[str] = field(default_factory=Counter)
     observations: Counter[str] = field(default_factory=Counter)
+    # depth-runner-v5: launches by focus outcome, backlog transactions read
+    # without a new page, signatures listed later than a proven end.
+    focus: Counter[str] = field(default_factory=Counter)
+    backlog_reads: int = 0
+    late_confirmed: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return (
@@ -546,7 +625,7 @@ class DepthReport:
             )
             | (
                 {"budget_waits": self.budget_waits}
-                if self.runner in (RUNNER_VERSION_V3, RUNNER_VERSION_V4)
+                if self.runner in (RUNNER_VERSION_V3, RUNNER_VERSION_V4, RUNNER_VERSION_V5)
                 else {}
             )
             | (
@@ -554,7 +633,16 @@ class DepthReport:
                     "trade_mix": dict(sorted(self.trade_mix.items())),
                     "observations": dict(sorted(self.observations.items())),
                 }
-                if self.runner == RUNNER_VERSION_V4
+                if self.runner in (RUNNER_VERSION_V4, RUNNER_VERSION_V5)
+                else {}
+            )
+            | (
+                {
+                    "focus": dict(sorted(self.focus.items())),
+                    "backlog_reads": self.backlog_reads,
+                    "late_confirmed": self.late_confirmed,
+                }
+                if self.runner == RUNNER_VERSION_V5
                 else {}
             )
         )
@@ -632,6 +720,53 @@ def choose_signatures(
         return list(reversed(items)), False  # everything: the window can be complete
     market = [entry for entry in items if entry.signature != creation]
     return spread(market, count, oldest_first=False), len(market) < len(items)
+
+
+def merge_backlog(
+    backlog: Sequence[SignatureInfo], page: Sequence[SignatureInfo], read: set[str]
+) -> tuple[list[SignatureInfo], int]:
+    """v5: a backlog (chain order) extended by a newest-first page's successful
+    signatures that are neither read nor listed yet; and how many signatures
+    the page listed twice (already read or already in the backlog)."""
+    listed = {entry.signature for entry in backlog}
+    out = list(backlog)
+    repeated = 0
+    for entry in reversed(page):
+        if entry.failed:
+            continue
+        if entry.signature in read or entry.signature in listed:
+            repeated += 1
+            continue
+        listed.add(entry.signature)
+        out.append(entry)
+    out.sort(key=lambda entry: entry.slot)  # stable: the page's order within a slot
+    return out, repeated
+
+
+def contiguous_prefix(backlog: Sequence[SignatureInfo], allowed: int) -> int:
+    """v5: how many of a backlog (chain order) to read so that the part read
+    ends at a slot boundary: the first signature left unread lies in a later
+    slot than the last one read (signatures of one slot are read together)."""
+    count = min(max(0, allowed), len(backlog))
+    if count >= len(backlog):
+        return count
+    while count > 0 and backlog[count - 1].slot >= backlog[count].slot:
+        count -= 1
+    return count
+
+
+def proven_end(backlog: Sequence[SignatureInfo], read: int) -> datetime | None:
+    """v5: the instant up to which (exclusive) a read of the first `read` of a
+    backlog's signatures (chain order) proves every listed signature read; None
+    when nothing was read, when no block time shows it, or when all were read
+    (then the page that listed them decides). Block times do not decrease with
+    the slot, so every signature before the first unread one's block second
+    lies in an earlier slot and is among those read."""
+    if read <= 0 or read > len(backlog):
+        return None
+    if read < len(backlog) and backlog[read].block_time is not None:
+        return backlog[read].block_time
+    return backlog[read - 1].block_time if read < len(backlog) else None
 
 
 def decodable_versions(max_version: int) -> tuple[str | int, ...]:
@@ -982,6 +1117,10 @@ class DepthCollector:
         self._waiting: set[UUID] = set()
         self._curve_refused_at: datetime | None = None
         self._windows_recorded: set[tuple[UUID, datetime, datetime]] = set()
+        # v5: told when a launch is no longer read for trades (the ladder frees
+        # its slot); set while the run's queue is closed, so no window rolls on.
+        self.on_focus_drop: Callable[[UUID, str], None] | None = None
+        self._finalizing = False
 
     # -- selection ----------------------------------------------------------------
 
@@ -1403,6 +1542,34 @@ class DepthCollector:
                 )
             )
         self.report.mark(task.need, state)
+        if (
+            self.config.contiguous
+            and task.need == "TRADE_ACTIVITY"
+            and state not in {"SHED_BACKPRESSURE", "WINDOW_CLOSED"}
+            and not self._finalizing
+        ):
+            await self._roll(task.launch_id, now)
+
+    async def _roll(self, launch_id: UUID, now: datetime) -> None:
+        """v5: the launch's next trade window, one cadence after this one ended
+        (the last one at the end of its follow-up); none once it is dropped."""
+        item = self.followed.get(launch_id)
+        if item is None or item.focus is not None:
+            return
+        last = item.follow_until - FINAL_START_SLACK
+        if now >= last:
+            return
+        due = min(now + timedelta(seconds=self.config.window_cadence_seconds), last)
+        await self._enqueue(self._task(item, "TRADE_ACTIVITY", due, TRADE_USEFUL))
+
+    def _drop(self, item: Followed, reason: str) -> None:
+        """v5: the launch is no longer read for trades; its curve is still read."""
+        if item.focus is not None:
+            return
+        item.focus = reason
+        self.report.focus[reason] += 1
+        if self.on_focus_drop is not None:
+            self.on_focus_drop(item.launch_id, reason)
 
     # -- budget ----------------------------------------------------------------------
 
@@ -1568,6 +1735,8 @@ class DepthCollector:
                     state, reason, detail = await self._early(task)
                 elif task.need == "HOLDER_CAPTURE":
                     state, reason, detail = await self._holders(task)
+                elif task.need == "TRADE_ACTIVITY" and self.config.contiguous:
+                    state, reason, detail = await self._trades_contiguous(task)
                 elif task.need == "TRADE_ACTIVITY":
                     state, reason, detail = await self._trades(task)
                 else:
@@ -2110,6 +2279,331 @@ class DepthCollector:
             )
         return state, reason, {"signatures": len(page), "fetched": fetched, "trades": stored}
 
+    async def _latest_curve(
+        self, launch_id: UUID, since: datetime
+    ) -> tuple[tuple[int, int], datetime] | None:
+        """v5: the virtual reserves of the newest decoded curve read at or after
+        `since`, with the instant of that read."""
+        query = (
+            select(account_snapshots.c.facts, account_snapshots.c.read_at)
+            .where(account_snapshots.c.launch_id == launch_id)
+            .where(account_snapshots.c.kind == "CURVE")
+            .where(account_snapshots.c.status == "DECODED")
+            .order_by(account_snapshots.c.read_at.desc())
+            .limit(1)
+        )
+        async with self.sessions() as session:
+            row = (await session.execute(query)).first()
+        if row is None or _aware(row.read_at) < since:
+            return None
+        facts = row.facts or {}
+        try:
+            reserves = (int(facts["virtual_quote_reserves"]), int(facts["virtual_token_reserves"]))
+        except (KeyError, TypeError, ValueError):
+            return None
+        return reserves, _aware(row.read_at)
+
+    def _allowed_contiguous(self, task: DepthTask) -> int:
+        """v5: transactions this window may read now: the paced headroom (this
+        window's own reservation included, what it already spent excluded), the
+        request cap and the per-window bound."""
+        credits, requests = self.available(task)
+        share = max(0, credits) // HELIUS_RESERVED_CREDITS["getTransaction"]
+        return max(0, min(self.config.max_transactions, share, requests))
+
+    async def _trades_contiguous(self, task: DepthTask) -> tuple[str, str | None, dict[str, Any]]:
+        """depth-runner-v5: read the curve's signatures in chain order, completely.
+
+        The window starts where the launch's proven coverage ends (the catch-up
+        60 s before its detection). With nothing listed and unread, it asks for
+        one page since the newest signature seen (`until`); the page's
+        successful signatures not read yet join the backlog, in chain order.
+        Then it reads the backlog from its oldest signature, as many as the
+        paced budget admits, ending at a slot boundary. What was read is one
+        COMPLETE window up to the proven end; whatever stays listed and unread
+        is a gap (`BACKLOG`) up to now, read first by the next window without a
+        new page. Nothing is sampled, nothing skipped, nothing read twice.
+
+        The launch is dropped (no trade window any more, `FOCUS_DROPPED_*`)
+        when its page is full (earlier signatures unlisted), when its backlog
+        exceeds `focus_backlog_transactions`, or when a transaction of its chain
+        cannot be read and decoded (a hole: the flow since detection can never
+        be complete again). Every decision uses only what this window has read.
+        """
+        item = self.followed[task.launch_id]
+        if item.focus is not None:
+            return "NOT_APPLICABLE", item.focus, {}
+        start = item.covered_to or item.detected_at - timedelta(seconds=60)
+        curve_before: dict[str, Any] | None = None
+        if self.config.window_curve_reads:
+            curve_before = await self._window_curve(task, item)
+        record = await self._launch(item.launch_id)
+        creation = None if record is None else record.first_signature
+        creator = None if record is None else record.creator
+        variant = curve_variant_of(curve_before)
+        # Net flow zero: nothing listed is unread and our own decoded curve read
+        # after the proven end shows the reserves of the previous window's end.
+        # Trades are UNKNOWN (a round trip leaves the reserves as they were);
+        # the proven end does not move, so the next read window covers it again.
+        fresh = curve_before is None or curve_before.get("status") == "DECODED"
+        if fresh and not item.backlog and item.covered_to is not None:
+            latest = await self._latest_curve(item.launch_id, item.covered_to)
+            if (
+                latest is not None
+                and item.reserves_at_last_trade is not None
+                and latest[0] == item.reserves_at_last_trade
+                and latest[1] > start
+            ):
+                await self._window(
+                    item,
+                    start,
+                    latest[1],
+                    complete=False,
+                    metrics={
+                        "rules": tradeflow.RULES_VERSION,
+                        "basis": "DERIVED",
+                        "trades": None,
+                        "curve_unchanged": True,
+                        "observation": OBSERVATION_NET_ZERO,
+                        "curve_variant": variant,
+                        "note": "curve reserves unchanged since the previous window, up to "
+                        "our curve read: no request; trades UNKNOWN (not zero)",
+                        "contiguous": {"covered_to": item.covered_to.isoformat()},
+                    }
+                    | ({} if curve_before is None else {"curve_before": curve_before}),
+                )
+                self.report.windows["SKIPPED_NO_CHANGE"] += 1
+                self.report.observations[OBSERVATION_NET_ZERO] += 1
+                return "SKIPPED_NO_CHANGE", "CURVE_RESERVES_UNCHANGED", {}
+        page_info: dict[str, Any] | None = None
+        if not item.backlog:
+            asked = self._wall()
+            answer = await self._call(
+                task,
+                "getSignaturesForAddress",
+                self.rpc.get_signatures_for_address(
+                    item.curve,
+                    until=item.newest_signature,
+                    limit=self.config.signature_page,
+                    commitment=READ_COMMITMENT,
+                ),
+            )
+            try:
+                page = signature_page(answer, limit=self.config.signature_page)
+            except ValueError:
+                self.report.errors["SIGNATURES_MALFORMED"] += 1
+                return "PROVIDER_ERROR", "SIGNATURES_MALFORMED", {}
+            truncated = len(page) >= self.config.signature_page
+            if page:
+                item.newest_signature = page[0].signature
+            item.backlog, repeated = merge_backlog(item.backlog, page, item.fetched)
+            late = [
+                entry
+                for entry in item.backlog
+                if item.covered_to is not None
+                and entry.block_time is not None
+                and entry.block_time < item.covered_to
+            ]
+            if late:
+                # Listed only now, though older than a proven end: this window
+                # starts that early again (counted, never skipped).
+                self.report.late_confirmed += len(late)
+                start = min(start, min(entry.block_time for entry in late if entry.block_time))
+            bound = max(asked - CONFIRMATION_MARGIN, start)
+            if page and page[0].block_time is not None:
+                bound = max(bound, page[0].block_time)
+            item.backlog_bound = bound
+            page_info = {
+                "basis": "MEASURED",
+                "seen": len(page),
+                "failed": sum(1 for entry in page if entry.failed),
+                "listed_new": len(item.backlog),
+                "listed_again": repeated,
+                "late_confirmed": len(late),
+                "page_limit": self.config.signature_page,
+                "page_truncated": truncated,
+                "asked_at": asked.isoformat(),
+            }
+            if truncated:
+                self._drop(item, FOCUS_DROPPED_PAGE_TRUNCATED)
+            elif len(item.backlog) > self.config.focus_backlog_transactions:
+                self._drop(item, FOCUS_DROPPED_BACKLOG)
+        listed = list(item.backlog)
+        allowed = 0 if item.focus is not None else self._allowed_contiguous(task)
+        planned = contiguous_prefix(listed, allowed)
+        events: list[tradeflow.TradeEvent] = []
+        notes: Counter[str] = Counter()
+        read = 0
+        hole: str | None = None
+        for entry in listed[:planned]:
+            if not self._rate_admits({"getTransaction": 1}):
+                notes["RATE_DEFERRED"] += 1
+                break
+            item.fetched.add(entry.signature)
+            try:
+                result = await self._call(
+                    task,
+                    "getTransaction",
+                    self.rpc.get_transaction(
+                        entry.signature,
+                        commitment=READ_COMMITMENT,
+                        max_supported_version=self.config.max_transaction_version,
+                    ),
+                )
+            except RpcError as error:
+                if error.fatal:
+                    await self._store_trades(item.launch_id, events)
+                    raise
+                if error.code == UNSUPPORTED_VERSION_CODE:
+                    named = error.refused_version
+                    notes[f"REFUSED_VERSION_{'UNKNOWN' if named is None else named}"] += 1
+                    hole = "UNSUPPORTED_VERSION"
+                else:
+                    notes["TRANSACTION_REFUSED"] += 1
+                    hole = "TRANSACTION_REFUSED"
+                break
+            if result is None:
+                notes["NOT_FOUND"] += 1
+                hole = "NOT_FOUND"
+                break
+            found, decoded_notes = trades_from_transaction(
+                result,
+                mint=item.mint,
+                received_at=self._wall(),
+                is_fixture=self.is_fixture,
+                max_version=self.config.max_transaction_version,
+            )
+            notes.update(decoded_notes)
+            unreadable = [name for name in CHAIN_HOLE_NOTES if decoded_notes[name]]
+            if unreadable:
+                hole = unreadable[0]
+                break
+            events.extend(found)
+            read += 1
+        if page_info is None:
+            self.report.backlog_reads += read
+        item.backlog = listed[read + (1 if hole else 0) :]
+        if hole is not None:
+            self._drop(item, FOCUS_DROPPED_HOLE)
+        stored = await self._store_trades(item.launch_id, events)
+        end = self._wall()
+        everything = read == len(listed) and hole is None and item.focus is None
+        proven = item.backlog_bound if everything else proven_end(listed, read)
+        if proven is not None and proven > end:
+            proven = end
+        all_events = await self._trade_events(item.launch_id)
+        details: dict[str, Any] = {
+            "rule": TRADE_SELECTION_CONTIGUOUS,
+            "catch_up": task.label == CATCH_UP,
+            "start": start.isoformat(),
+            "listed_before": len(listed),
+            "allowed_by_budget": allowed,
+            "planned": planned,
+            "read": read,
+            "backlog_after": len(item.backlog),
+            "hole": hole,
+            "proven_end": None if proven is None else proven.isoformat(),
+            "proven_end_basis": "PAGE" if everything else "FIRST_UNREAD_BLOCK_TIME",
+            "focus": item.focus,
+            "creation_in_listing": creation is not None
+            and any(entry.signature == creation for entry in listed),
+        }
+        versions = {
+            "decodable": [
+                str(value) for value in decodable_versions(self.config.max_transaction_version)
+            ],
+            "decoded": {
+                key.removeprefix("TX_VERSION_"): value
+                for key, value in sorted(notes.items())
+                if key.startswith("TX_VERSION_")
+            },
+            "refused": {
+                key.removeprefix("REFUSED_VERSION_"): value
+                for key, value in sorted(notes.items())
+                if key.startswith("REFUSED_VERSION_")
+            },
+            "unsupported_in_answer": notes["UNSUPPORTED_VERSION_IN_ANSWER"],
+        }
+        mix = trade_mix(events, creation=creation, creator=creator)
+        common: dict[str, Any] = {
+            "curve_variant": variant,
+            "trade_mix": dict(sorted(mix.items())),
+            "contiguous": details,
+            "transactions": {
+                "allowed_by_budget": allowed,
+                "fetched": read + (1 if hole else 0),
+                "decode": dict(sorted(notes.items())),
+            },
+            "versions": versions,
+            "window_offset_seconds": task.offset,
+        }
+        if page_info is not None:
+            common["signatures"] = page_info
+        if curve_before is not None:
+            common["curve_before"] = curve_before
+        complete_part = proven is not None and proven > start
+        if complete_part:
+            assert proven is not None
+            flow = tradeflow.normalize(all_events, covered_from=start, covered_to=proven)
+            metrics = (
+                tradeflow.window_metrics(
+                    flow, start, proven, known_at=self._wall(), creator=creator
+                )
+                | common
+            )
+            observation = OBSERVATION_COMPLETE if read else OBSERVATION_NO_ACTIVITY
+            metrics["observation"] = observation
+            # Known when it was proven (now), not at its proven end: the chain
+            # up to `proven` was read after it, and the export must not date
+            # the coverage earlier than the reads that established it.
+            await self._window(
+                item, start, proven, complete=True, metrics=metrics, known_at=self._wall()
+            )
+            item.covered_to = proven
+            self.report.observations[observation] += 1
+            self.report.windows["COMPLETE"] += 1
+        rest_from = proven if complete_part and proven is not None else start
+        # Listed and not read (or no longer to be read): a gap up to now. A
+        # listing read completely whose proven end is not past the start yet
+        # leaves no row: the next window covers that time.
+        unread = bool(item.backlog) or hole is not None or item.focus is not None
+        if unread and end > rest_from:
+            reason: tradeflow.GapReason = (
+                "PAGE_TRUNCATED"
+                if page_info is not None and page_info["page_truncated"]
+                else "UNSUPPORTED_VERSION"
+                if hole == "UNSUPPORTED_VERSION"
+                else "CHAIN_HOLE"
+                if hole is not None
+                else "BACKLOG"
+            )
+            gaps = [tradeflow.CoverageGap(rest_from, end, reason)]
+            flow = tradeflow.normalize(all_events, covered_from=start, covered_to=end, gaps=gaps)
+            metrics = (
+                tradeflow.window_metrics(
+                    flow, rest_from, end, known_at=self._wall(), creator=creator
+                )
+                | common
+            )
+            metrics["observation"] = OBSERVATION_PARTIAL
+            await self._window(
+                item, rest_from, end, complete=False, metrics=metrics, known_at=self._wall()
+            )
+            self.report.observations[OBSERVATION_PARTIAL] += 1
+            self.report.windows["INCOMPLETE"] += 1
+        item.last_trade_end = end
+        item.reserves_at_last_trade = await self._latest_reserves(item.launch_id, None)
+        self.report.trades_stored += stored
+        self.report.trade_decode.update(notes)
+        self.report.trade_mix.update(
+            f"{variant}:{kind}" for kind, n in mix.items() for _ in range(n)
+        )
+        if item.focus is not None:
+            return "PARTIAL", item.focus, {"read": read, "trades": stored}
+        if unread:
+            return "PARTIAL", GAP_BACKLOG, {"read": read, "trades": stored}
+        return "DONE", None, {"read": read, "trades": stored}
+
     async def _store_trades(self, launch_id: UUID, events: list[tradeflow.TradeEvent]) -> int:
         if not events:
             return 0
@@ -2190,6 +2684,7 @@ class DepthCollector:
         *,
         complete: bool,
         metrics: dict[str, Any],
+        known_at: datetime | None = None,
     ) -> None:
         # Two windows of one launch run in the same second (a deferred window
         # and the next one due) derive the same unchanged window: it is one
@@ -2207,7 +2702,7 @@ class DepthCollector:
                     launch_id=item.launch_id,
                     window_start=start,
                     window_end=end,
-                    known_at=end,
+                    known_at=end if known_at is None else known_at,
                     rules_version=tradeflow.RULES_VERSION,
                     complete=complete,
                     metrics=metrics,
@@ -2329,6 +2824,11 @@ class DepthCollector:
     async def finalize(self) -> None:
         """Database only: every task still queued is recorded as never run."""
         now = self._wall()
+        self._finalizing = True
+        if self.config.contiguous:
+            for item in self.followed.values():
+                if item.focus is None:
+                    self.report.focus["FOCUS_KEPT_TO_END"] += 1
         for task in sorted(self.queue, key=lambda item: item.priority):
             if task.due_at >= self.window_end or now < task.due_at:
                 await self._finish(task, "WINDOW_CLOSED", "DUE_AFTER_PROVIDER_WINDOW", {})

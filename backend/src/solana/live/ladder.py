@@ -67,6 +67,14 @@ from src.solana.live.pacing import DAY_SECONDS, PacedBudget
 
 VERSION: Final = "frugal-ladder-v1"
 VERSION_V2: Final = "frugal-ladder-v2"
+# frugal-ladder-v3 (PILOT05, prepared): v2 plus two rules for a focused follow.
+# - A WATCH launch is promoted only while at least `min_follow_remaining_seconds`
+#   of its follow-up lie ahead (PILOT04 promoted 3 of its 13 deep follows after
+#   their follow-up had ended: each one's trade windows were MISSED_DEADLINE,
+#   their reservations taken for nothing). Detection time and now only.
+# - The depth collector hands a launch back when it will not read its trades
+#   any more (`release`, FOCUS_DROPPED_*): the slot goes to the next candidate.
+VERSION_V3: Final = "frugal-ladder-v3"
 # The depth collection's selection rule: the ladder chooses (both versions).
 LADDER_RULE: Final = "frugal-ladder-v1"
 # A read due at an instant counts from this long before it (the outcome
@@ -117,6 +125,12 @@ class LadderConfig:
     early_check_at_seconds: int | None = None
     # Credits of headroom a promotion leaves free (v2, with a paced budget).
     promote_floor_credits: int = 0
+    # frugal-ladder-v3: the follow-up still ahead at a promotion (None: v1/v2).
+    min_follow_remaining_seconds: int | None = None
+
+    @property
+    def v3(self) -> bool:
+        return self.min_follow_remaining_seconds is not None
 
     @property
     def v2(self) -> bool:
@@ -128,6 +142,8 @@ class LadderConfig:
 
     @property
     def version(self) -> str:
+        if self.v3:
+            return VERSION_V3
         return VERSION_V2 if self.v2 else VERSION
 
     def __post_init__(self) -> None:
@@ -159,6 +175,10 @@ class LadderConfig:
             raise LadderRefused("the early check lies before the check")
         if self.promote_floor_credits < 0:
             raise LadderRefused("a non-negative promotion floor")
+        if self.min_follow_remaining_seconds is not None and not (
+            0 < self.min_follow_remaining_seconds < self.deep_follow_seconds
+        ):
+            raise LadderRefused("the follow-up ahead at a promotion lies within the follow-up")
 
     def document(self) -> dict[str, Any]:
         v2 = (
@@ -170,26 +190,31 @@ class LadderConfig:
             if self.v2
             else {}
         )
-        return v2 | {
-            "version": self.version,
-            "budget_credits": self.budget_credits,
-            "horizon_seconds": self.horizon_seconds,
-            "deep_follow_seconds": self.deep_follow_seconds,
-            "burst_credits": self.burst_credits,
-            "probe_credits": self.probe_credits,
-            "deep_estimate_credits": self.deep_estimate_credits,
-            "max_active": self.max_active,
-            "max_concurrent_deep": self.max_concurrent_deep,
-            "max_deep_total": self.max_deep_total,
-            "probe_window_seconds": self.probe_window_seconds,
-            "check_at_seconds": self.check_at_seconds,
-            "watch_at_seconds": list(self.watch_at_seconds),
-            "read_grace_seconds": self.read_grace_seconds,
-            "unchanged": str(self.unchanged),
-            "deep_promote_growth": str(self.deep_promote_growth),
-            "explore_share": str(self.explore_share),
-            "seed": self.seed,
-        }
+        v3 = {"min_follow_remaining_seconds": self.min_follow_remaining_seconds} if self.v3 else {}
+        return (
+            v2
+            | v3
+            | {
+                "version": self.version,
+                "budget_credits": self.budget_credits,
+                "horizon_seconds": self.horizon_seconds,
+                "deep_follow_seconds": self.deep_follow_seconds,
+                "burst_credits": self.burst_credits,
+                "probe_credits": self.probe_credits,
+                "deep_estimate_credits": self.deep_estimate_credits,
+                "max_active": self.max_active,
+                "max_concurrent_deep": self.max_concurrent_deep,
+                "max_deep_total": self.max_deep_total,
+                "probe_window_seconds": self.probe_window_seconds,
+                "check_at_seconds": self.check_at_seconds,
+                "watch_at_seconds": list(self.watch_at_seconds),
+                "read_grace_seconds": self.read_grace_seconds,
+                "unchanged": str(self.unchanged),
+                "deep_promote_growth": str(self.deep_promote_growth),
+                "explore_share": str(self.explore_share),
+                "seed": self.seed,
+            }
+        )
 
 
 @dataclass(frozen=True)
@@ -586,8 +611,16 @@ class Ladder:
             plan: tuple[tuple[datetime, int], ...] = ()
             if self.budget is not None and self.deep_plan is not None:
                 plan = self.deep_plan(track.detected_at, now)
+            remaining = (
+                track.detected_at + timedelta(seconds=self.config.deep_follow_seconds) - now
+            ).total_seconds()
             if promoted >= self.config.max_deep_total:
                 reason = "DEEP_TOTAL_REACHED"
+            elif (
+                self.config.min_follow_remaining_seconds is not None
+                and remaining < self.config.min_follow_remaining_seconds
+            ):
+                reason = "DEEP_TOO_LATE"
             elif self.deep_active() >= self.config.max_concurrent_deep:
                 reason = "DEEP_SLOTS_FULL"
             elif self.budget is not None and not self.budget.admits(
@@ -627,6 +660,15 @@ class Ladder:
                         {"growth": _plain(growth)},
                     )
                 )
+
+    def release(self, launch_id: UUID, reason: str, now: datetime) -> bool:
+        """v3: the depth collector no longer reads this deep follow's trades; its
+        slot is free again (journalled once). False when it was not followed."""
+        track = self.tracks.get(launch_id)
+        if track is None or track.stage != Stage.DEEP_FOLLOW:
+            return False
+        self._move(track, Stage.RELEASED, reason, now)
+        return True
 
     def due_reads(self, now: datetime) -> list[UUID]:
         """Observed launches whose check or next watch read is due now and not made yet."""

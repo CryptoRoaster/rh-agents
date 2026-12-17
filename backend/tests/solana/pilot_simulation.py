@@ -21,6 +21,7 @@ import sys
 import tempfile
 import traceback
 from collections import Counter, defaultdict
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -43,22 +44,45 @@ from src.solana.live.load_fixture import (
 )
 from src.solana.live.pilot import PilotOutput
 from src.solana.live.pumpportal import PUMPPORTAL_URL
-from src.solana.live.run import PILOT01_CAPS, PILOT02, PILOT03, PILOT04
+from src.solana.live.run import PILOT01_CAPS, PILOT02, PILOT03, PILOT04, PILOT05
 from src.solana.persistence import MIGRATIONS, migrate
 from tests.solana.live_support import SimulatedClock
 
-RULES = {"PILOT02": PILOT02, "PILOT03": PILOT03, "PILOT04": PILOT04}
+RULES = {"PILOT02": PILOT02, "PILOT03": PILOT03, "PILOT04": PILOT04, "PILOT05": PILOT05}
+# VECTOR's flow requirement (`src.agents.vector.offline`): coverage from the
+# detection COMPLETE or NET_FLOW_ONLY, its horizon at most 120 s behind.
+FLOW_LAG_SECONDS = 120.0
+GRID_SECONDS = 15.0
+
+
+def _variant(name: str) -> tuple[str, dict[str, dict[str, Any]]]:
+    """`PILOT05` or an explored variant `PILOT05:depth.focus_backlog_transactions=10`
+    (exploration only: the frozen rules are the ones in `run.py`)."""
+    base, *changes = name.split(":")
+    fields: dict[str, dict[str, Any]] = {"depth": {}, "ladder": {}}
+    for change in changes:
+        target, value = change.split("=", 1)
+        part, field = target.split(".", 1)
+        fields[part][field] = type(getattr(getattr(RULES[base], part), field))(float(value))
+    return base, fields
 
 
 def _config(name: str, duration: float, discovery: float) -> CombinedConfig:
-    approval = RULES[name]
+    base, fields = _variant(name)
+    approval = RULES[base]
+    assert approval.depth is not None and approval.ladder is not None
+    approval = replace(
+        approval,
+        depth=replace(approval.depth, **fields["depth"]),
+        ladder=replace(approval.ladder, **fields["ladder"]),
+    )
     assert approval.depth is not None and approval.ladder is not None
     depth = approval.depth
     if discovery != depth.discovery_seconds:  # a shorter stream: the same rules, scaled window
         depth = replace(depth, discovery_seconds=discovery)
     return CombinedConfig(
         mode=CombinedMode.FIXTURE,
-        approval_key=f"SIMULATION-{name}",
+        approval_key=f"SIMULATION-{name}"[:60],
         duration_seconds=duration,
         run_limits=dict(approval.run_limits),
         stop_on_helius_exhausted=True,
@@ -112,7 +136,7 @@ async def simulate(
 ) -> dict[str, Any]:
     clock = SimulatedClock()
     scenario = build_load_scenario(clock.start, launches=launches_n, discovery_seconds=discovery)
-    engine, sessions = await _sessions(work / f"{name}.db")
+    engine, sessions = await _sessions(work / f"{name.replace(':', '_')}.db")
     ws = LoadPumpPortalPort(scenario, monotonic=clock.monotonic, sleep=clock.sleep)
     http = LoadHeliusFixturePort(
         scenario,
@@ -122,11 +146,12 @@ async def simulate(
         creation_trade=creation_trade,
         refused_share=refused_share,
     )
-    (work / name).mkdir(mode=0o700)
+    folder = name.replace(":", "_").replace("=", "-")
+    (work / folder).mkdir(mode=0o700)
     run = CombinedObserver(
         _config(name, duration, discovery),
         sessions=clock.track(sessions),
-        pilot=PilotOutput.create(work / name / "run"),
+        pilot=PilotOutput.create(work / folder / "run"),
         schema=len(MIGRATIONS),
         ws_port=ws,
         ws_url=PUMPPORTAL_URL,
@@ -225,6 +250,7 @@ async def _metrics(
         if row["signature"] != first_signature.get(row["launch_id"])
         and row["trader"] != creator_of.get(row["launch_id"])
     }
+    windows_quality = window_quality(windows, launch_rows, followed, decoded, run.helius_reserved)
     depth_report = run.depth.report.as_dict() if run.depth is not None else {}
     ladder = run.ladder.summary() if run.ladder is not None else {}
     end = clock.wall()
@@ -266,7 +292,162 @@ async def _metrics(
         "pacing": None if run.budget is None else run.budget.document() | run.budget.status(end),
         "depth_report": {
             key: depth_report.get(key)
-            for key in ("trades_stored", "trade_decode", "windows", "budget_waits", "requests")
+            for key in (
+                "trades_stored",
+                "trade_decode",
+                "windows",
+                "budget_waits",
+                "requests",
+                "focus",
+                "backlog_reads",
+                "late_confirmed",
+            )
+        },
+        "depth_reserved_credits": depth_report.get("reserved_credits"),
+        "ladder_stage_reasons": ladder.get("stage_reasons"),
+        "window_quality": windows_quality,
+    }
+
+
+def _percentiles(values: list[float]) -> dict[str, Any]:
+    if not values:
+        return {"n": 0}
+    ordered = sorted(values)
+
+    def at(share: float) -> float:
+        return round(ordered[min(len(ordered) - 1, int(share * len(ordered)))], 1)
+
+    return {"n": len(ordered), "p50": at(0.5), "p90": at(0.9), "max": round(ordered[-1], 1)}
+
+
+def _flow_status(
+    rows: list[tuple[Any, Any, str, Any]], detected: Any, at: Any
+) -> tuple[str, float | None]:
+    """`market.coverage` on the windows known at `at`: status and horizon lag."""
+    known = [(start, end, kind) for start, end, kind, seen in rows if seen <= at]
+    if not known:
+        return "NOT_CAPTURED", None
+    rank = {"COMPLETE": 3, "QUIET": 2, "GAP": 1}
+    lo = min(start for start, _, _ in known)
+    hi = max(end for _, end, _ in known)
+    cuts = sorted({lo, hi, *(t for s, e, _ in known for t in (s, e))})
+    kinds: set[str] = set()
+    for left, right in zip(cuts, cuts[1:], strict=False):
+        over = [kind for start, end, kind in known if start <= left and end >= right]
+        kinds.add(max(over, key=lambda k: rank[k]) if over else "UNCOVERED")
+    if kinds & {"GAP", "UNCOVERED"} or lo > detected:
+        status = "PARTIAL"
+    elif "QUIET" in kinds:
+        status = "NET_FLOW_ONLY"
+    else:
+        status = "COMPLETE"
+    return status, (at - hi).total_seconds()
+
+
+def window_quality(
+    windows: list[Any],
+    launch_rows: list[Any],
+    followed: list[Any],
+    decoded: list[Any],
+    reserved: int,
+) -> dict[str, Any]:
+    """RH-TRADE-WINDOW-COMPLETENESS-01: what the windows prove, per followed launch.
+
+    - complete active windows: complete, with at least one signature read;
+    - consecutive: complete windows each starting where the previous ended
+      (the export's coverage chain), counted per chain of two or more;
+    - flow-ready instants: every 15 s of a followed launch's follow-up at which
+      its coverage from detection (windows known by then) is COMPLETE or
+      NET_FLOW_ONLY with a horizon at most 120 s old (VECTOR's flow rule);
+    - trade data age: at those 15 s instants, now minus the coverage horizon;
+    - capture latency: receipt minus on-chain time of each decoded trade.
+    """
+    detected = {row["id"]: row["first_detected_at"] for row in launch_rows}
+    by_launch: dict[Any, list[Any]] = defaultdict(list)
+    for row in windows:
+        by_launch[row["launch_id"]].append(row)
+    complete_active = complete_quiet = 0
+    chains: list[int] = []
+    launches_complete = 0
+    ready = instants = 0
+    ages: list[float] = []
+    ready_launches = 0
+    for launch_id, items in by_launch.items():
+        items.sort(key=lambda row: (row["window_end"], row["window_start"]))
+        rows: list[tuple[Any, Any, str, Any]] = []
+        chain, previous = 0, None
+        any_complete = False
+        for row in items:
+            metrics = row["metrics"] or {}
+            observation = metrics.get("observation")
+            if row["complete"]:
+                any_complete = True
+                if observation == "COMPLETE":
+                    complete_active += 1
+                else:
+                    complete_quiet += 1
+                chain = chain + 1 if previous is not None and row["window_start"] == previous else 1
+                previous = row["window_end"]
+                rows.append((row["window_start"], row["window_end"], "COMPLETE", row["known_at"]))
+            else:
+                if chain >= 2:
+                    chains.append(chain)
+                chain, previous = 0, None
+                kind = "QUIET" if metrics.get("curve_unchanged") else "GAP"
+                rows.append((row["window_start"], row["window_end"], kind, row["known_at"]))
+        if chain >= 2:
+            chains.append(chain)
+        launches_complete += any_complete
+        follow = [row for row in followed if row["launch_id"] == launch_id]
+        if not follow or launch_id not in detected:
+            continue
+        at = follow[0]["selected_at"]
+        end = follow[0]["follow_until"]
+        launch_ready = False
+        while at <= end:
+            status, lag = _flow_status(rows, detected[launch_id], at)
+            instants += 1
+            if lag is not None:
+                ages.append(lag)
+            if status in {"COMPLETE", "NET_FLOW_ONLY"} and lag is not None:
+                if lag <= FLOW_LAG_SECONDS:
+                    ready += 1
+                    launch_ready = True
+            at += timedelta(seconds=GRID_SECONDS)
+        ready_launches += launch_ready
+    complete = complete_active + complete_quiet
+    # Backfill: trades that happened before the launch was selected (inevitably
+    # old when read); live: trades after the selection (the capture's freshness).
+    catch_up, later = [], []
+    selected = {row["launch_id"]: row["selected_at"] for row in followed}
+    for row in decoded:
+        if row["occurred_at"] is None or row["launch_id"] not in selected:
+            continue
+        latency = (row["received_at"] - row["occurred_at"]).total_seconds()
+        if row["occurred_at"] < selected[row["launch_id"]]:
+            catch_up.append(latency)
+        else:
+            later.append(latency)
+    return {
+        "windows": len(windows),
+        "complete_windows": complete,
+        "complete_active_windows": complete_active,
+        "complete_no_activity_windows": complete_quiet,
+        "consecutive_chains": len(chains),
+        "windows_in_consecutive_chains": sum(chains),
+        "longest_chain": max(chains, default=0),
+        "launches_with_complete_window": launches_complete,
+        "reserved_credits_per_complete_active_window": None
+        if not complete_active
+        else round(reserved / complete_active, 1),
+        "flow_ready_instants": ready,
+        "follow_instants": instants,
+        "launches_flow_ready_at_some_instant": ready_launches,
+        "trade_data_age_seconds": _percentiles(ages),
+        "capture_latency_seconds": {
+            "all": _percentiles(catch_up + later),
+            "before_selection": _percentiles(catch_up),
+            "after_selection": _percentiles(later),
         },
     }
 
@@ -282,6 +463,76 @@ async def compare(
     }
 
 
+AGENT_ROLES = ("VECTOR", "PULSE", "ANCHOR")
+
+
+def agent_coverage(run_dir: Path, every: float = 60.0) -> dict[str, Any]:
+    """A/B/C per role over the run's final snapshot, replayed AS IF live.
+
+    `liveanalyst.simulate` (causal, settled) on the last bundle the simulated
+    observer wrote; classes as in docs/trade-flow-recovery.md: (A) the role
+    abstained, data missing; (B) assessed, no usable verdict; (C) a usable
+    verdict (`pipeline.USABLE`). Counts are decisions and distinct launches.
+    """
+    from src.offline import liveanalyst
+    from src.offline.contract import content_digest
+    from src.offline.pipeline import USABLE
+
+    bundles = sorted((run_dir / "snapshots").glob("bundle-*.json"))
+    if not bundles:
+        return {"status": "NO_SNAPSHOT"}
+    # COMMANDER's intake refuses fixture markets, rightly: a synthetic market
+    # never starts a workflow. To see what the roles WOULD read, the copy marks
+    # its launches as tests/offline/builder's synthetic launches are marked (the
+    # run stays a fixture run). Test harness only; the observer's snapshot stays.
+    raw = json.loads(bundles[-1].read_text())
+    for launch in raw["launches"]:
+        launch["is_fixture"] = False
+    raw["content_sha256"] = content_digest(raw)
+    root = run_dir.parent / f"{run_dir.parent.name}-analyst"
+    root.mkdir(mode=0o700)
+    copy = root / "bundle-final-synthetic.json"
+    copy.write_text(json.dumps(raw))
+    replay = liveanalyst.simulate(copy, root, every=every)
+    counts: dict[str, Counter[str]] = {role: Counter() for role in AGENT_ROLES}
+    launches: dict[str, dict[str, set[str]]] = {role: defaultdict(set) for role in AGENT_ROLES}
+    verdicts: dict[str, Counter[str]] = {role: Counter() for role in AGENT_ROLES}
+    for line in (root / "analysis" / "decisions.jsonl").read_text().splitlines():
+        entry = json.loads(line)
+        record = entry.get("record") or entry
+        agents = record.get("agents") or {}
+        analysis = record.get("analysis") or {}
+        for role in AGENT_ROLES:
+            if role not in agents:
+                continue
+            verdict = agents[role].get("verdict")
+            status = (analysis.get(role) or {}).get("status")
+            if verdict in USABLE[role]:
+                klass = "C"
+            elif status == "ABSTAINED":
+                klass = "A"
+            else:
+                klass = "B"
+            counts[role][klass] += 1
+            launches[role][klass].add(record["launch_id"])
+            verdicts[role][str(verdict)] += 1
+    return {
+        "label": "SIMULATED: final synthetic snapshot replayed as if live",
+        "replay": {
+            key: replay.get(key)
+            for key in ("live_decisions", "posthoc_decisions", "reproduction_mismatches")
+        },
+        "classes": {
+            role: {
+                klass: {"decisions": counts[role][klass], "launches": len(launches[role][klass])}
+                for klass in ("A", "B", "C")
+            }
+            for role in AGENT_ROLES
+        },
+        "verdicts": {role: dict(verdicts[role]) for role in AGENT_ROLES},
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
@@ -292,8 +543,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rules", default="PILOT02,PILOT03")
     parser.add_argument("--creation-trade", action="store_true")
     parser.add_argument("--refused-share", type=float, default=0.0)
+    parser.add_argument(
+        "--work", type=Path, default=None, help="keep the runs' outputs (snapshots) here"
+    )
+    parser.add_argument(
+        "--agents", action="store_true", help="A/B/C per role on each run's final snapshot"
+    )
     args = parser.parse_args(argv)
-    with tempfile.TemporaryDirectory() as work:
+    if args.work is not None:
+        args.work.mkdir(mode=0o700)
+    with (
+        tempfile.TemporaryDirectory() if args.work is None else nullcontext(str(args.work))
+    ) as work:
         result = asyncio.run(
             compare(
                 Path(work),
@@ -306,6 +567,12 @@ def main(argv: list[str] | None = None) -> int:
                 refused_share=args.refused_share,
             )
         )
+        if args.agents:
+            for name in result["results"]:
+                folder = name.replace(":", "_").replace("=", "-")
+                result["results"][name]["agent_coverage"] = agent_coverage(
+                    Path(work) / folder / "run"
+                )
     args.out.write_text(json.dumps(result, indent=2, sort_keys=True, default=str))
     print(json.dumps(result, indent=2, sort_keys=True, default=str))
     return 0
