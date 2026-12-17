@@ -10,6 +10,7 @@ duplicates, failures and the indicative quote. Nothing is sent.
 
 import base64
 import copy
+import dataclasses
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
@@ -174,8 +175,16 @@ def test_real_trades_of_one_curve_far_apart_show_the_chain_break() -> None:
     for answer in same:
         stream.accept(_notification(answer), RECEIVED)
     assert stream.metrics.trades == 3
-    assert stream.metrics.gaps["CHAIN_BREAK"] == 2
+    # Slots far apart: the hold of the first two has ended, the last still waits.
+    assert stream.metrics.gaps["CHAIN_BREAK"] == 1
     assert stream.coverage is ts.Coverage.GAPPED
+    stream.finish()
+    assert stream.metrics.gaps["CHAIN_BREAK"] == 2
+    assert [section["opened_by"] for section in stream.sections] == [
+        "STREAM_START",
+        "CHAIN_BREAK",
+        "CHAIN_BREAK",
+    ]
 
 
 def test_notification_size_and_credits_of_real_trades() -> None:
@@ -199,7 +208,13 @@ START = (30_000_000_000, 1_073_000_000_000_000)
 
 
 def _event(
-    pre: tuple[int, int], *, buy: bool, sol: int, mint: str = MINT, mayhem: bool = False
+    pre: tuple[int, int],
+    *,
+    buy: bool,
+    sol: int,
+    mint: str = MINT,
+    mayhem: bool = False,
+    at: datetime | None = None,
 ) -> tuple[bytes, tuple[int, int]]:
     vs, vt = pre
     if buy:
@@ -215,7 +230,7 @@ def _event(
         "token_amount": tokens,
         "is_buy": buy,
         "user": key("stream-trader"),
-        "timestamp": int(RECEIVED.timestamp()) - 1,
+        "timestamp": int((at or RECEIVED - timedelta(seconds=1)).timestamp()),
         "virtual_sol_reserves": post[0],
         "virtual_token_reserves": post[1],
         "real_sol_reserves": post[0] - START[0],
@@ -283,8 +298,15 @@ def test_missed_trade_breaks_the_chain() -> None:
     third, state = _event(state, buy=False, sol=1_000_000_000)
     stream.accept(_note("m1", 10, [first]), RECEIVED)
     stream.accept(_note("m3", 12, [third]), RECEIVED)
+    # Within the hold the missing predecessor may still arrive: not proven either way.
+    assert stream.coverage is ts.Coverage.PENDING and stream.metrics.gaps == {}
+    stream.tick(RECEIVED + timedelta(seconds=ts.REORDER_HOLD_SECONDS))
     assert stream.coverage is ts.Coverage.GAPPED
     assert stream.metrics.gaps == {"CHAIN_BREAK": 1}
+    (gap,) = stream.breaks
+    assert gap["before_slot"] == 12 and gap["after_slot"] == 10
+    # A missed trade moves virtual and real reserves alike.
+    assert gap["delta_virtual"] == gap["delta_real"] != [0, 0]
 
 
 def test_two_trades_in_one_transaction_chain_in_log_order() -> None:
@@ -292,7 +314,9 @@ def test_two_trades_in_one_transaction_chain_in_log_order() -> None:
     a, state = _event(state, buy=True, sol=100_000_000)
     b, state = _event(state, buy=True, sol=100_000_000)
     assert len(stream.accept(_note("two", 5, [a, b]), RECEIVED)) == 2
-    assert stream.coverage is ts.Coverage.CONTINUOUS
+    assert stream.coverage is ts.Coverage.PENDING  # the stream's first trade waits
+    stream.finish()
+    assert stream.coverage is ts.Coverage.CONTINUOUS and len(stream.trades) == 2
 
 
 def test_foreign_mint_event_is_not_ours() -> None:
@@ -321,7 +345,11 @@ def test_slot_regression_is_a_gap() -> None:
     b, state = _event(state, buy=True, sol=100_000_000)
     stream.accept(_note("late", 50, [a]), RECEIVED)
     stream.accept(_note("early", 49, [b]), RECEIVED)
+    assert stream.metrics.slot_regressions == 1  # received late: the chain decides
+    stream.finish()
+    # b's reserves follow a, its slot precedes a: a contradiction, never chained.
     assert stream.metrics.gaps["SLOT_REGRESSION"] == 1
+    assert [t.signature for t in stream.trades] == [signature("late")]
 
 
 def _account(state: tuple[int, int]) -> str:
@@ -352,11 +380,27 @@ def test_account_state_anchors_the_chain_and_cross_checks() -> None:
     assert (report["account_states"], report["account_states_matched"]) == (3, 2)
 
 
+def test_an_account_state_received_before_its_slots_logs_is_no_anchor() -> None:
+    """The account notification of slot 7 arrives first: it is the state
+    *after* slot 7's trade, so that trade must not break against it."""
+    stream, state = _stream(), START
+    a, after = _event(state, buy=True, sol=100_000_000)
+    stream.observe_account(_account(after), 7, RECEIVED)
+    assert stream.anchored
+    stream.accept(_note("same-slot", 7, [a]), RECEIVED)
+    assert not stream.anchored
+    report = stream.finish()
+    assert report["gaps"] == {} and report["coverage"] == "CONTINUOUS"
+    assert report["admissions"]["ANCHOR_WITHDRAWN"] == 1
+    assert report["account_states_matched"] == 1  # still a checkpoint
+
+
 def test_anchor_mismatch_is_a_chain_break() -> None:
     stream = _stream()
     stream.observe_account(_account((START[0] + 5, START[1] - 5)), 1)
     a, _ = _event(START, buy=True, sol=100_000_000)
     stream.accept(_note("unanchored", 2, [a]), RECEIVED)
+    stream.finish()
     assert stream.metrics.gaps == {"CHAIN_BREAK": 1}
 
 
@@ -372,9 +416,12 @@ def test_frames_are_metered_by_volume() -> None:
 
 
 def _quoted_stream(mayhem: bool = False) -> ts.CurveTradeStream:
+    """Anchored by an account state, so the trade chains on arrival."""
     stream, state = _stream(), START
+    stream.observe_account(_account(state), 6, RECEIVED)
     a, state = _event(state, buy=True, sol=1_000_000_000, mayhem=mayhem)
     stream.accept(_note("q", 7, [a]), RECEIVED)
+    assert stream.coverage is ts.Coverage.CONTINUOUS
     return stream
 
 
@@ -431,16 +478,190 @@ def test_indicative_quote_refuses_a_gapped_stream() -> None:
 def test_chain_breaks_are_diagnosed_by_slot_mayhem_and_instruction() -> None:
     stream, state = _stream(), START
     a, state = _event(state, buy=True, sol=100_000_000)
+    _x, state = _event(state, buy=True, sol=150_000_000)  # never delivered
     b, state = _event(state, buy=True, sol=200_000_000)
+    _y, state = _event(state, buy=False, sol=10_000_000_000)  # never delivered
     c, state = _event(state, buy=True, sol=300_000_000, mayhem=True)
-    # same slot, delivered out of execution order: b before a
-    stream.accept(_note("b", 7, [b]), RECEIVED)
     stream.accept(_note("a", 7, [a]), RECEIVED)
+    stream.accept(_note("b", 7, [b]), RECEIVED)
     stream.accept(_note("c", 9, [c]), RECEIVED)
     report = stream.finish()
     assert report["gaps"] == {"CHAIN_BREAK": 2}
     assert report["chain_breaks"] == {"same_slot": 1, "mayhem": 1, "by_ix": {"buy": 2}}
     assert report["mayhem_trades"] == 1 and report["ix_names"] == {"buy": 3}
+    assert [len(s["opened_by"]) > 0 and s["trades"] for s in report["sections"]] == [1, 1, 1]
+
+
+def test_same_slot_delivery_order_is_restored_by_the_reserves() -> None:
+    """b delivered before a in one slot: the reserves order them, no gap."""
+    stream, state = _stream(), START
+    stream.observe_account(_account(state), 6, RECEIVED)
+    a, state = _event(state, buy=True, sol=100_000_000)
+    b, state = _event(state, buy=True, sol=200_000_000)
+    c, state = _event(state, buy=False, sol=3_000_000_000)
+    stream.accept(_note("b", 7, [b]), RECEIVED)
+    assert stream.coverage is ts.Coverage.PENDING and stream.trades == []
+    stream.accept(_note("a", 7, [a]), RECEIVED + timedelta(milliseconds=40))
+    stream.accept(_note("c", 8, [c]), RECEIVED + timedelta(milliseconds=500))
+    report = stream.finish()
+    assert report["coverage"] == "CONTINUOUS" and report["gaps"] == {}
+    assert [t.signature for t in stream.trades] == [signature(x) for x in ("a", "b", "c")]
+    assert report["admissions"] == {"IN_ORDER": 2, "REORDERED_SAME_SLOT": 1}
+    assert report["receipt_order_breaks"] == 2  # what PROBE_01 counted as breaks
+    assert report["reorder_wait_seconds"]["max"] == 0.04
+
+
+def test_a_late_predecessor_from_an_earlier_slot_is_chained_within_the_hold() -> None:
+    stream, state = _stream(), START
+    stream.observe_account(_account(state), 9, RECEIVED)
+    a, state = _event(state, buy=True, sol=100_000_000)
+    b, state = _event(state, buy=True, sol=200_000_000)
+    stream.accept(_note("b", 11, [b]), RECEIVED)
+    stream.accept(_note("a", 10, [a]), RECEIVED + timedelta(seconds=2))
+    assert stream.coverage is ts.Coverage.CONTINUOUS
+    assert stream.metrics.admissions["REORDERED_LATE"] == 1
+    assert stream.metrics.slot_regressions == 1 and stream.metrics.gaps == {}
+
+
+def test_a_predecessor_past_the_hold_stays_a_gap_and_names_the_break() -> None:
+    stream, state = _stream(), START
+    stream.observe_account(_account(state), 9, RECEIVED)
+    a, state = _event(state, buy=True, sol=100_000_000)
+    b, state = _event(state, buy=True, sol=200_000_000)
+    c, state = _event(state, buy=True, sol=300_000_000)
+    stream.accept(_note("a", 10, [a]), RECEIVED)
+    stream.accept(_note("c", 12, [c]), RECEIVED)
+    stream.tick(RECEIVED + timedelta(seconds=ts.REORDER_HOLD_SECONDS))
+    assert stream.metrics.gaps == {"CHAIN_BREAK": 1}
+    # b arrives after the hold: never spliced in, its lateness is a gap too
+    stream.accept(_note("b", 11, [b]), RECEIVED + timedelta(seconds=9))
+    stream.finish()
+    assert stream.metrics.gaps == {"CHAIN_BREAK": 1, "LATE_DELIVERY": 1}
+    assert stream.breaks[0]["filled_late_by"] == signature("b")
+    assert [t.signature for t in stream.trades] == [signature("a"), signature("c")]
+    assert stream.coverage is ts.Coverage.GAPPED
+
+
+def test_a_quiet_curve_expires_its_wait_on_other_frames() -> None:
+    stream, state = _stream(), START
+    stream.observe_account(_account(state), 9, RECEIVED)
+    _a, state = _event(state, buy=True, sol=100_000_000)
+    b, state = _event(state, buy=True, sol=200_000_000)
+    stream.accept(_note("b", 11, [b]), RECEIVED)
+    stream.tick(RECEIVED + timedelta(seconds=1))
+    assert stream.coverage is ts.Coverage.PENDING
+    stream.tick(RECEIVED + timedelta(seconds=1), slot=11 + ts.REORDER_HOLD_SLOTS + 1)
+    assert stream.coverage is ts.Coverage.GAPPED
+
+
+def test_two_waiting_trades_from_one_state_are_ambiguous() -> None:
+    stream, state = _stream(), START
+    stream.observe_account(_account(state), 9, RECEIVED)
+    a, after = _event(state, buy=True, sol=100_000_000)
+    x, _ = _event(after, buy=True, sol=200_000_000)
+    y, _ = _event(after, buy=False, sol=1_000_000_000_000)
+    stream.accept(_note("x", 11, [x]), RECEIVED)
+    stream.accept(_note("y", 11, [y]), RECEIVED)
+    # a arrives: x and y both start from its post-state; reserves cannot order them
+    stream.accept(_note("a", 10, [a]), RECEIVED)
+    assert stream.metrics.gaps["ORDER_AMBIGUOUS"] == 1
+    assert stream.coverage is ts.Coverage.GAPPED
+
+
+def test_journal_keeps_every_notification_as_received() -> None:
+    stream, state = _stream(), START
+    stream.observe_account(_account(state), 6, RECEIVED, seq=1, lamports=1_234)
+    a, state = _event(state, buy=True, sol=100_000_000)
+    stream.accept(_note("t", 7, [a]), RECEIVED, seq=2)
+    stream.accept(
+        _note("f", 7, [], err={"InstructionError": [2, {"Custom": 6003}]}), RECEIVED, seq=3
+    )
+    plain = _note("n", 8, [])
+    stream.accept(plain, RECEIVED, seq=4)
+    stream.accept({"context": {}, "value": {}}, RECEIVED, seq=5)
+    stream.observe_account("not base64!", 9, RECEIVED, seq=6)
+    kinds = [(e["seq"], e["kind"], e["status"]) for e in stream.journal]
+    assert kinds == [
+        (1, "account", "DECODED"),
+        (2, "logs", "TRADE"),
+        (3, "logs", "FAILED"),
+        (4, "logs", "NO_TRADE"),
+        (5, "logs", "NOTIFICATION_MALFORMED"),
+        (6, "account", "DECODE_FAILED"),
+    ]
+    trade_entry = stream.journal[1]
+    assert trade_entry["raw"]["value"]["signature"] == signature("t")  # replayable
+    assert trade_entry["instructions"] == ["Buy"]
+    (record,) = trade_entry["trades"]
+    assert record["pre"] == list(START) and record["post"] == list(state)
+    assert record["real_post"][0] - record["real_pre"][0] == 100_000_000
+    assert stream.journal[2]["err"] == '{"InstructionError":[2,{"Custom":6003}]}'
+    assert stream.journal[0]["state"] == list(START) and stream.journal[0]["lamports"] == 1_234
+    text = json.dumps(stream.journal)
+    assert "api-key" not in text and "http" not in text
+
+
+def test_journal_is_bounded() -> None:
+    stream = ts.CurveTradeStream(mint=MINT, curve=CURVE, enabled=True, journal_limit=2)
+    for i in range(4):
+        stream.accept(_note(f"n{i}", 8 + i, []), RECEIVED)
+    assert len(stream.journal) == 2 and stream.journal_dropped == 2
+
+
+def test_quote_refuses_a_pending_stream_and_an_old_event() -> None:
+    stream, state = _stream(), START
+    a, state = _event(state, buy=True, sol=100_000_000)
+    stream.accept(_note("p", 7, [a]), RECEIVED)
+    stream.tick(RECEIVED + timedelta(seconds=ts.REORDER_HOLD_SECONDS))
+    assert stream.coverage is ts.Coverage.CONTINUOUS
+    b, state = _event((START[0] + 1, START[1]), buy=True, sol=100_000_000)
+    stream.accept(_note("w", 8, [b]), RECEIVED + timedelta(seconds=5))
+    with pytest.raises(ts.QuoteRefused) as refused:
+        ts.indicative_quote(
+            stream, side=ts.Side.BUY, amount=10**8, now=RECEIVED + timedelta(seconds=5)
+        )
+    assert refused.value.code == "STREAM_PENDING"
+
+
+def test_quote_needs_a_fresh_event_time_too() -> None:
+    stream = _quoted_stream()
+    newest = stream.trades[-1]
+    # received just now, but the program clock's second is 130 s old
+    old = dataclasses.replace(newest, event_time=newest.event_time - timedelta(seconds=130))
+    stream.trades[-1] = old
+    with pytest.raises(ts.QuoteRefused) as refused:
+        ts.indicative_quote(stream, side=ts.Side.BUY, amount=10**8, now=RECEIVED)
+    assert refused.value.code == "STATE_STALE"
+
+
+def test_quote_backtest_reproduces_chained_trades() -> None:
+    """SYNTHETIC chain built with the real trades' arithmetic: the quote's
+    expectation equals each next trade, and the minimum stays below it."""
+    trades, state = [], START
+    for i, (buy, sol) in enumerate(
+        [(True, 900_000_000), (True, 300_000_001), (False, 20_000_000_000_000), (True, 77)]
+    ):
+        payload, state = _event(state, buy=buy, sol=sol)
+        stream = _stream()
+        trades.extend(stream.accept(_note(f"bt{i}", 20 + i, [payload]), RECEIVED))
+    result = ts.quote_backtest(trades)
+    counts = result["counts"]
+    assert counts["BUY:buy:n"] == 2 and counts["BUY:buy:expected_exact"] == 2
+    assert counts["SELL:sell:n"] == 1 and counts["SELL:sell:expected_exact"] == 1
+    assert counts["BUY:buy:conservative"] == 2 and counts["SELL:sell:conservative"] == 1
+    assert "BUY:buy:minimum_above_actual" not in counts
+    assert result["max_abs_expected_error"] == {"BUY:buy": 0, "SELL:sell": 0}
+
+
+def test_quote_backtest_skips_unchained_and_mayhem_pairs() -> None:
+    trades, state = [], START
+    for i, mayhem in enumerate((False, True)):
+        payload, state = _event(state, buy=True, sol=100_000_000, mayhem=mayhem)
+        trades.extend(_stream().accept(_note(f"mh{i}", 30 + i, [payload]), RECEIVED))
+    gap_payload, _ = _event((START[0] + 9, START[1]), buy=True, sol=100_000_000)
+    trades.extend(_stream().accept(_note("gapped", 40, [gap_payload]), RECEIVED))
+    counts = ts.quote_backtest(trades)["counts"]
+    assert counts == {"mayhem_excluded": 1, "not_chained": 1}
 
 
 def test_account_states_match_post_states_only() -> None:
@@ -458,7 +679,22 @@ def test_detail_exports_trades_and_states() -> None:
     a, state = _event(state, buy=True, sol=10_000_000_000)
     stream.accept(_note("d", 4, [a]), RECEIVED)
     stream.observe_account(_account(state), 4)
+    stream.finish()
     detail = stream.detail()
     (trade,) = detail["trades"]
     assert trade["side"] == "BUY" and trade["post"] == list(state) and trade["slot"] == 4
     assert detail["account_states"] == [{"slot": 4, "state": list(state)}]
+
+
+def test_a_predecessor_after_the_deadline_never_rescues_its_successor() -> None:
+    """No frame in between: the deadline still passed before the late arrival."""
+    stream, state = _stream(), START
+    stream.observe_account(_account(state), 9, RECEIVED)
+    a, state = _event(state, buy=True, sol=100_000_000)
+    b, state = _event(state, buy=True, sol=200_000_000)
+    stream.accept(_note("b", 11, [b]), RECEIVED)
+    stream.accept(_note("a", 10, [a]), RECEIVED + timedelta(seconds=ts.REORDER_HOLD_SECONDS + 1))
+    assert stream.metrics.gaps == {"CHAIN_BREAK": 1}  # b's break, before a arrived
+    stream.finish()
+    assert stream.metrics.gaps == {"CHAIN_BREAK": 1, "LATE_DELIVERY": 1}
+    assert stream.breaks[0]["filled_late_by"] == signature("a")

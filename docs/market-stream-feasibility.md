@@ -1,8 +1,10 @@
-# Market stream feasibility (RH-MARKET-STREAM-FEASIBILITY-01)
+# Market stream feasibility (RH-MARKET-STREAM-FEASIBILITY-01, RH-MARKET-STREAM-VALIDATION-02)
 
 Status: **offline feasibility positive; live proof `RH_SOLANA_STREAM_PROBE_01`
 run once on 2026-12-17 (approval CONSUMED, section 8): decoding, freshness and
-cost confirmed; the reserve-chain gap detector is NOT yet validated live.**
+cost confirmed; the reserve-chain gap detector is NOT yet validated live.
+Section 9 prepares `RH_SOLANA_STREAM_PROBE_02` to explain the chain breaks
+(recorded notifications, causal reorder, break-aimed control reads).**
 PILOT05 stays prepared and not approved. No budget raised, no runtime switched.
 
 Every number carries its origin: **REAL** (the four public pump.fun
@@ -250,3 +252,101 @@ matches against post-trade states only, diagnoses each break (same slot,
 Mayhem, instruction) and the probe stores the compact trades and account
 states (public chain data) in its private result file; a second bounded run
 needs a new approval (`RH_SOLANA_STREAM_PROBE_02`; `_01` is retired in code).
+
+## 9. Validation 02: what PROBE_01 could not tell, and how PROBE_02 tells it
+
+`RH-MARKET-STREAM-VALIDATION-02`. Code: `tradestream` (`curve-trade-stream-v2`),
+`stream_probe` (`market-stream-probe-v2`), `streamdiag` (offline),
+`tests/solana/stream_agent_eval.py` (harness).
+
+### 9.1 Found offline before any new provider call
+
+- **Receipt order is not chain order.** PROBE_01 compared each trade with the
+  previously *received* one. Two trades of one slot delivered in reverse
+  order count as a break, as does a predecessor from an earlier slot
+  delivered a moment late. `tradestream` now chains by reserves only (a
+  trade follows the head when its pre-state equals the head's post-state
+  exactly and its slot is not earlier) and lets a trade wait for its
+  predecessor within a **hold** (4 s after receipt, or until the curve's
+  notifications are 10 slots further; PROBE_01's receipt latency was p90
+  1.3 s, max 1.5 s). At the hold's end it starts a new section after a
+  `CHAIN_BREAK`. A predecessor arriving after the deadline is never spliced
+  in (`LATE_DELIVERY`, a gap; the break records `filled_late_by`); two
+  waiting trades from one state are `ORDER_AMBIGUOUS`; a trade whose reserves
+  follow the head while its slot precedes it is `SLOT_REGRESSION`. While a
+  trade waits, coverage is `PENDING` (fail-closed: not proven), and the
+  quote refuses `STREAM_PENDING`. The receipt-order count is still reported
+  (`receipt_order_breaks`).
+- **An account state is the end-of-slot state.** If the account notification
+  of slot S arrives before S's logs, PROBE_01's adapter anchored the chain on
+  the state *after* S's trades, so S's first trade broke against it. An
+  account anchor now holds only for later slots; a trade of slot ≤ S
+  withdraws it (`ANCHOR_WITHDRAWN`, the state stays a checkpoint).
+- **Real reserves separate a missed trade from a reserve adjustment.** Each
+  break records the virtual and the real reserve delta between the head and
+  the next trade's restored pre-state. A missed trade moves both alike; a
+  Mayhem or other reserve adjustment moves the virtual reserves alone.
+- **The curve account keeps part of a sale's fees.** In the two REAL standard
+  sales the curve's lamport change is `-(sol_amount - buyback_fee -
+  holder_rewards)` (±1 lamport); the Mayhem sale and the buy match
+  `sol_amount` exactly. The control reads report this residual
+  (`lamport_residual`) as a diagnostic, not a match criterion; the virtual
+  reserves the chain uses are unaffected (sales stay exact on the constant
+  product).
+
+### 9.2 PROBE_02: same caps, recorded notifications, aimed reads
+
+| Bound | Value (unchanged unless marked) |
+| --- | --- |
+| Run time / launches / Helius WebSocket / subscriptions | 300 s / 2 / 1 / 4 |
+| Messages / bytes | 500 / 1 000 000 |
+| HTTP control reads | 6 in all, **at most 2 of them `getSignaturesForAddress`** (new) |
+| Reserved credits | 21 + 6 × 10 = 81 (each read reserves 10, either method) |
+| PumpPortal | 1 free connection, `subscribeNewToken` only |
+| Retries / reconnects | 0 / 0 |
+
+Every received logs and account notification is kept in the private result
+file (`journal`): receipt sequence and time, slot, signature, error, the log
+lines as received, the instructions they name, decode status and gap flags,
+each decoded trade (side, amounts, pre/post virtual and real reserves, fees,
+Mayhem, instruction, event second), and each account state (raw base64,
+decoded reserves, lamports). Failed and non-trade transactions included.
+No key, no URL, no header is written: notifications carry none.
+
+Control reads, in this order, until six are sent:
+
+1. for up to two unresolved breaks received ≥ 40 s before the stream ended
+   (so their interval is finalized; first the earliest whose deltas agree,
+   then the earliest whose deltas differ): a `getSignaturesForAddress` of the
+   curve between the two trades (`before` = the trade after the break,
+   `until` = the head, `finalized`, ≤ 100), set against every signature the
+   stream delivered; then a `getTransaction` of the oldest successful
+   signature the stream lacked (does it lead from the head to the next
+   trade?), or, if none, of the trade after the break;
+2. the busiest launch's creation transaction (does the first streamed trade
+   start at the state the creation buy left? Only then can the stream's
+   coverage start at detection);
+3. decoder checks: first trade, a failed transaction, the other launch's
+   creation and first trade, last and middle trades.
+
+### 9.3 Offline: `streamdiag`
+
+Three replays of the recorded notifications through `tradestream`:
+**RECEIPT** (no hold: PROBE_01's count), **LIVE** (the probe's hold: what was
+known at each instant) and **OFFLINE** (unbounded hold: all evidence; never
+available in time). Remaining OFFLINE breaks are classified
+(`MAYHEM_RESERVE_ADJUSTMENT`, `VIRTUAL_RESERVE_ADJUSTMENT`, `LOG_GAP`,
+`MISSING_TRANSACTION_CONFIRMED`, `MISSING_TRANSACTION_LIKELY`,
+`NO_MISSING_TRANSACTION_LISTED`, `UNEXPLAINED`); account states are
+attributed to the chain state at their slot; the indicative quote is
+backtested on every chained pair (`quote_backtest`: the quote on the
+previous trade's post-state, with the fees *it* carried, for the next
+trade's actual input, against what that trade actually got).
+
+Agents: a grid of instants (15 s) over the LIVE replay. An instant is
+**eligible** only with an open section, no waiting trade, the newest chained
+state ≤ 120 s old by receipt *and* by event second, and a frame within 30 s.
+Only eligible instants are shown to VECTOR and PULSE (STRICT point-in-time
+views over an `rh-solana-evidence-v1` bundle; TRADE known when chained,
+CURVE_READ = account state on receipt, TRADE_COVERAGE = the open section up
+to the instant less the hold). ANCHOR and SENTINEL are not touched.

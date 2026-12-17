@@ -1,4 +1,4 @@
-"""The one-time market stream feasibility probe (RH-MARKET-STREAM-FEASIBILITY-01).
+"""The one-time market stream probe (RH-MARKET-STREAM-VALIDATION-02, v2 of -FEASIBILITY-01).
 
     uv run python -m src.solana.live.stream_probe plan --out FILE
     uv run python -m src.solana.live.stream_probe issue --plan FILE --approval-id ID \\
@@ -29,13 +29,18 @@ fresh, and with which gaps. Nothing else, once, within hard bounds:
    one frame (frames are capped at `MAX_FRAME_BYTES` by the connection, so the
    total stays under `MAX_BYTES`), at a close or error (never reopened), or on
    a stop.
-3. **Control**: at most `MAX_TX_READS` `getTransaction` reads of streamed
-   signatures (per launch: its first trade, its last trade, and a failed
-   transaction if one was streamed, else its middle trade), each compared
-   with what the stream decoded.
+3. **Control**: at most `MAX_TX_READS` HTTP reads, at most
+   `MAX_SIGNATURE_READS` of them `getSignaturesForAddress`. First the chain
+   breaks (`break_targets`): a listing of a break's interval set against
+   every signature streamed, then the transaction it shows missing, or the
+   trade after the break; then the busiest launch's creation transaction
+   and decoder checks (`fallback_reads`), each compared with the stream.
+
+Every received notification is kept as received (`tradestream` journal) and
+written to the result file for `streamdiag`, the offline diagnosis.
 
 Budget: one approval in the shared provider ledger, scope `SCOPE`, methods
-`websocket` and `getTransaction`. The connection reserves
+`websocket`, `getTransaction` and `getSignaturesForAddress`. The connection reserves
 `WS_RESERVED_CREDITS` first (1 credit per connection + 2 credits per started
 0.1 MB of `MAX_BYTES`), each read 10: `MAX_RESERVED_CREDITS` in all, below the
 order's 100. Nothing is retried or resumed; any halt locks the approval.
@@ -57,11 +62,12 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 from uuid import UUID, uuid4
 
+from src.solana import transactions as tx
 from src.solana.live import calibration as cal
 from src.solana.live import pumpportal
 from src.solana.live import tradestream as ts
@@ -79,16 +85,17 @@ from src.solana.providerbudget.ledger import (
 )
 from src.solana.wallets.analysis import ProviderHalt, ProviderUnavailable, RunStop
 
-RULES: Final = "market-stream-probe-v1"
-PLAN_SCHEMA: Final = "rh-market-stream-probe-plan/1"
+RULES: Final = "market-stream-probe-v2"
+PLAN_SCHEMA: Final = "rh-market-stream-probe-plan/2"
 SCOPE: Final = "MARKET_STREAM_FEASIBILITY"
-ORDER: Final = "RH-MARKET-STREAM-FEASIBILITY-01"
+ORDER: Final = "RH-MARKET-STREAM-VALIDATION-02"
 APPROVAL_PATTERN: Final = re.compile(r"RH_SOLANA_STREAM_PROBE_[0-9]{2}")
 FIXTURE_APPROVAL_PATTERN: Final = re.compile(r"FIXTURE_[A-Z0-9_]{1,60}")
 COMMAND_MARKER: Final = "src.solana.live.stream_probe"
 WS_METHOD: Final = "websocket"
 TX_METHOD: Final = "getTransaction"
-METHODS: Final = (WS_METHOD, TX_METHOD)
+SIG_METHOD: Final = "getSignaturesForAddress"
+METHODS: Final = (WS_METHOD, TX_METHOD, SIG_METHOD)
 RUN_SECONDS: Final = 300
 DISCOVERY_SECONDS: Final = 90
 MAX_LAUNCHES: Final = 2
@@ -97,8 +104,15 @@ MAX_SUBSCRIPTIONS: Final = 4
 MAX_MESSAGES: Final = 500
 MAX_BYTES: Final = 1_000_000
 MAX_FRAME_BYTES: Final = 64 * 1024
+# HTTP control reads in all: getTransaction, and at most MAX_SIGNATURE_READS
+# of them as getSignaturesForAddress over a chain break's interval.
 MAX_TX_READS: Final = 6
-TX_RESERVED_CREDITS: Final = 10
+MAX_SIGNATURE_READS: Final = 2
+SIGNATURE_PAGE_LIMIT: Final = 100
+# A listing is read at `finalized`: a break younger than this at the stream's
+# end is not chosen (its interval may not be finalized yet).
+FINALIZED_MARGIN_SECONDS: Final = 40.0
+TX_RESERVED_CREDITS: Final = 10  # also per getSignaturesForAddress (costs.py: 10)
 WS_RESERVED_CREDITS: Final = HELIUS_WS_CONNECTION_CREDITS + helius_ws_credits(MAX_BYTES)
 MAX_RESERVED_CREDITS: Final = WS_RESERVED_CREDITS + MAX_TX_READS * TX_RESERVED_CREDITS
 ORDER_CREDIT_CAP: Final = 100
@@ -117,6 +131,7 @@ STOPPED: Final = 3
 
 assert MAX_RESERVED_CREDITS <= ORDER_CREDIT_CAP
 assert MAX_LAUNCHES * 2 <= MAX_SUBSCRIPTIONS
+assert MAX_SIGNATURE_READS <= MAX_TX_READS
 
 
 class ProbeRefused(RuntimeError):
@@ -144,6 +159,11 @@ def limits_document() -> dict[str, Any]:
         "max_bytes": MAX_BYTES,
         "max_frame_bytes": MAX_FRAME_BYTES,
         "max_tx_reads": MAX_TX_READS,
+        "max_signature_reads": MAX_SIGNATURE_READS,
+        "signature_page_limit": SIGNATURE_PAGE_LIMIT,
+        "finalized_margin_seconds": FINALIZED_MARGIN_SECONDS,
+        "reorder_hold_seconds": ts.REORDER_HOLD_SECONDS,
+        "reorder_hold_slots": ts.REORDER_HOLD_SLOTS,
         "ws_reserved_credits": WS_RESERVED_CREDITS,
         "tx_reserved_credits": TX_RESERVED_CREDITS,
         "max_reserved_credits": MAX_RESERVED_CREDITS,
@@ -312,6 +332,7 @@ class Launch:
     curve: str
     creation_signature: str
     detected_at: str
+    creator: str | None = None  # PumpPortal's claim (PROVIDER_STATED)
 
 
 @dataclass
@@ -407,12 +428,14 @@ async def discover(
                 counts["duplicate"] += 1
                 continue
             seen.add(claim.mint)
+            creator = claim.facts.get("creator")
             launches.append(
                 Launch(
                     mint=claim.mint,
                     curve=claim.curve_account,
                     creation_signature=claim.signature,
                     detected_at=claim.received_at.isoformat(),
+                    creator=creator if isinstance(creator, str) else None,
                 )
             )
     finally:
@@ -501,87 +524,433 @@ async def stream(
             return "WS_CLOSED"
         received = clock()
         size = meter.count(frame)
+        seq = outcome.messages  # receipt order, probe-wide
         try:
-            message = json.loads(frame)
-        except ValueError:
-            outcome.frames["not_json"] += 1
-            continue
-        if not isinstance(message, dict):
-            outcome.frames["not_object"] += 1
-            continue
-        ident = message.get("id")
-        if isinstance(ident, int) and ident in pending:
-            kind, mint = pending.pop(ident)
-            result = message.get("result")
-            if "error" in message or not isinstance(result, int) or isinstance(result, bool):
-                outcome.frames["subscribe_refused"] += 1
-                return "SUBSCRIBE_REFUSED"
-            routes[result] = (kind, mint)
-            outcome.subscriptions += 1
-            outcome.frames["confirmation"] += 1
-            continue
-        method, params = message.get("method"), message.get("params")
-        if not isinstance(params, dict) or params.get("subscription") not in routes:
-            outcome.frames["unexpected"] += 1
-            continue
-        kind, mint = routes[params["subscription"]]
-        target = streams[mint]
-        target.frame(size)
-        result = params.get("result")
-        if not isinstance(result, dict):
-            outcome.frames["malformed"] += 1
-            continue
-        if kind == "logs" and method == "logsNotification":
-            outcome.frames["logs"] += 1
-            target.accept(result, received)
-            value = result.get("value")
-            if isinstance(value, dict) and value.get("err") is not None:
-                signature = value.get("signature")
-                if isinstance(signature, str) and len(failed[mint]) < 8:
-                    failed[mint].append(signature)
-        elif kind == "account" and method == "accountNotification":
-            outcome.frames["account"] += 1
-            value = result.get("value")
-            context = result.get("context")
-            data = value.get("data") if isinstance(value, dict) else None
-            slot = context.get("slot") if isinstance(context, dict) else None
-            if (
-                isinstance(data, list)
-                and len(data) == 2
-                and data[1] == "base64"
-                and isinstance(data[0], str)
-                and isinstance(slot, int)
-            ):
-                target.observe_account(data[0], slot)
-            else:
-                outcome.frames["account_malformed"] += 1
+            _route(
+                message_of(frame), outcome, streams, routes, pending, size, received, seq, failed
+            )
+        except _SubscribeRefused:
+            return "SUBSCRIBE_REFUSED"
+        finally:
+            for target in streams.values():
+                target.tick(received)  # waiting trades may expire on any frame
+
+
+class _SubscribeRefused(Exception):
+    pass
+
+
+def message_of(frame: str | bytes) -> Any:
+    try:
+        return json.loads(frame)
+    except ValueError:
+        return None
+
+
+def _route(
+    message: Any,
+    outcome: ProbeOutcome,
+    streams: Mapping[str, ts.CurveTradeStream],
+    routes: dict[int, tuple[str, str]],
+    pending: dict[int, tuple[str, str]],
+    size: int,
+    received: datetime,
+    seq: int,
+    failed: dict[str, list[str]],
+) -> None:
+    """One parsed frame to its curve's stream (every case counted)."""
+    if message is None:
+        outcome.frames["not_json"] += 1
+        return
+    if not isinstance(message, dict):
+        outcome.frames["not_object"] += 1
+        return
+    ident = message.get("id")
+    if isinstance(ident, int) and ident in pending:
+        kind, mint = pending.pop(ident)
+        result = message.get("result")
+        if "error" in message or not isinstance(result, int) or isinstance(result, bool):
+            outcome.frames["subscribe_refused"] += 1
+            raise _SubscribeRefused
+        routes[result] = (kind, mint)
+        outcome.subscriptions += 1
+        outcome.frames["confirmation"] += 1
+        return
+    method, params = message.get("method"), message.get("params")
+    if not isinstance(params, dict) or params.get("subscription") not in routes:
+        outcome.frames["unexpected"] += 1
+        return
+    kind, mint = routes[params["subscription"]]
+    target = streams[mint]
+    target.frame(size)
+    result = params.get("result")
+    if not isinstance(result, dict):
+        outcome.frames["malformed"] += 1
+        return
+    if kind == "logs" and method == "logsNotification":
+        outcome.frames["logs"] += 1
+        target.accept(result, received, seq=seq)
+        value = result.get("value")
+        if isinstance(value, dict) and value.get("err") is not None:
+            signature = value.get("signature")
+            if isinstance(signature, str) and len(failed[mint]) < 8:
+                failed[mint].append(signature)
+    elif kind == "account" and method == "accountNotification":
+        outcome.frames["account"] += 1
+        value = result.get("value")
+        context = result.get("context")
+        data = value.get("data") if isinstance(value, dict) else None
+        slot = context.get("slot") if isinstance(context, dict) else None
+        lamports = value.get("lamports") if isinstance(value, dict) else None
+        if (
+            isinstance(data, list)
+            and len(data) == 2
+            and data[1] == "base64"
+            and isinstance(data[0], str)
+            and isinstance(slot, int)
+        ):
+            target.observe_account(
+                data[0],
+                slot,
+                received,
+                seq=seq,
+                lamports=lamports if isinstance(lamports, int) else None,
+            )
         else:
-            outcome.frames["unexpected_method"] += 1
+            outcome.frames["account_malformed"] += 1
+    else:
+        outcome.frames["unexpected_method"] += 1
 
 
-def control_signatures(
-    streams: Mapping[str, ts.CurveTradeStream], failed: Mapping[str, Sequence[str]]
-) -> list[tuple[str, str, str]]:
-    """(mint, signature, purpose): per launch first trade, last trade, then a
-    failed transaction if one was streamed, else the middle trade."""
-    picks: list[tuple[str, str, str]] = []
+def break_targets(
+    streams: Mapping[str, ts.CurveTradeStream], *, cutoff: datetime
+) -> list[tuple[str, dict[str, Any]]]:
+    """Chain breaks whose interval a listing should show: unresolved (no late
+    arrival filled them), with a streamed predecessor, received before
+    `cutoff` (so the interval is finalized). The earliest whose virtual and
+    real reserve deltas agree (what a missed trade leaves) first, then the
+    earliest whose deltas differ (a reserve movement beyond a trade), then the
+    rest in receipt order."""
+    found: list[tuple[str, dict[str, Any]]] = []
     for mint, target in streams.items():
-        signatures = list(dict.fromkeys(trade.signature for trade in target.trades))
-        chosen: list[tuple[str, str]] = []
+        received_at = {t.signature: t.received_at for t in target.received}
+        for item in target.breaks:
+            at = received_at.get(item["before_signature"])
+            if item.get("filled_late_by") or item.get("after_signature") is None:
+                continue
+            if at is None or at > cutoff:
+                continue
+            found.append((mint, item))
+    found.sort(key=lambda pair: int(pair[1]["before_seq"]))
+    agree = [p for p in found if p[1]["delta_real"] == p[1]["delta_virtual"]]
+    differ = [p for p in found if p[1]["delta_real"] != p[1]["delta_virtual"]]
+    ordered: list[tuple[str, dict[str, Any]]] = []
+    for group in (agree[:1], differ[:1], found):
+        for pair in group:
+            if all(pair[1] is not other[1] for other in ordered):
+                ordered.append(pair)
+    return ordered[:MAX_SIGNATURE_READS]
+
+
+def fallback_reads(
+    streams: Mapping[str, ts.CurveTradeStream],
+    failed: Mapping[str, Sequence[str]],
+    launches: Sequence[Launch],
+) -> list[tuple[str, str, str]]:
+    """(mint, signature, purpose) after the break reads, most useful first:
+    the busiest launch's creation transaction (does its first section start at
+    the creation state?), its first trade, a failed transaction, the other
+    launch's creation and first trade, then the busiest launch's last and
+    middle trades."""
+    ranked = sorted(launches, key=lambda item: -len(streams[item.mint].received))
+    picks: list[tuple[str, str, str]] = []
+
+    def trades_of(mint: str) -> list[str]:
+        return list(dict.fromkeys(t.signature for t in streams[mint].received))
+
+    for position, launch in enumerate(ranked):
+        signatures = trades_of(launch.mint)
         if signatures:
-            chosen.append((signatures[0], "FIRST_TRADE"))
-        if len(signatures) > 1:
-            chosen.append((signatures[-1], "LAST_TRADE"))
-        if failed.get(mint):
-            chosen.append((failed[mint][0], "FAILED_TRANSACTION"))
-        elif len(signatures) > 2:
-            chosen.append((signatures[len(signatures) // 2], "MIDDLE_TRADE"))
-        picks.extend((mint, sig, purpose) for sig, purpose in chosen)
-    per_launch = MAX_TX_READS // max(1, len(streams))
-    trimmed: list[tuple[str, str, str]] = []
-    for mint in streams:
-        trimmed.extend([item for item in picks if item[0] == mint][:per_launch])
-    return trimmed[:MAX_TX_READS]
+            picks.append((launch.mint, launch.creation_signature, "CREATION"))
+            picks.append((launch.mint, signatures[0], "FIRST_TRADE"))
+        if position == 0:
+            failures = [(m, f[0]) for m, f in failed.items() if f]
+            if failures:
+                picks.append((failures[0][0], failures[0][1], "FAILED_TRANSACTION"))
+    if ranked:
+        busiest = trades_of(ranked[0].mint)
+        if len(busiest) > 1:
+            picks.append((ranked[0].mint, busiest[-1], "LAST_TRADE"))
+        if len(busiest) > 2:
+            picks.append((ranked[0].mint, busiest[len(busiest) // 2], "MIDDLE_TRADE"))
+    unique: list[tuple[str, str, str]] = []
+    for pick in picks:
+        if all(pick[1] != other[1] for other in unique):
+            unique.append(pick)
+    return unique
+
+
+def interval_listing(listing: Sequence[Any], target: ts.CurveTradeStream) -> dict[str, Any]:
+    """A `getSignaturesForAddress` page of one break's interval against what
+    the stream delivered for the curve (trades, failed and other notifications)."""
+    streamed = {
+        entry.get("signature")
+        for entry in target.journal
+        if entry.get("kind") == "logs" and isinstance(entry.get("signature"), str)
+    }
+    entries = [
+        {
+            "signature": item.get("signature"),
+            "slot": item.get("slot"),
+            "failed": item.get("err") is not None,
+            "block_time": item.get("blockTime"),
+        }
+        for item in listing
+        if isinstance(item, Mapping)
+    ]
+    missing = [entry for entry in entries if entry["signature"] not in streamed]
+    return {
+        "listed": len(entries),
+        "page_full": len(entries) >= SIGNATURE_PAGE_LIMIT,
+        "streamed_in_listing": len(entries) - len(missing),
+        "missing": [entry["signature"] for entry in missing],
+        "missing_successful": [entry["signature"] for entry in missing if not entry["failed"]],
+        "missing_failed": sum(1 for entry in missing if entry["failed"]),
+        "listing": entries,
+    }
+
+
+def missing_analysis(
+    answer: Mapping[str, Any], *, mint: str, gap: Mapping[str, Any]
+) -> dict[str, Any]:
+    """A transaction the listing showed and the stream did not deliver: its
+    trades of this mint, and whether they lead from the break's head to the
+    trade after the break."""
+    envelope = tx.from_get_transaction(answer, received_at=datetime.now(UTC), is_fixture=False)
+    trades, gaps, foreign = ts.trades_in(envelope, mint=mint)
+    starts = (
+        bool(trades)
+        and [trades[0].pre.virtual_sol, trades[0].pre.virtual_token] == gap["after_post"]
+    )
+    ends = (
+        bool(trades)
+        and [trades[-1].post.virtual_sol, trades[-1].post.virtual_token] == gap["before_pre"]
+    )
+    inner = all(a.post == b.pre for a, b in zip(trades, trades[1:], strict=False))
+    return {
+        "failed": envelope.failed,
+        "slot": envelope.slot,
+        "rpc_trades": [ts.trade_record(trade) for trade in trades],
+        "gaps": [item.value for item in gaps],
+        "foreign_events": foreign,
+        "starts_at_break_head": starts,
+        "ends_at_trade_after_break": ends,
+        "fills_break": starts and ends and inner,
+    }
+
+
+def creation_analysis(
+    answer: Mapping[str, Any], *, mint: str, target: ts.CurveTradeStream
+) -> dict[str, Any]:
+    """The creation transaction's own trade (the creator's first buy, if
+    any): does the stream's first chained trade start at the state it left?"""
+    envelope = tx.from_get_transaction(answer, received_at=datetime.now(UTC), is_fixture=False)
+    trades, gaps, _ = ts.trades_in(envelope, mint=mint)
+    first = target.trades[0] if target.trades else None
+    post = trades[-1].post if trades else None
+    return {
+        "failed": envelope.failed,
+        "slot": envelope.slot,
+        "creation_trades": [ts.trade_record(trade) for trade in trades],
+        "gaps": [item.value for item in gaps],
+        "creation_post": None if post is None else [post.virtual_sol, post.virtual_token],
+        "first_streamed_pre": None
+        if first is None
+        else [first.pre.virtual_sol, first.pre.virtual_token],
+        "first_section_starts_at_creation": post is not None
+        and first is not None
+        and first.pre == post,
+        "note": None if trades else "NO_TRADE_IN_CREATION_TRANSACTION: creation state not decoded",
+    }
+
+
+class _Stop(Exception):
+    """The control reads end (a stop, the gate, a halt or the budget)."""
+
+
+async def _control(
+    outcome: ProbeOutcome,
+    budget: SharedBudget,
+    tx_port: Any,
+    streams: Mapping[str, ts.CurveTradeStream],
+    failed: Mapping[str, Sequence[str]],
+    launches: Sequence[Launch],
+    *,
+    approval_id: str,
+    claim: str,
+    gate: Gate,
+    cutoff: datetime,
+    monotonic: Callable[[], float],
+    sleep: Callable[[float], Awaitable[None]],
+) -> None:
+    """At most MAX_TX_READS HTTP reads, at most MAX_SIGNATURE_READS of them
+    listings: first the chain breaks (a listing of the interval, then the
+    transaction it shows missing, or the trade after the break), then the
+    creation and decoder checks. Each read is reserved, paced and settled."""
+    last: list[float | None] = [None]
+
+    async def read(item: dict[str, Any], method: str, send: Callable[[], Awaitable[Any]]) -> Any:
+        item["method"] = method
+        outcome.reads.append(item)
+        if (reason := gate()) is not None:
+            item["outcome"] = f"NOT_SENT:{reason}"[:60]
+            outcome.stop_reason = reason
+            raise _Stop
+        if last[0] is not None:
+            wait = MIN_SPACING_SECONDS - (monotonic() - last[0])
+            if wait > 0:
+                await sleep(wait)
+        if (reason := await tx_port.pace(gate)) is not None:
+            item["outcome"] = f"NOT_SENT:{reason}"[:60]
+            outcome.stop_reason = reason
+            raise _Stop
+        try:
+            reservation = await budget.reserve(
+                consumer=CONSUMER,
+                approval_id=approval_id,
+                method=method,
+                reserved=TX_RESERVED_CREDITS,
+                expected=cal.expected_credits(method),
+                claim=claim,
+            )
+        except BudgetRefused as refused:
+            item["outcome"] = "NOT_SENT:BUDGET"
+            outcome.stop_reason = f"BUDGET:{refused.code}"[:60]
+            raise _Stop from None
+        outcome.reads_reserved += 1
+        before = tx_port.attempts
+        halt: str | None = None
+        answer: Any = None
+        try:
+            if (reason := gate()) is not None:
+                raise RunStop(reason)
+            tx_port.arm(method)
+            last[0] = monotonic()
+            item["outcome"], answer = await send()
+        except ProviderHalt as error:
+            item["outcome"] = str(getattr(error, "outcome", None) or error.reason)[:60]
+            halt = error.reason
+        except RunStop as error:
+            item["outcome"] = f"NOT_SENT:{error.reason}"[:60]
+            outcome.stop_reason = error.reason
+        except ProviderUnavailable as error:
+            item["outcome"] = str(getattr(error, "outcome", None) or error)[:60]
+            item["fault"] = str(error)[:60]
+        finally:
+            tx_port.disarm()
+        sent = tx_port.attempts != before
+        item["sent"] = sent
+        await budget.settle(reservation.id, sent=sent, outcome=str(item["outcome"])[:60])
+        if sent:
+            outcome.reads_sent += 1
+        if halt is not None:
+            outcome.stop_reason, outcome.halted = halt, True
+            raise _Stop
+        if outcome.stop_reason is not None:
+            raise _Stop
+        return answer if item["outcome"] == "ANSWERED" else None
+
+    def transaction(signature: str) -> Callable[[], Awaitable[Any]]:
+        async def send() -> tuple[str, Any]:
+            result: tuple[str, Any] = await tx_port.versioned_transaction(
+                signature, commitment=COMMITMENT, max_supported_version=MAX_SUPPORTED_VERSION
+            )
+            return result
+
+        return send
+
+    def listing(curve: str, before: str, until: str) -> Callable[[], Awaitable[Any]]:
+        async def send() -> tuple[str, Any]:
+            page = await tx_port.signatures(
+                curve, before=before, until=until, limit=SIGNATURE_PAGE_LIMIT
+            )
+            return "ANSWERED", page
+
+        return send
+
+    def compare(item: dict[str, Any], answer: Any, mint: str) -> None:
+        streamed = [t for t in streams[mint].received if t.signature == item["signature"]]
+        try:
+            item.update(
+                ts.compare_with_transaction(streamed, answer, mint=mint, curve=streams[mint].curve)
+            )
+        except Exception as error:  # noqa: BLE001 - recorded, never guessed past
+            item["compare_error"] = type(error).__name__
+
+    sent = 0
+    done: set[str] = set()
+    try:
+        for mint, gap in break_targets(streams, cutoff=cutoff):
+            if sent + 2 > MAX_TX_READS:
+                break
+            target = streams[mint]
+            interval: dict[str, Any] = {
+                "mint": mint,
+                "purpose": "BREAK_INTERVAL",
+                "before": gap["before_signature"],
+                "until": gap["after_signature"],
+                "break_delta_virtual": gap["delta_virtual"],
+                "break_delta_real": gap["delta_real"],
+            }
+            page = await read(
+                interval,
+                SIG_METHOD,
+                listing(target.curve, gap["before_signature"], gap["after_signature"]),
+            )
+            sent += 1
+            follow, purpose = gap["before_signature"], "BREAK_TRADE"
+            if isinstance(page, list):
+                interval.update(interval_listing(page, target))
+                if interval["missing_successful"]:
+                    # the oldest missing one: the listing runs newest first
+                    follow, purpose = interval["missing_successful"][-1], "MISSING_TRANSACTION"
+            item: dict[str, Any] = {
+                "mint": mint,
+                "signature": follow,
+                "purpose": purpose,
+                "break_before": gap["before_signature"],
+            }
+            answer = await read(item, TX_METHOD, transaction(follow))
+            sent += 1
+            done.add(follow)
+            if isinstance(answer, Mapping):
+                if purpose == "MISSING_TRANSACTION":
+                    try:
+                        item.update(missing_analysis(answer, mint=mint, gap=gap))
+                    except Exception as error:  # noqa: BLE001 - recorded
+                        item["compare_error"] = type(error).__name__
+                else:
+                    compare(item, answer, mint)
+        for mint, signature, purpose in fallback_reads(streams, failed, launches):
+            if sent >= MAX_TX_READS:
+                break
+            if signature in done:
+                continue
+            item = {"mint": mint, "signature": signature, "purpose": purpose}
+            answer = await read(item, TX_METHOD, transaction(signature))
+            sent += 1
+            done.add(signature)
+            if not isinstance(answer, Mapping):
+                continue
+            if purpose == "CREATION":
+                try:
+                    item.update(creation_analysis(answer, mint=mint, target=streams[mint]))
+                except Exception as error:  # noqa: BLE001 - recorded
+                    item["compare_error"] = type(error).__name__
+            else:
+                compare(item, answer, mint)
+    except _Stop:
+        return
 
 
 async def run_probe(
@@ -714,7 +1083,12 @@ async def _run(
         )
     now = clock()
     for target in streams.values():
-        report = {**target.finish(), "detail": target.detail()}
+        report = {
+            **target.finish(),
+            "detail": target.detail(),
+            "quote_backtest": ts.quote_backtest(target.trades),
+            "journal": target.journal,
+        }
         quotes: dict[str, Any] = {}
         for side, amount in ((ts.Side.BUY, 100_000_000), (ts.Side.SELL, 1_000_000_000_000)):
             try:
@@ -731,72 +1105,21 @@ async def _run(
     if outcome.stream_end not in {"RUN_TIME_REACHED", "MESSAGE_CAP", "BYTE_CAP", "WS_CLOSED"}:
         outcome.stop_reason = outcome.stream_end  # a stop or the gate: no reads after it
         return
-    # 3. control reads
-    last_start: float | None = None
-    for mint, sig, purpose in control_signatures(streams, failed):
-        item: dict[str, Any] = {"mint": mint, "signature": sig, "purpose": purpose}
-        outcome.reads.append(item)
-        if (reason := gate()) is not None:
-            outcome.stop_reason = reason
-            break
-        if last_start is not None:
-            wait = MIN_SPACING_SECONDS - (monotonic() - last_start)
-            if wait > 0:
-                await sleep(wait)
-        if (reason := await tx_port.pace(gate)) is not None:
-            outcome.stop_reason = reason
-            break
-        try:
-            reservation = await budget.reserve(
-                consumer=CONSUMER,
-                approval_id=approval_id,
-                method=TX_METHOD,
-                reserved=TX_RESERVED_CREDITS,
-                expected=cal.expected_credits(TX_METHOD),
-                claim=claim,
-            )
-        except BudgetRefused as refused:
-            outcome.stop_reason = f"BUDGET:{refused.code}"[:60]
-            break
-        outcome.reads_reserved += 1
-        before = tx_port.attempts
-        halt: str | None = None
-        answer: Any = None
-        try:
-            if (reason := gate()) is not None:
-                raise RunStop(reason)
-            tx_port.arm(TX_METHOD)
-            last_start = monotonic()
-            result, answer = await tx_port.versioned_transaction(
-                sig, commitment=COMMITMENT, max_supported_version=MAX_SUPPORTED_VERSION
-            )
-            item["outcome"] = result
-        except ProviderHalt as error:
-            item["outcome"] = str(getattr(error, "outcome", None) or error.reason)[:60]
-            halt = error.reason
-        except RunStop as error:
-            item["outcome"] = f"NOT_SENT:{error.reason}"[:60]
-            outcome.stop_reason = error.reason
-        except ProviderUnavailable as error:
-            item["outcome"] = str(getattr(error, "outcome", None) or error)[:60]
-        finally:
-            tx_port.disarm()
-        sent = tx_port.attempts != before
-        item["sent"] = sent
-        await budget.settle(reservation.id, sent=sent, outcome=str(item["outcome"])[:60])
-        if sent:
-            outcome.reads_sent += 1
-        if item.get("outcome") == "ANSWERED" and isinstance(answer, Mapping):
-            streamed = [t for t in streams[mint].trades if t.signature == sig]
-            try:
-                item.update(ts.compare_with_transaction(streamed, answer, mint=mint))
-            except Exception as error:  # noqa: BLE001 - recorded, never guessed past
-                item["compare_error"] = type(error).__name__
-        if halt is not None:
-            outcome.stop_reason, outcome.halted = halt, True
-            break
-        if outcome.stop_reason is not None:
-            break
+    # 3. control reads, aimed at the chain breaks
+    await _control(
+        outcome,
+        budget,
+        tx_port,
+        streams,
+        failed,
+        launches,
+        approval_id=approval_id,
+        claim=claim,
+        gate=gate,
+        cutoff=now - timedelta(seconds=FINALIZED_MARGIN_SECONDS),
+        monotonic=monotonic,
+        sleep=sleep,
+    )
 
 
 def _state_dir(environ: Mapping[str, str]) -> Path:
@@ -1110,9 +1433,11 @@ __all__ = [
     "ProbeOutcome",
     "ProbeRefused",
     "build_plan",
+    "break_targets",
     "check_approval",
-    "control_signatures",
     "discover",
+    "fallback_reads",
+    "interval_listing",
     "probe_approval",
     "run_live",
     "run_probe",
