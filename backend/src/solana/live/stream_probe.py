@@ -714,7 +714,7 @@ async def _run(
         )
     now = clock()
     for target in streams.values():
-        report = target.finish()
+        report = {**target.finish(), "detail": target.detail()}
         quotes: dict[str, Any] = {}
         for side, amount in ((ts.Side.BUY, 100_000_000), (ts.Side.SELL, 1_000_000_000_000)):
             try:

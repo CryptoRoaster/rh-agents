@@ -426,3 +426,39 @@ def test_indicative_quote_refuses_a_gapped_stream() -> None:
     with pytest.raises(ts.QuoteRefused) as refused:
         ts.indicative_quote(stream, side=ts.Side.BUY, amount=100_000_000, now=RECEIVED)
     assert refused.value.code == "STREAM_GAPPED"
+
+
+def test_chain_breaks_are_diagnosed_by_slot_mayhem_and_instruction() -> None:
+    stream, state = _stream(), START
+    a, state = _event(state, buy=True, sol=100_000_000)
+    b, state = _event(state, buy=True, sol=200_000_000)
+    c, state = _event(state, buy=True, sol=300_000_000, mayhem=True)
+    # same slot, delivered out of execution order: b before a
+    stream.accept(_note("b", 7, [b]), RECEIVED)
+    stream.accept(_note("a", 7, [a]), RECEIVED)
+    stream.accept(_note("c", 9, [c]), RECEIVED)
+    report = stream.finish()
+    assert report["gaps"] == {"CHAIN_BREAK": 2}
+    assert report["chain_breaks"] == {"same_slot": 1, "mayhem": 1, "by_ix": {"buy": 2}}
+    assert report["mayhem_trades"] == 1 and report["ix_names"] == {"buy": 3}
+
+
+def test_account_states_match_post_states_only() -> None:
+    """A pre-trade state is what a missed trade would leave: it never counts."""
+    stream, state = _stream(), START
+    a, after = _event(state, buy=True, sol=100_000_000)
+    stream.accept(_note("only", 3, [a]), RECEIVED)
+    stream.observe_account(_account(state), 2)  # the pre-state, not anchored
+    stream.observe_account(_account(after), 3)
+    assert stream.finish()["account_states_matched"] == 1
+
+
+def test_detail_exports_trades_and_states() -> None:
+    stream, state = _stream(), START
+    a, state = _event(state, buy=True, sol=10_000_000_000)
+    stream.accept(_note("d", 4, [a]), RECEIVED)
+    stream.observe_account(_account(state), 4)
+    detail = stream.detail()
+    (trade,) = detail["trades"]
+    assert trade["side"] == "BUY" and trade["post"] == list(state) and trade["slot"] == 4
+    assert detail["account_states"] == [{"slot": 4, "state": list(state)}]

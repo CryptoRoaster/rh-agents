@@ -1,10 +1,9 @@
 # Market stream feasibility (RH-MARKET-STREAM-FEASIBILITY-01)
 
-Status: **offline feasibility positive; live proof prepared, not run.**
-`RH_SOLANA_STREAM_PROBE_01` is defined (`backend/src/solana/live/stream_probe.py`),
-bound to the plan and code by the shared provider ledger, and not issued.
-PILOT05 stays prepared and not approved. No provider was called, no budget
-raised, no runtime switched.
+Status: **offline feasibility positive; live proof `RH_SOLANA_STREAM_PROBE_01`
+run once on 2026-12-17 (approval CONSUMED, section 8): decoding, freshness and
+cost confirmed; the reserve-chain gap detector is NOT yet validated live.**
+PILOT05 stays prepared and not approved. No budget raised, no runtime switched.
 
 Every number carries its origin: **REAL** (the four public pump.fun
 transactions `RH_SOLANA_VERSION_PROBE_01` recorded,
@@ -129,7 +128,7 @@ Trader SOL deltas of the four REAL transactions match
 (buy, incl. ≈ 2.04 mSOL token-account rent): the residuals are outside the
 curve (tips/priority/rent) and are why those inputs stay excluded.
 
-## 6. The live proof (prepared, not run)
+## 6. The live proof
 
 `src.solana.live.stream_probe`, one run, hard bounds pinned by the plan
 digest and the ledger approval (`MARKET_STREAM_FEASIBILITY`):
@@ -186,9 +185,68 @@ answers a handshake shortly before `activate`, and activate just before `run`.
 | Gap detection | page bounds, labelled windows | reserve chain, deterministic |
 | Infrastructure | existing | one WebSocket on the Free plan; no paid service |
 
-**Recommendation:** do not start PILOT05 as prepared. Run the bounded live
-proof `RH_SOLANA_STREAM_PROBE_01` once. If it confirms decoder equality,
-volume and latency, replace PILOT05's trade path for followed curves with the
-targeted stream (path A kept only to repair proven chain breaks), then run a
-stream-based paper pilot with the indicative quote shown to ANCHOR as
-analytical evidence only (verdict unchanged until a separate review).
+**Recommendation:** do not start PILOT05 as prepared. Path B is confirmed for
+decoding, freshness and cost (section 8). Before it replaces PILOT05's trade
+path, one more bounded probe (same limits, now storing the compact trade and
+account-state lists) must explain the chain breaks of section 8; until then a
+`CHAIN_BREAK` stays a gap and coverage stays `GAPPED`, fail-closed. Then run a
+stream-based paper pilot with path A used only to repair proven breaks, and
+the indicative quote shown to ANCHOR as analytical evidence only (verdict
+unchanged until a separate review).
+
+## 8. Live result (MEASURED, RH_SOLANA_STREAM_PROBE_01, 2026-12-17)
+
+Code `85c5ead`, ledger `wglive01`, host clock confirmed by SNTP
+(`time.apple.com`, offset < 0.1 ms), external watchdog bound to the run
+(`observer_gone`, no signal). 13:48:28–13:51:32 UTC (184 s). Approval
+`CONSUMED`, 3 HTTP attempts, no halt, no retry, no reconnect.
+
+| Bound | Limit | Used |
+| --- | ---: | ---: |
+| Run time | 300 s | 184 s |
+| PumpPortal connections | 1 | 1 (2 launches from 3 frames) |
+| Helius WebSocket connections | 1 | 1 |
+| Subscriptions | 4 | 4 |
+| Messages | 500 | **500** (stream end `MESSAGE_CAP`) |
+| Bytes | 1 000 000 | 845 549 |
+| `getTransaction` | 6 | 3 |
+| Reserved credits | 100 | 51 (21 + 3 × 10) |
+| WebSocket credits (estimate, 2 / 0.1 MB + 1) | – | 19 |
+
+| | Launch `5ViyFGMt…` | Launch `6FGmB24d…` |
+| --- | ---: | ---: |
+| Log notifications | 2 | 354 |
+| Failed transactions | 0 | **195 (55 %)** |
+| Trades (buy / sell) | 0 | 159 (83 / 76) |
+| Duplicates / foreign events | 0 / 0 | 0 / 0 |
+| Account notifications | 2 | 138 |
+| Receipt − event second p50 / p90 / max | – | **0.92 / 1.30 / 1.53 s** |
+| Chain breaks | 0 | **109** |
+| Coverage | `NO_TRADE_YET` | `GAPPED` |
+
+Control reads (`confirmed`, version ≤ 1): the first and the last streamed
+trade decode from the stream exactly as from `getTransaction` (all compared
+fields, log copy = self-CPI copy); received 0.24 s and 0.98 s after the block
+time. The streamed failed transaction is failed in RPC too, with no event on
+either side. Indicative quotes were refused as designed
+(`FEES_UNKNOWN_NO_TRADE_OBSERVED`, `STREAM_GAPPED`).
+
+**Cost, measured volume:** 837 049 bytes for 159 trades on the busy curve =
+5.3 KB per trade *including* the failed transactions (2.4 KB per
+notification): ≈ 0.105 credits per trade, against ≈ 1 billed / 10 reserved per
+`getTransaction` (≈ 10× / ≈ 95× cheaper). At this launch's pace (≈ 0.9 trades
+per second) one curve costs ≈ 210 credits an hour; the 500-message cap was
+reached after 3 minutes. Billed credits were not read from the provider
+dashboard (estimate only).
+
+**Open: the chain breaks.** 109 of 159 trades did not chain to the previous
+streamed state. The run kept only counts, not the trades, so the cause cannot
+be decided after the fact: candidates are delivery order within a slot,
+Mayhem reserve adjustment, notifications the provider did not deliver, or an
+instruction variant whose reserve movement differs from its amounts. The
+reported "138 of 138 account states matched" compared against post- *and*
+pre-trade states and therefore does not exclude missed trades. The adapter now
+matches against post-trade states only, diagnoses each break (same slot,
+Mayhem, instruction) and the probe stores the compact trades and account
+states (public chain data) in its private result file; a second bounded run
+needs a new approval (`RH_SOLANA_STREAM_PROBE_02`; `_01` is retired in code).

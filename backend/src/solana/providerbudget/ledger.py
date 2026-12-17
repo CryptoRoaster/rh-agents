@@ -108,6 +108,8 @@ RETIRED_APPROVALS: Final = CONSUMED_APPROVALS | frozenset(
         "RH_SOLANA_WALLET_GRAPH_LIVE_01",
         # Locked after its first request (PROVIDER_DATE_MISSING); never resumed.
         "RH_SOLANA_COST_CALIBRATION_01",
+        # The market stream probe's one run (2026-12-17, CONSUMED in wglive01).
+        "RH_SOLANA_STREAM_PROBE_01",
     }
 )
 HELIUS_FREE: Final = "HELIUS_FREE"

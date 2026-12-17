@@ -219,7 +219,9 @@ def test_a_resealed_plan_with_other_limits_is_refused() -> None:
 
 
 def test_the_approval_ids_are_pinned() -> None:
-    assert sp.approval_id_for("RH_SOLANA_STREAM_PROBE_01", simulated=False)
+    assert sp.approval_id_for("RH_SOLANA_STREAM_PROBE_02", simulated=False)
+    with pytest.raises(sp.ProbeRefused, match="APPROVAL_CONSUMED"):
+        sp.approval_id_for("RH_SOLANA_STREAM_PROBE_01", simulated=False)  # ran once
     for bad in ("RH_SOLANA_VERSION_PROBE_01", "FIXTURE_X", "RH_SOLANA_CONTINUOUS_PILOT_05"):
         with pytest.raises(sp.ProbeRefused):
             sp.approval_id_for(bad, simulated=False)
@@ -275,6 +277,8 @@ async def test_the_run_streams_real_trades_and_verifies_them(ledger_db, tmp_path
     assert (standard["trades"], standard["gaps"]) == (3, {"CHAIN_BREAK": 2})
     assert standard["coverage"] == "GAPPED"  # real trades in between were not streamed
     assert (mayhem["trades"], mayhem["coverage"]) == (1, "CONTINUOUS")
+    assert standard["chain_breaks"]["same_slot"] == 0 and mayhem["mayhem_trades"] == 1
+    assert len(standard["detail"]["trades"]) == 3  # kept for offline analysis
     # control: first, last, middle of the standard curve; first of the mayhem one
     assert [item["purpose"] for item in outcome.reads] == [
         "FIRST_TRADE",

@@ -234,6 +234,10 @@ class StreamMetrics:
     latencies: list[float] = field(default_factory=list)
     account_states: int = 0
     account_states_matched: int = 0
+    # Diagnosis of chain breaks (why the reserves did not chain), never a repair.
+    breaks_same_slot: int = 0
+    breaks_mayhem: int = 0
+    breaks_by_ix: Counter[str] = field(default_factory=Counter)
 
     def credits(self, connections: int = 1) -> int:
         """Helius Standard WebSocket: 2 credits per started 0.1 MB, 1 per connection."""
@@ -258,6 +262,8 @@ class CurveTradeStream:
         self._last_slot: int | None = None
         self._posts: set[Reserves] = set()
         self._states: list[tuple[int, Reserves]] = []
+        self._anchor: Reserves | None = None
+        self._last_trade: StreamTrade | None = None
 
     def _gap(self, gap: Gap) -> None:
         self.metrics.gaps[gap.value] += 1
@@ -296,9 +302,16 @@ class CurveTradeStream:
             self._seen.add(trade.key())
             if self._last is not None and trade.pre != self._last:
                 self._gap(Gap.CHAIN_BREAK)
+                previous = self._last_trade
+                if previous is not None and previous.slot == trade.slot:
+                    self.metrics.breaks_same_slot += 1
+                if trade.mayhem or (previous is not None and previous.mayhem):
+                    self.metrics.breaks_mayhem += 1
+                self.metrics.breaks_by_ix[trade.ix_name[:40]] += 1
             if self.coverage is Coverage.NO_TRADE_YET:
                 self.coverage = Coverage.CONTINUOUS
             self._last = trade.post
+            self._last_trade = trade
             self._posts.add(trade.post)
             self.trades.append(trade)
             self.metrics.trades += 1
@@ -319,14 +332,47 @@ class CurveTradeStream:
         self.metrics.account_states += 1
         self._states.append((slot, state))
         if self._last is None and not self.trades:
-            self._last, self.anchored = state, True
+            self._last, self.anchored, self._anchor = state, True, state
         return state
 
     def finish(self) -> dict[str, Any]:
-        """Account states matched by a streamed post-trade state (cross-check)."""
-        known = self._posts | {trade.pre for trade in self.trades}
+        """Account states matched by a streamed post-trade state (cross-check).
+
+        Only post-trade states (and the anchor) count: a pre-trade state would
+        also match the state a missed trade left behind."""
+        known = set(self._posts)
+        if self._anchor is not None:
+            known.add(self._anchor)
         self.metrics.account_states_matched = sum(1 for _, state in self._states if state in known)
         return self.report()
+
+    def detail(self, limit: int = 600) -> dict[str, Any]:
+        """Compact trades and account states (public chain data) for offline analysis."""
+        return {
+            "trades": [
+                {
+                    "signature": t.signature,
+                    "slot": t.slot,
+                    "index": t.index,
+                    "side": t.side.value,
+                    "ix": t.ix_name[:40],
+                    "mayhem": t.mayhem,
+                    "sol": t.sol_amount,
+                    "tokens": t.token_amount,
+                    "pre": [t.pre.virtual_sol, t.pre.virtual_token],
+                    "post": [t.post.virtual_sol, t.post.virtual_token],
+                    "fee_bps": t.fee_bps,
+                    "creator_fee_bps": t.creator_fee_bps,
+                    "event_time": t.event_time.isoformat(),
+                    "received_at": t.received_at.isoformat(),
+                }
+                for t in self.trades[:limit]
+            ],
+            "account_states": [
+                {"slot": slot, "state": [state.virtual_sol, state.virtual_token]}
+                for slot, state in self._states[:limit]
+            ],
+        }
 
     @property
     def last_state(self) -> Reserves | None:
@@ -361,6 +407,13 @@ class CurveTradeStream:
             "latency_seconds": {"p50": pct(0.5), "p90": pct(0.9), "max": pct(1.0)},
             "account_states": self.metrics.account_states,
             "account_states_matched": self.metrics.account_states_matched,
+            "mayhem_trades": sum(1 for t in self.trades if t.mayhem),
+            "ix_names": dict(Counter(t.ix_name[:40] for t in self.trades)),
+            "chain_breaks": {
+                "same_slot": self.metrics.breaks_same_slot,
+                "mayhem": self.metrics.breaks_mayhem,
+                "by_ix": dict(self.metrics.breaks_by_ix),
+            },
         }
 
 
