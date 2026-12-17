@@ -54,6 +54,10 @@ GapReason = Literal[
     "SAMPLED",
     "PAGE_TRUNCATED",
     "UNSUPPORTED_VERSION",
+    # depth-runner-v5: listed signatures not read yet, and a transaction of the
+    # chain that could not be read or decoded (both partial, never inactivity).
+    "BACKLOG",
+    "CHAIN_HOLE",
 ]
 _BASIS_RANK: Final = {"PROVIDER_STATED": 0, "MEASURED": 1}
 

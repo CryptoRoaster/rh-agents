@@ -486,7 +486,10 @@ liquidity beyond the curve, and a biased selection. Nothing was tuned on it.
 4. **The budget held.** 897 of 2 000 credits and 375 of 1 500 requests; no
    429, no refusal, no request after the window.
 5. **The stop label.** `STOPPED` instead of `DURATION_REACHED` is a race at
-   the window end (also seen in PILOT02). It is reported here, not changed.
+   the window end (also seen in PILOT02). It is reported here, not changed
+   (fixed afterwards by RH-TRADE-WINDOW-COMPLETENESS-01; the follow-up of the
+   window findings and PILOT05's preparation are in
+   `docs/trade-window-completeness.md`).
 
 The evidence is held outside the repository, read-only: the pilot directory
 (10 files with SHA-256 sums), the database dump (restore-verified on 24

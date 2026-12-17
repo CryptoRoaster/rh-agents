@@ -117,7 +117,11 @@ from src.solana.live.combined import (
 )
 from src.solana.live.costs import PeriodLimits, Provider
 from src.solana.live.deadlines import RunDeadlines
-from src.solana.live.depth import TRADE_SELECTION_MARKET_FIRST, DepthConfig
+from src.solana.live.depth import (
+    TRADE_SELECTION_CONTIGUOUS,
+    TRADE_SELECTION_MARKET_FIRST,
+    DepthConfig,
+)
 from src.solana.live.depth_fixture import DepthHeliusFixturePort
 from src.solana.live.enrichment import EnrichmentCaps
 from src.solana.live.fixture import FixtureHttpPort, FixtureWsPort, build_scenario
@@ -510,6 +514,42 @@ PILOT04: Final = replace(
     depth=PILOT04_DEPTH,
     order="RH-TRADE-FLOW-RECOVERY-01",
 )
+# Order RH-TRADE-WINDOW-COMPLETENESS-01 (docs/trade-window-completeness.md):
+# PREPARED, NOT APPROVED. PILOT04's limits, pace, start contract and pilot
+# options unchanged (6 900 s, 1 500 requests, 2 000 reserved credits, the
+# DISCOVERY day plan of 10 400 credits, the same per-method reservations).
+# Two changes, both in what is followed and how (chosen in the simulation of
+# docs/trade-window-completeness.md, section 7, at PILOT04's budget):
+# - depth-runner-v5 (`contiguous-complete-v1`): a followed curve's signatures
+#   are read in chain order, completely, one window a minute after the
+#   catch-up; nothing is sampled. A launch whose unread backlog exceeds 25
+#   transactions (or whose page is full, or whose chain has a hole) is no
+#   longer read for trades and frees its slot. Windows leave 30 credits of the
+#   paced headroom to the routine (PILOT04: 5), so probes keep their breadth;
+# - frugal-ladder-v3: at most 3 deep follows at once, each promoted only with
+#   at least 10 minutes of its follow-up ahead.
+# The selection rule is frozen here before PILOT05's run (its limits digest is
+# pinned by a test); it is not in DISCOVERY_APPROVALS: a separate order opens it.
+PILOT05_APPROVAL: Final = "RH_SOLANA_CONTINUOUS_PILOT_05"
+PILOT05_DEPTH: Final = replace(
+    PILOT04_DEPTH,
+    trade_offsets=(),
+    trade_selection=TRADE_SELECTION_CONTIGUOUS,
+    window_cadence_seconds=60,
+    focus_backlog_transactions=25,
+    task_floor_credits=30,
+)
+PILOT05_LADDER: Final = replace(
+    PILOT03_LADDER, max_concurrent_deep=3, min_follow_remaining_seconds=600
+)
+PILOT05: Final = replace(
+    PILOT04,
+    key=PILOT05_APPROVAL,
+    database="solana_continuous_pilot05",
+    depth=PILOT05_DEPTH,
+    ladder=PILOT05_LADDER,
+    order="RH-TRADE-WINDOW-COMPLETENESS-01",
+)
 # Every database an approved run is (or was) bound to: no fixture writes there.
 APPROVED_RUN_DATABASES: Final = frozenset(
     {
@@ -521,6 +561,7 @@ APPROVED_RUN_DATABASES: Final = frozenset(
         PILOT02.database,
         PILOT03.database,
         PILOT04.database,
+        PILOT05.database,  # prepared: no fixture writes there either
     }
 )
 # Only these URL parameters may accompany an approved run's database: one
@@ -596,6 +637,19 @@ FIXTURE_PILOT03_LADDER: Final = replace(
 # PILOT04's rules on the synthetic stream: PILOT03's with the market-first selection.
 FIXTURE_PILOT04_DEPTH: Final = replace(
     FIXTURE_PILOT03_DEPTH, trade_selection=TRADE_SELECTION_MARKET_FIRST, max_transaction_version=1
+)
+# PILOT05's rules on the synthetic stream: PILOT04's with the contiguous
+# windows (every 30 s) and the focused ladder (3 at once, 60 s ahead at least).
+FIXTURE_PILOT05_DEPTH: Final = replace(
+    FIXTURE_PILOT04_DEPTH,
+    trade_offsets=(),
+    trade_selection=TRADE_SELECTION_CONTIGUOUS,
+    window_cadence_seconds=30,
+    focus_backlog_transactions=15,
+    task_floor_credits=30,
+)
+FIXTURE_PILOT05_LADDER: Final = replace(
+    FIXTURE_PILOT03_LADDER, max_concurrent_deep=3, min_follow_remaining_seconds=60
 )
 FIXTURE_PILOT03_OPTIONS: Final = PilotOptions(
     snapshot_seconds=10,
