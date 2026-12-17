@@ -3,8 +3,12 @@
 Status: **offline feasibility positive; live proof `RH_SOLANA_STREAM_PROBE_01`
 run once on 2026-12-17 (approval CONSUMED, section 8): decoding, freshness and
 cost confirmed; the reserve-chain gap detector is NOT yet validated live.
-Section 9 prepares `RH_SOLANA_STREAM_PROBE_02` to explain the chain breaks
-(recorded notifications, causal reorder, break-aimed control reads).**
+`RH_SOLANA_STREAM_PROBE_02` ran once on 2026-12-17 (approval CONSUMED and
+retired in code, section 9): every chain break it saw is explained (a Mayhem
+curve resets its virtual SOL reserve within each trade); chained on real
+reserves, both curves were continuous (244 trades, 0 breaks), fresh (p90 1.4 s)
+and confirmed by every account state and control read. A stream-based paper
+pilot is prepared, not approved (9.5).**
 PILOT05 stays prepared and not approved. No budget raised, no runtime switched.
 
 Every number carries its origin: **REAL** (the four public pump.fun
@@ -196,6 +200,10 @@ stream-based paper pilot with path A used only to repair proven breaks, and
 the indicative quote shown to ANCHOR as analytical evidence only (verdict
 unchanged until a separate review).
 
+**Update (section 9.4):** PROBE_02 explained the breaks (Mayhem virtual SOL
+reset, not missed trades) and the link chain is continuous on both curves.
+The stream-based paper pilot is prepared (9.5), not approved.
+
 ## 8. Live result (MEASURED, RH_SOLANA_STREAM_PROBE_01, 2026-12-17)
 
 Code `85c5ead`, ledger `wglive01`, host clock confirmed by SNTP
@@ -255,7 +263,7 @@ needs a new approval (`RH_SOLANA_STREAM_PROBE_02`; `_01` is retired in code).
 
 ## 9. Validation 02: what PROBE_01 could not tell, and how PROBE_02 tells it
 
-`RH-MARKET-STREAM-VALIDATION-02`. Code: `tradestream` (`curve-trade-stream-v2`),
+`RH-MARKET-STREAM-VALIDATION-02`. Code: `tradestream` (`curve-trade-stream-v3`),
 `stream_probe` (`market-stream-probe-v2`), `streamdiag` (offline),
 `tests/solana/stream_agent_eval.py` (harness).
 
@@ -350,3 +358,153 @@ Only eligible instants are shown to VECTOR and PULSE (STRICT point-in-time
 views over an `rh-solana-evidence-v1` bundle; TRADE known when chained,
 CURVE_READ = account state on receipt, TRADE_COVERAGE = the open section up
 to the instant less the hold). ANCHOR and SENTINEL are not touched.
+
+### 9.4 Live result (MEASURED, RH_SOLANA_STREAM_PROBE_02, 2026-12-17)
+
+Code `e8b2a12` (PR #166, CI green), ledger `wglive01`, host clock confirmed by
+SNTP (`time.apple.com`, offset −0.7 ms), external watchdog bound to the run
+(`observer_gone`, no signal). Run 17:46:03–17:47:24 UTC; stream 17:46:19–17:47:19
+(60 s), ended by `BYTE_CAP`. Approval `CONSUMED`, no halt, no retry, no
+reconnect; then retired in code (`RETIRED_APPROVALS`).
+
+| Bound | Limit | Used |
+| --- | ---: | ---: |
+| Run time | 300 s | 81 s (stream 60 s) |
+| PumpPortal connections (free) | 1 | 1 (2 launches from 3 frames) |
+| Helius WebSocket connections / subscriptions | 1 / 4 | 1 / 4 |
+| Messages | 500 | 491 (265 logs, 222 account, 4 confirmations) |
+| Bytes | 1 000 000 | 935 310 (stream end `BYTE_CAP`) |
+| HTTP control reads | 6 (≤ 2 `getSignaturesForAddress`) | 6 (2 `getSignaturesForAddress`, 4 `getTransaction`) |
+| Reserved credits | 81 | 81 (21 + 6 × 10) |
+
+Both launches were **Mayhem** curves; 79 % of their trades (192 of 244) came
+from one fee-free account (`BwWK17cb…`, 0 bps), the rest paid 95 + 30 bps.
+
+| | Launch `FwGYdX6a…` | Launch `HM4u57sk…` |
+| --- | ---: | ---: |
+| Trades / failed transactions | 126 / 20 | 118 / 1 |
+| Trades per second | 2.1 | 2.0 |
+| Receipt − event second p50 / p90 / max | 0.95 / 1.40 / 1.54 s | 0.96 / 1.35 / 1.55 s |
+| Breaks, chained on the virtual reserves (v2) | 101 | 90 |
+| Breaks, chained on the link (v3: real reserves + virtual token) | **0** | **0** |
+| Sections (v3) | 1 (126 trades) | 1 (118 trades) |
+| Account states = chain state at their slot | 115 / 115 | 107 / 107 |
+| … of them received before their slot's logs | 2 | 4 |
+| Receipt order = chain order | yes (0 reorders) | yes (0 reorders) |
+
+**Cause of the chain breaks.** In every break the real reserves and the
+virtual token reserve continued exactly (`delta_real = [0, 0]`); only the
+virtual SOL reserve jumped, with the trade's sign. Recomputed on the constant
+product, every Mayhem trade priced *exactly* against its predecessor's
+reported post-state (buys: difference 0 raw tokens; sells: rounding); its own
+reported post-state then differed from "pre + amount". The program resets a
+Mayhem curve's virtual SOL reserve within each trade, after the swap. So
+`pre = post ∓ amount` is wrong for the virtual SOL reserve on Mayhem curves
+and right for the real reserves and the virtual token reserve. Independent
+confirmation: the two `getSignaturesForAddress` reads over two break
+intervals listed **no** transaction between the trades (`finalized`), the two
+break trades read by `getTransaction` matched the stream in every compared
+field, and every account state equals the chain state at its slot.
+
+| Candidate cause (order) | Finding |
+| --- | --- |
+| Delivery order within a slot | none: receipt order equals chain order in all 244 trades |
+| Late events | none: no trade waited for a predecessor |
+| Mayhem reserve adjustment | **all 191 breaks** (virtual SOL reserve reset within the trade) |
+| Other instruction variants | none: `buy`, `sell`, `buy_exact_quote_in`, `buy_exact_sol_in` chain alike |
+| Missing or truncated logs | none (no `LOG_*` gap) |
+| Transactions actually missing | none (2 of 2 listed intervals empty; 0 link breaks) |
+| Wrong attribution of account updates | none: 222 of 222 at the chain state of their slot |
+
+PROBE_01's 109 breaks were counted the same way; its result kept no trades
+and no Mayhem flag, so the same cause is **likely but not provable** there.
+
+**Fix (`curve-trade-stream-v3`).** A trade chains on its `Link`: the real
+SOL and token reserves and the virtual token reserve, plus the virtual SOL
+reserve outside Mayhem mode (unchanged strictness there). A missed trade
+still breaks the chain (it moves the real reserves); a reset outside Mayhem
+mode is still a break (tests). The reset is counted (`virtual_resets`), never
+hidden; no reordering is involved.
+
+**Creation join.** The creation read showed the first streamed trade does
+*not* start at the state the creation left: the subscription began about 2 s
+after detection and the trades in between were not streamed. Coverage from
+detection is therefore not proven (`first_section_starts_at_creation =
+false`), and stays partial.
+
+**Indicative quote, backtested on the chain** (on Mayhem curves; standard
+curves were not in this sample). The fee tier is now the newest *fee-paying*
+trade's (`fee_tier`; a fee-free trade said nothing about a paper trade's fee
+and would have overstated a buy); trades of another tier are counted apart.
+Of the 50 fee-paying trades priced on their predecessor's state: 49 expected
+exact, 1 off by 114 913 raw tokens (low), **50 conservative**, minimum below
+actual by the 1 % haircut. The live quote still refuses Mayhem curves
+(`MAYHEM_NOT_MODELLED_RESERVE_ADJUSTMENT`); lifting that is a separate review.
+
+**Agents (causal, STRICT, eligible instants only).** On a 15 s grid, 6 of 8
+instants were eligible (complete and fresh; the others: no section yet, or
+after the stream's end). VECTOR: 6 × `INSUFFICIENT_MARKET_HISTORY` (class A:
+60 s observed < 120 s needed, flow coverage `PARTIAL` because of the
+creation join). PULSE: 6 fresh observations, 6 × `NOT_TRIGGERED` (no earlier
+VECTOR setup). No usable verdict — for these two named reasons, not for
+stream quality.
+
+**Resources (ESTIMATE: 2 credits per started 0.1 MB + 1 per connection; not
+a billed figure).** 3.8 KB per trade including failed transactions and
+account states = **≈ 0.08 credits per trade** (0.079 / 0.085); the stream
+cost ≈ 21 credits, the control reads ≈ 6 billed (60 reserved): ≈ 27 in all.
+A curve this busy (2 trades/s) costs ≈ 560–580 credits an hour. Within the
+daily cap (20 000) less discovery at its pace (433/h ≈ 10 392/day) 9 608 a
+day remain: ≈ 0.7 such curves all day, or ≈ 16 curve-hours. Within the
+existing `MONITORING` allotment (1 000/day) it is ≈ 1.7 busy curve-hours, or
+≈ 1.4 curves all day at 0.1 trades/s (≈ 29 credits an hour each). Shifting
+allotments is a budget decision and was not made.
+
+### 9.5 Stream-based paper pilot (prepared, NOT approved, NOT started)
+
+PILOT05 stays disabled. A stream pilot needs its own order, approval and
+watchdog run; nothing below is enabled in code.
+
+```json
+{
+  "approval_id": "RH_SOLANA_STREAM_PAPER_PILOT_01 (not issued)",
+  "mode": "PAPER",
+  "trade_release": "NOT_GRANTED",
+  "consumer": "MONITORING (existing 1 000 credits/day; no raise)",
+  "discovery": {"provider": "PUMPPORTAL", "method": "subscribeNewToken", "paid": false},
+  "stream": {
+    "transport": "Helius Standard WebSocket, 1 connection, 0 reconnects",
+    "per_curve": ["logsSubscribe mentions=curve (confirmed)", "accountSubscribe base64"],
+    "max_concurrent_curves": 2,
+    "follow_seconds_per_curve": 600,
+    "skip_mayhem_curves": true,
+    "subscribe_on_detection": "before any other work; the creation read checks the join",
+    "chain": "curve-trade-stream-v3 link; hold 4 s / 10 slots",
+    "caps": {"run_seconds": 3600, "bytes": 25000000, "credits_estimate": 520}
+  },
+  "control_reads": {
+    "creation_getTransaction": "1 per curve (join to detection)",
+    "repair": "only for a proven break: getSignaturesForAddress over the interval, then getTransaction of what it lists (path A), at most 2 per break, at most 20 per run",
+    "reserved_credits_per_read": 10
+  },
+  "agents": {
+    "evaluated": "only eligible instants: open section, nothing waiting, newest state <= 120 s old by receipt and by event second, a frame within 30 s",
+    "grid_seconds": 15,
+    "VECTOR": "needs >= 120 s and coverage from detection (creation joined, else PARTIAL)",
+    "PULSE": "fresh CURVE_READ from accountSubscribe; watches a VECTOR setup from an earlier instant",
+    "ANCHOR": "unchanged; indicative quote as analytical evidence only",
+    "SENTINEL": "unchanged"
+  },
+  "quote": "indicative, non-executable, standard curves only, fee tier of the newest fee-paying trade, 100 bps haircut",
+  "fail_closed": ["CHAIN_BREAK", "PENDING", "LATE_DELIVERY", "ORDER_AMBIGUOUS", "SLOT_REGRESSION", "LOG_*", "stale state", "silent connection"]
+}
+```
+
+Budget check of this configuration (estimates): two standard curves at 0.1–0.5
+trades/s for 10 minutes each cost ≈ 5–25 credits per curve; 520 credits an
+hour leave the `MONITORING` day's 1 000 for about two such hours. The
+`skip_mayhem_curves` default follows from 9.4: Mayhem curves are dominated by
+one fee-free account and refused by the quote. Open before approval: the
+creation join under a faster subscription (measure the detection-to-subscribe
+gap), and a first run that proves VECTOR receives ≥ 120 s of
+detection-covered flow.

@@ -62,7 +62,7 @@ from src.solana.layouts import PUMP_TRADE, LayoutError, anchor_event_discriminat
 from src.solana.live.costs import HELIUS_WS_CONNECTION_CREDITS, helius_ws_credits
 from src.solana.programs import PUMP_FUN_PROGRAM
 
-RULES: Final = "curve-trade-stream-v2"
+RULES: Final = "curve-trade-stream-v3"
 QUOTE_RULES: Final = "indicative-curve-quote-v1"
 ENABLED_BY_DEFAULT: Final = False
 TRADE_DISCRIMINATOR: Final = anchor_event_discriminator("TradeEvent")
@@ -144,6 +144,31 @@ class Reserves:
 
 
 @dataclass(frozen=True)
+class Link:
+    """What a trade's successor must start from.
+
+    The real reserves and the virtual token reserve move by exactly the
+    trade's amounts on every curve. The virtual SOL reserve does too, except
+    on a Mayhem curve: there the program resets it within each trade, after
+    the swap (RH_SOLANA_STREAM_PROBE_02: every Mayhem trade priced exactly
+    against its predecessor's reported post-state, while post minus amount
+    differed from it). So the virtual SOL reserve is part of the link outside
+    Mayhem mode only; a missed trade still moves the real reserves."""
+
+    real_sol: int
+    real_token: int
+    virtual_token: int
+    virtual_sol: int | None  # None on a Mayhem curve
+
+    def as_list(self) -> list[int | None]:
+        return [self.real_sol, self.real_token, self.virtual_token, self.virtual_sol]
+
+
+def link_of(state: Reserves, real_sol: int, real_token: int, *, mayhem: bool) -> Link:
+    return Link(real_sol, real_token, state.virtual_token, None if mayhem else state.virtual_sol)
+
+
+@dataclass(frozen=True)
 class StreamTrade:
     signature: str
     slot: int
@@ -179,6 +204,16 @@ class StreamTrade:
         return (
             self.real_sol_reserves + self.sol_amount,
             self.real_token_reserves - self.token_amount,
+        )
+
+    @property
+    def link_pre(self) -> Link:
+        return link_of(self.pre, *self.real_pre, mayhem=self.mayhem)
+
+    @property
+    def link_post(self) -> Link:
+        return link_of(
+            self.post, self.real_sol_reserves, self.real_token_reserves, mayhem=self.mayhem
         )
 
     @property
@@ -293,6 +328,7 @@ class StreamMetrics:
     # Seconds a trade waited for its predecessor (reordered trades only).
     reorder_waits: list[float] = field(default_factory=list)
     checkpoints_matched_live: int = 0
+    virtual_resets: int = 0  # chained trades whose virtual SOL reserve was reset
 
     def credits(self, connections: int = 1) -> int:
         """Helius Standard WebSocket: 2 credits per started 0.1 MB, 1 per connection."""
@@ -395,18 +431,20 @@ class CurveTradeStream:
         self.admitted_at: dict[tuple[str, str], datetime] = {}
         self._gapped = False
         self._seen: set[tuple[str, str]] = set()
-        self._head: Reserves | None = None
+        self._head: Reserves | None = None  # the virtual state a quote prices on
+        self._link: Link | None = None  # what the next trade must start from
         self._head_trade: StreamTrade | None = None
         self._pending: list[StreamTrade] = []
-        self._by_pre: dict[Reserves, StreamTrade] = {}
-        self._by_post: dict[Reserves, StreamTrade] = {}
+        self._by_pre: dict[Link, StreamTrade] = {}
+        self._by_post: dict[Link, StreamTrade] = {}
         self._last_received: StreamTrade | None = None
         self._last_slot: int | None = None
         self._max_slot = 0
         self._now: datetime | None = None
-        self._posts: set[Reserves] = set()
+        self._posts: set[Link] = set()
         self._states: list[tuple[int, Reserves]] = []
-        self._anchor: Reserves | None = None
+        self._state_links: list[Link] = []
+        self._anchor: Link | None = None
         self._anchor_slot: int | None = None
         self._seq = 0
 
@@ -518,7 +556,7 @@ class CurveTradeStream:
             self._seen.add(trade.key())
             self._unanchor_if_earlier(trade)
             previous = self._last_received
-            if previous is not None and trade.pre != previous.post:
+            if previous is not None and trade.link_pre != previous.link_post:
                 self.metrics.receipt_order_breaks += 1
             self._last_received = trade
             self.received.append(trade)
@@ -578,6 +616,12 @@ class CurveTradeStream:
             self._record(entry)
             return None
         state = Reserves(facts.virtual_quote_reserves, facts.virtual_token_reserves)
+        link = link_of(
+            state,
+            facts.real_quote_reserves,
+            facts.real_token_reserves,
+            mayhem=facts.is_mayhem_mode,
+        )
         entry.update(
             status="DECODED",
             state=[state.virtual_sol, state.virtual_token],
@@ -588,9 +632,10 @@ class CurveTradeStream:
         self._record(entry)
         self.metrics.account_states += 1
         self._states.append((slot, state))
-        if self._head is None and not self.received:
-            self.anchor(state, source="ACCOUNT_STATE", slot=slot)
-        elif state == self._head and not self._pending:
+        self._state_links.append(link)
+        if self._link is None and not self.received:
+            self.anchor(state, source="ACCOUNT_STATE", slot=slot, link=link)
+        elif link == self._link and not self._pending:
             self.metrics.checkpoints_matched_live += 1
             section = self.current_section
             if section is not None:
@@ -600,12 +645,12 @@ class CurveTradeStream:
         self._drain()
         return state
 
-    def anchor(self, state: Reserves, *, source: str, slot: int | None = None) -> bool:
+    def anchor(self, state: Reserves, *, source: str, link: Link, slot: int | None = None) -> bool:
         """A known curve state before any trade (an account state, or a
         creation transaction read): the first trade must start from it."""
-        if self._head is not None or self.trades:
+        if self._link is not None or self.trades:
             return False
-        self._head, self._anchor, self._anchor_slot = state, state, slot
+        self._head, self._link, self._anchor, self._anchor_slot = state, link, link, slot
         self.anchored, self.anchor_source = True, source
         self.sections.append(self._section(opened_by=f"ANCHOR_{source}", slot=slot, anchored=True))
         self._drain()
@@ -622,7 +667,7 @@ class CurveTradeStream:
             and self._anchor_slot is not None
             and trade.slot <= self._anchor_slot
         ):
-            self._head, self._anchor_slot = None, None
+            self._head, self._link, self._anchor_slot = None, None, None
             self.anchored, self.anchor_source = False, None
             if self.sections and self.sections[-1]["trades"] == 0:
                 self.sections.pop()
@@ -662,11 +707,14 @@ class CurveTradeStream:
     def _admit(self, trade: StreamTrade, how: Admission) -> None:
         now = self._now or trade.received_at
         self._pending.remove(trade)
-        self._head, self._head_trade = trade.post, trade
+        if self._head is not None and trade.pre.virtual_sol != self._head.virtual_sol:
+            # Chained by the link, the virtual SOL reserve was reset (Mayhem).
+            self.metrics.virtual_resets += 1
+        self._head, self._link, self._head_trade = trade.post, trade.link_post, trade
         self.trades.append(trade)
-        self._posts.add(trade.post)
-        self._by_pre.setdefault(trade.pre, trade)
-        self._by_post.setdefault(trade.post, trade)
+        self._posts.add(trade.link_post)
+        self._by_pre.setdefault(trade.link_pre, trade)
+        self._by_post.setdefault(trade.link_post, trade)
         self.admitted_at[trade.key()] = now
         self.metrics.admissions[how.value] += 1
         if how in (Admission.REORDERED_SAME_SLOT, Admission.REORDERED_LATE):
@@ -701,15 +749,15 @@ class CurveTradeStream:
 
     def _root(self) -> StreamTrade:
         """The waiting trade no other waiting trade leads to; earliest slot, then receipt."""
-        posts = {trade.post for trade in self._pending}
-        roots = [trade for trade in self._pending if trade.pre not in posts]
+        posts = {trade.link_post for trade in self._pending}
+        roots = [trade for trade in self._pending if trade.link_pre not in posts]
         return min(roots or self._pending, key=lambda t: (t.slot, t.seq, t.index))
 
     def _late(self, trade: StreamTrade) -> bool:
         """An expired trade that belongs *before* the chain's head: it arrived
         past the hold. Kept apart (`LATE_DELIVERY`), never spliced in."""
-        successor = self._by_pre.get(trade.post)
-        predecessor = self._by_post.get(trade.pre)
+        successor = self._by_pre.get(trade.link_post)
+        predecessor = self._by_post.get(trade.link_pre)
         if successor is None and (predecessor is None or predecessor is self._head_trade):
             return False
         self._pending.remove(trade)
@@ -718,8 +766,8 @@ class CurveTradeStream:
             (
                 item
                 for item in self.breaks
-                if item["before_pre"] == [trade.post.virtual_sol, trade.post.virtual_token]
-                and item["after_post"] == [trade.pre.virtual_sol, trade.pre.virtual_token]
+                if item["before_link"] == trade.link_post.as_list()
+                and item["after_link"] == trade.link_pre.as_list()
             ),
             None,
         )
@@ -730,7 +778,7 @@ class CurveTradeStream:
 
     def _break(self, trade: StreamTrade) -> None:
         previous = self._head_trade
-        if self._head is None:
+        if self._head is None or self._link is None:
             opened_by = "STREAM_START"
         else:
             opened_by = "CHAIN_BREAK"
@@ -752,6 +800,8 @@ class CurveTradeStream:
                     "after_slot": None if previous is None else previous.slot,
                     "after_post": [head.virtual_sol, head.virtual_token],
                     "after_real_post": real_after,
+                    "after_link": self._link.as_list(),
+                    "before_link": trade.link_pre.as_list(),
                     "before_signature": trade.signature,
                     "before_slot": trade.slot,
                     "before_seq": trade.seq,
@@ -773,15 +823,15 @@ class CurveTradeStream:
             if self.sections:
                 self.sections[-1]["closed_by"] = "CHAIN_BREAK"
         self.sections.append(self._section(opened_by=opened_by, slot=trade.slot, anchored=False))
-        self._head, self._head_trade = trade.pre, None
+        self._head, self._link, self._head_trade = trade.pre, trade.link_pre, None
         self._admit(trade, Admission.SECTION_START)
 
     def _drain(self, *, flush: bool = False) -> None:
         while self._pending:
-            head = self._head
+            head = self._link
             if head is not None:
                 floor = -1 if self._head_trade is None else self._head_trade.slot
-                ready = [t for t in self._pending if t.pre == head and t.slot >= floor]
+                ready = [t for t in self._pending if t.link_pre == head and t.slot >= floor]
                 if len(ready) == 1:
                     self._admit(ready[0], self._how(ready[0]))
                     continue
@@ -791,7 +841,7 @@ class CurveTradeStream:
                     first = min(ready, key=lambda t: (t.slot, t.seq, t.index))
                     self._admit(first, self._how(first))
                     continue
-                contradicting = [t for t in self._pending if t.pre == head and t.slot < floor]
+                contradicting = [t for t in self._pending if t.link_pre == head and t.slot < floor]
                 for trade in contradicting:
                     # Its reserves follow the head, its slot precedes it.
                     self._pending.remove(trade)
@@ -816,7 +866,7 @@ class CurveTradeStream:
         known = set(self._posts)
         if self._anchor is not None:
             known.add(self._anchor)
-        self.metrics.account_states_matched = sum(1 for _, state in self._states if state in known)
+        self.metrics.account_states_matched = sum(1 for link in self._state_links if link in known)
         if self.sections and self.sections[-1]["closed_by"] is None:
             self.sections[-1]["closed_by"] = "STREAM_END"
         return self.report()
@@ -869,6 +919,7 @@ class CurveTradeStream:
             "account_states": self.metrics.account_states,
             "account_states_matched": self.metrics.account_states_matched,
             "checkpoints_matched_live": self.metrics.checkpoints_matched_live,
+            "virtual_resets": self.metrics.virtual_resets,
             "mayhem_trades": sum(1 for t in self.received if t.mayhem),
             "ix_names": dict(Counter(t.ix_name[:40] for t in self.received)),
             "receipt_order_breaks": self.metrics.receipt_order_breaks,
@@ -1056,6 +1107,14 @@ def curve_quote(
     return net * (BPS - haircut_bps) // BPS, net, "LAMPORT"
 
 
+def fee_tier(trades: Sequence[StreamTrade]) -> StreamTrade | None:
+    """The newest trade that paid the curve's fees: the tier a paper trade
+    would pay. A fee-free trade (RH_SOLANA_STREAM_PROBE_02: one account,
+    fee 0 bps, made 79 % of the trades on both Mayhem curves) says nothing
+    about it."""
+    return next((t for t in reversed(trades) if t.fee_bps or t.creator_fee_bps), None)
+
+
 def indicative_quote(
     stream: CurveTradeStream,
     *,
@@ -1090,14 +1149,17 @@ def indicative_quote(
         raise QuoteRefused("STATE_STALE")
     if event_age < -EVENT_CLOCK_TOLERANCE_SECONDS:
         raise QuoteRefused("EVENT_TIME_AHEAD_OF_CLOCK")
+    tier = fee_tier(stream.trades)
+    if tier is None:
+        raise QuoteRefused("FEES_UNKNOWN_NO_FEE_BEARING_TRADE")
     state = stream.last_state
     assert state is not None
     minimum, _, unit = curve_quote(
         state=state,
         real_sol=newest.real_sol_reserves,
         real_token=newest.real_token_reserves,
-        fee_bps=newest.fee_bps,
-        creator_fee_bps=newest.creator_fee_bps,
+        fee_bps=tier.fee_bps,
+        creator_fee_bps=tier.creator_fee_bps,
         side=side,
         amount=amount,
         haircut_bps=haircut_bps,
@@ -1111,8 +1173,8 @@ def indicative_quote(
         "amount_in": str(amount),
         "minimum_out": str(minimum),
         "unit_out": unit,
-        "fee_bps_applied": newest.fee_bps + newest.creator_fee_bps,
-        "fee_source": f"TradeEvent {newest.signature}",
+        "fee_bps_applied": tier.fee_bps + tier.creator_fee_bps,
+        "fee_source": f"TradeEvent {tier.signature}",
         "haircut_bps": haircut_bps,
         "state_slot": newest.slot,
         "state_age_seconds": round(age, 3),
@@ -1130,20 +1192,28 @@ def quote_backtest(trades: Sequence[StreamTrade]) -> dict[str, Any]:
     trade's pre-state), the quote is computed on that state with the fee
     basis points the *previous* trade carried (what a quote could have known)
     for this trade's own input; the result is compared with what the trade
-    actually received. Mayhem trades are counted and left out."""
+    actually received. Mayhem trades are grouped apart (`MAYHEM:`).
+
+    The fee tier is the live quote's (`fee_tier` over the earlier trades). A
+    trade that paid another tier (a fee-free account) is counted as
+    `other_fee_tier` and not compared: a paper trade would not pay its tier."""
     rows: Counter[str] = Counter()
     worst: dict[str, int] = {}
     slack: list[float] = []
-    for previous, trade in zip(trades, trades[1:], strict=False):
-        if previous.post != trade.pre:
+    for position, (previous, trade) in enumerate(zip(trades, trades[1:], strict=False)):
+        if previous.link_post != trade.link_pre:
             rows["not_chained"] += 1
             continue
-        if trade.mayhem or previous.mayhem:
-            rows["mayhem_excluded"] += 1
+        # Mayhem trades are checked apart (the live quote still refuses them).
+        mode = "MAYHEM:" if trade.mayhem or previous.mayhem else ""
+        group = f"{mode}{trade.side.value}:{trade.ix_name[:INSTRUCTION_NAME_LIMIT]}"
+        tier = fee_tier(trades[: position + 1])
+        if tier is None:
+            rows[f"{group}:no_fee_tier_yet"] += 1
             continue
-        group = f"{trade.side.value}:{trade.ix_name[:INSTRUCTION_NAME_LIMIT]}"
-        if (previous.fee_bps, previous.creator_fee_bps) != (trade.fee_bps, trade.creator_fee_bps):
-            rows[f"{group}:fee_bps_changed"] += 1
+        if (tier.fee_bps, tier.creator_fee_bps) != (trade.fee_bps, trade.creator_fee_bps):
+            rows[f"{group}:other_fee_tier"] += 1
+            continue
         if trade.fee != _ceil_div(trade.sol_amount * trade.fee_bps, BPS) or (
             trade.creator_fee != _ceil_div(trade.sol_amount * trade.creator_fee_bps, BPS)
         ):
@@ -1159,8 +1229,8 @@ def quote_backtest(trades: Sequence[StreamTrade]) -> dict[str, Any]:
                 state=previous.post,
                 real_sol=previous.real_sol_reserves,
                 real_token=previous.real_token_reserves,
-                fee_bps=previous.fee_bps,
-                creator_fee_bps=previous.creator_fee_bps,
+                fee_bps=tier.fee_bps,
+                creator_fee_bps=tier.creator_fee_bps,
                 side=trade.side,
                 amount=amount,
             )
@@ -1200,6 +1270,7 @@ __all__ = [
     "Coverage",
     "CurveTradeStream",
     "Gap",
+    "Link",
     "QuoteRefused",
     "Reserves",
     "Side",
@@ -1209,8 +1280,10 @@ __all__ = [
     "curve_lamport_delta",
     "curve_quote",
     "decode_trade",
+    "fee_tier",
     "indicative_quote",
     "instructions_in",
+    "link_of",
     "quote_backtest",
     "trade_record",
     "trades_in",

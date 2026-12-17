@@ -126,6 +126,16 @@ def _recorded() -> dict[str, Any]:
                 "signature": signature("creation"),
                 "outcome": "ANSWERED",
                 "creation_post": creation_post,
+                "creation_trades": [
+                    {
+                        "post": creation_post,
+                        "real_post": [
+                            creation_post[0] - START[0],
+                            creation_post[1] - 279_900_000_000_000,
+                        ],
+                        "mayhem": False,
+                    }
+                ],
                 "first_section_starts_at_creation": True,
             },
         ],

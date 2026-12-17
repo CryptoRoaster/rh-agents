@@ -215,7 +215,13 @@ def _event(
     mint: str = MINT,
     mayhem: bool = False,
     at: datetime | None = None,
+    reset: int = 0,
+    real_offset: int = 0,
+    fee_free: bool = False,
 ) -> tuple[bytes, tuple[int, int]]:
+    """`reset` moves this trade's reported virtual SOL reserve after the swap
+    (a Mayhem curve does); `real_offset` is the sum of earlier resets, so the
+    real SOL reserve stays amount-exact."""
     vs, vt = pre
     if buy:
         tokens = vt * (sol - 1) // (vs + sol - 1)
@@ -231,16 +237,16 @@ def _event(
         "is_buy": buy,
         "user": key("stream-trader"),
         "timestamp": int((at or RECEIVED - timedelta(seconds=1)).timestamp()),
-        "virtual_sol_reserves": post[0],
+        "virtual_sol_reserves": post[0] + reset,
         "virtual_token_reserves": post[1],
-        "real_sol_reserves": post[0] - START[0],
+        "real_sol_reserves": post[0] - START[0] - real_offset,
         "real_token_reserves": post[1] - 279_900_000_000_000,
         "fee_recipient": key("stream-fee"),
-        "fee_basis_points": 95,
-        "fee": -(-sol * 95 // 10_000),
+        "fee_basis_points": 0 if fee_free else 95,
+        "fee": 0 if fee_free else -(-sol * 95 // 10_000),
         "creator": key("stream-creator"),
-        "creator_fee_basis_points": 30,
-        "creator_fee": -(-sol * 30 // 10_000),
+        "creator_fee_basis_points": 0 if fee_free else 30,
+        "creator_fee": 0 if fee_free else -(-sol * 30 // 10_000),
         "track_volume": False,
         "total_unclaimed_tokens": 0,
         "total_claimed_tokens": 0,
@@ -255,15 +261,18 @@ def _event(
         "shareholders": [],
         "quote_mint": "1" * 32,
         "quote_amount": sol,
-        "virtual_quote_reserves": post[0],
-        "real_quote_reserves": post[0] - START[0],
+        "virtual_quote_reserves": post[0] + reset,
+        "real_quote_reserves": post[0] - START[0] - real_offset,
         "holder_rewards_bps": 0,
         "holder_rewards": 0,
         "creator_fee_unclaimed": 0,
         "quote_transfer_fee": 0,
         "block0_fee": 0,
     }
-    return anchor_event_discriminator("TradeEvent") + encode(PUMP_TRADE, fields), post
+    return anchor_event_discriminator("TradeEvent") + encode(PUMP_TRADE, fields), (
+        post[0] + reset,
+        post[1],
+    )
 
 
 def _note(label: str, slot: int, payloads: list[bytes], *, err: Any = None) -> dict[str, Any]:
@@ -352,7 +361,7 @@ def test_slot_regression_is_a_gap() -> None:
     assert [t.signature for t in stream.trades] == [signature("late")]
 
 
-def _account(state: tuple[int, int]) -> str:
+def _account(state: tuple[int, int], *, mayhem: bool = False) -> str:
     vs, vt = state
     body = (
         vt.to_bytes(8, "little")
@@ -362,6 +371,8 @@ def _account(state: tuple[int, int]) -> str:
         + (10**15).to_bytes(8, "little")
         + b"\x00"
     )
+    if mayhem:  # creator, then is_mayhem_mode
+        body += bytes(32) + b"\x01"
     return base64.b64encode(BONDING_CURVE_DISCRIMINATOR + body).decode()
 
 
@@ -418,7 +429,7 @@ def test_frames_are_metered_by_volume() -> None:
 def _quoted_stream(mayhem: bool = False) -> ts.CurveTradeStream:
     """Anchored by an account state, so the trade chains on arrival."""
     stream, state = _stream(), START
-    stream.observe_account(_account(state), 6, RECEIVED)
+    stream.observe_account(_account(state, mayhem=mayhem), 6, RECEIVED)
     a, state = _event(state, buy=True, sol=1_000_000_000, mayhem=mayhem)
     stream.accept(_note("q", 7, [a]), RECEIVED)
     assert stream.coverage is ts.Coverage.CONTINUOUS
@@ -653,15 +664,16 @@ def test_quote_backtest_reproduces_chained_trades() -> None:
     assert result["max_abs_expected_error"] == {"BUY:buy": 0, "SELL:sell": 0}
 
 
-def test_quote_backtest_skips_unchained_and_mayhem_pairs() -> None:
+def test_quote_backtest_skips_unchained_and_groups_mayhem_pairs() -> None:
     trades, state = [], START
-    for i, mayhem in enumerate((False, True)):
-        payload, state = _event(state, buy=True, sol=100_000_000, mayhem=mayhem)
+    for i in range(3):
+        payload, state = _event(state, buy=True, sol=100_000_000, mayhem=True)
         trades.extend(_stream().accept(_note(f"mh{i}", 30 + i, [payload]), RECEIVED))
-    gap_payload, _ = _event((START[0] + 9, START[1]), buy=True, sol=100_000_000)
+    gap_payload, _ = _event((START[0] + 9, START[1]), buy=True, sol=100_000_000, mayhem=True)
     trades.extend(_stream().accept(_note("gapped", 40, [gap_payload]), RECEIVED))
     counts = ts.quote_backtest(trades)["counts"]
-    assert counts == {"mayhem_excluded": 1, "not_chained": 1}
+    assert counts["not_chained"] == 1
+    assert counts["MAYHEM:BUY:buy:n"] == 2 and "BUY:buy:n" not in counts
 
 
 def test_account_states_match_post_states_only() -> None:
@@ -698,3 +710,95 @@ def test_a_predecessor_after_the_deadline_never_rescues_its_successor() -> None:
     stream.finish()
     assert stream.metrics.gaps == {"CHAIN_BREAK": 1, "LATE_DELIVERY": 1}
     assert stream.breaks[0]["filled_late_by"] == signature("a")
+
+
+# -- Mayhem: the virtual SOL reserve is reset within each trade (PROBE_02) --------------
+
+RESET = 380_600_690  # PROBE_02's first observed reset, in lamports
+
+
+def _mayhem_run(*, mayhem: bool, skip: bool = False) -> ts.CurveTradeStream:
+    """Three trades; the second one's reported virtual SOL reserve was reset
+    after its swap. The third prices on that reset state; real reserves stay
+    amount-exact throughout. With `skip`, a fourth trade is never delivered."""
+    stream, state = _stream(), START
+    a, state = _event(state, buy=True, sol=500_000_000, mayhem=mayhem)
+    b, state = _event(state, buy=True, sol=700_000_000, mayhem=mayhem, reset=RESET)
+    c, state = _event(state, buy=False, sol=9_000_000_000, mayhem=mayhem, real_offset=RESET)
+    lost, state = _event(state, buy=True, sol=300_000_000, mayhem=mayhem, real_offset=RESET)
+    d, state = _event(state, buy=True, sol=200_000_000, mayhem=mayhem, real_offset=RESET)
+    notes = [("a", 10, a), ("b", 11, b), ("c", 12, c)]
+    if skip:
+        notes.append(("d", 14, d))
+    for label, slot, payload in notes:
+        stream.accept(_note(label, slot, [payload]), RECEIVED)
+    stream.finish()
+    return stream
+
+
+def test_a_mayhem_reset_of_the_virtual_sol_reserve_is_no_chain_break() -> None:
+    stream = _mayhem_run(mayhem=True)
+    assert stream.coverage is ts.Coverage.CONTINUOUS
+    assert stream.metrics.gaps == {} and stream.breaks == []
+    assert stream.metrics.virtual_resets == 1
+    # the real reserves and the virtual token reserve chain exactly
+    first, second, third = stream.trades
+    assert second.link_pre == first.link_post and third.link_pre == second.link_post
+    assert second.link_pre.virtual_sol is None
+    # what PROBE_01/02's virtual-only chain saw: a break at the reset
+    assert second.pre != first.post
+
+
+def test_the_same_reset_outside_mayhem_mode_stays_a_chain_break() -> None:
+    stream = _mayhem_run(mayhem=False)
+    assert stream.metrics.gaps["CHAIN_BREAK"] == 1
+    (gap,) = stream.breaks
+    assert gap["delta_real"] == [0, 0] and gap["delta_virtual"] == [RESET, 0]
+    assert stream.coverage is ts.Coverage.GAPPED
+
+
+def test_a_missed_mayhem_trade_still_breaks_the_chain() -> None:
+    stream = _mayhem_run(mayhem=True, skip=True)
+    assert stream.metrics.gaps == {"CHAIN_BREAK": 1}
+    (gap,) = stream.breaks
+    assert gap["delta_real"][0] > 0 > gap["delta_real"][1]  # the lost buy's amounts
+    assert gap["delta_real"][1] == gap["delta_virtual"][1]
+
+
+def test_the_quote_takes_the_fee_tier_of_the_newest_fee_paying_trade() -> None:
+    """A fee-free trade (PROBE_02: one account, 0 bps) is not the tier a
+    paper trade pays: applying it would overstate what the buyer gets."""
+    stream, state = _stream(), START
+    stream.observe_account(_account(state), 6, RECEIVED)
+    a, state = _event(state, buy=True, sol=1_000_000_000)
+    b, state = _event(state, buy=True, sol=2_000_000_000, fee_free=True)
+    stream.accept(_note("paid", 7, [a]), RECEIVED)
+    stream.accept(_note("free", 8, [b]), RECEIVED)
+    quote = ts.indicative_quote(stream, side=ts.Side.BUY, amount=10**8, now=RECEIVED)
+    assert quote["fee_bps_applied"] == 125
+    assert quote["fee_source"] == f"TradeEvent {signature('paid')}"
+
+
+def test_the_quote_refuses_without_a_fee_paying_trade() -> None:
+    stream, state = _stream(), START
+    stream.observe_account(_account(state), 6, RECEIVED)
+    a, state = _event(state, buy=True, sol=1_000_000_000, fee_free=True)
+    stream.accept(_note("free", 7, [a]), RECEIVED)
+    with pytest.raises(ts.QuoteRefused, match="FEES_UNKNOWN_NO_FEE_BEARING_TRADE"):
+        ts.indicative_quote(stream, side=ts.Side.BUY, amount=10**8, now=RECEIVED)
+
+
+def test_the_backtest_compares_only_trades_of_the_quoted_fee_tier() -> None:
+    stream, state = _stream(), START
+    plan = [(True, False), (True, True), (False, True), (True, False), (False, False)]
+    for i, (buy, free) in enumerate(plan):
+        payload, state = _event(
+            state, buy=buy, sol=600_000_000 if buy else 5_000_000_000_000, fee_free=free
+        )
+        stream.accept(_note(f"tier{i}", 20 + i, [payload]), RECEIVED)
+    stream.finish()
+    counts = ts.quote_backtest(stream.trades)["counts"]
+    assert counts["BUY:buy:other_fee_tier"] == 1 and counts["SELL:sell:other_fee_tier"] == 1
+    assert counts["BUY:buy:n"] == 1 and counts["SELL:sell:n"] == 1
+    assert counts.get("BUY:buy:minimum_above_actual", 0) == 0
+    assert counts.get("SELL:sell:minimum_above_actual", 0) == 0

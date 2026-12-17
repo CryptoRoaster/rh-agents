@@ -134,7 +134,7 @@ def replay(
     *,
     hold: tuple[float, int],
     grid_seconds: float | None = None,
-    anchors: Mapping[str, ts.Reserves] | None = None,
+    anchors: Mapping[str, tuple[ts.Reserves, ts.Link]] | None = None,
 ) -> tuple[dict[str, ts.CurveTradeStream], list[dict[str, Any]]]:
     """The recorded notifications, in receipt order, through fresh streams.
 
@@ -152,7 +152,8 @@ def replay(
             hold_slots=hold[1],
         )
         if anchors and report["mint"] in anchors:
-            stream.anchor(anchors[report["mint"]], source="CREATION")
+            state, link = anchors[report["mint"]]
+            stream.anchor(state, source="CREATION", link=link)
         streams[stream.mint] = stream
     snapshots: list[dict[str, Any]] = []
     rows = _entries(result)
@@ -204,7 +205,17 @@ def classify_break(
 ) -> dict[str, Any]:
     """One OFFLINE break, classified from recorded evidence (never repaired)."""
     after_slot, before_slot = gap.get("after_slot"), gap["before_slot"]
-    agree = gap["delta_real"] is not None and gap["delta_real"] == gap["delta_virtual"]
+    real, dv = gap["delta_real"], gap["delta_virtual"]
+    # A missed trade moves real and virtual reserves alike; on a Mayhem curve
+    # the virtual SOL reserve is reset within each trade, so only the token
+    # side can agree there.
+    if real is None:
+        agree = False
+    elif gap["mayhem"]:
+        agree = real[1] == dv[1]
+    else:
+        agree = real == dv
+    real_moved = real is not None and real != [0, 0]
     low = after_slot if isinstance(after_slot, int) else before_slot
     log_gaps = [
         e
@@ -223,10 +234,10 @@ def classify_break(
         ),
         None,
     )
-    if gap["mayhem"] and not agree:
-        category = "MAYHEM_RESERVE_ADJUSTMENT"
-    elif gap["delta_real"] is not None and not agree:
-        category = "VIRTUAL_RESERVE_ADJUSTMENT"
+    if real is not None and not real_moved:
+        category = "MAYHEM_RESERVE_ADJUSTMENT" if gap["mayhem"] else "VIRTUAL_RESERVE_ADJUSTMENT"
+    elif real is not None and not agree:
+        category = "RESERVE_DELTAS_DISAGREE"
     elif log_gaps:
         category = "LOG_GAP"
     elif listing is not None and listing.get("missing_successful"):
@@ -237,11 +248,14 @@ def classify_break(
         category = "MISSING_TRANSACTION_LIKELY"
     else:
         category = "UNEXPLAINED"
-    dv = gap["delta_virtual"]
     implied = None
-    if agree and dv[0] != 0:
+    if agree and real is not None and real_moved:
         implied = (
-            "BUY_LIKE" if dv[0] > 0 and dv[1] < 0 else "SELL_LIKE" if dv[0] < 0 < dv[1] else "MIXED"
+            "BUY_LIKE"
+            if real[0] > 0 and real[1] < 0
+            else "SELL_LIKE"
+            if real[0] < 0 < real[1]
+            else "MIXED"
         )
     return {
         "before_signature": gap["before_signature"],
@@ -270,8 +284,8 @@ def classify_break(
 def attribute_accounts(stream: ts.CurveTradeStream) -> dict[str, Any]:
     """Each account state against the chain (OFFLINE order)."""
     chain = stream.trades
-    posts = {t.post: t for t in chain}
-    pres = {t.pre for t in chain}
+    posts = {t.link_post: t for t in chain}
+    pres = {t.link_pre for t in chain}
     classes: Counter[str] = Counter()
     first_logs_seq: dict[int, int] = {}
     for entry in stream.journal:
@@ -282,9 +296,11 @@ def attribute_accounts(stream: ts.CurveTradeStream) -> dict[str, Any]:
         if entry.get("kind") != "account" or entry.get("status") != "DECODED":
             continue
         slot = int(entry["slot"])
-        state = ts.Reserves(*entry["state"])
+        state = ts.link_of(
+            ts.Reserves(*entry["state"]), *entry["real"], mayhem=bool(entry.get("mayhem"))
+        )
         upto = [t for t in chain if t.slot <= slot]
-        expected = upto[-1].post if upto else None
+        expected = upto[-1].link_post if upto else None
         if slot in first_logs_seq and int(entry["seq"]) < first_logs_seq[slot]:
             account_first += 1
         if expected is not None and state == expected:
@@ -625,13 +641,18 @@ def _variant(streams: Mapping[str, ts.CurveTradeStream]) -> dict[str, Any]:
     }
 
 
-def creation_anchors(result: Mapping[str, Any]) -> tuple[dict[str, ts.Reserves], dict[str, bool]]:
-    states: dict[str, ts.Reserves] = {}
+def creation_anchors(
+    result: Mapping[str, Any],
+) -> tuple[dict[str, tuple[ts.Reserves, ts.Link]], dict[str, bool]]:
+    states: dict[str, tuple[ts.Reserves, ts.Link]] = {}
     proven: dict[str, bool] = {}
     for read in result.get("reads", []):
-        if read.get("purpose") != "CREATION" or read.get("creation_post") is None:
+        if read.get("purpose") != "CREATION" or not read.get("creation_trades"):
             continue
-        states[read["mint"]] = ts.Reserves(*read["creation_post"])
+        last = read["creation_trades"][-1]
+        state = ts.Reserves(*last["post"])
+        link = ts.link_of(state, *last["real_post"], mayhem=bool(last["mayhem"]))
+        states[read["mint"]] = (state, link)
         proven[read["mint"]] = bool(read.get("first_section_starts_at_creation"))
     return states, proven
 

@@ -728,15 +728,9 @@ def missing_analysis(
     trade after the break."""
     envelope = tx.from_get_transaction(answer, received_at=datetime.now(UTC), is_fixture=False)
     trades, gaps, foreign = ts.trades_in(envelope, mint=mint)
-    starts = (
-        bool(trades)
-        and [trades[0].pre.virtual_sol, trades[0].pre.virtual_token] == gap["after_post"]
-    )
-    ends = (
-        bool(trades)
-        and [trades[-1].post.virtual_sol, trades[-1].post.virtual_token] == gap["before_pre"]
-    )
-    inner = all(a.post == b.pre for a, b in zip(trades, trades[1:], strict=False))
+    starts = bool(trades) and trades[0].link_pre.as_list() == gap["after_link"]
+    ends = bool(trades) and trades[-1].link_post.as_list() == gap["before_link"]
+    inner = all(a.link_post == b.link_pre for a, b in zip(trades, trades[1:], strict=False))
     return {
         "failed": envelope.failed,
         "slot": envelope.slot,
@@ -767,9 +761,9 @@ def creation_analysis(
         "first_streamed_pre": None
         if first is None
         else [first.pre.virtual_sol, first.pre.virtual_token],
-        "first_section_starts_at_creation": post is not None
+        "first_section_starts_at_creation": bool(trades)
         and first is not None
-        and first.pre == post,
+        and first.link_pre == trades[-1].link_post,
         "note": None if trades else "NO_TRADE_IN_CREATION_TRANSACTION: creation state not decoded",
     }
 

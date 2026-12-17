@@ -251,9 +251,9 @@ def test_a_resealed_plan_with_other_limits_is_refused() -> None:
 
 
 def test_the_approval_ids_are_pinned() -> None:
-    assert sp.approval_id_for("RH_SOLANA_STREAM_PROBE_02", simulated=False)
-    with pytest.raises(sp.ProbeRefused, match="APPROVAL_CONSUMED"):
-        sp.approval_id_for("RH_SOLANA_STREAM_PROBE_01", simulated=False)  # ran once
+    for ran_once in ("RH_SOLANA_STREAM_PROBE_01", "RH_SOLANA_STREAM_PROBE_02"):
+        with pytest.raises(sp.ProbeRefused, match="APPROVAL_CONSUMED"):
+            sp.approval_id_for(ran_once, simulated=False)
     for bad in ("RH_SOLANA_VERSION_PROBE_01", "FIXTURE_X", "RH_SOLANA_CONTINUOUS_PILOT_05"):
         with pytest.raises(sp.ProbeRefused):
             sp.approval_id_for(bad, simulated=False)
@@ -529,17 +529,22 @@ def test_missing_and_creation_analysis_on_real_transactions() -> None:
     same = sorted((a for a in _answers() if _mint_of(a) == STANDARD), key=lambda a: a["slot"])
     stream = ts.CurveTradeStream(mint=STANDARD, curve=_curve(STANDARD), enabled=True)
     middle = stream.accept(_notification(same[1]), NOW)[0]
-    pre = [middle.pre.virtual_sol, middle.pre.virtual_token]
-    post = [middle.post.virtual_sol, middle.post.virtual_token]
-    fills = sp.missing_analysis(same[1], mint=STANDARD, gap={"after_post": pre, "before_pre": post})
+    pre, post = middle.link_pre.as_list(), middle.link_post.as_list()
+    fills = sp.missing_analysis(
+        same[1], mint=STANDARD, gap={"after_link": pre, "before_link": post}
+    )
     assert fills["fills_break"] and len(fills["rpc_trades"]) == 1
-    apart = sp.missing_analysis(same[1], mint=STANDARD, gap={"after_post": post, "before_pre": pre})
+    apart = sp.missing_analysis(
+        same[1], mint=STANDARD, gap={"after_link": post, "before_link": pre}
+    )
     assert not apart["fills_break"] and not apart["starts_at_break_head"]
     # creation: a transaction whose trade's post-state is the first streamed pre-state
     later = ts.CurveTradeStream(mint=STANDARD, curve=_curve(STANDARD), enabled=True)
-    later.anchor(middle.post, source="TEST")
+    later.anchor(middle.post, source="TEST", link=middle.link_post)
     later.accept(_notification(same[2]), NOW)
     later.finish()
     created = sp.creation_analysis(same[1], mint=STANDARD, target=later)
-    assert created["creation_post"] == post
-    assert created["first_section_starts_at_creation"] is (later.trades[0].pre == middle.post)
+    assert created["creation_post"] == [middle.post.virtual_sol, middle.post.virtual_token]
+    assert created["first_section_starts_at_creation"] is (
+        later.trades[0].link_pre == middle.link_post
+    )
