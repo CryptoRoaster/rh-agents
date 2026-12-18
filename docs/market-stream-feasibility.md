@@ -598,6 +598,38 @@ section (`GAP_IN_SECTION`) makes every later instant ineligible.
    `python -m src.offline.streampaper --result … --out …`.
 5. Deactivation PR: the id into `RETIRED_APPROVALS`, `OPEN_APPROVALS` empty.
 
-### 10.5 Live result
+### 10.5 Live result (MEASURED, RH_SOLANA_STREAM_PAPER_PILOT_01, 2026-12-18)
 
-Not run yet.
+One run, code `8310e5a` (activation merge), ledger `wglive01`, 07:13:00–07:14:03Z,
+SNTP offset +0.002 s, watchdog armed; approval **CONSUMED**, then retired in
+code. `stream_pilot replay`: feed, bundle and instants **equivalent**
+(feed `8a871060…`, bundle `c0c32a9a…`).
+
+| Measure | Value |
+|---|---|
+| End | `MESSAGE_CAP` (10 000 frames) after **62 s** |
+| Discovery | 11 frames: 8 new pump curves (2 followed, 6 `CONCURRENCY_FULL`), 2 claims whose curve was not the mint's pump curve, 1 without curve |
+| Curve 1 (standard) | 9 870 notifications in 54 s: **6 819 failed transactions**, 2 758 without a trade, 287 with trades (288 trades), 124/124 account states matched, 0 chain breaks, 0 Mayhem |
+| Curve 2 (standard) | 0 trades (account anchor only) |
+| Latency (receipt − event second) | p50 0.93 s, p90 1.31 s, max 1.43 s |
+| Creation join, curve 1 | subscribed at detection (07:13:09.03Z), first streamed trade the next slot after the creation; the listing showed **12 successful transactions** (and 32 failed) between creation and the first streamed trade → `PARTIAL:MISSING_IN_WINDOW_EXCEEDS_LIMIT` (launch-block buyers before the subscription existed) |
+| Gaps, curve 1 | 3 × `DECODE_FAILED` (a 413-byte pump.fun TradeEvent next to the usual 411 bytes, routed through another program), 1 × `LOG_TRUNCATED` → `GAP_IN_SECTION` |
+| Eligible instants | **0** of 8 (curve 1: gap in section; curve 2: stale, no trade) |
+| Agents / paper | 0 decisions; 0 VECTOR setups, 0 PULSE triggers, 0 quotes usable, 0 entries, 0 exits; hypothetical result 0 before and after costs |
+| Resources | 8.79 MB, 3 HTTP reads (2 creations, 1 listing); estimate 177 WS + 3 read credits; reserved 231 ≤ 321 |
+
+Technical: the path works end to end (subscribe on detection, join check,
+fail-closed eligibility, replay, ten-role evaluation, virtual book), and it
+failed closed exactly where the evidence was incomplete. Economic: nothing to
+assess — no instant was eligible, so no paper trade, and no statement about
+profitability.
+
+What it shows for the next step (no change made here):
+
+- `logsSubscribe(mentions curve)` delivers **failed** transactions too; a
+  fresh launch drew ~126 failed per second, ~24 × the trades. Messages, not
+  bytes, bind: 10 000 frames last about a minute on a busy launch.
+- A subscription on detection is still a slot late for the launch block: a
+  join from detection is not provable on a sniped launch with ≤ 2 fetches.
+- The decoder refuses the 413-byte TradeEvent variant; a decoder extension
+  (offline, from the recorded raw logs) is needed before such trades chain.
