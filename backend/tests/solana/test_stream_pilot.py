@@ -89,10 +89,11 @@ def test_the_paper_terms_are_fixed_and_bound_by_the_digest() -> None:
         sp.verify_plan(changed, expect_fixture=True)
 
 
-def test_no_approval_is_open_in_this_code() -> None:
-    assert sp.OPEN_APPROVALS == frozenset()
+def test_only_the_first_pilot_approval_is_open() -> None:
+    assert sp.OPEN_APPROVALS == frozenset({"RH_SOLANA_STREAM_PAPER_PILOT_01"})
+    assert sp.approval_id_for("RH_SOLANA_STREAM_PAPER_PILOT_01", simulated=False)
     with pytest.raises(sp.PilotRefused, match="APPROVAL_NOT_OPEN_IN_CODE"):
-        sp.approval_id_for("RH_SOLANA_STREAM_PAPER_PILOT_01", simulated=False)
+        sp.approval_id_for("RH_SOLANA_STREAM_PAPER_PILOT_02", simulated=False)
     for other in ("RH_SOLANA_STREAM_PROBE_02", "FIXTURE_X", "RH_SOLANA_CONTINUOUS_PILOT_05"):
         with pytest.raises(sp.PilotRefused):
             sp.approval_id_for(other, simulated=False)
