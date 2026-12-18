@@ -634,7 +634,7 @@ What it shows for the next step (no change made here):
 - The decoder refuses the 413-byte TradeEvent variant; a decoder extension
   (offline, from the recorded raw logs) is needed before such trades chain.
 
-## 11. Post-launch paper pilot RH-POST-LAUNCH-PAPER-PILOT-02 (implemented; approval `RH_SOLANA_STREAM_PAPER_PILOT_02` not open)
+## 11. Post-launch paper pilot RH-POST-LAUNCH-PAPER-PILOT-02 (ran once 2026-12-18; approval `RH_SOLANA_STREAM_PAPER_PILOT_02` retired)
 
 PILOT_01 (10.5) was a launch follow: subscribed at detection, flooded by the
 launch's failed transactions, unable to prove its join, and blind to 413-byte
@@ -756,3 +756,40 @@ As 10.4, with `RH_SOLANA_STREAM_PAPER_PILOT_02`, and the plan made with
 `plan --out … --history-result <PILOT_01 result>` (its detections are older
 than 900 s at the start: they enter as `HISTORY` candidates screened like the
 rest). `OPEN_APPROVALS` stays empty in this PR.
+
+### 11.7 Live result (MEASURED, RH_SOLANA_STREAM_PAPER_PILOT_02, 2026-12-18)
+
+One run, code `1b516be` (activation merge), ledger `wglive01`,
+11:30:50–11:34:53Z, SNTP offset −0.003 s (clock confirmation not needed),
+watchdog armed; plan `adf00bb1…` with 8 history detections (PILOT_01);
+approval **CONSUMED**, then retired in code. `stream_pilot replay`: feed,
+bundle and instants **equivalent** (feed `1741e07a…`, bundle `abf38448…`).
+
+| Measure | Value |
+|---|---|
+| End | `SELECTION_EXHAUSTED` after **243 s**: the 5 screens spent, nothing chosen |
+| Discovery | 48 frames: 38 new pump curves pooled, 10 claims whose curve was not the mint's pump curve; pool 46 (38 run + 8 history) |
+| Screens | 5 × `getMultipleAccounts` at 60 s intervals, 8 / 4 / 11 / 21 / 26 candidates; 0 passed |
+| Refusals (last per curve) | Mayhem 15 (permanent), non-SOL quote 1 (permanent), liquidity below 1 SOL on every other judged curve, the rest below the 120 s age floor |
+| Security | mint and freeze authority revoked on **all 37** screened mints (0 refusals there); no holder read needed (nothing reached it) |
+| Liquidity (every screened curve, decoded offline from the recorded answers) | 37 curves: real SOL ≥ 1 SOL **1** (1.46 SOL at 93 s, below the age floor, never screened again), ≥ 0.1 SOL 7, Mayhem **22 of 37**; the 8 PILOT_01 launches after ~4.3 h: max 0.57 SOL |
+| Stream | Helius WS connected, **0 subscriptions**, 0 messages, 0 bytes |
+| Agents / paper | 0 eligible instants, 0 decisions; `AGENTS`, `FLOW_MOMENTUM`, `FIRST_SECURE_INSTANT`: 0 entries each, result 0 before and after costs |
+| Resources | 5 HTTP reads; estimate 1 WS + 5 read credits; reserved 251 ≤ 321 |
+
+Economic: no trade opportunity met the entry floor in this window. Of ~9.4
+launches per minute, one reached 1 SOL of real liquidity within its first
+minutes; more than half were Mayhem curves (not modelled, excluded); four
+hours later none of PILOT_01's launches held even 0.6 SOL. The security
+filter never bound: pump.fun mints arrive with both authorities revoked.
+No strategy can be compared or called profitable from this run.
+
+Technical (no change made here): the screen budget was spent in the first
+four minutes. A history candidate below the liquidity floor stays pooled and
+makes every later screen "ready", so screens ran every 60 s while most run
+candidates were still below the age floor, and the run ended with 26 of its
+30 minutes unused. The one curve that had the liquidity was screened at
+93 s and never again. A next version should pace screens over the run
+(e.g. ≥ run / screens apart), screen only when a run candidate has crossed
+the age floor, and drop history candidates that fail the liquidity floor
+after their first screen.
