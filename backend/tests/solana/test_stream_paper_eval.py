@@ -326,3 +326,79 @@ def test_a_fill_below_the_liquidity_floor_is_refused(rising) -> None:
     evaluation = streampaper.evaluate(document)
     assert all(h["entries"] == 0 for h in evaluation["hypotheses"].values())
     assert evaluation["paper"]["entry_refusals"].get("LIQUIDITY_SUFFICIENT", 0) > 0
+
+
+# -- PILOT_03: hit rate, drawdown, hold range and where candidates stopped --------------
+
+
+def _closed(fill: int, net: int, hold: float) -> streampaper.Position:
+    return streampaper.Position(
+        follow=1,
+        mint="m",
+        decision_at=at(fill - 5),
+        fill_at=at(fill),
+        lamports_in=100_000_000,
+        tokens=1,
+        tokens_expected=1,
+        entry_mid=streampaper.Decimal(1),
+        invalidation=None,
+        closed={
+            "fill_at": at(fill + hold).isoformat(),
+            "pnl_after_all_costs_lamports": net,
+            "hold_seconds": hold,
+        },
+    )
+
+
+def test_hit_rate_drawdown_and_hold_range_are_after_all_costs() -> None:
+    measures = streampaper.outcome_measures(
+        [
+            _closed(10, 5_000, 60.0),
+            _closed(100, -8_000, 30.0),
+            _closed(200, -1_000, 300.0),
+            _closed(400, 20_000, 120.0),
+        ]
+    )
+    assert measures["hit_rate_after_all_costs"] == "0.5000"
+    # running result 5 000, -3 000, -4 000, 16 000: deepest fall 9 000 from the peak
+    assert measures["max_drawdown_after_all_costs_lamports"] == 9_000
+    assert measures["hold_seconds"] == {"min": 30.0, "max": 300.0}
+    # no closed trade is no measurement, never a zero
+    assert streampaper.outcome_measures([]) == {
+        "hit_rate_after_all_costs": None,
+        "max_drawdown_after_all_costs_lamports": None,
+        "hold_seconds": None,
+    }
+
+
+def test_the_evaluation_says_where_candidates_stopped(evaluated) -> None:
+    candidates = evaluated["candidates"]
+    assert candidates["screens"] >= 1 and candidates["follows"] >= 1
+    assert candidates["eligible_candidates"] == 1
+    assert candidates["eligible_instants"] > 0
+    for book in evaluated["hypotheses"].values():
+        assert {"hit_rate_after_all_costs", "max_drawdown_after_all_costs_lamports"} <= set(book)
+    empty = streampaper.no_trade_reasons(
+        {
+            "selection": {
+                "pool": 3,
+                "screens_requested": 1,
+                "screens": [
+                    {
+                        "judged": {
+                            "a": {"code": "MAYHEM_CURVE"},
+                            "b": {"code": "LIQUIDITY_BELOW_MIN", "leaves_pool": "ILLIQUID"},
+                        },
+                        "passed": 0,
+                    }
+                ],
+                "chosen": [],
+            },
+            "follows": [],
+            "instants": [],
+            "stream_end": "SELECTION_EXHAUSTED",
+        }
+    )
+    assert empty["eligible_candidates"] == 0 and empty["passed_screen"] == 0
+    assert empty["last_refusal_per_curve"] == {"MAYHEM_CURVE": 1, "LIQUIDITY_BELOW_MIN": 1}
+    assert empty["left_pool"] == {"ILLIQUID": 1}

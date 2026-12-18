@@ -793,3 +793,117 @@ candidates were still below the age floor, and the run ended with 26 of its
 (e.g. ≥ run / screens apart), screen only when a run candidate has crossed
 the age floor, and drop history candidates that fail the liquidity floor
 after their first screen.
+
+## 12. Liquid-market paper pilot RH-LIQUID-MARKET-PAPER-PILOT-03 (implemented; approval `RH_SOLANA_STREAM_PAPER_PILOT_03` not issued)
+
+Goal: paper trading on curves that already trade, hold liquidity and are
+security-checked. Any edge has to come from the decision, not from speed.
+**PAPER only**, as section 11: no order, no intent, no wallet, no signature;
+`trade_release` stays `NOT_GRANTED`; SENTINEL unchanged; the entry conditions
+of 11.3 (`SECURITY_VERIFIED`, `HOLDER_CONCENTRATION_WITHIN_LIMIT`,
+`LIQUIDITY_SUFFICIENT`) and every floor are unchanged. No new data source,
+DEX, method or provider; every cap of 11.5 is kept.
+
+### 12.1 Candidate sources checked (offline, no provider contact)
+
+| Source | Finding | Used |
+|---|---|---|
+| GeckoTerminal adapter (`src/markets/geckoterminal`) | EVM-only: addresses must be `0x…` (40 hex) and are lower-cased; Solana base58 mints and curves are refused by `address()` / `token_address()`. Discovery reads `new_pools` (fresh pools, the PILOT_02 problem again); reuse would need a Solana rewrite and a provider contact that is not approved | no |
+| PumpPortal `subscribeTokenTrade` / `subscribeAccountTrade` | metered (`pumpportal.PAID_METHODS`), refused by the client | no |
+| PumpPortal `subscribeMigration` | free, but a migrated token trades on PumpSwap: a new DEX, no validated decoder or quote | no |
+| Wallet-intelligence database `wglive01` (`wi_launches`) | 464 launches, all first known 2026-12-06 (12 days old), 207+1 Mayhem, 25 UNKNOWN; reserves only at their time, nothing current | no |
+| PILOT_01 / PILOT_02 results | 46 detections, 37 decoded screen answers (MEASURED); PILOT_01's launches held ≤ 0.57 SOL after 4.3 h, unchanged over PILOT_02's 4 minutes | yes, filtered (12.2) |
+| PumpPortal `subscribeNewToken` | free; ~9.4 launches per minute; `vSolInBondingCurve` at detection (PROVIDER_STATED) | yes, unchanged, pre-selection hint only |
+
+Onchain evidence stays required: every candidate is judged on the screen
+(`getMultipleAccounts`, MEASURED) and the holder read; the PumpPortal claim
+only orders unscreened launches and gives the first baseline (as in v1).
+Only standard SOL pump.fun curves (decoder and quote validated); Mayhem stays
+excluded.
+
+### 12.2 Selection v2 (`pilotfeed` `post-launch-selection-v2`)
+
+`_judge` (the order and content of every refusal) is v1's; v2 changes only
+when a screen is taken and whom it reads:
+
+- **Pacing.** First screen at 180 s (the run's first launches are a minute
+  past the 120 s floor); the screens left are spread evenly up to 600 s (one
+  full follow) before the end, never closer than 60 s, and re-spread after a
+  follow: for a 1 800 s run without a follow at 180, 435, 690, 945 and 1 200 s.
+  A screen is sent only when a candidate past the age floor is due; young
+  launches alone never spend one.
+- **Targeted re-check.** A launch a screen found with ≥ 1 SOL while below the
+  age floor (PILOT_02: 1.46 SOL at 93 s) is re-screened as soon as it crosses
+  the floor and a minute has passed since the last screen, ahead of the
+  schedule, while at least two screens are left.
+- **Priority** (≤ 50 candidates per screen): measured ≥ 1 SOL (most first);
+  unscreened past the floor (history first, then PumpPortal's stated
+  liquidity, then newest); measured below 1 SOL (most first); young launches
+  (≥ 60 s) to fill spare places.
+- **Leaving the pool** (not read again; no security meaning): past the floor
+  less real SOL than one entry (0.1 SOL, `ILLIQUID`); reserves unchanged over
+  ≥ 120 s between screens (`INACTIVE`); a history candidate below 1 SOL on its
+  first screen (`HISTORY_BELOW_LIQUIDITY`). A young launch whose screen
+  already shows a permanent refusal (Mayhem, non-SOL quote, an authority, a
+  restrictive or unknown extension) is refused at once; a missing account
+  below the floor still waits (it may lag).
+- **History in the plan** (`plan --history-result`): only earlier detections
+  whose newest recorded screen showed a standard SOL curve, not complete,
+  both authorities revoked, ≥ 0.1 SOL real SOL and moving; most liquid first.
+  Never-screened old launches are not carried. From PILOT_01 + PILOT_02:
+  4 of 46 (`Ewy2A3Kk…` 1.46 SOL, `3vqyXBZd…` 0.71, `3oyjvXGo…` 0.26,
+  `8rXyFJg8…` 0.16; all measured on 2026-12-18 ~11:34Z, hours old by a run).
+
+`replay` drives the rules the plan recorded: PILOT_02's result still replays
+equivalent under this code (feed `1741e07a…`, bundle `abf38448…`).
+
+### 12.3 PILOT_02 reproduced offline (`stream_pilot reproduce`, no market data invented)
+
+Pacing on PILOT_02's recorded detection timeline (38 launches + 8 history,
+observed 242 s), screens left unanswered offline:
+
+| Rules | Screens requested (s after start) | Left after 242 s | Next |
+|---|---|---|---|
+| v1 (recorded) | 0, 60, 120, 180, 240 (recorded: 0, 61, 121, 183, 242) | 0 | none → `SELECTION_EXHAUSTED` |
+| v2 | 180 | 4 | 435 s |
+
+The recorded five screen answers judged at their recorded instants:
+
+| Rules | Pool after the fifth screen |
+|---|---|
+| v1 | 30 pooled, Mayhem 15, non-SOL quote 1 |
+| v2 | 14 pooled; Mayhem 22 (young Mayhem refused at once), non-SOL quote 1, `ILLIQUID` 6, `HISTORY_BELOW_LIQUIDITY` 3 |
+
+Under v2 the 1.46 SOL curve is first in the next screen and due for the
+targeted re-check (it was 124 s old 30 s after the fifth screen). Whether it
+would then have passed (net inflow, holders) is **UNKNOWN**: PILOT_02 never
+read it again and no later state is invented.
+
+### 12.4 Evaluation additions (`src.offline.streampaper`)
+
+Per rule (`AGENTS`, `FLOW_MOMENTUM`, `FIRST_SECURE_INSTANT`, same fills,
+exits, costs): hit rate and maximum drawdown of the realized result after all
+costs, hold range (min/max) beside mean hold; `candidates`: pool, screens,
+holder reads, curves screened, screen passes, eligible (followed) candidates,
+last refusal per curve, pool exits, follows, eligible instants, stream end:
+the reasons no trade happened. No closed trade gives `None`, never a zero.
+One run is a sample: no rule is called profitable from it.
+
+### 12.5 Configuration (fixed before the approval)
+
+`config_digest()` = **`9d9e1d8a4e28124016256f724252c8939ba993f8d500bd115545bd63465b1624`**
+
+Section 11.5 unchanged except the selection keys of 12.2 (`stream-paper-pilot-v3`,
+plan schema 3, feed `stream-pilot-feed-v3`): 1 800 s, 1 Helius WS + 1
+PumpPortal connection, 0 reconnects, 10 MB, 10 000 messages, 1 concurrent
+curve, ≤ 4 follows of ≤ 600 s, ≤ 12 HTTP reads (screens ≤ 5, holders ≤ 4),
+reserved WS 201 + 12 × 10 = **321** credits, consumer `MONITORING`.
+
+### 12.6 Procedure
+
+As 11.6, with `RH_SOLANA_STREAM_PAPER_PILOT_03`, the plan made with
+`plan --out … --history-result <PILOT_02 result> --history-result <PILOT_01 result>`,
+`OPEN_APPROVALS` empty in this PR; opened only by its own activation commit
+after the operator's approval, retired after its one run. If no candidate
+qualifies again, the causes are recorded and no further comparable pilot is
+started without a new order.

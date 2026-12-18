@@ -58,6 +58,36 @@ vault recognised by its address): top-10 outside the curve above
 from that moment on: no creation join; the history before the subscription
 is labelled UNKNOWN and the coverage is the observed section
 (`observation: SECTION`), never extended backwards.
+
+Selection v2 (RH-LIQUID-MARKET-PAPER-PILOT-03, `post-launch-selection-v2`):
+PILOT_02 spent its five screens in four minutes, because an illiquid history
+candidate made every screen "ready" while the run's launches were still below
+the age floor. v2 changes *when* and *whom* a screen reads, never how a
+candidate is judged (`_judge`, the security checks and floors are v1's):
+
+- **Pacing.** The first screen waits until the run's first launches have
+  crossed the age floor (`FIRST_SCREEN_SECONDS`); each later one is spaced so
+  the remaining screens spread evenly up to `OBSERVATION_RESERVE_SECONDS`
+  (one full follow) before the run's end, never closer than
+  `SCREEN_INTERVAL_SECONDS`. A screen is sent only when a candidate past the
+  age floor is due (never for young launches alone).
+- **Targeted re-check.** A launch a screen found liquid while still below the
+  age floor is re-screened as soon as it crosses it (one early screen, while
+  two or more are left), not at the next slot.
+- **Priority.** A screen holds at most `SCREEN_MAX_CANDIDATES`: first curves
+  measured liquid, then unscreened launches past the floor (history first,
+  then by the liquidity PumpPortal stated at detection, a pre-selection hint
+  only), then curves measured with some liquidity (most first), then young
+  launches to fill.
+- **Leaving the pool.** Past the age floor, a curve with less real SOL than
+  one paper entry (`RESCREEN_MIN_LIQUIDITY_LAMPORTS`), a curve whose reserves
+  did not move between two screens `INACTIVE_SECONDS` apart, and a history
+  candidate below the liquidity floor on its first screen are not screened
+  again. A young launch whose screen already shows a permanent refusal
+  (Mayhem, non-SOL quote, an authority, a restrictive extension) leaves too:
+  refusing earlier is never weaker.
+
+`replay` drives the rules the plan recorded, so v1 results replay unchanged.
 """
 
 import base64
@@ -84,7 +114,7 @@ from src.solana.live import streamdiag
 from src.solana.live import tradestream as ts
 from src.solana.programs import PUMP_FUN_PROGRAM
 
-RULES: Final = "stream-pilot-feed-v2"
+RULES: Final = "stream-pilot-feed-v3"
 BUNDLE_FORMAT: Final = streamdiag.BUNDLE_FORMAT
 GRID_SECONDS: Final = streamdiag.GRID_SECONDS
 FILL_DELAY_SECONDS: Final = 5.0
@@ -117,7 +147,9 @@ HOLDERS: Final = "HOLDERS"
 SELECTION_PURPOSES: Final = frozenset({SCREEN, HOLDERS})
 
 # -- post-launch selection (v2), fixed before the run (bound by the plan) ----------
-SELECTION_RULES: Final = "post-launch-selection-v1"
+SELECTION_RULES_V1: Final = "post-launch-selection-v1"  # PILOT_02, replay only
+SELECTION_RULES: Final = "post-launch-selection-v2"
+SELECTION_VERSIONS: Final = frozenset({SELECTION_RULES_V1, SELECTION_RULES})
 # A floor against the launch burst only (snipers, failed-transaction floods);
 # age never ranks a candidate.
 MIN_CANDIDATE_AGE_SECONDS: Final = 120.0
@@ -141,6 +173,38 @@ MAX_TOP10_SHARE: Final = Decimal("0.35")
 # stay under the run's 10 000 messages whatever one launch draws.
 FOLLOW_MESSAGE_SHARE: Final = 2_400
 LAMPORTS_PER_SOL: Final = 1_000_000_000
+
+# -- selection v2: pacing and priority (no floor, limit or check changes) -----------
+# The first screen: the run's first launches are a minute past the age floor.
+FIRST_SCREEN_SECONDS: Final = MIN_CANDIDATE_AGE_SECONDS + 60.0
+# The paced screens end this long before the run does: one full follow
+# (VECTOR's section, PULSE's trigger, an exit) fits after the last one.
+OBSERVATION_RESERVE_SECONDS: Final = FOLLOW_SECONDS
+# Young launches only fill a screen's spare places, and only from this age on.
+YOUNG_SCREEN_MIN_AGE_SECONDS: Final = MIN_CANDIDATE_AGE_SECONDS - SCREEN_INTERVAL_SECONDS
+# Past the age floor, less real SOL than one paper entry is not re-screened.
+RESCREEN_MIN_LIQUIDITY_LAMPORTS: Final = ENTRY_QUOTE_LAMPORTS
+# Reserves unchanged between two screens at least this far apart: no trade, no market.
+INACTIVE_SECONDS: Final = 120.0
+# A targeted early re-check never takes the last screen.
+EARLY_RECHECK_MIN_SCREENS_LEFT: Final = 2
+# Pool exits of v2 (no security meaning: the candidate is only not read again).
+LEAVES_POOL: Final = frozenset({"ILLIQUID", "INACTIVE", "HISTORY_BELOW_LIQUIDITY"})
+# Refusals that a screen of a launch still below the age floor may already
+# decide in v2 (a missing account may still be lagging: those wait).
+EARLY_PERMANENT: Final = frozenset(
+    {
+        "CURVE_NOT_DERIVED_FROM_MINT",
+        "CURVE_OWNER_MISMATCH",
+        "NON_SOL_QUOTE",
+        "MAYHEM_CURVE",
+        "CURVE_COMPLETE",
+        "MINT_AUTHORITY_PRESENT",
+        "FREEZE_AUTHORITY_PRESENT",
+        "RESTRICTIVE_EXTENSION_PRESENT",
+        "UNRECOGNISED_TOKEN_EXTENSION",
+    }
+)
 
 
 def _at(value: Any) -> datetime:
@@ -405,6 +469,23 @@ def _lamports(sol_text: str | None) -> int | None:
     return None if value is None or not value.is_finite() or value <= 0 else int(value)
 
 
+def _unchanged(screens: Sequence[Mapping[str, Any]], seconds: float) -> bool:
+    """The newest screen's reserves equal every screen's back to one at least
+    `seconds` before it: no trade moved the curve in between."""
+    newest = screens[-1] if screens else None
+    curve = newest.get("curve") if newest is not None else None
+    if newest is None or not isinstance(curve, Mapping):
+        return False
+    keys = ("virtual_sol", "virtual_token", "real_sol", "real_token")
+    for earlier in reversed(screens[:-1]):
+        before = earlier.get("curve")
+        if not isinstance(before, Mapping) or any(int(before[k]) != int(curve[k]) for k in keys):
+            return False
+        if (_at(newest["at"]) - _at(earlier["at"])).total_seconds() >= seconds:
+            return True
+    return False
+
+
 # Refusals that cannot change while a candidate waits: it leaves the pool.
 PERMANENT_REFUSALS: Final = frozenset(
     {
@@ -442,9 +523,13 @@ class PilotFeed:
         run_seconds: float | None = None,
         max_follows: int = 4,
         min_remaining_seconds: float = 240.0,
+        selection_rules: str = SELECTION_RULES,
     ) -> None:
         if not 0 < fill_delay_seconds < grid_seconds:
             raise ValueError("the fill instant lies between two decision instants")
+        if selection_rules not in SELECTION_VERSIONS:
+            raise ValueError("unknown selection rules")
+        self.selection_rules = selection_rules
         self.started_at = started_at
         self.creation_join = creation_join
         self.run_end = (
@@ -808,11 +893,16 @@ class PilotFeed:
             }
         return None
 
-    def _judge(self, candidate: Candidate, at: datetime) -> tuple[str | None, dict[str, Any]]:
+    def _judge(
+        self, candidate: Candidate, at: datetime, *, ignore_age: bool = False
+    ) -> tuple[str | None, dict[str, Any]]:
         """`SELECTION_RULES` on the candidate's newest screen: the first rule
-        it fails, or None and its inflow (SOL per minute since the baseline)."""
+        it fails, or None and its inflow (SOL per minute since the baseline).
+        `ignore_age` (v2) asks only what the screen already shows of a launch
+        below the age floor; it never lets one pass."""
         screen = candidate.screens[-1]
-        if (at - candidate.detected).total_seconds() < MIN_CANDIDATE_AGE_SECONDS:
+        young = (at - candidate.detected).total_seconds() < MIN_CANDIDATE_AGE_SECONDS
+        if young and not ignore_age:
             return "AGE_BELOW_FLOOR", {}
         if screen["mint_status"] != "DECODED":
             return f"MINT_{screen['mint_status']}", {}
@@ -860,6 +950,7 @@ class PilotFeed:
             return
         passing: list[tuple[Decimal, int, str]] = []
         refusals: Counter[str] = Counter()
+        left: Counter[str] = Counter()
         for candidate in self.pool.values():
             if candidate.state != "POOLED" or not candidate.screens:
                 continue
@@ -872,11 +963,17 @@ class PilotFeed:
                 refusals[code] += 1
                 if code in PERMANENT_REFUSALS:
                     candidate.state = f"REJECTED:{code}"
+                elif (leaves := self._leaves_pool(candidate, code, at)) is not None:
+                    candidate.state = f"REJECTED:{leaves}"
+                    entry["judged"][mint]["leaves_pool"] = leaves
+                    left[leaves] += 1
                 continue
             passing.append(
                 (Decimal(str(detail["inflow_sol_per_minute"])), int(detail["real_sol"]), mint)
             )
         entry["refusals"] = dict(sorted(refusals.items()))
+        if self.selection_rules != SELECTION_RULES_V1:
+            entry["left_pool"] = dict(sorted(left.items()))
         entry["passed"] = len(passing)
         if not passing:
             return
@@ -884,7 +981,7 @@ class PilotFeed:
         chosen = self.pool[mint]
         chosen.state = "SELECTED"
         chosen.selection = {
-            "rules": SELECTION_RULES,
+            "rules": self.selection_rules,
             "screen": entry["key"],
             "at": at.isoformat(),
             "rank": 1,
@@ -930,6 +1027,104 @@ class PilotFeed:
             return True  # its first screen is its baseline
         return _lamports(candidate.launch.v_sol_at_detection) is not None
 
+    # -- v2: pacing, priority, leaving the pool -------------------------------------------
+
+    def _leaves_pool(self, candidate: Candidate, code: str, at: datetime) -> str | None:
+        """v2: whether a refused, still pooled candidate is worth another screen.
+        Only ever stricter than v1: a candidate that leaves is never chosen."""
+        if self.selection_rules == SELECTION_RULES_V1:
+            return None
+        if code == "AGE_BELOW_FLOOR":
+            early, _ = self._judge(candidate, at, ignore_age=True)
+            return early if early in EARLY_PERMANENT else None
+        curve = candidate.screens[-1].get("curve")
+        if not isinstance(curve, Mapping):
+            return None
+        real = int(curve["real_sol"])
+        if candidate.origin == "HISTORY" and real < MIN_LIQUIDITY_LAMPORTS:
+            return "HISTORY_BELOW_LIQUIDITY"
+        if real < RESCREEN_MIN_LIQUIDITY_LAMPORTS:
+            return "ILLIQUID"
+        if _unchanged(candidate.screens, INACTIVE_SECONDS):
+            return "INACTIVE"
+        return None
+
+    def _tier(self, candidate: Candidate, now: datetime) -> tuple[Any, ...] | None:
+        """v2: a pooled candidate's place in the next screen (lower first), or
+        None when a screen now could tell nothing new about it."""
+        if candidate.state != "POOLED":
+            return None
+        age = (now - candidate.detected).total_seconds()
+        mint = candidate.launch.mint
+        if not candidate.screens:
+            stated = _lamports(candidate.launch.v_sol_at_detection) or 0
+            newest = -candidate.detected.timestamp()
+            if age >= MIN_CANDIDATE_AGE_SECONDS:
+                history = 0 if candidate.origin == "HISTORY" else 1
+                return (1, history, -stated, newest, mint)
+            if age >= YOUNG_SCREEN_MIN_AGE_SECONDS:
+                return (3, 0, -stated, newest, mint)
+            return None
+        last = candidate.screens[-1]
+        if (now - _at(last["at"])).total_seconds() < MIN_BASELINE_SECONDS:
+            return None  # no baseline yet: the next screen would judge nothing new
+        curve = last.get("curve")
+        real = int(curve["real_sol"]) if isinstance(curve, Mapping) else 0
+        tier = 0 if real >= MIN_LIQUIDITY_LAMPORTS else 2
+        return (tier, 0, -real, 0, mint)
+
+    def _early_recheck(self, candidate: Candidate, now: datetime) -> bool:
+        """v2: measured liquid below the age floor, past it now: re-check it."""
+        if self._tier(candidate, now) is None or not candidate.screens:
+            return False
+        last = candidate.screens[-1]
+        curve = last.get("curve")
+        floor = timedelta(seconds=MIN_CANDIDATE_AGE_SECONDS)
+        return (
+            isinstance(curve, Mapping)
+            and int(curve["real_sol"]) >= MIN_LIQUIDITY_LAMPORTS
+            and _at(last["at"]) - candidate.detected < floor <= now - candidate.detected
+        )
+
+    def next_screen_at(self) -> datetime:
+        """v2: the paced instant of the next screen (`FIRST_SCREEN_SECONDS`,
+        then the screens left spread evenly up to `OBSERVATION_RESERVE_SECONDS`
+        before the end, never closer than `SCREEN_INTERVAL_SECONDS`)."""
+        if self.last_screen_requested is None:
+            return self.started_at + timedelta(seconds=FIRST_SCREEN_SECONDS)
+        last = self.last_screen_requested
+        spacing = SCREEN_INTERVAL_SECONDS
+        left = MAX_SCREEN_READS - self.screens_requested
+        if self.run_end is not None and left > 0:
+            window_end = self.run_end - timedelta(seconds=OBSERVATION_RESERVE_SECONDS)
+            spacing = max(spacing, (window_end - last).total_seconds() / left)
+        return last + timedelta(seconds=spacing)
+
+    def _screen_request_v2(self, now: datetime) -> ReadRequest | None:
+        last = self.last_screen_requested
+        if last is not None and (now - last).total_seconds() < SCREEN_INTERVAL_SECONDS:
+            return None
+        ranked = sorted(
+            (tier, c) for c in self.pool.values() if (tier := self._tier(c, now)) is not None
+        )
+        if not any(tier[0] < 3 for tier, _ in ranked):
+            return None  # young launches alone never spend a screen
+        if now < self.next_screen_at():
+            left = MAX_SCREEN_READS - self.screens_requested
+            if left < EARLY_RECHECK_MIN_SCREENS_LEFT or not any(
+                self._early_recheck(c, now) for _, c in ranked
+            ):
+                return None
+        chosen = [c for _, c in ranked[:SCREEN_MAX_CANDIDATES]]
+        accounts = tuple(key for c in chosen for key in (c.launch.mint, c.launch.curve))
+        return ReadRequest(
+            key=f"screen:{self.screens_requested + 1}",
+            mint="",
+            purpose=SCREEN,
+            method="getMultipleAccounts",
+            accounts=accounts,
+        )
+
     def _screen_request(self, now: datetime) -> ReadRequest | None:
         if self.screens_requested >= MAX_SCREEN_READS or self.in_flight:
             return None
@@ -939,6 +1134,8 @@ class PilotFeed:
             return None
         if self.run_end is not None and (self.run_end - now).total_seconds() < self.min_remaining:
             return None
+        if self.selection_rules != SELECTION_RULES_V1:
+            return self._screen_request_v2(now)
         last = self.last_screen_requested
         if last is not None and (now - last).total_seconds() < SCREEN_INTERVAL_SECONDS:
             return None
@@ -963,7 +1160,7 @@ class PilotFeed:
 
     def selection_report(self) -> dict[str, Any]:
         return {
-            "rules": SELECTION_RULES,
+            "rules": self.selection_rules,
             "pool": len(self.pool),
             "by_origin": dict(sorted(Counter(c.origin for c in self.pool.values()).items())),
             "states": dict(sorted(Counter(c.state for c in self.pool.values()).items())),
@@ -1629,11 +1826,15 @@ def replay(
     result: Mapping[str, Any],
     *,
     entry_quote_lamports: int = ENTRY_QUOTE_LAMPORTS,
+    selection_rules: str | None = None,
 ) -> PilotFeed:
     """Rebuild the feed from a run's journal: every input at its recorded
-    instant and in its recorded order, nothing decided anew."""
+    instant and in its recorded order, nothing decided anew. The selection
+    rules are the plan's (v1 when it names none) unless `selection_rules`
+    asks how other rules would have judged the same recorded screens."""
     plan = result.get("plan") or {}
     limits = plan.get("limits") or {}
+    recorded = (limits.get("selection") or {}).get("rules", SELECTION_RULES_V1)
     feed = PilotFeed(
         started_at=_at(result["feed_started_at"]),
         entry_quote_lamports=entry_quote_lamports,
@@ -1643,6 +1844,7 @@ def replay(
         run_seconds=result.get("feed_run_seconds"),
         max_follows=int(limits.get("max_follows", 4)),
         min_remaining_seconds=float(limits.get("min_remaining_to_follow_seconds", 240.0)),
+        selection_rules=selection_rules or str(recorded),
     )
     for seq, source, entry in _inputs(result):
         if source == "event":
@@ -1693,6 +1895,108 @@ def replay(
     return feed
 
 
+def pacing_trace(result: Mapping[str, Any], *, selection_rules: str) -> dict[str, Any]:
+    """Offline (RH-LIQUID-MARKET-PAPER-PILOT-03): when a feed under
+    `selection_rules` would have asked for screens, and how many candidates
+    each would have held, on a run's *recorded* detection timeline (and its
+    plan's history), second by second up to the recorded end. No market
+    answer is invented: every screen is answered `NOT_AVAILABLE_OFFLINE`, so
+    no candidate is judged and nothing leaves the pool on a measurement. What
+    the screens would have found is not part of this trace."""
+    plan = result.get("plan") or {}
+    limits = plan.get("limits") or {}
+    started = _at(result["feed_started_at"])
+    feed = PilotFeed(
+        started_at=started,
+        history=[Launch(**item) for item in plan.get("history") or []],
+        creation_join=False,
+        run_seconds=result.get("feed_run_seconds"),
+        max_follows=int(limits.get("max_follows", 4)),
+        min_remaining_seconds=float(limits.get("min_remaining_to_follow_seconds", 240.0)),
+        selection_rules=selection_rules,
+    )
+    detections = sorted(
+        (_at(e["at"]), Launch(**e["launch"])) for e in result["events"] if e["kind"] == "detect"
+    )
+    ends = [_at(e["at"]) for e in result["events"] if e["kind"] == "end"]
+    end = ends[-1] if ends else max([started, *(at for at, _ in detections)])
+    screens: list[dict[str, Any]] = []
+    index, now = 0, started
+    while now <= end:
+        while index < len(detections) and detections[index][0] <= now:
+            at, launch = detections[index]
+            feed.detect(launch, at, follow=False, reason="POOLED")
+            index += 1
+        feed.advance(now)
+        for request in feed.wanted_reads(now):
+            if request.purpose != SCREEN:
+                continue
+            feed.requested(request, now)
+            screens.append(
+                {
+                    "at_seconds": round((now - started).total_seconds(), 1),
+                    "candidates": len(request.accounts or ()) // 2,
+                }
+            )
+            feed.read_done(request, "NOT_AVAILABLE_OFFLINE", None, now)
+        now += timedelta(seconds=1)
+    left = MAX_SCREEN_READS - feed.screens_requested
+    return {
+        "rules": selection_rules,
+        "observed_seconds": round((end - started).total_seconds(), 1),
+        "detections": len(detections),
+        "history": len(plan.get("history") or []),
+        "screens": screens,
+        "screens_left": left,
+        "next_screen_at_seconds": (
+            None
+            if left == 0 or selection_rules == SELECTION_RULES_V1
+            else round((feed.next_screen_at() - started).total_seconds(), 1)
+        ),
+        "market_answers": "NONE: screens unanswered offline; findings UNKNOWN",
+    }
+
+
+def judgement_trace(result: Mapping[str, Any], *, selection_rules: str) -> dict[str, Any]:
+    """Offline: the run's recorded screens (their requests and answers, at
+    their recorded instants) judged under `selection_rules`: which candidates
+    would have left the pool, and which a next screen would have read first."""
+    feed = replay(result, selection_rules=selection_rules)
+    # the first instant a next screen could judge the newest one's candidates again
+    newest = _at(feed.screens[-1]["at"]) if feed.screens else feed.now
+    at = max(feed.now, newest + timedelta(seconds=MIN_BASELINE_SECONDS))
+    ranked = sorted(
+        (tier, c) for c in feed.pool.values() if (tier := feed._tier(c, at)) is not None
+    )
+    liquid: list[dict[str, Any]] = []
+    for candidate in feed.pool.values():
+        curve = candidate.screens[-1].get("curve") if candidate.screens else None
+        if isinstance(curve, Mapping) and int(curve["real_sol"]) >= MIN_LIQUIDITY_LAMPORTS:
+            liquid.append(
+                {
+                    "mint": candidate.launch.mint,
+                    "origin": candidate.origin,
+                    "real_sol_lamports": int(curve["real_sol"]),
+                    "age_at_screen_seconds": round(
+                        (_at(candidate.screens[-1]["at"]) - candidate.detected).total_seconds()
+                    ),
+                    "state": candidate.state,
+                    "next_screen_place": next(
+                        (i + 1 for i, (_, c) in enumerate(ranked) if c is candidate), None
+                    ),
+                    "early_recheck": feed._early_recheck(candidate, at),
+                }
+            )
+    return {
+        "rules": selection_rules,
+        "screens": len(feed.screens),
+        "next_screen_ranked_at_seconds": round((at - feed.started_at).total_seconds(), 1),
+        "states": dict(sorted(Counter(c.state for c in feed.pool.values()).items())),
+        "measured_liquid": liquid,
+        "next_screen_tiers": dict(sorted(Counter(str(t[0]) for t, _ in ranked).items())),
+    }
+
+
 __all__ = [
     "MAX_TOP10_SHARE",
     "SELECTION_RULES",
@@ -1710,5 +2014,7 @@ __all__ = [
     "evidence_bundle",
     "interval_listing",
     "launch_id",
+    "judgement_trace",
+    "pacing_trace",
     "replay",
 ]

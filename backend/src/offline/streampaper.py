@@ -575,6 +575,7 @@ def paper_book(
     nets = [int(p.closed["pnl_after_all_costs_lamports"]) for p in evidenced if p.closed]
     holds = [float(p.closed["hold_seconds"]) for p in evidenced if p.closed]
     return {
+        **outcome_measures(evidenced),
         "rule": rule,
         "rule_text": HYPOTHESES[rule],
         "wins_after_all_costs": sum(1 for n in nets if n > 0),
@@ -629,6 +630,66 @@ def paper_book(
         "virtual_cash_end_lamports": cash,
         "ledger": {"format": LEDGER_FORMAT, "entries": log.entries, "head": log.head},
         "claim": "NONE: one small paper pilot proves no profitability",
+    }
+
+
+def outcome_measures(evidenced: Sequence[Position]) -> dict[str, Any]:
+    """PILOT_03: hit rate, the deepest fall of the realized result (after all
+    costs, in exit order) from its running peak, and the hold range. None when
+    nothing closed on evidence: no trade is no measurement, never a zero."""
+    closed = sorted(
+        (p.closed for p in evidenced if p.closed is not None), key=lambda c: str(c["fill_at"])
+    )
+    nets = [int(c["pnl_after_all_costs_lamports"]) for c in closed]
+    holds = [float(c["hold_seconds"]) for c in closed]
+    peak = running = drawdown = 0
+    for net in nets:
+        running += net
+        peak = max(peak, running)
+        drawdown = max(drawdown, peak - running)
+    return {
+        "hit_rate_after_all_costs": (
+            None
+            if not nets
+            else str(
+                (Decimal(sum(1 for n in nets if n > 0)) / len(nets)).quantize(Decimal("0.0001"))
+            )
+        ),
+        "max_drawdown_after_all_costs_lamports": None if not nets else drawdown,
+        "hold_seconds": None if not holds else {"min": min(holds), "max": max(holds)},
+    }
+
+
+def no_trade_reasons(document: Mapping[str, Any]) -> dict[str, Any]:
+    """PILOT_03: where the candidates stopped before any paper entry: the
+    selection's refusals (the newest per curve) and pool exits, its screens
+    and holder reads, the follows; read from the run's own selection report."""
+    selection = document.get("selection") or {}
+    last: dict[str, str] = {}
+    left: Counter[str] = Counter()
+    passed = 0
+    for screen in selection.get("screens") or []:
+        for mint, judged in (screen.get("judged") or {}).items():
+            last[mint] = str(judged.get("code"))
+            if judged.get("leaves_pool"):
+                left[str(judged["leaves_pool"])] += 1
+        passed += int(screen.get("passed") or 0)
+    return {
+        "pool": selection.get("pool"),
+        "by_origin": selection.get("by_origin"),
+        "screens": selection.get("screens_requested"),
+        "holder_reads": selection.get("holders_requested"),
+        "screened_curves": len(last),
+        "passed_screen": passed,
+        "eligible_candidates": sum(
+            1 for c in selection.get("chosen") or [] if c.get("state") == "FOLLOWED"
+        ),
+        "last_refusal_per_curve": dict(Counter(last.values()).most_common()),
+        "left_pool": dict(left.most_common()),
+        "final_states": selection.get("states"),
+        "follows": len(document.get("follows") or []),
+        "eligible_instants": sum(1 for i in document.get("instants") or [] if i.get("eligible")),
+        "stream_end": document.get("stream_end"),
     }
 
 
@@ -723,6 +784,9 @@ def evaluate(document: Mapping[str, Any]) -> dict[str, Any]:
         "worst_trade_after_all_costs_lamports",
         "best_trade_after_all_costs_lamports",
         "mean_hold_seconds",
+        "hit_rate_after_all_costs",
+        "max_drawdown_after_all_costs_lamports",
+        "hold_seconds",
         "costs_lamports",
         "entry_refusals",
     )
@@ -784,6 +848,7 @@ def evaluate(document: Mapping[str, Any]) -> dict[str, Any]:
             "required_evidence_missing": dict(required_missing.most_common()),
             "optional_analysis_missing": dict(optional_missing.most_common()),
         },
+        "candidates": no_trade_reasons(document),
         "hypotheses": hypotheses,
         "hypotheses_claim": "a comparison on one small sample: no rule is shown profitable",
         "paper": book,
