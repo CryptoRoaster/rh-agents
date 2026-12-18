@@ -22,13 +22,21 @@ from src.solana.live import pilotfeed as pf
 from src.solana.live import stream_pilot as sp
 from src.solana.live import watchdog
 from src.solana.live.costs import helius_ws_credits
+from src.solana.live.fixture import key
 from src.solana.live.rpc import HttpReply
 from src.solana.live.ws import WsClosed
 from src.solana.providerbudget.ledger import RETIRED_APPROVALS, ApprovalState, SharedBudget
 from src.solana.wallets.live import CONSUMER_PATTERNS, process_consumers
-from tests.solana.pilot_support import Curve, Trade
+from tests.solana.pilot_support import (
+    REAL_TOKEN_OFFSET,
+    Curve,
+    Trade,
+    ata,
+    mint_account,
+)
 from tests.solana.test_cost_calibration import _ledger, _no_lock  # noqa: F401
 from tests.solana.test_provider_budget import Clock, ledger_db  # noqa: F401
+from tests.solana.test_trade_stream import _account
 
 SHA = "a" * 40
 APPROVAL = "FIXTURE_STREAM_PAPER_PILOT"
@@ -45,7 +53,7 @@ def _plan() -> dict[str, Any]:
 def test_the_limits_are_the_orders() -> None:
     limits = sp.limits_document()
     assert limits["run_seconds"] == 1_800
-    assert limits["max_concurrent_curves"] == 2 and limits["max_follows"] == 4
+    assert limits["max_concurrent_curves"] == 1 and limits["max_follows"] == 4
     assert limits["follow_seconds"] == 600
     assert limits["max_connections"] == 1 and limits["pumpportal_connections"] == 1
     assert limits["reconnects"] == 0 and limits["retries"] == 0
@@ -55,10 +63,21 @@ def test_the_limits_are_the_orders() -> None:
     assert sp.WS_RESERVED_CREDITS == 1 + helius_ws_credits(10_000_000) == 201
     assert sp.MAX_RESERVED_CREDITS == 201 + 120 == 321 <= sp.ORDER_CREDIT_CAP == 350
     assert sp.MAX_BYTES - sp.MAX_FRAME_BYTES + sp.MAX_FRAME_BYTES <= 10_000_000
+    # v2: every read of the selection comes out of the same twelve
+    selection = limits["selection"]
+    assert selection["max_screen_reads"] + selection["max_holder_reads"] <= 12
+    assert limits["creation_join"] is False
+    # four follows at their message share stay under the run's cap
+    assert 4 * selection["follow_message_share"] <= sp.MAX_MESSAGES
+    # the holder limit is the system's own (RiskLimits), not a new one
+    from src.core.models import RiskLimits
+
+    limit = RiskLimits.model_fields["max_top_ten_holder_fraction"].default
+    assert str(limit) == selection["max_top10_share_excl_curve"] == "0.35"
 
 
-# The configuration the operator approves (docs/market-stream-feasibility.md §10.2).
-DOCUMENTED_CONFIG_DIGEST = "bb22147398b31719c1b25b2653b9967d50b4979e72af3c48c42377de81d16a6c"
+# The configuration the operator approves (docs/market-stream-feasibility.md §11.5).
+DOCUMENTED_CONFIG_DIGEST = "813bd1c5399c2ac07e78e0894c312dfeb02227aaee254658bef9b569e11c6204"
 
 
 def test_the_configuration_is_the_documented_one() -> None:
@@ -78,7 +97,10 @@ def test_the_paper_terms_are_fixed_and_bound_by_the_digest() -> None:
     assert terms["mode"] == "PAPER" and terms["trade_release"] == "NOT_GRANTED"
     assert terms["virtual_capital_lamports"] == 1_000_000_000
     assert terms["entry_lamports"] == 100_000_000 and terms["max_entries"] == 4
-    assert terms["curve_variants"] == ["STANDARD"]
+    assert terms["curve_variants"] == ["STANDARD"] and terms["max_open_positions"] == 1
+    # v2: security must be established; optional analysis never gates
+    assert terms["security_required"]["atlas_verdict"] == "CLEAR"
+    assert "creator_history" in terms["optional_analysis"]
     assert streampaper.Terms.of(terms).stop_loss < 0
     changed = json.loads(json.dumps(plan))
     changed["paper"]["entry_lamports"] = 500_000_000
@@ -123,7 +145,13 @@ async def test_the_approval_binds_the_plan_and_its_caps(ledger_db) -> None:  # n
     info = await sp.approval_record(budget, APPROVAL)
     checked = sp.check_approval(info, plan, code_sha=SHA)
     assert checked["request_limit"] == 13 and checked["credit_limit"] == 321
-    assert sorted(checked["methods"]) == ["getSignaturesForAddress", "getTransaction", "websocket"]
+    assert sorted(checked["methods"]) == [
+        "getMultipleAccounts",
+        "getSignaturesForAddress",
+        "getTokenLargestAccounts",
+        "getTransaction",
+        "websocket",
+    ]
     assert checked["provenance"]["paper"] == plan["paper"]
     with pytest.raises(sp.PilotRefused, match="APPROVAL_BINDING_MISMATCH"):
         sp.check_approval(info, plan, code_sha="b" * 40)
@@ -263,8 +291,10 @@ class Node:
         clock: Clock,
         answers: dict[str, dict[str, Any]],
         listings: dict[tuple[str, str], list[dict[str, Any]]] | None = None,
+        market: "Market | None" = None,
     ) -> None:
         self.clock, self.answers, self.listings = clock, answers, listings or {}
+        self.market = market
         self.methods: list[str] = []
         self.sent: list[str] = []
 
@@ -272,6 +302,14 @@ class Node:
         request = json.loads(body)
         self.methods.append(request["method"])
         date = email.utils.format_datetime(self.clock(), usegmt=True)
+        if request["method"] in ("getMultipleAccounts", "getTokenLargestAccounts"):
+            assert self.market is not None
+            subject, options = request["params"]
+            assert options["commitment"] == "confirmed"
+            self.sent.append(request["method"])
+            result = self.market.read(request["method"], subject, self.clock())
+            data = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}).encode()
+            return HttpReply(200, data, {"date": date}, (("date", date),))
         if request["method"] == "getSignaturesForAddress":
             address, options = request["params"]
             assert options["commitment"] == "finalized" and options["limit"] == 100
@@ -322,6 +360,7 @@ def _claim(curve: Curve, creation: Trade) -> str:
             "pool": "pump",
             "name": "synthetic",
             "symbol": "SYN",
+            "vSolInBondingCurve": creation.post[0] / 10**9,
         }
     )
 
@@ -335,7 +374,7 @@ async def _run(
     helius: Any,
     node: Node,
     *,
-    run_seconds: float = 400,
+    run_seconds: float = 600,
 ) -> dict[str, Any]:
     async def sleep(seconds: float) -> None:
         await asyncio.sleep(0)
@@ -359,27 +398,39 @@ async def _run(
 
 
 class Market:
-    """Three curves: A rises steadily (standard), B turns out Mayhem, C comes
-    while two are followed (not followed), D comes after B's release."""
+    """v2, post-launch: A rises steadily from its launch on (standard, authority
+    revoked, spread holders), B keeps its mint authority, C never trades (too
+    little liquidity), H is a launch an earlier run detected (the plan's
+    history; its accounts are gone). Nothing is subscribed at detection: the
+    screen at A's age floor chooses A, a holder read confirms it, and only
+    then is A followed, its history before that UNKNOWN."""
 
     def __init__(self, start: datetime) -> None:
         self.start = start
-        self.a, self.b, self.c, self.d = (Curve(n) for n in ("run-a", "run-b", "run-c", "run-d"))
+        self.a, self.b, self.c, self.h = (Curve(n) for n in ("run-a", "run-b", "run-c", "run-h"))
         t = lambda s: start + timedelta(seconds=s)  # noqa: E731
         self.creations = {
             "a": self.a.trade(t(0.5), trader="creator", label="run-a-create"),
             "b": self.b.trade(t(1.5), trader="creator", label="run-b-create"),
             "c": self.c.trade(t(2.5), trader="creator", label="run-c-create"),
-            "d": self.d.trade(t(99), trader="creator", label="run-d-create"),
+            "h": self.h.trade(t(-900), trader="creator", label="run-h-create"),
         }
         self.claims = [
             (1.0, _claim(self.a, self.creations["a"])),
             (2.0, _claim(self.b, self.creations["b"])),
             (3.0, _claim(self.c, self.creations["c"])),
-            (100.0, _claim(self.d, self.creations["d"])),
         ]
+        self.history = [
+            {
+                **vars(self.h.launch(self.creations["h"], t(-899))),
+                "v_sol_at_detection": "30.3",
+            }
+        ]
+        self.states: dict[str, list[tuple[float, tuple[int, int]]]] = {
+            curve.mint: [(-1e9, curve.state)] for curve in (self.a, self.b, self.c)
+        }
         script: list[tuple[float, str, str, dict[str, Any]]] = []
-        for i in range(70):  # A: buys from seven traders, one sell in six
+        for i in range(110):  # A: buys from seven traders, one sell in six
             seconds = 4 + 5 * i
             buy = i % 6 != 5
             trade = self.a.trade(
@@ -388,62 +439,103 @@ class Market:
                 buy=buy,
                 amount=200_000_000 + 7_000_000 * i if buy else 2_000_000_000_000,
             )
+            self.states[self.a.mint].append((seconds - 0.4, trade.post))
             script.append((seconds, self.a.curve, "logs", trade.note()))
-        mayhem = self.b.trade(t(5.6), trader="m", mayhem=True)
-        script.append((6.0, self.b.curve, "logs", mayhem.note()))
-        for i in range(20):
-            seconds = 103 + 6 * i
-            trade = self.d.trade(t(seconds - 0.4), trader=f"d{i % 3}")
-            script.append((seconds, self.d.curve, "logs", trade.note()))
+        for i in range(40):  # B: busy too, but its mint can still be inflated
+            seconds = 5 + 6 * i
+            trade = self.b.trade(t(seconds - 0.4), trader=f"b{i % 5}", amount=400_000_000)
+            self.states[self.b.mint].append((seconds - 0.4, trade.post))
+            script.append((seconds, self.b.curve, "logs", trade.note()))
         script.sort(key=lambda item: item[0])
         self.script = script
-        self.answers = {
-            self.creations["a"].signature: self.a.creation_answer(self.creations["a"]),
-            # D's creation is not served: its join stays partial
-        }
+        self.answers: dict[str, dict[str, Any]] = {}  # v2: no creation reads
+
+    def state(self, mint: str, now: datetime) -> tuple[int, int]:
+        seconds = (now - self.start).total_seconds()
+        return [state for at, state in self.states[mint] if at <= seconds][-1]
+
+    def read(self, method: str, subject: Any, now: datetime) -> dict[str, Any]:
+        slot = 5_000 + int((now - self.start).total_seconds())
+        curves = {c.mint: c for c in (self.a, self.b, self.c)}
+        if method == "getTokenLargestAccounts":
+            curve = curves[subject]
+            vault = self.state(subject, now)[1] - REAL_TOKEN_OFFSET
+            rows = [{"address": ata(curve.curve, subject), "amount": str(vault)}]
+            rows += [
+                {"address": ata(key(f"holder-{i}"), subject), "amount": str(10**13)}
+                for i in range(1, 10)
+            ]
+            return {"context": {"slot": slot}, "value": rows}
+        value: list[Any] = []
+        for address in subject:
+            mint = next((c for c in curves.values() if address == c.mint), None)
+            curve = next((c for c in curves.values() if address == c.curve), None)
+            if mint is not None:
+                owned = mint_account(authority=mint.mint if mint is self.b else None)
+                value.append({**owned, "data": [owned["data"], "base64"]})
+            elif curve is not None:
+                data = _account(self.state(curve.mint, now))
+                value.append(
+                    {
+                        "owner": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+                        "lamports": 1,
+                        "data": [data, "base64"],
+                    }
+                )
+            else:
+                value.append(None)  # the history launch: its accounts are gone
+        return {"context": {"slot": slot}, "value": value}
 
 
-async def test_a_simulated_run_follows_joins_and_feeds_the_agents(
+async def test_a_simulated_run_selects_after_launch_follows_and_feeds_the_agents(
     ledger_db,  # noqa: F811
     tmp_path,
 ) -> None:
     clock = Clock(NOW)
     budget = await _ledger(ledger_db, clock)
-    plan = _plan()
-    await _approved(budget, plan, clock)
     market = Market(NOW)
+    plan = sp.build_plan(
+        run_id="00000000-0000-4000-8000-000000000101", fixture=True, history=market.history
+    )
+    await _approved(budget, plan, clock)
     discovery = Discovery(clock, NOW, market.claims)
     helius = Helius(clock, NOW, market.script)
-    node = Node(clock, market.answers)
+    node = Node(clock, market.answers, market=market)
     out = await _run(budget, plan, clock, tmp_path, discovery, helius, node)
     outcome: sp.PilotOutcome = out["outcome"]
     feed: pf.PilotFeed = out["feed"]
     # discovery: one free connection, the new-token subscription only
     assert len(discovery.urls) == 1 and discovery.sent == ['{"method":"subscribeNewToken"}']
-    # one Helius connection; subscriptions at once on detection, Mayhem released
+    assert outcome.discovery["detected:POOLED"] == 3
+    # one Helius connection; nothing subscribed at detection, only the chosen curve
     assert len(helius.urls) == 1
     methods = [(r["method"], r["params"][0]) for r in helius.sent]
-    a, b, d = market.a.curve, market.b.curve, market.d.curve
-    assert methods[:4] == [
-        ("logsSubscribe", {"mentions": [a]}),
-        ("accountSubscribe", a),
-        ("logsSubscribe", {"mentions": [b]}),
-        ("accountSubscribe", b),
-    ]
-    assert [m for m, _ in methods[4:6]] == ["logsUnsubscribe", "accountUnsubscribe"]
-    assert methods[6:8] == [("logsSubscribe", {"mentions": [d]}), ("accountSubscribe", d)]
-    assert all(r["params"][-1]["commitment"] == "confirmed" for r in helius.sent[:4])
-    follows = {f.launch.mint: f for f in feed.follows.values()}
-    assert set(follows) == {market.a.mint, market.b.mint, market.d.mint}
-    assert outcome.discovery["detected:CONCURRENCY_FULL"] == 1  # C, never subscribed
-    assert follows[market.b.mint].release_reason == "MAYHEM_CURVE"
-    assert follows[market.a.mint].join["status"] == "JOINED_DIRECT"
-    assert follows[market.d.mint].join["status"].startswith("PARTIAL:CREATION_NOT_FOUND")
-    # control reads: the two creations, nothing for the Mayhem curve
-    assert node.methods == ["getTransaction", "getTransaction"]
-    assert node.sent == [market.creations["a"].signature, market.creations["d"].signature]
-    assert outcome.stream_end == "RUN_TIME_REACHED" and outcome.stop_reason is None
-    assert outcome.summary()["reserved_credits"] == 201 + 2 * 10 <= sp.MAX_RESERVED_CREDITS
+    a = market.a.curve
+    assert methods[:2] == [("logsSubscribe", {"mentions": [a]}), ("accountSubscribe", a)]
+    assert all(m.endswith("Unsubscribe") or p in ({"mentions": [a]}, a) for m, p in methods)
+    # the reads: screens and one holder read, no creation or signature read
+    assert set(node.methods) <= {"getMultipleAccounts", "getTokenLargestAccounts"}
+    assert node.methods.count("getTokenLargestAccounts") == 1
+    assert node.methods.count("getMultipleAccounts") <= pf.MAX_SCREEN_READS
+    selection = feed.selection_report()
+    states = {m: c.state for m, c in feed.pool.items()}
+    assert states[market.a.mint] == "FOLLOWED"
+    assert states[market.b.mint] == "REJECTED:MINT_AUTHORITY_PRESENT"
+    assert selection["by_origin"] == {"HISTORY": 1, "RUN": 3}
+    first = selection["screens"][0]
+    assert first["judged"] == {market.h.mint: {"code": "MINT_NOT_FOUND"}}  # history: gone
+    assert states[market.h.mint] == "REJECTED:MINT_NOT_FOUND"
+    chosen = next(s for s in selection["screens"] if s["chosen"])
+    assert chosen["chosen"] == market.a.mint
+    assert chosen["judged"][market.c.mint]["code"] == "LIQUIDITY_BELOW_MIN"
+    assert chosen["judged"][market.a.mint]["baseline"]["basis"] == "PROVIDER_STATED"
+    # the follow: post-launch, its history before the subscription UNKNOWN
+    (follow,) = feed.follows.values()
+    assert follow.launch.mint == market.a.mint
+    assert follow.join["status"] == "POST_LAUNCH"
+    assert follow.join["history_before_subscription"] == "UNKNOWN"
+    assert follow.security["holders"]["status"] == "DECODED"
+    assert outcome.summary()["reserved_credits"] <= sp.MAX_RESERVED_CREDITS
     assert outcome.messages <= sp.MAX_MESSAGES and outcome.bytes < sp.MAX_BYTES
     assert out["approval_state_after"] == ApprovalState.CONSUMED
     # the result: replayable, and through all ten roles and the virtual book
@@ -456,11 +548,11 @@ async def test_a_simulated_run_follows_joins_and_feeds_the_agents(
     roles = evaluation["roles"]
     assert roles["present"] == sorted(streampaper.ROLES)
     assert roles["evaluated_instants"] == sum(1 for i in document["instants"] if i["eligible"])
+    assert roles["evaluated_instants"] > 0
+    assert evaluation["security"]["instants"]["verified"] > 0
+    assert set(evaluation["hypotheses"]) == set(streampaper.HYPOTHESES)
     assert evaluation["executions_forwarded"] == 0
     assert evaluation["trade_release"] == "NOT_GRANTED"
-    # Mayhem never reaches a paper fill
-    paper = evaluation["paper"]
-    assert all(p["follow"] != follows[market.b.mint].number for p in paper["positions"])
     # the approval ran once
     with pytest.raises(sp.PilotRefused, match="APPROVAL_CONSUMED"):
         await _run(budget, plan, clock, tmp_path, Discovery(clock, NOW, []), helius, node)
@@ -489,14 +581,16 @@ async def test_a_refused_subscription_stops_and_locks(ledger_db, tmp_path) -> No
     await _approved(budget, plan, clock)
     market = Market(NOW)
     helius = Helius(clock, NOW, market.script, refuse_subscription=True)
-    node = Node(clock, market.answers)
+    node = Node(clock, market.answers, market=market)
     out = await _run(
         budget, plan, clock, tmp_path, Discovery(clock, NOW, market.claims), helius, node
     )
     outcome = out["outcome"]
-    assert outcome.stop_reason == "SUBSCRIBE_REFUSED" and node.methods == []
+    # v2: the refusal comes at the chosen curve's follow, after the selection reads
+    assert outcome.stop_reason == "SUBSCRIBE_REFUSED"
+    assert node.methods[-1] == "getTokenLargestAccounts"
     assert out["approval_state_after"] == ApprovalState.REVOKED
-    assert outcome.summary()["reserved_credits"] == sp.WS_RESERVED_CREDITS
+    assert outcome.summary()["reserved_credits"] == sp.WS_RESERVED_CREDITS + 10 * len(node.methods)
 
 
 def test_the_message_and_byte_meter() -> None:

@@ -1,4 +1,4 @@
-"""The stream paper pilot's evaluation (RH-STREAM-PAPER-PILOT-01): ten agents, then paper.
+"""The stream paper pilot's evaluation (RH-STREAM-PAPER-PILOT-01, -02): ten agents, then paper.
 
     uv run python -m src.offline.streampaper --result RESULT.json --out DIR
 
@@ -23,6 +23,17 @@ the network lock, with no provider and no model call:
    quotable proven state does not happen; a position that cannot be closed
    on proven evidence is marked `UNEVIDENCED` and kept out of the evidenced
    result. No run is forced to trade.
+
+v2 (`paper-stream-pilot-v2`, PILOT_02): "ATLAS not blocked" is no longer
+enough. ATLAS without a mint or holder read is INSUFFICIENT_DATA, which v1's
+`ATLAS_NOT_BLOCKED_NO_HARD_RISK` let through. An entry now needs the security
+*established* at the instant (`SECURITY_VERIFIED`: ATLAS CLEAR with the
+contract and holder domains PASS on fresh reads), holder concentration within
+the plan's limit and real SOL liquidity on the fill state. Optional analysis
+(creator history, funders, sentiment) is reported apart and never gates.
+Beside the agents' book, fixed hypotheses (`HYPOTHESES`) run the same
+mechanics (same instants, security, fills, exits, costs) so the agents' path
+can be compared with simpler rules on the same evidence.
 
 Everything is HYPOTHETICAL_NOT_EXECUTABLE: there is no order, intent,
 signature or transaction anywhere here (`tests/offline/test_safety.py`),
@@ -50,8 +61,8 @@ from src.offline.contract import parse
 from src.offline.pipeline import ReplayConfig, Trigger
 from src.offline.pointintime import KnowledgeMode
 
-STUDY: Final = "stream-paper-evaluation-v1"
-PAPER_RULES: Final = "paper-stream-pilot-v1"
+STUDY: Final = "stream-paper-evaluation-v2"
+PAPER_RULES: Final = "paper-stream-pilot-v2"
 LABEL: Final = "HYPOTHETICAL_NOT_EXECUTABLE (virtual book, no order, no fill on any chain)"
 LEDGER_FORMAT: Final = "rh-paper-ledger-v1"
 BPS: Final = 10_000
@@ -59,12 +70,31 @@ BPS: Final = 10_000
 ENTRY_REQUIRES: Final = (
     "AGENT_INSTANT_ELIGIBLE",
     "PULSE_TRIGGERED_ON_EARLIER_VECTOR_SETUP",
-    "ATLAS_NOT_BLOCKED_NO_HARD_RISK",
+    "SECURITY_VERIFIED",
+    "HOLDER_CONCENTRATION_WITHIN_LIMIT",
     "FUSE_NOT_ADVERSE",
     "COMMANDER_NOT_REJECTING",
     "STANDARD_CURVE",
+    "LIQUIDITY_SUFFICIENT",
     "FILL_STATE_PROVEN_AND_QUOTED",
     "PAPER_LIMITS",
+)
+# The security conditions every hypothesis shares (none may trade without them).
+SECURITY_CONDITIONS: Final = ("SECURITY_VERIFIED", "HOLDER_CONCENTRATION_WITHIN_LIMIT")
+# Fixed before any run (no outcome read): what each compared rule needs on top
+# of the shared conditions at an eligible, agent-evaluated instant.
+HYPOTHESES: Final = {
+    "AGENTS": "VECTOR analytical setup at an earlier instant, PULSE TRIGGERED now; "
+    "FUSE not adverse, COMMANDER not rejecting",
+    "FLOW_MOMENTUM": "ORBIT's flow bands now: net flow POSITIVE, buy pressure POSITIVE, "
+    "price move UP (no agent setup needed)",
+    "FIRST_SECURE_INSTANT": "the first instant of a follow at which the security holds "
+    "(a naive baseline: no market signal at all)",
+}
+MOMENTUM_CODES: Final = (
+    "FLOW_NET_FLOW_POSITIVE",
+    "FLOW_BUY_PRESSURE_POSITIVE",
+    "FLOW_PRICE_MOVE_UP",
 )
 EXIT_RULES: Final = ("TAKE_PROFIT", "STOP_LOSS", "SETUP_INVALIDATED", "MAX_HOLD", "FOLLOW_END")
 TERM_KEYS: Final = frozenset(
@@ -86,6 +116,8 @@ TERM_KEYS: Final = frozenset(
         "network_fee_lamports_per_side",
         "token_account_rent_lamports",
         "curve_variants",
+        "security_required",
+        "optional_analysis",
     }
 )
 ATLAS_HARD: Final = "RISK_EVIDENCED_HARD"
@@ -123,6 +155,8 @@ class Terms:
     haircut_bps: int
     network_fee: int
     rent: int
+    max_top10: Decimal
+    min_real_sol: int
 
     @staticmethod
     def of(paper: Mapping[str, Any]) -> "Terms":
@@ -132,6 +166,11 @@ class Terms:
             raise EvaluationRefused("PAPER_TERMS_NOT_PAPER")
         if list(paper["curve_variants"]) != ["STANDARD"]:
             raise EvaluationRefused("PAPER_TERMS_CURVE_VARIANTS")
+        security = paper["security_required"]
+        if security.get("atlas_verdict") != "CLEAR" or sorted(
+            security.get("domains_pass") or []
+        ) != ["contract_integrity", "holder_integrity"]:
+            raise EvaluationRefused("PAPER_TERMS_SECURITY")
         return Terms(
             capital=int(paper["virtual_capital_lamports"]),
             entry=int(paper["entry_lamports"]),
@@ -146,6 +185,8 @@ class Terms:
             haircut_bps=int(paper["haircut_bps"]),
             network_fee=int(paper["network_fee_lamports_per_side"]),
             rent=int(paper["token_account_rent_lamports"]),
+            max_top10=Decimal(str(security["max_top10_share_excl_curve"])),
+            min_real_sol=int(security["min_real_sol_lamports"]),
         )
 
 
@@ -258,7 +299,42 @@ def _schedule(
     return schedule, digest
 
 
-def entry_check(record: Mapping[str, Any]) -> tuple[list[str], dict[str, Any] | None]:
+def security_check(record: Mapping[str, Any], terms: Terms) -> tuple[list[str], dict[str, Any]]:
+    """What the security must *establish* at the instant (v2), and the
+    record of it: required domains apart from optional analysis."""
+    agents = record["agents"]
+    roles = (record.get("analysis") or {}).get("roles", {})
+    atlas = agents["ATLAS"]
+    detail = atlas.get("detail") or {}
+    failed: list[str] = []
+    verified = (
+        atlas["verdict"] == "CLEAR"
+        and detail.get("contract_integrity") == "PASS"
+        and detail.get("holder_integrity") == "PASS"
+        and roles.get("ATLAS", {}).get("judgement") != ATLAS_HARD
+    )
+    if not verified:
+        failed.append("SECURITY_VERIFIED")
+    top10 = detail.get("top10_share_excl_curve")
+    if top10 is None or Decimal(str(top10)) > terms.max_top10:
+        failed.append("HOLDER_CONCENTRATION_WITHIN_LIMIT")
+    gaps = list(atlas.get("data_gaps") or [])
+    optional = ("WALLET_MEMORY", "CREATOR_HISTORY", "CREATOR_COVERAGE", "CREATOR_PARTIAL")
+    report = {
+        "atlas": atlas["verdict"],
+        "contract_integrity": detail.get("contract_integrity"),
+        "holder_integrity": detail.get("holder_integrity"),
+        "top10_share_excl_curve": top10,
+        "required_missing": [g for g in gaps if not g.startswith(optional)],
+        "optional_missing": [g for g in gaps if g.startswith(optional)],
+        "cautions": list(atlas.get("reason_codes") or [])[:8],
+    }
+    return failed, report
+
+
+def entry_check(
+    record: Mapping[str, Any], terms: Terms | None = None
+) -> tuple[list[str], dict[str, Any] | None]:
     """The agent conditions of `ENTRY_REQUIRES` on one decision record: what
     failed, and the VECTOR setup PULSE triggered on (when it did)."""
     failed: list[str] = []
@@ -268,9 +344,10 @@ def entry_check(record: Mapping[str, Any]) -> tuple[list[str], dict[str, Any] | 
     roles = (record.get("analysis") or {}).get("roles", {})
     if agents["PULSE"]["verdict"] != "TRIGGERED":
         failed.append("PULSE_TRIGGERED_ON_EARLIER_VECTOR_SETUP")
-    atlas = roles.get("ATLAS", {})
-    if agents["ATLAS"]["verdict"] == "BLOCKED" or atlas.get("judgement") == ATLAS_HARD:
-        failed.append("ATLAS_NOT_BLOCKED_NO_HARD_RISK")
+    if terms is not None:
+        failed.extend(security_check(record, terms)[0])
+    elif agents["ATLAS"]["verdict"] != "CLEAR":
+        failed.append("SECURITY_VERIFIED")
     if roles.get("FUSE", {}).get("direction") == "ADVERSE":
         failed.append("FUSE_NOT_ADVERSE")
     if roles.get("COMMANDER", {}).get("judgement") in COMMANDER_REJECTS:
@@ -279,11 +356,30 @@ def entry_check(record: Mapping[str, Any]) -> tuple[list[str], dict[str, Any] | 
     return failed, watched if isinstance(watched, dict) else None
 
 
+def rule_check(
+    rule: str, record: Mapping[str, Any], terms: Terms
+) -> tuple[list[str], dict[str, Any] | None]:
+    """The conditions of one compared rule (`HYPOTHESES`) at one instant."""
+    if rule == "AGENTS":
+        return entry_check(record, terms)
+    if record.get("stage_reached") != "SENTINEL":
+        return ["AGENT_INSTANT_ELIGIBLE"], None
+    failed = security_check(record, terms)[0]
+    if rule == "FLOW_MOMENTUM":
+        codes = set(record["agents"]["ORBIT"].get("reason_codes") or [])
+        failed.extend(f"MOMENTUM:{code}" for code in MOMENTUM_CODES if code not in codes)
+    elif rule != "FIRST_SECURE_INSTANT":
+        raise ValueError(f"unknown rule {rule}")
+    return failed, None
+
+
 def paper_book(
     document: Mapping[str, Any],
     records: Sequence[Mapping[str, Any]],
     terms: Terms,
     mints: Mapping[str, str],
+    *,
+    rule: str = "AGENTS",
 ) -> dict[str, Any]:
     """Run the virtual book over the decision records and the proven states."""
     snapshots: dict[tuple[str, str, str], Mapping[str, Any]] = {
@@ -331,6 +427,8 @@ def paper_book(
             "reason": reason,
             "decision_at": at.isoformat(),
             "fill_at": snap["at"],
+            "hold_seconds": (_at(snap["at"]) - position.fill_at).total_seconds(),
+            "exit_real_sol_lamports": int(basis["real"][0]),
             "evidenced": True,
             "exit_mid": str(exit_mid),
             "return_mid": str((exit_mid / position.entry_mid - 1).quantize(Decimal("0.0001"))),
@@ -378,14 +476,16 @@ def paper_book(
         case = by_instant.get((mint, at_text))
         if case is None:
             continue
-        failed, setup = entry_check(case)
+        failed, setup = rule_check(rule, case, terms)
         open_now = [p for p in positions if p.closed is None]
         if not failed:
-            if follow["mayhem"]:
+            if follow["mayhem"] or follow.get("non_sol_quote"):
                 failed.append("STANDARD_CURVE")
             snap = fill_state(mint, at)
             if snap is None:
                 failed.append("FILL_STATE_PROVEN_AND_QUOTED")
+            elif int(snap["quote_basis"]["real"][0]) < terms.min_real_sol:
+                failed.append("LIQUIDITY_SUFFICIENT")
             limits = []
             if len(open_now) >= terms.max_open:
                 limits.append("MAX_OPEN_POSITIONS")
@@ -400,6 +500,7 @@ def paper_book(
             if limits:
                 failed.append("PAPER_LIMITS")
         decision: dict[str, Any] = {
+            "rule": rule,
             "follow": follow["number"],
             "decision_at": at_text,
             "commander_paper": "HYPOTHETICAL_ENTER" if not failed else "HYPOTHETICAL_NO_ENTRY",
@@ -471,7 +572,30 @@ def paper_book(
         }
         log.append({"event": "PAPER_EXIT_UNEVIDENCED", "follow": position.follow})
     evidenced = [p for p in positions if p.closed and p.closed.get("evidenced")]
+    nets = [int(p.closed["pnl_after_all_costs_lamports"]) for p in evidenced if p.closed]
+    holds = [float(p.closed["hold_seconds"]) for p in evidenced if p.closed]
     return {
+        "rule": rule,
+        "rule_text": HYPOTHESES[rule],
+        "wins_after_all_costs": sum(1 for n in nets if n > 0),
+        "losses_after_all_costs": sum(1 for n in nets if n <= 0),
+        "worst_trade_after_all_costs_lamports": min(nets) if nets else None,
+        "best_trade_after_all_costs_lamports": max(nets) if nets else None,
+        "mean_hold_seconds": None if not holds else round(sum(holds) / len(holds), 1),
+        "costs_lamports": {
+            "curve_fees_and_impact": sum(
+                int(p.closed["pnl_before_costs_lamports"])
+                - int(p.closed["pnl_after_curve_fees_lamports"])
+                for p in evidenced
+                if p.closed
+            ),
+            "haircut_network_and_rent": sum(
+                int(p.closed["pnl_after_curve_fees_lamports"])
+                - int(p.closed["pnl_after_all_costs_lamports"])
+                for p in evidenced
+                if p.closed
+            ),
+        },
         "terms": {
             "rules": PAPER_RULES,
             "entry_requires": list(ENTRY_REQUIRES),
@@ -587,6 +711,48 @@ def evaluate(document: Mapping[str, Any]) -> dict[str, Any]:
     result = pipeline.run(bundle, config)
     records = result.records
     book = paper_book(document, records, terms, mints)
+    keep = (
+        "entries",
+        "exits_evidenced",
+        "exits_unevidenced",
+        "pnl_before_costs_lamports",
+        "pnl_after_curve_fees_lamports",
+        "pnl_after_all_costs_lamports",
+        "wins_after_all_costs",
+        "losses_after_all_costs",
+        "worst_trade_after_all_costs_lamports",
+        "best_trade_after_all_costs_lamports",
+        "mean_hold_seconds",
+        "costs_lamports",
+        "entry_refusals",
+    )
+    hypotheses = {
+        name: {
+            "rule": HYPOTHESES[name],
+            **{
+                key: value
+                for key, value in (
+                    book
+                    if name == "AGENTS"
+                    else paper_book(document, records, terms, mints, rule=name)
+                ).items()
+                if key in keep
+            },
+        }
+        for name in HYPOTHESES
+    }
+    security: Counter[str] = Counter()
+    required_missing: Counter[str] = Counter()
+    optional_missing: Counter[str] = Counter()
+    for record in records:
+        if record.get("stage_reached") != "SENTINEL":
+            continue
+        failed, report = security_check(record, terms)
+        security["evaluated"] += 1
+        security["verified" if not failed else "not_verified"] += 1
+        security.update(f"failed:{code}" for code in failed)
+        required_missing.update(report["required_missing"])
+        optional_missing.update(report["optional_missing"])
     vector_setups = sum(
         1
         for r in records
@@ -611,6 +777,15 @@ def evaluate(document: Mapping[str, Any]) -> dict[str, Any]:
         "vector_setups": vector_setups,
         "pulse_triggers": pulse_triggers,
         "executions_forwarded": sum(1 for r in records if r["execution"] != "NOT_FORWARDED"),
+        "security": {
+            "rule": "SECURITY_VERIFIED replaces ATLAS_NOT_BLOCKED_NO_HARD_RISK (v1): "
+            "not blocked is not checked",
+            "instants": dict(sorted(security.items())),
+            "required_evidence_missing": dict(required_missing.most_common()),
+            "optional_analysis_missing": dict(optional_missing.most_common()),
+        },
+        "hypotheses": hypotheses,
+        "hypotheses_claim": "a comparison on one small sample: no rule is shown profitable",
         "paper": book,
         "trade_release": "NOT_GRANTED",
     }
@@ -629,7 +804,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stderr.write(f"REFUSED: {refused.code}\n")
             return 2
         path = protected.write(args.out, "stream-paper", evaluation)
-    brief = {k: v for k, v in evaluation.items() if k not in ("summary", "paper", "roles")}
+    brief = {
+        k: v for k, v in evaluation.items() if k not in ("summary", "paper", "roles", "hypotheses")
+    }
+    brief["hypotheses"] = {
+        name: {k: v for k, v in item.items() if k != "entry_refusals"}
+        for name, item in evaluation["hypotheses"].items()
+    }
     brief["paper"] = {
         k: v for k, v in evaluation["paper"].items() if k not in ("decisions", "ledger")
     }

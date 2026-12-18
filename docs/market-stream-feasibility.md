@@ -633,3 +633,126 @@ What it shows for the next step (no change made here):
   join from detection is not provable on a sniped launch with ≤ 2 fetches.
 - The decoder refuses the 413-byte TradeEvent variant; a decoder extension
   (offline, from the recorded raw logs) is needed before such trades chain.
+
+## 11. Post-launch paper pilot RH-POST-LAUNCH-PAPER-PILOT-02 (implemented; approval `RH_SOLANA_STREAM_PAPER_PILOT_02` not open)
+
+PILOT_01 (10.5) was a launch follow: subscribed at detection, flooded by the
+launch's failed transactions, unable to prove its join, and blind to 413-byte
+TradeEvents. PILOT_02 keeps every cap of section 10 and changes **what** is
+followed and **when**: curves are chosen *after* their launch, by their
+current market and their security, one at a time. **PAPER only**: no order,
+no intent, no wallet, no signature; `trade_release` stays `NOT_GRANTED`;
+SENTINEL unchanged; no new data source, no new paid method class (two Helius
+read methods inside the same 12 reads and 321 reserved credits).
+
+### 11.1 Data basis (`tradestream` v4, quote v2)
+
+- **The 413-byte TradeEvent** (and its 399-byte sibling) is the current
+  pump.fun layout for trades **quoted in another token** (`quote_mint` not
+  SOL, `sol_*` fields zero, amounts in `quote_*`, `ix_name`
+  `buy_exact_quote_in` / `sell`). Re-read from PILOT_01's raw logs: all of
+  them were trades of *other* mints, which failed the reserve check before
+  the mint check and became `DECODE_FAILED`. Now a well-formed event of
+  another mint is `foreign` (no gap); one of our own mint decodes with its
+  `quote_mint` and is never quoted (`NON_SOL_QUOTE_NOT_MODELLED`); the
+  selection refuses such curves (`NON_SOL_QUOTE`). PILOT_01 curve 1 re-fed
+  through v4: 288 trades, 5 foreign, 1 gap (`LOG_TRUNCATED`), closed by the
+  chain → 0 gaps in its section (v1: every instant `GAP_IN_SECTION`).
+- **Notification gaps closed by the chain**: a truncated, malformed or
+  undecodable notification hides at most its own transaction. When the
+  current section (one unbroken reserve chain) holds trades from a slot
+  before *and* a slot after the gap's slot, every state between them chained,
+  so that transaction did not touch this curve: `CLOSED_BY_CHAIN`. Same slot
+  never closes (order within a slot unknown). A quote needs no open gap in
+  its section (`STREAM_GAP_IN_SECTION`); a gap before the section no longer
+  refuses (every TradeEvent reports the state after it).
+- **Observation sections, not completeness**: a post-launch follow has no
+  creation join. Its coverage is `SECTION_COMPLETE` with
+  `history_before_observation: UNKNOWN` (`market.coverage`); flow facts
+  (buy pressure, participation, concentration, activity, net flow) are exact
+  *within* the section; creator "no sell" and launch totals still need a
+  complete history and stay UNKNOWN. VECTOR (`solana-setup-offline-v5`)
+  accepts a section of ≥ 120 s like a complete window.
+
+### 11.2 Candidate selection (`pilotfeed` v2, `post-launch-selection-v1`)
+
+Discovery stays PumpPortal `subscribeNewToken` (free). Every launch (and up
+to 24 detections of earlier runs, `plan --history-result`, bound by the plan
+digest) goes into a **pool**; nothing is subscribed at detection. Token age
+is a floor (≥ 120 s, past the launch flood), never a signal.
+
+1. **Screen** (`getMultipleAccounts`, mint + curve of ≤ 50 candidates, one
+   read, ≥ 60 s apart, ≤ 5 per run): refused in this order — below the age
+   floor; mint or curve missing / undecodable / curve not the mint's PDA;
+   non-SOL quote; Mayhem; curve complete; **mint authority present; freeze
+   authority present; restrictive or unrecognised token extension**; real
+   SOL < 1 SOL (exit liquidity ≥ 10 × the entry); no baseline; net inflow
+   since the baseline < one entry (0.1 SOL). Baseline: an earlier screen
+   30–900 s before (MEASURED) or PumpPortal's `vSolInBondingCurve` at
+   detection (PROVIDER_STATED). The highest net inflow per minute is chosen;
+   permanent refusals leave the pool.
+2. **Holders** (`getTokenLargestAccounts`, ≤ 4 per run) for the chosen one:
+   the curve's vault and the creator's account are recognised by their
+   associated-token-account address (no owner read). Top-10 share outside
+   the curve ≤ **0.35** (`RiskLimits.max_top_ten_holder_fraction`, not a new
+   limit) → `CHOSEN`; above, vault not among the largest, or the read failed
+   or skipped → rejected. No follow without this read.
+3. **Follow**: `logsSubscribe` + `accountSubscribe` for that curve only; 1
+   concurrent, ≤ 4 in all, ≤ 600 s, ≤ 2 400 notifications each (a busy
+   curve cannot take the run's 10 000), released as in 10.2. No creation or
+   join reads; ≤ 3 reads stay for break repair.
+
+The screen and holder answers enter the bundle as `MINT_READ` and
+`HOLDER_READ` at their receipt; ATLAS judges them like any other evidence.
+
+### 11.3 Security before any paper entry (`paper-stream-pilot-v2`)
+
+v1's entry condition `ATLAS_NOT_BLOCKED_NO_HARD_RISK` let **ATLAS
+`INSUFFICIENT_DATA`** through: PILOT_01's bundle carried no mint or holder
+read, so ATLAS could never be `CLEAR`, and an entry would still have passed.
+Not blocked is not checked. v2 requires, at the decision instant:
+
+| Required (gates) | Source |
+|---|---|
+| `SECURITY_VERIFIED`: ATLAS `CLEAR`, contract integrity `PASS` (mint/freeze authority revoked, no restrictive/unknown extension), holder integrity `PASS` (fresh holder read), no hard risk | `MINT_READ`, `HOLDER_READ` |
+| `HOLDER_CONCENTRATION_WITHIN_LIMIT`: top-10 outside the curve ≤ 0.35 | `HOLDER_READ` |
+| `LIQUIDITY_SUFFICIENT`: real SOL on the fill state ≥ 1 SOL | fill snapshot |
+
+Optional analysis (creator history, funders, sentiment) is reported
+separately (`security.optional_analysis_missing`) and never gates nor
+replaces a required check. No wallet forensics beyond the two reads.
+
+### 11.4 Hypotheses on the same evidence
+
+The agents' book (`AGENTS`) and two fixed rules run the same instants,
+security, fills, exits and costs (only one entry per curve, 1 open):
+
+| Rule | Entry |
+|---|---|
+| `AGENTS` | VECTOR setup earlier, PULSE `TRIGGERED` now, FUSE not adverse, COMMANDER not rejecting |
+| `FLOW_MOMENTUM` | ORBIT: net flow positive, buy pressure positive, price move up |
+| `FIRST_SECURE_INSTANT` | the first instant with the security established (no market signal: the baseline) |
+
+Each reports entries, evidenced exits, result before costs / after curve
+fees / after all costs, curve fees and impact vs. haircut+network+rent,
+wins and losses after all costs, worst and best trade, mean hold. One run is
+a sample, not a proof: no rule is called profitable from it.
+
+### 11.5 Configuration (fixed before the approval)
+
+`config_digest()` = **`813bd1c5399c2ac07e78e0894c312dfeb02227aaee254658bef9b569e11c6204`**
+
+Caps unchanged from 10.2 except: **1** concurrent curve (was 2); reads may be
+`getMultipleAccounts` (screen) and `getTokenLargestAccounts` (holders) inside
+the same 12 (screens ≤ 5, holders ≤ 4), each reserved at 10 credits like the
+rest: WS 201 + 12 × 10 = **321**; consumer `MONITORING`; 1 Helius WS,
+1 PumpPortal connection, 0 reconnects, 10 MB, 10 000 messages, 1 800 s,
+≤ 4 follows of ≤ 600 s. Paper terms as 10.2 with `max_open_positions` 1 and
+the entry conditions of 11.3.
+
+### 11.6 Procedure
+
+As 10.4, with `RH_SOLANA_STREAM_PAPER_PILOT_02`, and the plan made with
+`plan --out … --history-result <PILOT_01 result>` (its detections are older
+than 900 s at the start: they enter as `HISTORY` candidates screened like the
+rest). `OPEN_APPROVALS` stays empty in this PR.

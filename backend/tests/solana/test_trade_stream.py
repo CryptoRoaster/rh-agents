@@ -483,7 +483,7 @@ def test_indicative_quote_refuses_a_gapped_stream() -> None:
     stream.accept(bad, RECEIVED)
     with pytest.raises(ts.QuoteRefused) as refused:
         ts.indicative_quote(stream, side=ts.Side.BUY, amount=100_000_000, now=RECEIVED)
-    assert refused.value.code == "STREAM_GAPPED"
+    assert refused.value.code == "STREAM_GAP_IN_SECTION"
 
 
 def test_chain_breaks_are_diagnosed_by_slot_mayhem_and_instruction() -> None:
@@ -802,3 +802,119 @@ def test_the_backtest_compares_only_trades_of_the_quoted_fee_tier() -> None:
     assert counts["BUY:buy:n"] == 1 and counts["SELL:sell:n"] == 1
     assert counts.get("BUY:buy:minimum_above_actual", 0) == 0
     assert counts.get("SELL:sell:minimum_above_actual", 0) == 0
+
+
+# -- v4: non-SOL quote trades (the 413-byte TradeEvent) and closed notice gaps --------
+
+QUOTE_TOKEN = key("stream-quote-token")
+
+
+def _quoted(pre: tuple[int, int], *, mint: str, amount: int) -> bytes:
+    """A buy quoted in another token, as pump.fun now logs it: `sol_*` fields
+    zero, the amounts in `quote_*` (the shape PILOT_01's 413-byte events had)."""
+    vs, vt = pre
+    tokens = vt * (amount - 1) // (vs + amount - 1)
+    fields = {
+        "mint": mint,
+        "sol_amount": 0,
+        "token_amount": tokens,
+        "is_buy": True,
+        "user": key("stream-trader"),
+        "timestamp": int((RECEIVED - timedelta(seconds=1)).timestamp()),
+        "virtual_sol_reserves": 0,
+        "virtual_token_reserves": vt - tokens,
+        "real_sol_reserves": 0,
+        "real_token_reserves": vt - tokens - 279_900_000_000_000,
+        "fee_recipient": key("stream-fee"),
+        "fee_basis_points": 95,
+        "fee": -(-amount * 95 // 10_000),
+        "creator": key("stream-creator"),
+        "creator_fee_basis_points": 30,
+        "creator_fee": -(-amount * 30 // 10_000),
+        "track_volume": False,
+        "total_unclaimed_tokens": 0,
+        "total_claimed_tokens": 0,
+        "current_sol_volume": 0,
+        "last_update_timestamp": 0,
+        "ix_name": "buy_exact_quote_in",
+        "mayhem_mode": False,
+        "cashback_fee_basis_points": 0,
+        "cashback": 0,
+        "buyback_fee_basis_points": 0,
+        "buyback_fee": 0,
+        "shareholders": [],
+        "quote_mint": QUOTE_TOKEN,
+        "quote_amount": amount,
+        "virtual_quote_reserves": vs + amount,
+        "real_quote_reserves": vs + amount - START[0],
+        "holder_rewards_bps": 0,
+        "holder_rewards": 0,
+        "creator_fee_unclaimed": 0,
+        "quote_transfer_fee": 0,
+        "block0_fee": 0,
+    }
+    return anchor_event_discriminator("TradeEvent") + encode(PUMP_TRADE, fields)
+
+
+def test_another_mints_non_sol_quote_trade_is_foreign_not_a_gap() -> None:
+    """PILOT_01: such events (zero `sol_amount`) failed the reserve check
+    before the mint check and every one became a DECODE_FAILED gap."""
+    stream, state = _stream(), START
+    ours, state = _event(state, buy=True, sol=300_000_000)
+    other = _quoted(START, mint=key("other-mint"), amount=5_000_000)
+    assert len(other) == 413  # the length PILOT_01 saw
+    stream.accept(_note("mixed", 10, [other, ours]), RECEIVED)
+    report = stream.finish()
+    assert report["gaps"] == {} and report["foreign_events"] == 1
+    assert report["trades"] == 1 and report["non_sol_quote_trades"] == 0
+
+
+def test_our_own_non_sol_quote_trade_is_decoded_and_never_quoted() -> None:
+    stream = _stream()
+    stream.accept(_note("quoted", 10, [_quoted(START, mint=MINT, amount=5_000_000)]), RECEIVED)
+    stream.tick(RECEIVED + timedelta(seconds=ts.REORDER_HOLD_SECONDS + 1))
+    (trade,) = stream.trades
+    assert trade.quote_mint == QUOTE_TOKEN and ts.trade_record(trade)["quote_mint"] == QUOTE_TOKEN
+    assert stream.finish()["non_sol_quote_trades"] == 1
+    with pytest.raises(ts.QuoteRefused, match="NON_SOL_QUOTE_NOT_MODELLED"):
+        ts.indicative_quote(
+            stream, side=ts.Side.BUY, amount=10_000_000, now=RECEIVED + timedelta(seconds=5)
+        )
+
+
+def _truncated(label: str, slot: int) -> dict[str, Any]:
+    note = _note(label, slot, [])
+    note["value"]["logs"] = [f"Program {PUMP_FUN_PROGRAM} invoke [1]", "Log truncated"]
+    return note
+
+
+def test_a_notice_gap_between_two_chained_trades_is_closed_by_the_chain() -> None:
+    stream, state = _stream(), START
+    stream.observe_account(_account(state), 9)  # the anchor: trades chain at once
+    a, state = _event(state, buy=True, sol=200_000_000)
+    stream.accept(_note("before", 10, [a]), RECEIVED)
+    stream.accept(_truncated("hidden", 11), RECEIVED)
+    assert stream.section_gaps() == 1  # open until a later trade chains
+    with pytest.raises(ts.QuoteRefused, match="STREAM_GAP_IN_SECTION"):
+        ts.indicative_quote(stream, side=ts.Side.BUY, amount=10_000_000, now=RECEIVED)
+    b, state = _event(state, buy=True, sol=210_000_000)
+    stream.accept(_note("after", 12, [b]), RECEIVED)
+    assert stream.section_gaps() == 0
+    assert [g["status"] for g in stream.notice_gaps] == ["CLOSED_BY_CHAIN"]
+    report = stream.finish()
+    assert report["gaps_closed_by_chain"] == 1 and report["gaps"] == {"LOG_TRUNCATED": 1}
+    quote = ts.indicative_quote(stream, side=ts.Side.BUY, amount=10_000_000, now=RECEIVED)
+    assert int(quote["minimum_out"]) > 0
+
+
+def test_a_notice_gap_in_the_newest_trades_slot_stays_open() -> None:
+    stream, state = _stream(), START
+    stream.observe_account(_account(state), 9)
+    a, state = _event(state, buy=True, sol=200_000_000)
+    stream.accept(_note("first", 10, [a]), RECEIVED)
+    stream.accept(_truncated("same-slot", 12), RECEIVED)
+    b, state = _event(state, buy=True, sol=210_000_000)
+    stream.accept(_note("same", 12, [b]), RECEIVED)
+    # same slot: the order within it is unknown, so the chain proves nothing
+    assert stream.section_gaps() == 1
+    assert [g["status"] for g in stream.notice_gaps] == ["OPEN"]

@@ -6,11 +6,23 @@ layout, labelled, never on any chain. Nothing is sent anywhere.
 
 import json
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from src.solana.live import pilotfeed as pf
 from src.solana.live import tradestream as ts
-from tests.solana.pilot_support import T0, Curve, Trade, at, note
+from src.solana.live.fixture import key
+from src.solana.programs import PUMP_FUN_PROGRAM
+from tests.solana.pilot_support import (
+    T0,
+    Curve,
+    PostDrive,
+    Trade,
+    at,
+    ata,
+    mint_account,
+    note,
+)
 
 
 class Drive:
@@ -19,7 +31,7 @@ class Drive:
     def __init__(self, curve: Curve, detected: float = 0.5) -> None:
         self.curve = curve
         self.creation = curve.trade(at(-1), trader="creator", label=f"{curve.name}-create")
-        self.feed = pf.PilotFeed(started_at=T0)
+        self.feed = pf.PilotFeed(started_at=T0, creation_join=True)
         self.feed.advance(at(detected))
         self.follow = self.feed.detect(
             curve.launch(self.creation, at(detected)), at(detected), follow=True, reason="FOLLOWED"
@@ -365,3 +377,141 @@ def test_the_bundle_admits_trades_only_from_their_admission() -> None:
     assert {i["at"] for i in instants} == {s["at"] for s in drive.decisions()}
     for window in (o for o in launch["observations"] if o["kind"] == "TRADE_COVERAGE"):
         assert window["facts"]["end"] < window["known_at"]  # never past its instant
+
+
+# -- v2: post-launch selection and the security prerequisites -------------------------
+
+
+def _busy(drive: PostDrive, count: int = 80) -> None:
+    """Rising buys from seven traders; only what follows the follow is streamed."""
+    seconds = 2.0
+    for i in range(count):
+        buy = i % 6 != 5
+        trade = drive.curve.trade(
+            at(seconds - 0.4),
+            trader=f"p{i % 7}",
+            buy=buy,
+            amount=200_000_000 + 7_000_000 * i if buy else 2_000_000_000_000,
+        )
+        drive.logs(trade, seconds)
+        drive.policy(seconds + 0.1)
+        seconds += 5
+
+
+def test_a_curve_is_followed_only_after_its_screen_and_holder_read() -> None:
+    drive = PostDrive(Curve("post"))
+    _busy(drive)
+    purposes = [r.purpose for r in drive.reads]
+    assert purposes[:2] == [pf.SCREEN, pf.HOLDERS] and pf.CREATION not in purposes
+    follow = drive.feed.follows[drive.curve.mint]
+    follow_at = datetime.fromisoformat(follow.join["known_at"])
+    assert follow_at >= at(pf.MIN_CANDIDATE_AGE_SECONDS)  # never at the launch
+    assert follow.join["status"] == "POST_LAUNCH"
+    assert follow.join["history_before_subscription"] == "UNKNOWN"
+    security = follow.security
+    assert security["screen"]["mint"]["mint_authority"] is None
+    assert security["holders"]["status"] == "DECODED"
+    assert Decimal(security["holders"]["top10_share_excl_curve"]) <= pf.MAX_TOP10_SHARE
+    # nothing before the subscription is in the stream
+    assert all(t.received_at >= follow_at for t in follow.stream.received)
+    drive.feed.finish(drive.feed.now, "TEST_END")
+    bundle, _ = pf.evidence_bundle(
+        drive.feed, run_id="r", label="F", started_at=_iso(0), ended_at=_iso(500), stop_reason="x"
+    )
+    (launch,) = bundle["launches"]
+    kinds = {o["kind"] for o in launch["observations"]}
+    assert {"MINT_READ", "HOLDER_READ"} <= kinds
+    windows = [o for o in launch["observations"] if o["kind"] == "TRADE_COVERAGE"]
+    assert windows and all(
+        w["facts"]["observation"] == "SECTION" and w["facts"]["history_before"] == "UNKNOWN"
+        for w in windows
+    )
+
+
+def test_a_mint_with_its_authority_is_never_followed() -> None:
+    drive = PostDrive(Curve("authority"), authority=key("still-minting"))
+    _busy(drive, 40)
+    assert drive.feed.pool[drive.curve.mint].state == "REJECTED:MINT_AUTHORITY_PRESENT"
+    assert drive.feed.follows == {}
+    assert [r.purpose for r in drive.reads] == [pf.SCREEN]  # rejected for good: one screen
+
+
+def test_concentrated_holders_are_never_followed() -> None:
+    whale = [(key("whale"), 400 * 10**12)] + [(key(f"h{i}"), 10**12) for i in range(9)]
+    drive = PostDrive(Curve("whale"), holders=whale)
+    _busy(drive, 40)
+    assert drive.feed.pool[drive.curve.mint].state == "REJECTED:HOLDER_CONCENTRATION_ABOVE_LIMIT"
+    assert drive.feed.follows == {}
+
+
+def test_a_missing_holder_read_prevents_the_follow() -> None:
+    drive = PostDrive(Curve("unread"))
+    for i in range(30):  # unseen buys: the curve has liquidity and net inflow
+        drive.curve.trade(at(2 + 4 * i), trader=f"u{i % 5}", amount=300_000_000)
+    drive.feed.advance(at(150))
+    (screen,) = drive.feed.wanted_reads(at(150))
+    drive.feed.requested(screen, at(150))
+    drive.feed.read_done(screen, "ANSWERED", drive._answer(screen), at(150.5))
+    (holders,) = drive.feed.wanted_reads(at(151))
+    assert holders.purpose == pf.HOLDERS
+    drive.feed.skipped(holders, at(151), "CAP")
+    assert drive.feed.pool[drive.curve.mint].state.startswith("REJECTED:HOLDERS_")
+    assert drive.feed.due_follows() == []
+
+
+def test_the_holder_read_recognises_the_curve_vault_and_the_creator() -> None:
+    curve = Curve("vault")
+    creation = curve.trade(at(-1), trader="creator", label="vault-create")
+    launch = curve.launch(creation, at(0))
+    screen = pf.screen_facts(
+        launch,
+        mint_account(),
+        {"owner": PUMP_FUN_PROGRAM, "lamports": 1, "data": curve.account()},
+    )
+    supply = 10**15
+    answer = {
+        "slot": 1,
+        "accounts": [
+            {"address": ata(curve.curve, curve.mint), "amount": str(800 * 10**12)},
+            {"address": ata(str(launch.creator), curve.mint), "amount": str(50 * 10**12)},
+            {"address": key("someone"), "amount": str(10 * 10**12)},
+        ],
+    }
+    facts = pf.holder_read_facts(launch, screen, answer, creator=launch.creator)
+    assert facts["status"] == "DECODED"
+    assert Decimal(facts["top10_share_excl_curve"]) == Decimal(60 * 10**12) / supply
+    assert facts["creator_among_top"] is True
+    without_vault = {"slot": 1, "accounts": answer["accounts"][1:]}
+    assert (
+        pf.holder_read_facts(launch, screen, without_vault, creator=launch.creator)["status"]
+        == "CURVE_VAULT_NOT_AMONG_LARGEST"
+    )
+
+
+def test_a_follow_is_released_at_its_message_share() -> None:
+    drive = PostDrive(Curve("share"))
+    _busy(drive, 40)
+    follow = drive.feed.follows[drive.curve.mint]
+    follow.frames = pf.FOLLOW_MESSAGE_SHARE
+    assert (drive.curve.mint, "MESSAGE_SHARE") in drive.feed.due_releases(drive.feed.now)
+
+
+def test_the_post_launch_journal_replays_to_the_same_state() -> None:
+    drive = PostDrive(Curve("post-replay"))
+    _busy(drive, 60)
+    drive.feed.finish(drive.feed.now, "TEST_END")
+    follows = sorted(drive.feed.follows.values(), key=lambda f: f.number)
+    result = json.loads(
+        json.dumps(
+            {
+                "feed_started_at": drive.feed.started_at.isoformat(),
+                "feed_run_seconds": 1_800.0,
+                "plan": {"limits": {"creation_join": False}, "history": []},
+                "events": drive.feed.events,
+                "follows": [drive.feed.follow_report(f) for f in follows],
+            },
+            default=str,
+        )
+    )
+    again = pf.replay(result)
+    assert again.digest() == drive.feed.digest()

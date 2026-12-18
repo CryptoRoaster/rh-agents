@@ -1,4 +1,4 @@
-"""The stream paper pilot's causal state (RH-STREAM-PAPER-PILOT-01): pure, no I/O.
+"""The stream paper pilot's causal state (RH-STREAM-PAPER-PILOT-01, -02): pure, no I/O.
 
 `stream_pilot` (the live run) and `replay` (offline, from the run's private
 result file) drive the same `PilotFeed` with the same inputs in the same
@@ -38,21 +38,53 @@ What the feed knows, and when:
   `rh-solana-evidence-v1` bundle whose every observation carries the instant
   it became known; a coverage window per eligible instant starts at
   detection only when the join was proven by then.
+
+v2 (RH-POST-LAUNCH-PAPER-PILOT-02): **post-launch selection.** A detected
+curve is no longer followed at detection (PILOT_01: a sniped launch floods
+the log stream with failed transactions and the launch block cannot be
+joined). Detections, and launches of earlier runs (`history`), wait in a
+pool. A batched `getMultipleAccounts` *screen* of mint and curve (one read,
+≤ `SCREEN_MAX_CANDIDATES` launches) measures each candidate's current state;
+`_select` then chooses deterministically among those that pass every rule of
+`SELECTION_RULES` (age only as a floor against the launch burst, never as a
+signal): a standard SOL curve, not complete, mint and freeze authority
+revoked and no restrictive or unknown extension (security before anything
+else), real SOL liquidity, and positive net inflow since a baseline at least
+`MIN_BASELINE_SECONDS` earlier (an earlier screen, MEASURED, or the
+provider's detection claim, PROVIDER_STATED). Highest inflow per minute
+wins. Its holders are read next (`getTokenLargestAccounts`; the curve's own
+vault recognised by its address): top-10 outside the curve above
+`MAX_TOP10_SHARE` rejects it. Only then is it followed (`start_follow`),
+from that moment on: no creation join; the history before the subscription
+is labelled UNKNOWN and the coverage is the observed section
+(`observation: SECTION`), never extended backwards.
 """
 
+import base64
+import binascii
 import hashlib
 import json
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from typing import Any, Final
 from uuid import NAMESPACE_URL, uuid5
 
 from src.solana import transactions as tx
+from src.solana.accounts import (
+    AccountLayoutError,
+    decode_bonding_curve,
+    decode_mint,
+    is_associated_token_account_of,
+    is_bonding_curve_of,
+)
 from src.solana.live import streamdiag
 from src.solana.live import tradestream as ts
+from src.solana.programs import PUMP_FUN_PROGRAM
 
-RULES: Final = "stream-pilot-feed-v1"
+RULES: Final = "stream-pilot-feed-v2"
 BUNDLE_FORMAT: Final = streamdiag.BUNDLE_FORMAT
 GRID_SECONDS: Final = streamdiag.GRID_SECONDS
 FILL_DELAY_SECONDS: Final = 5.0
@@ -80,6 +112,35 @@ JOIN_FETCH: Final = "JOIN_FETCH"
 BREAK_LISTING: Final = "BREAK_LISTING"
 BREAK_FETCH: Final = "BREAK_FETCH"
 LISTINGS: Final = frozenset({JOIN_LISTING, BREAK_LISTING})
+SCREEN: Final = "SCREEN"
+HOLDERS: Final = "HOLDERS"
+SELECTION_PURPOSES: Final = frozenset({SCREEN, HOLDERS})
+
+# -- post-launch selection (v2), fixed before the run (bound by the plan) ----------
+SELECTION_RULES: Final = "post-launch-selection-v1"
+# A floor against the launch burst only (snipers, failed-transaction floods);
+# age never ranks a candidate.
+MIN_CANDIDATE_AGE_SECONDS: Final = 120.0
+SCREEN_INTERVAL_SECONDS: Final = 60.0
+MIN_BASELINE_SECONDS: Final = 30.0
+MAX_BASELINE_SECONDS: Final = 900.0
+SCREEN_MAX_CANDIDATES: Final = 50  # mint + curve each: 100 accounts per read
+MAX_SCREEN_READS: Final = 5
+MAX_HOLDER_READS: Final = 4
+HISTORY_LIMIT: Final = 24
+# Exit feasibility for a 0.1 SOL paper position: at least ten times the entry.
+MIN_LIQUIDITY_LAMPORTS: Final = 1_000_000_000
+# Net demand since the baseline at least one paper position's size: a curve
+# whose buyers and sellers cancel out (or round to a few lamports) is no
+# market for an entry, whatever its activity.
+MIN_NET_INFLOW_LAMPORTS: Final = ENTRY_QUOTE_LAMPORTS
+# `RiskLimits.max_top_ten_holder_fraction` (src/core/models.py), restated and
+# pinned by a test: the system's chosen limit, not one invented here.
+MAX_TOP10_SHARE: Final = Decimal("0.35")
+# One followed curve may spend at most this many notifications: four follows
+# stay under the run's 10 000 messages whatever one launch draws.
+FOLLOW_MESSAGE_SHARE: Final = 2_400
+LAMPORTS_PER_SOL: Final = 1_000_000_000
 
 
 def _at(value: Any) -> datetime:
@@ -103,6 +164,26 @@ class Launch:
     creation_signature: str
     detected_at: str
     creator: str | None = None  # PumpPortal's claim (PROVIDER_STATED)
+    # PumpPortal's `vSolInBondingCurve` at detection, decimal SOL text
+    # (PROVIDER_STATED): a selection baseline, never a measured state.
+    v_sol_at_detection: str | None = None
+
+
+@dataclass
+class Candidate:
+    """A launch waiting in the pool (v2): screened, maybe chosen, maybe followed."""
+
+    launch: Launch
+    origin: str  # RUN (detected in this run) or HISTORY (an earlier run's detection)
+    pooled_at: datetime
+    screens: list[dict[str, Any]] = field(default_factory=list)
+    state: str = "POOLED"  # POOLED, SELECTED, CHOSEN, FOLLOWED, REJECTED:<why>
+    selection: dict[str, Any] | None = None
+    holders: dict[str, Any] | None = None
+
+    @property
+    def detected(self) -> datetime:
+        return _at(self.launch.detected_at)
 
 
 @dataclass
@@ -122,6 +203,10 @@ class Follow:
     complete: bool = False
     last_trade_received: datetime | None = None
     requested: set[str] = field(default_factory=set)
+    non_sol_quote: bool = False
+    frames: int = 0  # notifications of this follow (logs and account)
+    # v2: the security evidence that let it be followed (screen and holders).
+    security: dict[str, Any] | None = None
 
     @property
     def detected(self) -> datetime:
@@ -141,9 +226,14 @@ class ReadRequest:
     before: str | None = None
     until: str | None = None
     gap: str | None = None
+    accounts: tuple[str, ...] | None = None  # SCREEN: mint, curve per candidate
 
     def as_json(self) -> dict[str, Any]:
-        return {k: v for k, v in vars(self).items() if v is not None}
+        return {
+            k: list(v) if isinstance(v, tuple) else v
+            for k, v in vars(self).items()
+            if v is not None
+        }
 
     @staticmethod
     def of(value: Mapping[str, Any]) -> "ReadRequest":
@@ -156,6 +246,7 @@ class ReadRequest:
             before=value.get("before"),
             until=value.get("until"),
             gap=value.get("gap"),
+            accounts=None if value.get("accounts") is None else tuple(value["accounts"]),
         )
 
 
@@ -181,6 +272,161 @@ def interval_listing(listing: Sequence[Any], streamed: set[str]) -> dict[str, An
     }
 
 
+# -- v2: screen and holder facts (pure) ------------------------------------------------
+
+
+def _share(amount: int, supply: int) -> str | None:
+    if supply <= 0:
+        return None
+    exact = Decimal(amount) / Decimal(supply)
+    return format(exact.quantize(Decimal("0.000001"), rounding=ROUND_HALF_EVEN), "f")
+
+
+def _account_bytes(value: Any) -> tuple[bytes, str] | None:
+    """(data, owner) of one screened account; None when it does not exist."""
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise ValueError("account malformed")
+    data, owner = value.get("data"), value.get("owner")
+    if not isinstance(data, str) or not isinstance(owner, str):
+        raise ValueError("account malformed")
+    return base64.b64decode(data, validate=True), owner
+
+
+def screen_facts(launch: Launch, mint_value: Any, curve_value: Any) -> dict[str, Any]:
+    """One candidate's mint and curve as a screen read them (MEASURED)."""
+    facts: dict[str, Any] = {"mint_status": "DECODED", "curve_status": "DECODED"}
+    try:
+        raw = _account_bytes(mint_value)
+        if raw is None:
+            facts["mint_status"] = "NOT_FOUND"
+        else:
+            mint = decode_mint(*raw)
+            facts["mint"] = {
+                "token_program": mint.token_program,
+                "supply_raw": str(mint.supply_raw),
+                "decimals": mint.decimals,
+                "mint_authority": mint.mint_authority,
+                "freeze_authority": mint.freeze_authority,
+                "extensions": list(mint.extensions),
+                "restrictive_extensions": list(mint.restrictive_extensions),
+                "unknown_extensions": list(mint.unknown_extensions),
+            }
+    except (AccountLayoutError, ValueError, binascii.Error):
+        facts["mint_status"] = "LAYOUT_ERROR"
+    try:
+        raw = _account_bytes(curve_value)
+        if raw is None:
+            facts["curve_status"] = "NOT_FOUND"
+        elif raw[1] != PUMP_FUN_PROGRAM:
+            facts["curve_status"] = "OWNER_MISMATCH"
+        else:
+            curve = decode_bonding_curve(raw[0])
+            facts["curve"] = {
+                "virtual_sol": curve.virtual_quote_reserves,
+                "virtual_token": curve.virtual_token_reserves,
+                "real_sol": curve.real_quote_reserves,
+                "real_token": curve.real_token_reserves,
+                "token_total_supply": curve.token_total_supply,
+                "complete": curve.complete,
+                "mayhem": curve.is_mayhem_mode,
+                "quote_mint": curve.quote_mint,
+                "creator": curve.creator,
+            }
+    except (AccountLayoutError, ValueError, binascii.Error):
+        facts["curve_status"] = "LAYOUT_ERROR"
+    facts["curve_derived_from_mint"] = is_bonding_curve_of(launch.curve, launch.mint)
+    return facts
+
+
+def holder_read_facts(
+    launch: Launch, screen: Mapping[str, Any], answer: Any, *, creator: str | None
+) -> dict[str, Any]:
+    """Concentration among the largest token accounts, the curve's own vault
+    apart: recognised by its address (the curve's associated token account
+    under the mint's token program), so no owner read is needed. A vault not
+    among them fails closed (the shares would include the curve)."""
+    values = answer.get("accounts") if isinstance(answer, Mapping) else None
+    slot = answer.get("slot") if isinstance(answer, Mapping) else None
+    mint = screen.get("mint") if isinstance(screen.get("mint"), Mapping) else None
+    if mint is None:
+        return {"status": "MINT_NOT_READ"}
+    if not isinstance(values, list) or not 1 <= len(values) <= 20:
+        return {"status": "MALFORMED_RESPONSE"}
+    accounts: list[tuple[str, int]] = []
+    for item in values:
+        address = item.get("address") if isinstance(item, Mapping) else None
+        amount = item.get("amount") if isinstance(item, Mapping) else None
+        if not isinstance(address, str) or not isinstance(amount, str) or not amount.isdigit():
+            return {"status": "MALFORMED_RESPONSE"}
+        accounts.append((address, int(amount)))
+    program, supply = str(mint["token_program"]), int(mint["supply_raw"])
+    vault = [
+        amount
+        for address, amount in accounts
+        if is_associated_token_account_of(address, launch.curve, launch.mint, program)
+    ]
+    others = sorted(
+        (
+            (address, amount)
+            for address, amount in accounts
+            if not is_associated_token_account_of(address, launch.curve, launch.mint, program)
+        ),
+        key=lambda item: -item[1],
+    )
+    creator_held = sum(
+        amount
+        for address, amount in others
+        if is_associated_token_account_of(address, creator, launch.mint, program)
+    )
+    facts: dict[str, Any] = {
+        "status": "DECODED" if vault else "CURVE_VAULT_NOT_AMONG_LARGEST",
+        "slot": slot,
+        "accounts_seen": len(accounts),
+        "scope": "largest token accounts only (≤ 20); smaller holders are UNKNOWN",
+        "curve_vault": "RECOGNISED_BY_ADDRESS" if vault else "NOT_AMONG_LARGEST",
+        "curve_held_share": _share(sum(vault), supply),
+        "top1_share_excl_curve": _share(others[0][1], supply) if others else None,
+        "top10_share_excl_curve": _share(sum(amount for _, amount in others[:10]), supply),
+        "creator_among_top": creator is not None and creator_held > 0,
+        "creator_held_share": _share(creator_held, supply) if creator_held else None,
+        "supply_basis": "screen mint read",
+        "owners": "NOT_READ (curve vault and creator recognised by address)",
+    }
+    return facts
+
+
+def _lamports(sol_text: str | None) -> int | None:
+    try:
+        value = Decimal(str(sol_text)) * LAMPORTS_PER_SOL if sol_text is not None else None
+    except (InvalidOperation, ValueError):
+        return None
+    return None if value is None or not value.is_finite() or value <= 0 else int(value)
+
+
+# Refusals that cannot change while a candidate waits: it leaves the pool.
+PERMANENT_REFUSALS: Final = frozenset(
+    {
+        # judged only past the age floor: a mint or curve still missing at
+        # `confirmed` then is gone (failed creation, closed), not lagging
+        "MINT_NOT_FOUND",
+        "MINT_LAYOUT_ERROR",
+        "CURVE_NOT_FOUND",
+        "CURVE_LAYOUT_ERROR",
+        "CURVE_NOT_DERIVED_FROM_MINT",
+        "CURVE_OWNER_MISMATCH",
+        "NON_SOL_QUOTE",
+        "MAYHEM_CURVE",
+        "CURVE_COMPLETE",
+        "MINT_AUTHORITY_PRESENT",
+        "FREEZE_AUTHORITY_PRESENT",
+        "RESTRICTIVE_EXTENSION_PRESENT",
+        "UNRECOGNISED_TOKEN_EXTENSION",
+    }
+)
+
+
 class PilotFeed:
     """Everything the pilot knows, fed in receipt order; see the module text."""
 
@@ -191,10 +437,29 @@ class PilotFeed:
         entry_quote_lamports: int = ENTRY_QUOTE_LAMPORTS,
         grid_seconds: float = GRID_SECONDS,
         fill_delay_seconds: float = FILL_DELAY_SECONDS,
+        history: Sequence[Launch] = (),
+        creation_join: bool = False,
+        run_seconds: float | None = None,
+        max_follows: int = 4,
+        min_remaining_seconds: float = 240.0,
     ) -> None:
         if not 0 < fill_delay_seconds < grid_seconds:
             raise ValueError("the fill instant lies between two decision instants")
         self.started_at = started_at
+        self.creation_join = creation_join
+        self.run_end = (
+            None if run_seconds is None else started_at + timedelta(seconds=float(run_seconds))
+        )
+        self.max_follows, self.min_remaining = max_follows, min_remaining_seconds
+        self.pool: dict[str, Candidate] = {}
+        for launch in list(history)[:HISTORY_LIMIT]:
+            self.pool.setdefault(launch.mint, Candidate(launch, "HISTORY", started_at))
+        self.screens: list[dict[str, Any]] = []
+        self.selection_keys: set[str] = set()
+        self.screens_requested = 0
+        self.holders_requested = 0
+        self.last_screen_requested: datetime | None = None
+        self.in_flight: set[str] = set()
         self.entry_quote_lamports = entry_quote_lamports
         self.grid_seconds, self.fill_delay = grid_seconds, fill_delay_seconds
         self.follows: dict[str, Follow] = {}
@@ -254,10 +519,7 @@ class PilotFeed:
         stream = follow.stream
         raw = streamdiag._snapshot(stream, at, self.last_frame_at)
         ok, reasons = streamdiag.eligibility(raw)
-        section = stream.current_section
-        in_section = (
-            0 if section is None else sum(stream.metrics.gaps.values()) - section["gaps_at_open"]
-        )
+        in_section = stream.section_gaps()
         if in_section:
             reasons.append("GAP_IN_SECTION")
         if follow.released_at is not None and at >= follow.released_at:
@@ -321,6 +583,8 @@ class PilotFeed:
         """A PumpPortal claim; `follow` subscribes it now (the live run decided)."""
         at = self._time(at)
         self._event("detect", at, launch=vars(launch), follow=follow, reason=reason)
+        if reason == "POOLED" and launch.mint not in self.pool:
+            self.pool[launch.mint] = Candidate(launch, "RUN", at)
         if not follow:
             return None
         if launch.mint in self.follows:
@@ -332,13 +596,57 @@ class PilotFeed:
         self.follows[launch.mint] = made
         return made
 
+    def start_follow(self, mint: str, at: datetime) -> Follow:
+        """v2: the chosen candidate is subscribed now (the live run did it)."""
+        at = self._time(at)
+        candidate = self.pool[mint]
+        if candidate.state != "CHOSEN" or mint in self.follows:
+            raise ValueError("only a chosen candidate is followed, once")
+        self._event("follow", at, mint=mint)
+        candidate.state = "FOLLOWED"
+        launch = candidate.launch
+        stream = ts.CurveTradeStream(
+            mint=launch.mint, curve=launch.curve, enabled=True, journal_limit=JOURNAL_LIMIT
+        )
+        made = Follow(
+            launch=launch,
+            number=len(self.follows) + 1,
+            stream=stream,
+            subscribed_at=at,
+            join={
+                "status": "POST_LAUNCH",
+                "history_before_subscription": "UNKNOWN",
+                "known_at": at.isoformat(),
+            },
+            security={
+                "origin": candidate.origin,
+                "screen": candidate.screens[-1],
+                "holders": candidate.holders,
+                "selection": candidate.selection,
+            },
+        )
+        self.follows[mint] = made
+        return made
+
+    def unchoose(self, mint: str, at: datetime, reason: str) -> None:
+        """v2: a chosen candidate the live run could not follow (journaled)."""
+        at = self._time(at)
+        self._event("unchoose", at, mint=mint, reason=reason)
+        self.pool[mint].state = f"REJECTED:{reason}"[:60]
+
+    def due_follows(self) -> list[Launch]:
+        """The chosen candidates the live run should subscribe now (pure)."""
+        return [c.launch for c in self.pool.values() if c.state == "CHOSEN"]
+
     def logs(self, mint: str, result: Mapping[str, Any], at: datetime, *, seq: int) -> None:
         at = self._time(at)
         follow = self.follows[mint]
         self.last_frame_at = at
+        follow.frames += 1
         fresh = follow.stream.accept(result, at, seq=seq)
         for trade in fresh:
             follow.mayhem = follow.mayhem or trade.mayhem
+            follow.non_sol_quote = follow.non_sol_quote or trade.quote_mint is not None
             follow.last_trade_received = at
         self._tick_all(at)
         self._evaluate(at)
@@ -356,6 +664,7 @@ class PilotFeed:
         at = self._time(at)
         follow = self.follows[mint]
         self.last_frame_at = at
+        follow.frames += 1
         follow.stream.observe_account(data, slot, at, seq=seq, lamports=lamports)
         last = follow.stream.journal[-1] if follow.stream.journal else {}
         if last.get("kind") == "account" and last.get("status") == "DECODED":
@@ -377,18 +686,36 @@ class PilotFeed:
         self._event("release", at, mint=mint, reason=reason)
         follow.released_at, follow.release_reason = at, reason
         status = str(follow.join.get("status"))
-        if status not in JOINED and not status.startswith("PARTIAL"):
+        if status not in JOINED and not status.startswith("PARTIAL") and status != "POST_LAUNCH":
             follow.join = {"status": "PARTIAL:RELEASED_BEFORE_PROOF", "known_at": at.isoformat()}
 
     def requested(self, request: ReadRequest, at: datetime) -> None:
         at = self._time(at)
         self._event("read_requested", at, request=request.as_json())
+        if request.purpose in SELECTION_PURPOSES:
+            self.selection_keys.add(request.key)
+            self.in_flight.add(request.key)
+            if request.purpose == SCREEN:
+                self.screens_requested += 1
+                self.last_screen_requested = at
+            else:
+                self.holders_requested += 1
+            return
         self.follows[request.mint].requested.add(request.key)
 
     def skipped(self, request: ReadRequest, at: datetime, reason: str) -> None:
         """A read the run could not send (budget, cap, stop): the gap stays unproven."""
         at = self._time(at)
         self._event("read_skipped", at, request=request.as_json(), reason=reason)
+        if request.purpose in SELECTION_PURPOSES:
+            self.selection_keys.add(request.key)
+            if request.purpose == SCREEN:
+                self.screens_requested += 1  # a skipped screen still counts: no retry
+                self.last_screen_requested = at
+            else:
+                self.holders_requested += 1
+                self.pool[request.mint].state = f"REJECTED:HOLDERS_READ_{reason}"[:60]
+            return
         follow = self.follows[request.mint]
         follow.requested.add(request.key)
         self._failed(follow, request, f"READ_{reason}"[:60], at)
@@ -400,6 +727,13 @@ class PilotFeed:
         entry = self._event(
             "read_done", at, request=request.as_json(), outcome=outcome, answer=answer
         )
+        if request.purpose in SELECTION_PURPOSES:
+            self.in_flight.discard(request.key)
+            if request.purpose == SCREEN:
+                self._screen(request, outcome, answer, at)
+            else:
+                self._holders(request, outcome, answer, at)
+            return entry
         follow = self.follows[request.mint]
         if follow.released_at is not None:
             return entry  # kept as evidence of the call; no instant after a release counts
@@ -417,6 +751,238 @@ class PilotFeed:
             self._failed(follow, request, f"{request.purpose}_{type(error).__name__}"[:60], at)
         self._evaluate(at)
         return entry
+
+    # -- v2: post-launch selection --------------------------------------------------------
+
+    def _screen(self, request: ReadRequest, outcome: str, answer: Any, at: datetime) -> None:
+        accounts = list(request.accounts or ())
+        mints = accounts[0::2]
+        entry: dict[str, Any] = {
+            "key": request.key,
+            "at": at.isoformat(),
+            "outcome": outcome,
+            "candidates": len(mints),
+            "judged": {},
+            "chosen": None,
+        }
+        self.screens.append(entry)
+        values = answer.get("accounts") if isinstance(answer, Mapping) else None
+        slot = answer.get("slot") if isinstance(answer, Mapping) else None
+        if outcome != "ANSWERED" or not isinstance(values, list) or len(values) != len(accounts):
+            entry["outcome"] = outcome if outcome != "ANSWERED" else "MALFORMED_RESPONSE"
+            return
+        entry["slot"] = slot
+        for index, mint in enumerate(mints):
+            candidate = self.pool.get(mint)
+            if candidate is None or candidate.state != "POOLED":
+                continue
+            facts = screen_facts(candidate.launch, values[2 * index], values[2 * index + 1])
+            candidate.screens.append(
+                {"key": request.key, "at": at.isoformat(), "slot": slot, **facts}
+            )
+        self._select(at, entry)
+
+    def _baseline(self, candidate: Candidate, at: datetime) -> dict[str, Any] | None:
+        """The newest state at least `MIN_BASELINE_SECONDS` and at most
+        `MAX_BASELINE_SECONDS` before `at`: an earlier screen (MEASURED), else
+        the detection claim (PROVIDER_STATED)."""
+        low, high = MIN_BASELINE_SECONDS, MAX_BASELINE_SECONDS
+        for earlier in reversed(candidate.screens[:-1]):
+            curve = earlier.get("curve")
+            seconds = (at - _at(earlier["at"])).total_seconds()
+            if isinstance(curve, Mapping) and low <= seconds <= high:
+                return {
+                    "virtual_sol": int(curve["virtual_sol"]),
+                    "seconds": seconds,
+                    "basis": "MEASURED",
+                    "source": f"screen:{earlier['key']}",
+                }
+        stated = _lamports(candidate.launch.v_sol_at_detection)
+        seconds = (at - candidate.detected).total_seconds()
+        if stated is not None and low <= seconds <= high:
+            return {
+                "virtual_sol": stated,
+                "seconds": seconds,
+                "basis": "PROVIDER_STATED",
+                "source": "pumpportal:subscribeNewToken:vSolInBondingCurve",
+            }
+        return None
+
+    def _judge(self, candidate: Candidate, at: datetime) -> tuple[str | None, dict[str, Any]]:
+        """`SELECTION_RULES` on the candidate's newest screen: the first rule
+        it fails, or None and its inflow (SOL per minute since the baseline)."""
+        screen = candidate.screens[-1]
+        if (at - candidate.detected).total_seconds() < MIN_CANDIDATE_AGE_SECONDS:
+            return "AGE_BELOW_FLOOR", {}
+        if screen["mint_status"] != "DECODED":
+            return f"MINT_{screen['mint_status']}", {}
+        if screen["curve_status"] != "DECODED":
+            return f"CURVE_{screen['curve_status']}", {}
+        if not screen["curve_derived_from_mint"]:
+            return "CURVE_NOT_DERIVED_FROM_MINT", {}
+        curve, mint = screen["curve"], screen["mint"]
+        if curve["quote_mint"] is not None and curve["quote_mint"] not in ts.SOL_QUOTE_MINTS:
+            return "NON_SOL_QUOTE", {}
+        if curve["mayhem"]:
+            return "MAYHEM_CURVE", {}
+        if curve["complete"]:
+            return "CURVE_COMPLETE", {}
+        if mint["mint_authority"] is not None:
+            return "MINT_AUTHORITY_PRESENT", {}
+        if mint["freeze_authority"] is not None:
+            return "FREEZE_AUTHORITY_PRESENT", {}
+        if mint["restrictive_extensions"]:
+            return "RESTRICTIVE_EXTENSION_PRESENT", {}
+        if mint["unknown_extensions"]:
+            return "UNRECOGNISED_TOKEN_EXTENSION", {}
+        detail: dict[str, Any] = {"real_sol": int(curve["real_sol"])}
+        if int(curve["real_sol"]) < MIN_LIQUIDITY_LAMPORTS:
+            return "LIQUIDITY_BELOW_MIN", detail
+        baseline = self._baseline(candidate, at)
+        if baseline is None:
+            return "NO_BASELINE", detail
+        inflow = int(curve["virtual_sol"]) - int(baseline["virtual_sol"])
+        rate = (
+            Decimal(inflow) * 60 / Decimal(str(baseline["seconds"])) / LAMPORTS_PER_SOL
+        ).quantize(Decimal("0.000001"))
+        detail.update(baseline=baseline, inflow_lamports=inflow, inflow_sol_per_minute=str(rate))
+        if inflow <= 0:
+            return "NO_NET_INFLOW", detail
+        if inflow < MIN_NET_INFLOW_LAMPORTS:
+            return "NET_INFLOW_BELOW_MIN", detail
+        return None, detail
+
+    def _select(self, at: datetime, entry: dict[str, Any]) -> None:
+        if self.active() or len(self.follows) >= self.max_follows:
+            return
+        if self.holders_requested >= MAX_HOLDER_READS:
+            entry["refusals"] = {"HOLDER_READS_EXHAUSTED": 1}
+            return
+        passing: list[tuple[Decimal, int, str]] = []
+        refusals: Counter[str] = Counter()
+        for candidate in self.pool.values():
+            if candidate.state != "POOLED" or not candidate.screens:
+                continue
+            if candidate.screens[-1]["key"] != entry["key"]:
+                continue
+            code, detail = self._judge(candidate, at)
+            mint = candidate.launch.mint
+            entry["judged"][mint] = {"code": code or "PASSED", **detail}
+            if code is not None:
+                refusals[code] += 1
+                if code in PERMANENT_REFUSALS:
+                    candidate.state = f"REJECTED:{code}"
+                continue
+            passing.append(
+                (Decimal(str(detail["inflow_sol_per_minute"])), int(detail["real_sol"]), mint)
+            )
+        entry["refusals"] = dict(sorted(refusals.items()))
+        entry["passed"] = len(passing)
+        if not passing:
+            return
+        _, _, mint = max(passing)
+        chosen = self.pool[mint]
+        chosen.state = "SELECTED"
+        chosen.selection = {
+            "rules": SELECTION_RULES,
+            "screen": entry["key"],
+            "at": at.isoformat(),
+            "rank": 1,
+            "competitors": len(passing) - 1,
+            **entry["judged"][mint],
+        }
+        entry["chosen"] = mint
+
+    def _holders(self, request: ReadRequest, outcome: str, answer: Any, at: datetime) -> None:
+        candidate = self.pool[request.mint]
+        if candidate.state != "SELECTED":
+            return
+        if outcome != "ANSWERED" or answer is None:
+            candidate.state = f"REJECTED:HOLDERS_{outcome}"[:60]
+            return
+        screen = candidate.screens[-1]
+        curve: Mapping[str, Any] = (
+            screen["curve"] if isinstance(screen.get("curve"), Mapping) else {}
+        )
+        creator = curve.get("creator") or candidate.launch.creator
+        facts = holder_read_facts(candidate.launch, screen, answer, creator=creator)
+        facts["known_at"] = at.isoformat()
+        candidate.holders = facts
+        if facts["status"] != "DECODED":
+            candidate.state = f"REJECTED:HOLDERS_{facts['status']}"[:60]
+            return
+        share = facts.get("top10_share_excl_curve")
+        if share is None or Decimal(str(share)) > MAX_TOP10_SHARE:
+            candidate.state = "REJECTED:HOLDER_CONCENTRATION_ABOVE_LIMIT"
+            return
+        candidate.state = "CHOSEN"
+
+    def _ready(self, candidate: Candidate, now: datetime) -> bool:
+        """Could a screen now let this candidate pass (age and a baseline)?"""
+        if candidate.state != "POOLED":
+            return False
+        if (now - candidate.detected).total_seconds() < MIN_CANDIDATE_AGE_SECONDS:
+            return False
+        if candidate.screens:
+            last = (now - _at(candidate.screens[-1]["at"])).total_seconds()
+            return MIN_BASELINE_SECONDS <= last <= MAX_BASELINE_SECONDS
+        if candidate.origin == "HISTORY":
+            return True  # its first screen is its baseline
+        return _lamports(candidate.launch.v_sol_at_detection) is not None
+
+    def _screen_request(self, now: datetime) -> ReadRequest | None:
+        if self.screens_requested >= MAX_SCREEN_READS or self.in_flight:
+            return None
+        if self.active() or len(self.follows) >= self.max_follows:
+            return None
+        if any(c.state in ("SELECTED", "CHOSEN") for c in self.pool.values()):
+            return None
+        if self.run_end is not None and (self.run_end - now).total_seconds() < self.min_remaining:
+            return None
+        last = self.last_screen_requested
+        if last is not None and (now - last).total_seconds() < SCREEN_INTERVAL_SECONDS:
+            return None
+        if not any(self._ready(c, now) for c in self.pool.values()):
+            return None
+        floor = MIN_CANDIDATE_AGE_SECONDS - SCREEN_INTERVAL_SECONDS
+        waiting = [
+            c
+            for c in self.pool.values()
+            if c.state == "POOLED" and (now - c.detected).total_seconds() >= floor
+        ]
+        waiting.sort(key=lambda c: (c.detected, c.launch.mint), reverse=True)
+        chosen = waiting[:SCREEN_MAX_CANDIDATES]
+        accounts = tuple(key for c in chosen for key in (c.launch.mint, c.launch.curve))
+        return ReadRequest(
+            key=f"screen:{self.screens_requested + 1}",
+            mint="",
+            purpose=SCREEN,
+            method="getMultipleAccounts",
+            accounts=accounts,
+        )
+
+    def selection_report(self) -> dict[str, Any]:
+        return {
+            "rules": SELECTION_RULES,
+            "pool": len(self.pool),
+            "by_origin": dict(sorted(Counter(c.origin for c in self.pool.values()).items())),
+            "states": dict(sorted(Counter(c.state for c in self.pool.values()).items())),
+            "screens_requested": self.screens_requested,
+            "holders_requested": self.holders_requested,
+            "screens": self.screens,
+            "chosen": [
+                {
+                    "mint": c.launch.mint,
+                    "origin": c.origin,
+                    "detected_at": c.launch.detected_at,
+                    "state": c.state,
+                    "selection": c.selection,
+                    "holders": c.holders,
+                }
+                for c in self.pool.values()
+                if c.selection is not None
+            ],
+        }
 
     # -- joins and bridges --------------------------------------------------------------
 
@@ -654,6 +1220,10 @@ class PilotFeed:
             last = max(follow.subscribed_at, follow.last_trade_received or follow.subscribed_at)
             if follow.mayhem:
                 due.append((follow.launch.mint, "MAYHEM_CURVE"))
+            elif follow.non_sol_quote:
+                due.append((follow.launch.mint, "NON_SOL_QUOTE_CURVE"))
+            elif follow.frames >= FOLLOW_MESSAGE_SHARE:
+                due.append((follow.launch.mint, "MESSAGE_SHARE"))
             elif follow.complete:
                 due.append((follow.launch.mint, "CURVE_COMPLETE"))
             elif (now - follow.subscribed_at).total_seconds() >= FOLLOW_SECONDS:
@@ -665,6 +1235,22 @@ class PilotFeed:
     def wanted_reads(self, now: datetime) -> list[ReadRequest]:
         """The reads the evidence needs now, most useful first, none twice."""
         wanted: list[ReadRequest] = []
+        screen = self._screen_request(now)
+        if screen is not None:
+            wanted.append(screen)
+        for candidate in self.pool.values():
+            key = f"{candidate.launch.mint}:holders"
+            if candidate.state == "SELECTED" and key not in self.selection_keys:
+                if self.holders_requested >= MAX_HOLDER_READS:
+                    continue
+                wanted.append(
+                    ReadRequest(
+                        key=key,
+                        mint=candidate.launch.mint,
+                        purpose=HOLDERS,
+                        method="getTokenLargestAccounts",
+                    )
+                )
         margin = timedelta(seconds=FINALIZED_MARGIN_SECONDS)
         for follow in sorted(self.active(), key=lambda f: f.number):
             mint = follow.launch.mint
@@ -673,7 +1259,9 @@ class PilotFeed:
                 if request.key not in f.requested:
                     wanted.append(request)
 
-            if now >= follow.subscribed_at + timedelta(seconds=JOIN_DELAY_SECONDS):
+            if self.creation_join and now >= follow.subscribed_at + timedelta(
+                seconds=JOIN_DELAY_SECONDS
+            ):
                 add(
                     ReadRequest(
                         key=f"{mint}:creation",
@@ -767,6 +1355,9 @@ class PilotFeed:
                 for trade, known, purpose in follow.repairs
             ],
             "stream": follow.stream.report(),
+            "frames": follow.frames,
+            "non_sol_quote": follow.non_sol_quote,
+            "security": follow.security,
             "journal": follow.stream.journal,
         }
 
@@ -774,6 +1365,7 @@ class PilotFeed:
         """What two drives of the same inputs must agree on."""
         return _digest(
             {
+                "selection": self.selection_report(),
                 "snapshots": self.snapshots,
                 "follows": [
                     {k: v for k, v in self.follow_report(f).items() if k != "journal"}
@@ -853,6 +1445,37 @@ def evidence_bundle(
                     creator=launch.creator,
                 )
             )
+        security = follow.security or {}
+        screen = security.get("screen") if isinstance(security.get("screen"), Mapping) else None
+        if screen is not None and isinstance(screen.get("mint"), Mapping):
+            items.append(
+                _observation(
+                    "MINT_READ",
+                    max(_at(screen["at"]), detected),
+                    status="DECODED",
+                    basis="MEASURED",
+                    source="helius:getMultipleAccounts:screen",
+                    **dict(screen["mint"]),
+                    slot=screen.get("slot"),
+                )
+            )
+        holders = security.get("holders") if isinstance(security.get("holders"), Mapping) else None
+        if holders is not None:
+            items.append(
+                _observation(
+                    "HOLDER_READ",
+                    max(_at(holders["known_at"]), detected),
+                    status=str(holders["status"]),
+                    basis="MEASURED",
+                    source="helius:getTokenLargestAccounts",
+                    **{k: v for k, v in holders.items() if k not in ("status", "known_at")},
+                )
+            )
+        section_facts: dict[str, Any] = (
+            {"observation": "SECTION", "history_before": "UNKNOWN"}
+            if follow.join.get("status") == "POST_LAUNCH"
+            else {}
+        )
         seen: set[tuple[str, int]] = set()
         for trade in stream.trades:
             admitted = stream.admitted_at.get(trade.key(), trade.received_at)
@@ -937,6 +1560,7 @@ def evidence_bundle(
                     end=end.isoformat(),
                     section=snap["section"],
                     join=snap["join"],
+                    **section_facts,
                 )
             )
         items.sort(key=lambda item: (item["known_at"], item["kind"]))
@@ -960,7 +1584,11 @@ def evidence_bundle(
         )
     content: dict[str, Any] = {
         "format": BUNDLE_FORMAT,
-        "source": {"discovery_schema": 3, "wallet_schema": None, "excluded": ["mint_reads"]},
+        "source": {
+            "discovery_schema": 3,
+            "wallet_schema": None,
+            "excluded": [] if any(f.security for f in feed.follows.values()) else ["mint_reads"],
+        },
         "runs": [
             {
                 "run_id": run_id,
@@ -1004,8 +1632,17 @@ def replay(
 ) -> PilotFeed:
     """Rebuild the feed from a run's journal: every input at its recorded
     instant and in its recorded order, nothing decided anew."""
+    plan = result.get("plan") or {}
+    limits = plan.get("limits") or {}
     feed = PilotFeed(
-        started_at=_at(result["feed_started_at"]), entry_quote_lamports=entry_quote_lamports
+        started_at=_at(result["feed_started_at"]),
+        entry_quote_lamports=entry_quote_lamports,
+        history=[Launch(**item) for item in plan.get("history") or []],
+        # v1 plans (PILOT_01) joined at creation and carry no such key
+        creation_join=bool(limits.get("creation_join", True)),
+        run_seconds=result.get("feed_run_seconds"),
+        max_follows=int(limits.get("max_follows", 4)),
+        min_remaining_seconds=float(limits.get("min_remaining_to_follow_seconds", 240.0)),
     )
     for seq, source, entry in _inputs(result):
         if source == "event":
@@ -1019,6 +1656,10 @@ def replay(
                 )
             elif kind == "release":
                 feed.release(entry["mint"], entry["reason"], at)
+            elif kind == "follow":
+                feed.start_follow(entry["mint"], at)
+            elif kind == "unchoose":
+                feed.unchoose(entry["mint"], at, entry["reason"])
             elif kind == "read_requested":
                 feed.requested(ReadRequest.of(entry["request"]), at)
             elif kind == "read_skipped":
@@ -1053,6 +1694,11 @@ def replay(
 
 
 __all__ = [
+    "MAX_TOP10_SHARE",
+    "SELECTION_RULES",
+    "Candidate",
+    "holder_read_facts",
+    "screen_facts",
     "FILL_DELAY_SECONDS",
     "FOLLOW_SECONDS",
     "GRID_SECONDS",

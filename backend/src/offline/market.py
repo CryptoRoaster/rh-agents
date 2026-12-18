@@ -67,6 +67,12 @@ FLOW_COMPLETE: Final = "COMPLETE"
 FLOW_NET_ONLY: Final = "NET_FLOW_ONLY"
 FLOW_PARTIAL: Final = "PARTIAL"
 FLOW_UNKNOWN: Final = "COVERAGE_UNKNOWN"
+# Complete over an observation section that began after detection: every trade
+# from the section's start on was read, the market history before it is
+# UNKNOWN (never assumed quiet). Only bundles whose coverage windows say so
+# (`observation: SECTION`, the post-launch paper pilot) can reach it.
+FLOW_SECTION_COMPLETE: Final = "SECTION_COMPLETE"
+OBSERVATION_SECTION: Final = "SECTION"
 # Relative tolerance for "the trades add up to the reserve change" and for the
 # constant-product invariant: integer rounding of on-chain arithmetic only.
 TOLERANCE: Final = Decimal("0.000001")
@@ -189,11 +195,13 @@ def coverage(view: CaseView, *, until: datetime | None = None) -> dict[str, Any]
     after the newest window up to the instant is the horizon lag, never covered.
     """
     windows: list[tuple[datetime, datetime, str]] = []
+    sections = 0
     for item in view.all("TRADE_COVERAGE"):
         start = _instant(item.facts.get("window_start")) or _instant(item.facts.get("start"))
         end = _instant(item.facts.get("end"))
         if start is not None and end is not None and end > start:
             windows.append((start, end, COMPLETE))
+            sections += item.facts.get("observation") == OBSERVATION_SECTION
     for item in view.all("TRADE_COVERAGE_GAP"):
         start, end = _instant(item.facts.get("start")), _instant(item.facts.get("end"))
         if start is not None and end is not None and end > start:
@@ -221,25 +229,39 @@ def coverage(view: CaseView, *, until: datetime | None = None) -> dict[str, Any]
         seconds[kind] = seconds.get(kind, 0.0) + (right - left).total_seconds()
     partial = any(seconds.get(kind) for kind in (SAMPLED, TRUNCATED, OTHER_GAP, UNCOVERED))
     late_start = lo > detected
+    # A late start is a complete *section* only when every window is a
+    # declared observation section and nothing inside [lo, hi] is missing.
+    section = late_start and not partial and sections == len(windows) and not seconds.get(QUIET)
     status = (
-        FLOW_PARTIAL
+        FLOW_SECTION_COMPLETE
+        if section
+        else FLOW_PARTIAL
         if partial or late_start
         else FLOW_NET_ONLY
         if seconds.get(QUIET)
         else FLOW_COMPLETE
     )
+    extra: dict[str, Any] = {}
+    if section:
+        extra = {
+            "history_before_observation": "UNKNOWN",
+            "observation_started_after_detection_seconds": _seconds(lo - detected),
+        }
     return {
         "rules": RULES_VERSION,
         "status": status,
         "windows": len(windows),
         "observed_from": lo.isoformat(),
         "observed_to": hi.isoformat(),
+        **extra,
         "starts_before_detection": not late_start,
         "observed_to_after_detection_seconds": _seconds(hi - detected),
         "horizon_lag_seconds": _seconds(view.decision_at - hi),
         "seconds_by_class": {key: round(value, 3) for key, value in sorted(seconds.items())},
         "counts_are": "exact"
         if status == FLOW_COMPLETE
+        else "exact within the observed section; history before it UNKNOWN"
+        if status == FLOW_SECTION_COMPLETE
         else "lower bounds (quiet windows prove net zero only)"
         if status == FLOW_NET_ONLY
         else "lower bounds (sampled, truncated or unread time)",

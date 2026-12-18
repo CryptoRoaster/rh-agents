@@ -318,7 +318,33 @@ def is_bonding_curve_of(curve: str | None, mint: str | None) -> bool:
     )
 
 
+ASSOCIATED_TOKEN_PROGRAM: Final = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+
+
+def is_associated_token_account_of(
+    address: str | None, owner: str | None, mint: str | None, token_program: str | None
+) -> bool:
+    """Whether `address` is `owner`'s associated token account for `mint`
+    under `token_program` (seeds owner, token program, mint). Recognition
+    only, as `is_bonding_curve_of`: any bump that reproduces the address is a
+    sha256 preimage of exactly these seeds."""
+    if address is None or owner is None or mint is None or token_program is None:
+        return False
+    try:
+        target = decode_fixed(address, 32)
+        prefix = decode_fixed(owner, 32) + decode_fixed(token_program, 32) + decode_fixed(mint, 32)
+        suffix = b58decode(ASSOCIATED_TOKEN_PROGRAM) + PDA_MARKER
+    except ValueError:
+        return False
+    return any(
+        hashlib.sha256(prefix + bytes([bump]) + suffix).digest() == target
+        for bump in range(255, -1, -1)
+    )
+
+
 __all__ = [
+    "ASSOCIATED_TOKEN_PROGRAM",
+    "is_associated_token_account_of",
     "is_bonding_curve_of",
     "BONDING_CURVE_DISCRIMINATOR",
     "BONDING_CURVE_FIELDS",

@@ -15,11 +15,13 @@ from typing import Any
 import pytest
 
 from src.offline import streampaper
+from src.offline.contract import content_digest
 from src.solana.live import pilotfeed as pf
 from src.solana.live import stream_pilot as sp
 from src.solana.live import tradestream as ts
-from tests.solana.pilot_support import Curve, at
-from tests.solana.test_stream_pilot_feed import Drive
+from tests.solana.pilot_support import Curve, PostDrive, at
+
+Drive = PostDrive  # v2: every evaluated curve went through the post-launch path
 
 RUN_ID = "00000000-0000-4000-8000-000000000201"
 
@@ -198,12 +200,18 @@ def test_a_mayhem_curve_is_never_filled(rising) -> None:
 
 
 def test_a_flat_curve_gives_no_entry() -> None:
+    """v2: a curve without net inflow is never chosen, so never followed."""
     drive = Drive(Curve("eval-flat"))
     _flat(drive)
-    evaluation = streampaper.evaluate(_document(drive))
+    document = _document(drive)
+    evaluation = streampaper.evaluate(document)
     paper = evaluation["paper"]
     assert paper["entries"] == 0 and paper["positions"] == []
-    assert "PULSE_TRIGGERED_ON_EARLIER_VECTOR_SETUP" in paper["entry_refusals"]
+    assert document["follows"] == [] and evaluation["decisions"] == 0
+    refusals = [s.get("refusals", {}) for s in document["selection"]["screens"]]
+    assert all(r for r in refusals) and all(
+        set(r) <= {"NO_NET_INFLOW", "NET_INFLOW_BELOW_MIN", "LIQUIDITY_BELOW_MIN"} for r in refusals
+    )
 
 
 def test_a_changed_plan_or_term_is_refused(rising) -> None:
@@ -256,3 +264,65 @@ def test_the_cli_writes_a_protected_output(rising, tmp_path: Path, capsys) -> No
     assert written.exists() and written.stat().st_mode & 0o777 == 0o600
     assert printed["trade_release"] == "NOT_GRANTED"
     assert pf.RULES and printed["paper"]["entries"] == 1
+
+
+# -- v2: the security must be established, not merely "not blocked" --------------------
+
+
+def _without(document: dict[str, Any], kind: str) -> dict[str, Any]:
+    changed = json.loads(json.dumps(document))
+    for launch in changed["bundle"]["launches"]:
+        launch["observations"] = [o for o in launch["observations"] if o["kind"] != kind]
+    changed["bundle"]["content_sha256"] = content_digest(changed["bundle"])
+    return changed
+
+
+def test_without_the_holder_read_no_entry_is_made(rising, evaluated) -> None:
+    """v1's ATLAS_NOT_BLOCKED_NO_HARD_RISK let ATLAS INSUFFICIENT_DATA through."""
+    assert evaluated["paper"]["entries"] == 1
+    evaluation = streampaper.evaluate(_without(rising, "HOLDER_READ"))
+    assert all(h["entries"] == 0 for h in evaluation["hypotheses"].values())
+    assert evaluation["paper"]["entry_refusals"].get("SECURITY_VERIFIED", 0) > 0
+    security = evaluation["security"]
+    assert security["instants"].get("verified", 0) == 0
+    assert security["instants"]["failed:SECURITY_VERIFIED"] == security["instants"]["evaluated"]
+
+
+def test_without_the_mint_read_no_entry_is_made(rising) -> None:
+    evaluation = streampaper.evaluate(_without(rising, "MINT_READ"))
+    assert all(h["entries"] == 0 for h in evaluation["hypotheses"].values())
+
+
+def test_the_hypotheses_share_security_fills_and_costs(evaluated) -> None:
+    hypotheses = evaluated["hypotheses"]
+    assert set(hypotheses) == set(streampaper.HYPOTHESES)
+    assert hypotheses["AGENTS"]["entries"] == evaluated["paper"]["entries"]
+    terms = streampaper.Terms.of(sp.PAPER_TERMS)
+    for name, book in hypotheses.items():
+        assert book["entries"] <= 1, name  # one entry per curve, one curve
+        costs = book["costs_lamports"]
+        if book["exits_evidenced"]:
+            assert costs["haircut_network_and_rent"] >= 2 * terms.network_fee + terms.rent
+            assert book["pnl_after_all_costs_lamports"] == (
+                book["pnl_before_costs_lamports"]
+                - costs["curve_fees_and_impact"]
+                - costs["haircut_network_and_rent"]
+            )
+            assert book["mean_hold_seconds"] is not None
+            assert book["wins_after_all_costs"] + book["losses_after_all_costs"] == book["entries"]
+    # the naive baseline enters at the first secure instant: never after the agents
+    first = hypotheses["FIRST_SECURE_INSTANT"]
+    assert first["entries"] == 1
+    assert evaluated["hypotheses_claim"].startswith("a comparison")
+
+
+def test_a_fill_below_the_liquidity_floor_is_refused(rising) -> None:
+    """The floor is a term of the plan (bound by its digest): raised beyond the
+    curve's real SOL, no rule may enter."""
+    document = json.loads(json.dumps(rising))
+    document["plan"]["paper"]["security_required"]["min_real_sol_lamports"] = 10**15
+    body = {k: v for k, v in document["plan"].items() if k != "digest"}
+    document["plan"]["digest"] = document["plan_digest"] = sp._digest(body)
+    evaluation = streampaper.evaluate(document)
+    assert all(h["entries"] == 0 for h in evaluation["hypotheses"].values())
+    assert evaluation["paper"]["entry_refusals"].get("LIQUIDITY_SUFFICIENT", 0) > 0

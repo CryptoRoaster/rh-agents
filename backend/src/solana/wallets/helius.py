@@ -103,6 +103,9 @@ PROVIDER: Final = "HELIUS_FREE"
 ALLOWED_METHODS: Final = frozenset(
     {"getSignaturesForAddress", "getTransaction", "getMultipleAccounts"}
 )
+# The stream pilot's holder read (PILOT_02) on top: a transport allows it only
+# when built with `methods=STREAM_PILOT_METHODS`; the wallet pilots keep three.
+STREAM_PILOT_METHODS: Final = ALLOWED_METHODS | {"getTokenLargestAccounts"}
 HELIUS_HOST: Final = "mainnet.helius-rpc.com"
 KEY_PATTERN: Final = re.compile(r"[A-Za-z0-9-]{16,128}")
 MAX_KEY_FILE_BYTES: Final = 512
@@ -113,7 +116,9 @@ RESPONSE_CAPS: Final = {
     "getSignaturesForAddress": 2 * 1024 * 1024,
     "getTransaction": 1024 * 1024,
     "getMultipleAccounts": 256 * 1024,
+    "getTokenLargestAccounts": 64 * 1024,
 }
+MAX_ACCOUNT_DATA_CHARS: Final = 4_096  # base64 of one screened mint or curve account
 MAX_CLOCK_SKEW_SECONDS: Final = 120.0
 # Header names kept in a diagnostic: lower-case tokens, a bounded number of them.
 HEADER_NAME_PATTERN: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -327,7 +332,11 @@ class GuardedTransport:
         attested_until: float | None = None,
         monotonic: Callable[[], float] = time.monotonic,
         pacer: SendPacer | None = None,
+        methods: frozenset[str] = ALLOWED_METHODS,
     ) -> None:
+        if not methods <= STREAM_PILOT_METHODS:
+            raise TransportRefused("METHOD_NOT_ALLOWED")
+        self._methods = methods
         self._inner, self._endpoint, self._clock = inner, endpoint, clock
         # Every attempt's start is recorded here before it is sent; one the
         # pace does not admit is refused (never sent). Always present.
@@ -349,7 +358,7 @@ class GuardedTransport:
         self.provider_clock: dict[str, int] = {}  # per state, over the 200 answers
 
     def arm(self, method: str) -> None:
-        if method not in ALLOWED_METHODS:
+        if method not in self._methods:
             raise TransportRefused("METHOD_NOT_ALLOWED")
         if self._armed is not None:
             raise UnbudgetedAttempt("an attempt is already armed")
@@ -716,6 +725,70 @@ class HeliusProviderPort:
         self._highest_slot = max(self._highest_slot, slot)
         return accounts
 
+    async def account_data(self, addresses: Sequence[str]) -> dict[str, Any]:
+        """`getMultipleAccounts` with each account's data (base64), `confirmed`:
+        the current state of a few mints and curves (the post-launch screen)."""
+        wanted = [_address(item) for item in addresses]
+        if not 1 <= len(wanted) <= MAX_ACCOUNTS or len(set(wanted)) != len(wanted):
+            raise ValueError("getMultipleAccounts takes 1..100 distinct accounts")
+        options = {"encoding": "base64", "commitment": "confirmed"}
+        result = await self._rpc(lambda: self.client.call("getMultipleAccounts", [wanted, options]))
+        if not isinstance(result, Mapping):
+            raise _fault(ProviderUnavailable, "ACCOUNTS_MALFORMED", "SENT_ANSWER_REFUSED")
+        context, value = result.get("context"), result.get("value")
+        slot = context.get("slot") if isinstance(context, Mapping) else None
+        if isinstance(slot, bool) or not isinstance(slot, int) or slot < 0:
+            raise _fault(ProviderUnavailable, "ACCOUNTS_MALFORMED", "SENT_ANSWER_REFUSED")
+        if not isinstance(value, list) or len(value) != len(wanted):
+            raise _fault(ProviderUnavailable, "ACCOUNTS_MALFORMED", "SENT_ANSWER_REFUSED")
+        accounts: list[dict[str, Any] | None] = []
+        for item in value:
+            if item is None:
+                accounts.append(None)
+                continue
+            data = item.get("data") if isinstance(item, Mapping) else None
+            owner = item.get("owner") if isinstance(item, Mapping) else None
+            lamports = item.get("lamports") if isinstance(item, Mapping) else None
+            if (
+                not isinstance(owner, str)
+                or not isinstance(data, list)
+                or len(data) != 2
+                or data[1] != "base64"
+                or not isinstance(data[0], str)
+                or len(data[0]) > MAX_ACCOUNT_DATA_CHARS
+                or isinstance(lamports, bool)
+                or not isinstance(lamports, int)
+            ):
+                raise _fault(ProviderUnavailable, "ACCOUNTS_MALFORMED", "SENT_ANSWER_REFUSED")
+            accounts.append({"owner": owner, "lamports": lamports, "data": data[0]})
+        self._highest_slot = max(self._highest_slot, slot)
+        return {"slot": slot, "accounts": accounts}
+
+    async def token_largest_accounts(self, mint: str) -> dict[str, Any]:
+        """`getTokenLargestAccounts` (≤ 20 token accounts, `confirmed`)."""
+        wanted = _address(mint)
+        result = await self._rpc(
+            lambda: self.client.call(
+                "getTokenLargestAccounts", [wanted, {"commitment": "confirmed"}]
+            )
+        )
+        if not isinstance(result, Mapping):
+            raise _fault(ProviderUnavailable, "HOLDERS_MALFORMED", "SENT_ANSWER_REFUSED")
+        context, value = result.get("context"), result.get("value")
+        slot = context.get("slot") if isinstance(context, Mapping) else None
+        if isinstance(slot, bool) or not isinstance(slot, int) or slot < 0:
+            raise _fault(ProviderUnavailable, "HOLDERS_MALFORMED", "SENT_ANSWER_REFUSED")
+        if not isinstance(value, list) or len(value) > 20:
+            raise _fault(ProviderUnavailable, "HOLDERS_MALFORMED", "SENT_ANSWER_REFUSED")
+        accounts: list[dict[str, str]] = []
+        for item in value:
+            address = item.get("address") if isinstance(item, Mapping) else None
+            amount = item.get("amount") if isinstance(item, Mapping) else None
+            if not isinstance(address, str) or not isinstance(amount, str) or not amount.isdigit():
+                raise _fault(ProviderUnavailable, "HOLDERS_MALFORMED", "SENT_ANSWER_REFUSED")
+            accounts.append({"address": _address(address), "amount": amount})
+        return {"slot": slot, "accounts": accounts}
+
     # -- error mapping -----------------------------------------------------------
 
     async def _rpc(self, send: Callable[[], Awaitable[Any]]) -> Any:
@@ -767,6 +840,7 @@ def _signature(value: str) -> str:
 
 __all__ = [
     "ALLOWED_METHODS",
+    "STREAM_PILOT_METHODS",
     "HELIUS_HOST",
     "PROVIDER",
     "RESPONSE_CAPS",
