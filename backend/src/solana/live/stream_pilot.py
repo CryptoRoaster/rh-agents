@@ -1,4 +1,5 @@
-"""The stream paper pilot (RH-STREAM-PAPER-PILOT-01, RH-POST-LAUNCH-PAPER-PILOT-02).
+"""The stream paper pilot (RH-STREAM-PAPER-PILOT-01, RH-POST-LAUNCH-PAPER-PILOT-02,
+RH-LIQUID-MARKET-PAPER-PILOT-03).
 
 v2 (PILOT_02) follows curves **after** their launch: detections (and an
 earlier run's detections, `--history-result`, bound by the plan) wait in a
@@ -9,6 +10,16 @@ SOL liquidity, positive net inflow), and only that curve is subscribed. No
 creation join: what happened before the subscription is UNKNOWN and labelled
 so; the coverage is the observed section.
 
+v3 (PILOT_03) keeps every cap, check and paper term of v2 and paces the
+selection (`pilotfeed` selection v2): screens spread over the run with a
+follow's time kept free at its end, liquid curves first, illiquid, inactive
+and illiquid history candidates read once and dropped, and a launch found
+liquid below the age floor re-checked as soon as it crosses it. A plan's
+history keeps only earlier detections whose newest recorded screen showed a
+standard SOL curve with at least one entry's real SOL that was still moving
+(`history_from_results`). `reproduce` shows offline what the pacing changes
+on a recorded run, without inventing a market answer.
+
     uv run python -m src.solana.live.stream_pilot plan --out FILE [--history-result FILE ...]
     uv run python -m src.solana.live.stream_pilot issue --plan FILE --approval-id ID \\
         --starts-at UTC --ends-at UTC --issued-by NAME
@@ -18,6 +29,7 @@ so; the coverage is the observed section.
         --confirm-live-provider-calls ID --identity-file PATH --out FILE \\
         --stated-utc UTC --clock-source TEXT --operator NAME
     uv run python -m src.solana.live.stream_pilot replay --result FILE
+    uv run python -m src.solana.live.stream_pilot reproduce --result FILE
     uv run python -m src.solana.live.stream_pilot lock --approval-id ID --reason CODE
     uv run python -m src.solana.live.stream_pilot stop
 
@@ -96,10 +108,10 @@ from src.solana.providerbudget.ledger import (
 )
 from src.solana.wallets.analysis import ProviderHalt, ProviderUnavailable, RunStop
 
-RULES: Final = "stream-paper-pilot-v2"
-PLAN_SCHEMA: Final = "rh-stream-paper-pilot-plan/2"
+RULES: Final = "stream-paper-pilot-v3"
+PLAN_SCHEMA: Final = "rh-stream-paper-pilot-plan/3"
 SCOPE: Final = "STREAM_PAPER_PILOT"
-ORDER: Final = "RH-POST-LAUNCH-PAPER-PILOT-02"
+ORDER: Final = "RH-LIQUID-MARKET-PAPER-PILOT-03"
 APPROVAL_PATTERN: Final = re.compile(r"RH_SOLANA_STREAM_PAPER_PILOT_[0-9]{2}")
 FIXTURE_APPROVAL_PATTERN: Final = re.compile(r"FIXTURE_[A-Z0-9_]{1,60}")
 # Opened only by an activation commit after the operator's concrete start
@@ -239,6 +251,12 @@ def limits_document() -> dict[str, Any]:
             "rules": pf.SELECTION_RULES,
             "min_candidate_age_seconds": pf.MIN_CANDIDATE_AGE_SECONDS,
             "screen_interval_seconds": pf.SCREEN_INTERVAL_SECONDS,
+            "first_screen_seconds": pf.FIRST_SCREEN_SECONDS,
+            "observation_reserve_seconds": pf.OBSERVATION_RESERVE_SECONDS,
+            "young_screen_min_age_seconds": pf.YOUNG_SCREEN_MIN_AGE_SECONDS,
+            "rescreen_min_liquidity_lamports": pf.RESCREEN_MIN_LIQUIDITY_LAMPORTS,
+            "inactive_seconds": pf.INACTIVE_SECONDS,
+            "early_recheck_min_screens_left": pf.EARLY_RECHECK_MIN_SCREENS_LEFT,
             "min_baseline_seconds": pf.MIN_BASELINE_SECONDS,
             "max_baseline_seconds": pf.MAX_BASELINE_SECONDS,
             "screen_max_candidates": pf.SCREEN_MAX_CANDIDATES,
@@ -301,21 +319,98 @@ def check_history(history: Any) -> list[dict[str, Any]]:
     return [dict(item) for item in history]
 
 
+def _as_launch(item: Mapping[str, Any]) -> pf.Launch:
+    values: dict[str, Any] = {key: item.get(key) for key in HISTORY_KEYS}
+    return pf.Launch(**values)
+
+
+def _recorded_screens(document: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """Every screen answer a result recorded, decoded per candidate (MEASURED at its receipt)."""
+    launches: dict[str, pf.Launch] = {}
+    for item in (document.get("plan") or {}).get("history") or []:
+        if isinstance(item, Mapping) and isinstance(item.get("mint"), str):
+            launches[str(item["mint"])] = _as_launch(item)
+    for event in document.get("events", []):
+        launch = event.get("launch") if event.get("kind") == "detect" else None
+        if isinstance(launch, Mapping) and isinstance(launch.get("mint"), str):
+            launches[str(launch["mint"])] = _as_launch(launch)
+    found: dict[str, list[dict[str, Any]]] = {}
+    for event in document.get("events", []):
+        request = event.get("request") if event.get("kind") == "read_done" else None
+        answer = event.get("answer")
+        if not isinstance(request, Mapping) or request.get("purpose") != pf.SCREEN:
+            continue
+        values = answer.get("accounts") if isinstance(answer, Mapping) else None
+        accounts = list(request.get("accounts") or [])
+        if event.get("outcome") != "ANSWERED" or not isinstance(values, list):
+            continue
+        if len(values) != len(accounts):
+            continue
+        for index in range(0, len(accounts), 2):
+            launch = launches.get(str(accounts[index]))
+            if launch is None:
+                continue
+            facts = pf.screen_facts(launch, values[index], values[index + 1])
+            found.setdefault(launch.mint, []).append({"at": event["at"], **facts})
+    return found
+
+
+def _history_worth_screening(screens: Sequence[Mapping[str, Any]]) -> int | None:
+    """v3: the newest recorded real SOL of a candidate worth one more screen,
+    or None: a standard SOL curve, not complete, both authorities revoked, at
+    least one entry's real SOL and still moving."""
+    newest = screens[-1]
+    curve, mint = newest.get("curve"), newest.get("mint")
+    if not isinstance(curve, Mapping) or not isinstance(mint, Mapping):
+        return None
+    if not newest.get("curve_derived_from_mint"):
+        return None
+    quote = curve.get("quote_mint")
+    if (quote is not None and quote not in ts.SOL_QUOTE_MINTS) or curve["mayhem"]:
+        return None
+    if curve["complete"] or mint["mint_authority"] is not None:
+        return None
+    if mint["freeze_authority"] is not None or mint["restrictive_extensions"]:
+        return None
+    if mint["unknown_extensions"] or int(curve["real_sol"]) < pf.RESCREEN_MIN_LIQUIDITY_LAMPORTS:
+        return None
+    if pf._unchanged(screens, pf.INACTIVE_SECONDS):
+        return None
+    return int(curve["real_sol"])
+
+
 def history_from_results(paths: Sequence[Path]) -> list[dict[str, Any]]:
-    """The newest distinct detections of earlier pilot result files (their
-    `detect` journal events, as PumpPortal stated them)."""
+    """Earlier detections worth one screen in this run (v3): only those whose
+    newest recorded screen showed a standard SOL curve with at least one
+    entry's real SOL that was still moving; most liquid first. Detections no
+    screen ever measured are old launches of UNKNOWN liquidity: not carried
+    (PILOT_02: none of PILOT_01's launches held 0.6 SOL after four hours)."""
     found: dict[str, dict[str, Any]] = {}
+    screens: dict[str, list[dict[str, Any]]] = {}
     for path in paths:
         document = json.loads(path.read_text(encoding="utf-8"))
-        for event in document.get("events", []):
-            launch = event.get("launch") if event.get("kind") == "detect" else None
+        launches = [
+            event.get("launch")
+            for event in document.get("events", [])
+            if event.get("kind") == "detect"
+        ]
+        launches += list((document.get("plan") or {}).get("history") or [])
+        for launch in launches:
             if not isinstance(launch, Mapping) or not isinstance(launch.get("mint"), str):
                 continue
             item = {key: launch.get(key) for key in HISTORY_KEYS}
             if is_bonding_curve_of(item["curve"], item["mint"]):
                 found.setdefault(str(item["mint"]), item)
-    newest = sorted(found.values(), key=lambda item: str(item["detected_at"]), reverse=True)
-    return check_history(newest[: pf.HISTORY_LIMIT])
+        for mint, recorded in _recorded_screens(document).items():
+            screens.setdefault(mint, []).extend(recorded)
+    ranked: list[tuple[int, str, dict[str, Any]]] = []
+    for mint, item in found.items():
+        recorded = sorted(screens.get(mint, []), key=lambda s: str(s["at"]))
+        real = _history_worth_screening(recorded) if recorded else None
+        if real is not None:
+            ranked.append((real, str(item["detected_at"]), item))
+    ranked.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    return check_history([item for _, _, item in ranked[: pf.HISTORY_LIMIT]])
 
 
 def build_plan(
@@ -1062,6 +1157,7 @@ async def _run(
             run_seconds=run.run_seconds,
             max_follows=MAX_FOLLOWS,
             min_remaining_seconds=MIN_REMAINING_TO_FOLLOW_SECONDS,
+            selection_rules=pf.SELECTION_RULES,
         )
         tasks = [
             asyncio.create_task(run.reader_ws("discovery", run.discovery)),
@@ -1207,6 +1303,30 @@ def replay_check(result: Mapping[str, Any]) -> dict[str, Any]:
         "bundle_equal": same_bundle,
         "instants_equal": same_instants,
         "equivalent": same_feed and same_bundle and same_instants,
+    }
+
+
+def reproduction(result: Mapping[str, Any]) -> dict[str, Any]:
+    """Offline, no provider: a recorded run under its own and this code's
+    selection. The recorded journal must still replay to the recorded feed;
+    the pacing is traced on the recorded detections without market answers,
+    and the recorded screen answers are judged at their recorded instants."""
+    plan = result["plan"]
+    if plan.get("digest") != _digest({k: v for k, v in plan.items() if k != "digest"}):
+        raise PilotRefused("PLAN_DIGEST_MISMATCH")
+    recorded = (plan.get("limits", {}).get("selection") or {}).get("rules", pf.SELECTION_RULES_V1)
+    return {
+        "recorded_rules": recorded,
+        "replay": replay_check(result),
+        "pacing": {
+            rules: pf.pacing_trace(result, selection_rules=rules)
+            for rules in sorted({str(recorded), pf.SELECTION_RULES})
+        },
+        "judgement": {
+            rules: pf.judgement_trace(result, selection_rules=rules)
+            for rules in sorted({str(recorded), pf.SELECTION_RULES})
+        },
+        "claim": "pacing and judgement only: what later screens would have found is UNKNOWN",
     }
 
 
@@ -1459,6 +1579,8 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     go.add_argument("--operator", required=True)
     again = commands.add_parser("replay")
     again.add_argument("--result", required=True, type=Path)
+    reproduce = commands.add_parser("reproduce")
+    reproduce.add_argument("--result", required=True, type=Path)
     locked = commands.add_parser("lock")
     locked.add_argument("--approval-id", required=True)
     locked.add_argument("--reason", required=True)
@@ -1486,6 +1608,10 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             check = replay_check(result)
             _print(check)
             return 0 if check["equivalent"] else 1
+        if args.command == "reproduce":
+            result = json.loads(args.result.read_text(encoding="utf-8"))
+            _print(reproduction(result))
+            return 0
         if args.command == "lock":
             if not APPROVAL_PATTERN.fullmatch(args.approval_id):
                 raise PilotRefused("APPROVAL_ID_NOT_FOR_THIS_TRANSPORT")
@@ -1600,6 +1726,7 @@ __all__ = [
     "config_document",
     "pilot_approval",
     "replay_check",
+    "reproduction",
     "result_document",
     "run_live",
     "run_pilot",

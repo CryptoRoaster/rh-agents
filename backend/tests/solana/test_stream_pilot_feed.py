@@ -31,7 +31,10 @@ class Drive:
     def __init__(self, curve: Curve, detected: float = 0.5) -> None:
         self.curve = curve
         self.creation = curve.trade(at(-1), trader="creator", label=f"{curve.name}-create")
-        self.feed = pf.PilotFeed(started_at=T0, creation_join=True)
+        # a PILOT_01 drive (creation join): its plans name no selection rules (v1)
+        self.feed = pf.PilotFeed(
+            started_at=T0, creation_join=True, selection_rules=pf.SELECTION_RULES_V1
+        )
         self.feed.advance(at(detected))
         self.follow = self.feed.detect(
             curve.launch(self.creation, at(detected)), at(detected), follow=True, reason="FOLLOWED"
@@ -448,13 +451,14 @@ def test_a_missing_holder_read_prevents_the_follow() -> None:
     drive = PostDrive(Curve("unread"))
     for i in range(30):  # unseen buys: the curve has liquidity and net inflow
         drive.curve.trade(at(2 + 4 * i), trader=f"u{i % 5}", amount=300_000_000)
-    drive.feed.advance(at(150))
-    (screen,) = drive.feed.wanted_reads(at(150))
-    drive.feed.requested(screen, at(150))
-    drive.feed.read_done(screen, "ANSWERED", drive._answer(screen), at(150.5))
-    (holders,) = drive.feed.wanted_reads(at(151))
+    first = pf.FIRST_SCREEN_SECONDS  # v2: the paced first screen
+    drive.feed.advance(at(first))
+    (screen,) = drive.feed.wanted_reads(at(first))
+    drive.feed.requested(screen, at(first))
+    drive.feed.read_done(screen, "ANSWERED", drive._answer(screen), at(first + 0.5))
+    (holders,) = drive.feed.wanted_reads(at(first + 1))
     assert holders.purpose == pf.HOLDERS
-    drive.feed.skipped(holders, at(151), "CAP")
+    drive.feed.skipped(holders, at(first + 1), "CAP")
     assert drive.feed.pool[drive.curve.mint].state.startswith("REJECTED:HOLDERS_")
     assert drive.feed.due_follows() == []
 
@@ -506,7 +510,13 @@ def test_the_post_launch_journal_replays_to_the_same_state() -> None:
             {
                 "feed_started_at": drive.feed.started_at.isoformat(),
                 "feed_run_seconds": 1_800.0,
-                "plan": {"limits": {"creation_join": False}, "history": []},
+                "plan": {
+                    "limits": {
+                        "creation_join": False,
+                        "selection": {"rules": pf.SELECTION_RULES},
+                    },
+                    "history": [],
+                },
                 "events": drive.feed.events,
                 "follows": [drive.feed.follow_report(f) for f in follows],
             },

@@ -76,8 +76,8 @@ def test_the_limits_are_the_orders() -> None:
     assert str(limit) == selection["max_top10_share_excl_curve"] == "0.35"
 
 
-# The configuration the operator approves (docs/market-stream-feasibility.md §11.5).
-DOCUMENTED_CONFIG_DIGEST = "813bd1c5399c2ac07e78e0894c312dfeb02227aaee254658bef9b569e11c6204"
+# The configuration the operator approves (docs/market-stream-feasibility.md §12.5).
+DOCUMENTED_CONFIG_DIGEST = "9d9e1d8a4e28124016256f724252c8939ba993f8d500bd115545bd63465b1624"
 
 
 def test_the_configuration_is_the_documented_one() -> None:
@@ -523,11 +523,14 @@ async def test_a_simulated_run_selects_after_launch_follows_and_feeds_the_agents
     assert states[market.a.mint] == "FOLLOWED"
     assert states[market.b.mint] == "REJECTED:MINT_AUTHORITY_PRESENT"
     assert selection["by_origin"] == {"HISTORY": 1, "RUN": 3}
+    # v2: one paced first screen reads history and run launches together
     first = selection["screens"][0]
-    assert first["judged"] == {market.h.mint: {"code": "MINT_NOT_FOUND"}}  # history: gone
+    assert feed.last_screen_requested is not None
+    assert (feed.last_screen_requested - feed.started_at).total_seconds() >= pf.FIRST_SCREEN_SECONDS
+    assert first["judged"][market.h.mint] == {"code": "MINT_NOT_FOUND"}  # history: gone
     assert states[market.h.mint] == "REJECTED:MINT_NOT_FOUND"
     chosen = next(s for s in selection["screens"] if s["chosen"])
-    assert chosen["chosen"] == market.a.mint
+    assert chosen["chosen"] == market.a.mint and chosen is first
     assert chosen["judged"][market.c.mint]["code"] == "LIQUIDITY_BELOW_MIN"
     assert chosen["judged"][market.a.mint]["baseline"]["basis"] == "PROVIDER_STATED"
     # the follow: post-launch, its history before the subscription UNKNOWN
