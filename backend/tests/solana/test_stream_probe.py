@@ -334,7 +334,8 @@ async def test_the_run_streams_real_trades_and_verifies_them(ledger_db, tmp_path
     # the private result file is plain JSON (save_private: no default encoder)
     assert json.loads(json.dumps(summary, sort_keys=True))["streams"][0]["journal"]
     # quotes: indicative only; the gapped and the mayhem curve are refused
-    assert outcome.quotes[0]["BUY"] == {"refused": "STREAM_GAPPED"}
+    # quote v2: a gap before the current section no longer refuses it; the state is stale
+    assert outcome.quotes[0]["BUY"] == {"refused": "STATE_STALE"}
     assert outcome.quotes[1]["BUY"] == {"refused": "MAYHEM_NOT_MODELLED_RESERVE_ADJUSTMENT"}
     assert out["approval_state_after"] == ApprovalState.CONSUMED
     with pytest.raises(sp.ProbeRefused, match="APPROVAL_CONSUMED"):

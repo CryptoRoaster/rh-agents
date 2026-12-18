@@ -21,7 +21,11 @@ Sufficiency, all required:
   own freshness bound: a setup on an older price describes no current market);
 - trade coverage COMPLETE or NET_FLOW_ONLY, with its horizon at most
   `MAX_FLOW_LAG` behind the instant: between curve reads the path is otherwise
-  unknown, and a crash between two reads would be invisible.
+  unknown, and a crash between two reads would be invisible. Since v5 also
+  SECTION_COMPLETE (a complete observation section that began after
+  detection, `market.FLOW_SECTION_COMPLETE`): the setup is then judged on the
+  section alone, its flow counts are the section's, and the history before
+  it stays UNKNOWN (`history_before_observation`), never assumed.
 
 An analytical BREAKOUT_LONG setup, all required on a sufficient history:
 
@@ -59,7 +63,7 @@ from src.offline.evidence import trade_events
 from src.offline.findings import AgentFinding, ref
 from src.offline.pointintime import CaseView
 
-CAPABILITY: Final = "vector.solana-setup-offline-v4"
+CAPABILITY: Final = "vector.solana-setup-offline-v5"
 SETUP_RULES: Final = "vector-solana-curve-setup-v2"
 LIVE_GATE_BASIS: Final = "USD_PER_BASE_UNIT"
 MIN_PRICE_STATES: Final = 5
@@ -89,7 +93,7 @@ def _sufficiency(view: CaseView, history: dict[str, Any], cover: dict[str, Any])
     if age is None or float(age) > MAX_LATEST_AGE.total_seconds():
         gaps.append("MARKET_HISTORY_STALE")
     status = cover["status"]
-    if status not in {market.FLOW_COMPLETE, market.FLOW_NET_ONLY}:
+    if status not in {market.FLOW_COMPLETE, market.FLOW_NET_ONLY, market.FLOW_SECTION_COMPLETE}:
         gaps.append(f"MARKET_PATH_COVERAGE_{status}")
     elif float(cover.get("horizon_lag_seconds") or 0) > MAX_FLOW_LAG.total_seconds():
         gaps.append("MARKET_PATH_HORIZON_LAG")

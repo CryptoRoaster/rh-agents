@@ -62,8 +62,8 @@ from src.solana.layouts import PUMP_TRADE, LayoutError, anchor_event_discriminat
 from src.solana.live.costs import HELIUS_WS_CONNECTION_CREDITS, helius_ws_credits
 from src.solana.programs import PUMP_FUN_PROGRAM
 
-RULES: Final = "curve-trade-stream-v3"
-QUOTE_RULES: Final = "indicative-curve-quote-v1"
+RULES: Final = "curve-trade-stream-v4"
+QUOTE_RULES: Final = "indicative-curve-quote-v2"
 ENABLED_BY_DEFAULT: Final = False
 TRADE_DISCRIMINATOR: Final = anchor_event_discriminator("TradeEvent")
 BPS: Final = 10_000
@@ -83,6 +83,27 @@ JOURNAL_LIMIT: Final = 1_000  # entries per curve (the probe stops at 500 frames
 ERR_TEXT_LIMIT: Final = 200
 ACCOUNT_DATA_LIMIT: Final = 2_048
 INSTRUCTION_PREFIX: Final = "Program log: Instruction: "
+# A TradeEvent's `quote_mint` for a SOL-paired curve (the IDL default key, or
+# wrapped SOL). Any other quote mint prices the curve in that token: its
+# amounts and reserves are the event's `quote_*` fields, never `sol_*` (which
+# the program writes as zero there; RH_SOLANA_STREAM_PAPER_PILOT_01 saw three
+# such 399/413-byte events, all of other mints, refused as DECODE_FAILED).
+SOL_QUOTE_MINTS: Final = frozenset(
+    {"11111111111111111111111111111111", "So11111111111111111111111111111111111111112"}
+)
+# Gaps a single notification shows (its log could not be read in full). They
+# hide at most that transaction's own events; a later trade whose reserves
+# chain on, within the same section, proves the transaction left this curve's
+# state unchanged (`CurveTradeStream._close_notice_gaps`).
+NOTICE_GAPS: Final = frozenset(
+    {
+        "LOG_TRUNCATED",
+        "LOG_STACK_INCONSISTENT",
+        "LOG_DATA_MALFORMED",
+        "LOG_INVOCATION_FAILED",
+        "DECODE_FAILED",
+    }
+)
 INSTRUCTION_NAME_LIMIT: Final = 40
 INSTRUCTIONS_KEPT: Final = 12
 QUOTE_EXCLUDED: Final = (
@@ -192,6 +213,10 @@ class StreamTrade:
     event_time: datetime
     received_at: datetime
     seq: int = 0  # receipt order of its notification (probe-wide)
+    # None: a SOL-paired curve. Otherwise the curve's quote token; `sol_*`,
+    # `pre`/`post` virtual "sol" and `real_sol_reserves` then hold that
+    # token's raw amounts and reserves (the event's `quote_*` fields).
+    quote_mint: str | None = None
 
     @property
     def real_pre(self) -> tuple[int, int]:
@@ -225,9 +250,32 @@ class StreamTrade:
         return (self.signature, self.digest)
 
 
+class ForeignTrade(ValueError):
+    """A well-formed TradeEvent of another mint (not ours, not a gap)."""
+
+
+def _quote_fields(fields: Mapping[str, Any]) -> tuple[str | None, int, int, int]:
+    """(quote mint or None for SOL, amount, virtual and real quote reserves)."""
+    quote = str(fields["quote_mint"])
+    if quote in SOL_QUOTE_MINTS:
+        return (
+            None,
+            int(fields["sol_amount"]),
+            int(fields["virtual_sol_reserves"]),
+            int(fields["real_sol_reserves"]),
+        )
+    return (
+        quote,
+        int(fields["quote_amount"]),
+        int(fields["virtual_quote_reserves"]),
+        int(fields["real_quote_reserves"]),
+    )
+
+
 def _reserves(fields: Mapping[str, Any]) -> tuple[Reserves, Reserves]:
-    sol, tokens = int(fields["sol_amount"]), int(fields["token_amount"])
-    post = Reserves(int(fields["virtual_sol_reserves"]), int(fields["virtual_token_reserves"]))
+    _, sol, virtual_quote, _ = _quote_fields(fields)
+    tokens = int(fields["token_amount"])
+    post = Reserves(virtual_quote, int(fields["virtual_token_reserves"]))
     if fields["is_buy"]:
         pre = Reserves(post.virtual_sol - sol, post.virtual_token + tokens)
     else:
@@ -236,12 +284,22 @@ def _reserves(fields: Mapping[str, Any]) -> tuple[Reserves, Reserves]:
 
 
 def decode_trade(
-    event: tx.RawEvent, *, signature: str, slot: int, received_at: datetime
+    event: tx.RawEvent,
+    *,
+    signature: str,
+    slot: int,
+    received_at: datetime,
+    mint: str | None = None,
 ) -> StreamTrade:
-    """A pump.fun TradeEvent payload with the full pinned layout (LayoutError otherwise)."""
+    """A pump.fun TradeEvent payload with the full pinned layout (LayoutError
+    otherwise). With `mint`, an event of another mint raises `ForeignTrade`
+    before any of its amounts is judged (its quote may be another token)."""
     if event.program_id != PUMP_FUN_PROGRAM or event.payload[:8] != TRADE_DISCRIMINATOR:
         raise LayoutError("not a pump.fun TradeEvent")
     fields = decode_struct(PUMP_TRADE, event.payload[8:])
+    if mint is not None and str(fields["mint"]) != mint:
+        raise ForeignTrade(str(fields["mint"]))
+    quote_mint, quote_amount, _, real_quote = _quote_fields(fields)
     pre, post = _reserves(fields)
     if pre.virtual_sol <= 0 or pre.virtual_token <= 0:
         raise LayoutError("pre-trade reserves not positive")
@@ -253,11 +311,11 @@ def decode_trade(
         mint=str(fields["mint"]),
         side=Side.BUY if fields["is_buy"] else Side.SELL,
         trader=str(fields["user"]),
-        sol_amount=int(fields["sol_amount"]),
+        sol_amount=quote_amount,
         token_amount=int(fields["token_amount"]),
         pre=pre,
         post=post,
-        real_sol_reserves=int(fields["real_sol_reserves"]),
+        real_sol_reserves=real_quote,
         real_token_reserves=int(fields["real_token_reserves"]),
         fee_bps=int(fields["fee_basis_points"]),
         fee=int(fields["fee"]),
@@ -267,6 +325,7 @@ def decode_trade(
         ix_name=str(fields["ix_name"]),
         event_time=datetime.fromtimestamp(int(fields["timestamp"]), UTC),
         received_at=received_at,
+        quote_mint=quote_mint,
     )
 
 
@@ -289,12 +348,13 @@ def trades_in(
                 signature=envelope.signature,
                 slot=envelope.slot,
                 received_at=envelope.received_at,
+                mint=mint,
             )
+        except ForeignTrade:
+            foreign += 1
+            continue
         except (LayoutError, ValueError, KeyError):
             gaps.append(Gap.DECODE_FAILED)
-            continue
-        if trade.mint != mint:
-            foreign += 1
             continue
         trades.append(trade)
     return trades, gaps, foreign
@@ -329,6 +389,8 @@ class StreamMetrics:
     reorder_waits: list[float] = field(default_factory=list)
     checkpoints_matched_live: int = 0
     virtual_resets: int = 0  # chained trades whose virtual SOL reserve was reset
+    # Notification gaps a later chained trade proved harmless (`NOTICE_GAPS`).
+    gaps_closed_by_chain: int = 0
 
     def credits(self, connections: int = 1) -> int:
         """Helius Standard WebSocket: 2 credits per started 0.1 MB, 1 per connection."""
@@ -380,6 +442,7 @@ def trade_record(trade: StreamTrade) -> dict[str, Any]:
         "creator_fee": trade.creator_fee,
         "event_time": trade.event_time.isoformat(),
         "received_at": trade.received_at.isoformat(),
+        **({} if trade.quote_mint is None else {"quote_mint": trade.quote_mint}),
     }
 
 
@@ -428,6 +491,8 @@ class CurveTradeStream:
         self.anchor_source: str | None = None
         self.sections: list[dict[str, Any]] = []
         self.breaks: list[dict[str, Any]] = []
+        # Notification gaps (`NOTICE_GAPS`) and whether the chain closed them.
+        self.notice_gaps: list[dict[str, Any]] = []
         self.admitted_at: dict[tuple[str, str], datetime] = {}
         self._gapped = False
         self._seen: set[tuple[str, str]] = set()
@@ -473,6 +538,57 @@ class CurveTradeStream:
     def _gap(self, gap: Gap) -> None:
         self.metrics.gaps[gap.value] += 1
         self._gapped = True
+
+    def section_gaps(self) -> int:
+        """Gaps inside the current section that no chained trade closed: a
+        reader must treat the section as not proven while this is not zero."""
+        section = self.current_section
+        if section is None:
+            return 0
+        return (
+            sum(self.metrics.gaps.values())
+            - int(section["gaps_at_open"])
+            - int(section.get("gaps_closed", 0))
+        )
+
+    def _notice(self, gaps: Sequence[Gap], slot: int, signature: str, seq: int) -> None:
+        kinds = [gap.value for gap in gaps if gap.value in NOTICE_GAPS]
+        if not kinds:
+            return
+        section = self.current_section
+        self.notice_gaps.append(
+            {
+                "seq": seq,
+                "slot": slot,
+                "signature": signature,
+                "kinds": kinds,
+                "section": None if section is None else section["index"],
+                "status": "OPEN",
+                "closed_by": None,
+            }
+        )
+        self._close_notice_gaps()
+
+    def _close_notice_gaps(self) -> None:
+        """A notification gap at slot S hides at most its own transaction's
+        events. The current section is one unbroken reserve chain; when it
+        holds a trade from a slot before S and one from a slot after S, every
+        state between them chained, so that transaction left this curve's
+        state unchanged: the gap is closed (`CLOSED_BY_CHAIN`). Same slot is
+        never enough (the order within a slot is not known)."""
+        section = self.current_section
+        if section is None or not section["trades"]:
+            return
+        first, last = section.get("first_slot"), section.get("last_slot")
+        if first is None or last is None:
+            return
+        for gap in self.notice_gaps:
+            if gap["status"] != "OPEN" or gap["section"] != section["index"]:
+                continue
+            if int(first) < int(gap["slot"]) < int(last):
+                gap["status"], gap["closed_by"] = "CLOSED_BY_CHAIN", section["last_signature"]
+                section["gaps_closed"] = int(section.get("gaps_closed", 0)) + len(gap["kinds"])
+                self.metrics.gaps_closed_by_chain += len(gap["kinds"])
 
     def _next_seq(self, seq: int | None) -> int:
         self._seq = self._seq + 1 if seq is None else seq
@@ -543,6 +659,7 @@ class CurveTradeStream:
         self.metrics.foreign_events += foreign
         for gap in gaps:
             self._gap(gap)
+        self._notice(gaps, envelope.slot, envelope.signature, order)
         if not trades and not gaps:
             self.metrics.without_trade += 1
         fresh: list[StreamTrade] = []
@@ -701,6 +818,8 @@ class CurveTradeStream:
             # included): a later count means a gap inside the section, which
             # a reader must treat as not proven (the stream paper pilot does).
             "gaps_at_open": sum(self.metrics.gaps.values()),
+            # Gaps of this section a later chained trade closed (`NOTICE_GAPS`).
+            "gaps_closed": 0,
         }
 
     def _expired(self, trade: StreamTrade) -> bool:
@@ -741,6 +860,7 @@ class CurveTradeStream:
             ),
             last_admitted_at=now.isoformat(),
         )
+        self._close_notice_gaps()
 
     def _how(self, trade: StreamTrade) -> Admission:
         """In order, or reordered: a later-received trade had to come first."""
@@ -915,6 +1035,9 @@ class CurveTradeStream:
             "duplicates": self.metrics.duplicates,
             "foreign_events": self.metrics.foreign_events,
             "gaps": dict(self.metrics.gaps),
+            "gaps_closed_by_chain": self.metrics.gaps_closed_by_chain,
+            "notice_gaps": [dict(gap) for gap in self.notice_gaps],
+            "non_sol_quote_trades": sum(1 for t in self.received if t.quote_mint is not None),
             "latency_seconds": {
                 "p50": pct(latencies, 0.5),
                 "p90": pct(latencies, 0.9),
@@ -1142,11 +1265,18 @@ def indicative_quote(
         raise QuoteRefused("HAIRCUT_INVALID")
     if not stream.trades:
         raise QuoteRefused("FEES_UNKNOWN_NO_TRADE_OBSERVED")
-    if stream.coverage is not Coverage.CONTINUOUS:
-        raise QuoteRefused(f"STREAM_{stream.coverage.value}")
+    # v2: the newest state must sit in a proven section (no waiting trade, no
+    # gap inside it that the chain did not close). A gap before the section
+    # does not touch it: every TradeEvent reports the curve's state after it.
+    if stream.pending:
+        raise QuoteRefused(f"STREAM_{Coverage.PENDING.value}")
+    if stream.section_gaps():
+        raise QuoteRefused("STREAM_GAP_IN_SECTION")
     newest = stream.trades[-1]
     if newest.mayhem or any(trade.mayhem for trade in stream.received):
         raise QuoteRefused("MAYHEM_NOT_MODELLED_RESERVE_ADJUSTMENT")
+    if any(trade.quote_mint is not None for trade in stream.received):
+        raise QuoteRefused("NON_SOL_QUOTE_NOT_MODELLED")
     age = (now - newest.received_at).total_seconds()
     event_age = (now - newest.event_time).total_seconds()
     if age > max_state_age_seconds or age < 0 or event_age > max_state_age_seconds:
@@ -1266,6 +1396,9 @@ def quote_backtest(trades: Sequence[StreamTrade]) -> dict[str, Any]:
 
 __all__ = [
     "ENABLED_BY_DEFAULT",
+    "NOTICE_GAPS",
+    "SOL_QUOTE_MINTS",
+    "ForeignTrade",
     "QUOTE_RULES",
     "REORDER_HOLD_SECONDS",
     "REORDER_HOLD_SLOTS",

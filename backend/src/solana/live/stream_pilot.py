@@ -1,6 +1,15 @@
-"""The stream paper pilot (RH-STREAM-PAPER-PILOT-01): live trade data for paper decisions.
+"""The stream paper pilot (RH-STREAM-PAPER-PILOT-01, RH-POST-LAUNCH-PAPER-PILOT-02).
 
-    uv run python -m src.solana.live.stream_pilot plan --out FILE
+v2 (PILOT_02) follows curves **after** their launch: detections (and an
+earlier run's detections, `--history-result`, bound by the plan) wait in a
+pool; a batched screen of mint and curve state chooses at most one curve at a
+time by `pilotfeed.SELECTION_RULES` (security first: mint and freeze
+authority revoked, no restrictive extension, holders within the limit, real
+SOL liquidity, positive net inflow), and only that curve is subscribed. No
+creation join: what happened before the subscription is UNKNOWN and labelled
+so; the coverage is the observed section.
+
+    uv run python -m src.solana.live.stream_pilot plan --out FILE [--history-result FILE ...]
     uv run python -m src.solana.live.stream_pilot issue --plan FILE --approval-id ID \\
         --starts-at UTC --ends-at UTC --issued-by NAME
     uv run python -m src.solana.live.stream_pilot activate --plan FILE --approval-id ID \\
@@ -68,6 +77,7 @@ from pathlib import Path
 from typing import Any, Final
 from uuid import UUID, uuid4
 
+from src.solana.accounts import is_bonding_curve_of
 from src.solana.live import calibration as cal
 from src.solana.live import pilotfeed as pf
 from src.solana.live import pumpportal
@@ -86,10 +96,10 @@ from src.solana.providerbudget.ledger import (
 )
 from src.solana.wallets.analysis import ProviderHalt, ProviderUnavailable, RunStop
 
-RULES: Final = "stream-paper-pilot-v1"
-PLAN_SCHEMA: Final = "rh-stream-paper-pilot-plan/1"
+RULES: Final = "stream-paper-pilot-v2"
+PLAN_SCHEMA: Final = "rh-stream-paper-pilot-plan/2"
 SCOPE: Final = "STREAM_PAPER_PILOT"
-ORDER: Final = "RH-STREAM-PAPER-PILOT-01"
+ORDER: Final = "RH-POST-LAUNCH-PAPER-PILOT-02"
 APPROVAL_PATTERN: Final = re.compile(r"RH_SOLANA_STREAM_PAPER_PILOT_[0-9]{2}")
 FIXTURE_APPROVAL_PATTERN: Final = re.compile(r"FIXTURE_[A-Z0-9_]{1,60}")
 # Opened only by an activation commit after the operator's concrete start
@@ -100,9 +110,11 @@ COMMAND_MARKER: Final = "src.solana.live.stream_pilot"
 WS_METHOD: Final = "websocket"
 TX_METHOD: Final = "getTransaction"
 SIG_METHOD: Final = "getSignaturesForAddress"
-METHODS: Final = (WS_METHOD, TX_METHOD, SIG_METHOD)
+ACCOUNTS_METHOD: Final = "getMultipleAccounts"
+HOLDERS_METHOD: Final = "getTokenLargestAccounts"
+METHODS: Final = (WS_METHOD, TX_METHOD, SIG_METHOD, ACCOUNTS_METHOD, HOLDERS_METHOD)
 RUN_SECONDS: Final = 1_800
-MAX_CONCURRENT_CURVES: Final = 2
+MAX_CONCURRENT_CURVES: Final = 1
 MAX_FOLLOWS: Final = 4
 # A curve detected with less than this left of the run is not followed: it
 # could not reach VECTOR's 120 s history and a join before the end.
@@ -115,7 +127,9 @@ MAX_BYTES: Final = 10_000_000
 MAX_FRAME_BYTES: Final = 64 * 1024
 MAX_HTTP_READS: Final = 12
 MAX_SIGNATURE_READS: Final = 4
-TX_RESERVED_CREDITS: Final = 10  # also per getSignaturesForAddress (costs.py: 10)
+# Reserved per read whatever its method (getSignaturesForAddress costs 10; a
+# screen or a holder read 1, reserved at 10 like the rest: the cap stays 321).
+TX_RESERVED_CREDITS: Final = 10
 WS_RESERVED_CREDITS: Final = HELIUS_WS_CONNECTION_CREDITS + helius_ws_credits(MAX_BYTES)
 MAX_RESERVED_CREDITS: Final = WS_RESERVED_CREDITS + MAX_HTTP_READS * TX_RESERVED_CREDITS
 ORDER_CREDIT_CAP: Final = 350
@@ -136,12 +150,12 @@ STOPPED: Final = 3
 # evaluation (`src.offline.streampaper`) may do with the evidence. Virtual
 # money only; amounts in lamports.
 PAPER_TERMS: Final[Mapping[str, Any]] = {
-    "rules": "paper-stream-pilot-v1",
+    "rules": "paper-stream-pilot-v2",
     "mode": "PAPER",
     "trade_release": "NOT_GRANTED",
     "virtual_capital_lamports": 1_000_000_000,
     "entry_lamports": pf.ENTRY_QUOTE_LAMPORTS,
-    "max_open_positions": 2,
+    "max_open_positions": 1,
     "max_entries_per_curve": 1,
     "max_entries": 4,
     "max_realized_loss_lamports": 200_000_000,
@@ -153,6 +167,16 @@ PAPER_TERMS: Final[Mapping[str, Any]] = {
     "network_fee_lamports_per_side": 105_000,
     "token_account_rent_lamports": 2_039_280,
     "curve_variants": ["STANDARD"],
+    # v2: what must be *established* (not merely "not blocked") before an
+    # entry. Optional analysis (creator history, funders, sentiment) never
+    # gates and never substitutes for these.
+    "security_required": {
+        "atlas_verdict": "CLEAR",
+        "domains_pass": ["contract_integrity", "holder_integrity"],
+        "max_top10_share_excl_curve": str(pf.MAX_TOP10_SHARE),
+        "min_real_sol_lamports": pf.MIN_LIQUIDITY_LAMPORTS,
+    },
+    "optional_analysis": ["creator_history", "creator_funding", "sentiment"],
 }
 
 assert MAX_RESERVED_CREDITS <= ORDER_CREDIT_CAP
@@ -209,6 +233,22 @@ def limits_document() -> dict[str, Any]:
         "commitment": COMMITMENT,
         "retries": 0,
         "reconnects": 0,
+        "creation_join": False,
+        "selection": {
+            "rules": pf.SELECTION_RULES,
+            "min_candidate_age_seconds": pf.MIN_CANDIDATE_AGE_SECONDS,
+            "screen_interval_seconds": pf.SCREEN_INTERVAL_SECONDS,
+            "min_baseline_seconds": pf.MIN_BASELINE_SECONDS,
+            "max_baseline_seconds": pf.MAX_BASELINE_SECONDS,
+            "screen_max_candidates": pf.SCREEN_MAX_CANDIDATES,
+            "max_screen_reads": pf.MAX_SCREEN_READS,
+            "max_holder_reads": pf.MAX_HOLDER_READS,
+            "history_limit": pf.HISTORY_LIMIT,
+            "min_liquidity_lamports": pf.MIN_LIQUIDITY_LAMPORTS,
+            "min_net_inflow_lamports": pf.MIN_NET_INFLOW_LAMPORTS,
+            "max_top10_share_excl_curve": str(pf.MAX_TOP10_SHARE),
+            "follow_message_share": pf.FOLLOW_MESSAGE_SHARE,
+        },
     }
 
 
@@ -236,11 +276,58 @@ def config_digest() -> str:
     return _digest(config_document())
 
 
-def build_plan(*, run_id: str | None = None, fixture: bool = False) -> dict[str, Any]:
+HISTORY_KEYS: Final = frozenset(
+    {"mint", "curve", "creation_signature", "detected_at", "creator", "v_sol_at_detection"}
+)
+
+
+def check_history(history: Any) -> list[dict[str, Any]]:
+    """Earlier runs' detections a plan may carry into the pool: bounded,
+    each a pump.fun curve of its own mint, nothing else."""
+    if not isinstance(history, list) or len(history) > pf.HISTORY_LIMIT:
+        raise PilotRefused("PLAN_HISTORY")
+    seen: set[str] = set()
+    for item in history:
+        if not isinstance(item, Mapping) or set(item) != HISTORY_KEYS:
+            raise PilotRefused("PLAN_HISTORY")
+        if item["mint"] in seen or not is_bonding_curve_of(item["curve"], item["mint"]):
+            raise PilotRefused("PLAN_HISTORY")
+        seen.add(str(item["mint"]))
+        try:
+            datetime.fromisoformat(str(item["detected_at"]))
+        except ValueError:
+            raise PilotRefused("PLAN_HISTORY") from None
+    return [dict(item) for item in history]
+
+
+def history_from_results(paths: Sequence[Path]) -> list[dict[str, Any]]:
+    """The newest distinct detections of earlier pilot result files (their
+    `detect` journal events, as PumpPortal stated them)."""
+    found: dict[str, dict[str, Any]] = {}
+    for path in paths:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        for event in document.get("events", []):
+            launch = event.get("launch") if event.get("kind") == "detect" else None
+            if not isinstance(launch, Mapping) or not isinstance(launch.get("mint"), str):
+                continue
+            item = {key: launch.get(key) for key in HISTORY_KEYS}
+            if is_bonding_curve_of(item["curve"], item["mint"]):
+                found.setdefault(str(item["mint"]), item)
+    newest = sorted(found.values(), key=lambda item: str(item["detected_at"]), reverse=True)
+    return check_history(newest[: pf.HISTORY_LIMIT])
+
+
+def build_plan(
+    *,
+    run_id: str | None = None,
+    fixture: bool = False,
+    history: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any]:
     plan: dict[str, Any] = {
         **config_document(),
         "run_id": run_id or str(uuid4()),
         "fixture": fixture,
+        "history": check_history([dict(item) for item in history]),
     }
     plan["digest"] = _digest(plan)
     verify_plan(plan, expect_fixture=fixture)
@@ -271,10 +358,11 @@ def verify_plan(plan: Mapping[str, Any], *, expect_fixture: bool) -> dict[str, A
     ):
         raise PilotRefused("PLAN_METHOD")
     config = config_document()
-    if set(plan) != {*config, "run_id", "fixture", "digest"} or any(
+    if set(plan) != {*config, "run_id", "fixture", "digest", "history"} or any(
         plan[key] != value for key, value in config.items()
     ):
         raise PilotRefused("PLAN_CONFIG_CHANGED")
+    check_history(plan["history"])
     try:
         UUID(str(plan.get("run_id")))
     except ValueError:
@@ -312,6 +400,7 @@ def binding(plan: Mapping[str, Any], code_sha: str) -> dict[str, Any]:
         "consumer": CONSUMER.value,
         "limits": limits_document(),
         "paper": dict(PAPER_TERMS),
+        "history": len(plan["history"]),
     }
 
 
@@ -447,7 +536,9 @@ class PilotOutcome:
 Gate = Callable[[], str | None]
 _CLOSED: Final = "__closed__"
 # Stream ends that consume the approval; every other end locks it.
-CLEAN_ENDS: Final = frozenset({"RUN_TIME_REACHED", "FOLLOWS_COMPLETE", "MESSAGE_CAP", "BYTE_CAP"})
+CLEAN_ENDS: Final = frozenset(
+    {"RUN_TIME_REACHED", "FOLLOWS_COMPLETE", "SELECTION_EXHAUSTED", "MESSAGE_CAP", "BYTE_CAP"}
+)
 
 
 class _Meter:
@@ -492,12 +583,14 @@ def launch_of(frame: str | bytes, received: datetime, counts: Counter[str]) -> p
         return None
     counts["new_curves"] += 1
     creator = claim.facts.get("creator")
+    v_sol = claim.facts.get("v_sol_in_bonding_curve")
     return pf.Launch(
         mint=claim.mint,
         curve=claim.curve_account,
         creation_signature=claim.signature,
         detected_at=claim.received_at.isoformat(),
         creator=creator if isinstance(creator, str) else None,
+        v_sol_at_detection=v_sol if isinstance(v_sol, str) else None,
     )
 
 
@@ -538,6 +631,8 @@ class _Run:
         self.stop_reads = False
         self.last_sent: float | None = None
         self.in_flight = 0
+        self.history: list[pf.Launch] = []
+        self.run_seconds: float = float(RUN_SECONDS)
 
     # -- reads (one worker, sequential) ------------------------------------------------
 
@@ -588,6 +683,12 @@ class _Run:
                     limit=pf.SIGNATURE_PAGE_LIMIT,
                 )
                 item["outcome"], answer = "ANSWERED", page
+            elif request.method == ACCOUNTS_METHOD:
+                answer = await self.tx_port.account_data(list(request.accounts or ()))
+                item["outcome"] = "ANSWERED"
+            elif request.method == HOLDERS_METHOD:
+                answer = await self.tx_port.token_largest_accounts(request.mint)
+                item["outcome"] = "ANSWERED"
             else:
                 item["outcome"], answer = await self.tx_port.versioned_transaction(
                     request.signature,
@@ -685,14 +786,12 @@ class _Run:
         launch = launch_of(frame, received, self.outcome.discovery)
         if launch is None:
             return
-        if launch.mint in self.feed.follows:
+        if launch.mint in self.feed.pool:
             self.outcome.discovery["duplicate"] += 1
             return
-        refusal = self.can_follow()
-        if refusal is None:
-            await self.subscribe(launch)  # before anything else is done with the claim
-        self.feed.detect(launch, received, follow=refusal is None, reason=refusal or "FOLLOWED")
-        self.outcome.discovery[f"detected:{refusal or 'FOLLOWED'}"] += 1
+        # v2: never followed at detection; pooled for a later screen.
+        self.feed.detect(launch, received, follow=False, reason="POOLED")
+        self.outcome.discovery["detected:POOLED"] += 1
         if len(self.feed.follows) >= MAX_FOLLOWS and self.discovery is not None:
             with contextlib.suppress(WsClosed, OSError):
                 await self.discovery.close()
@@ -782,6 +881,14 @@ class _Run:
         if self.late:
             late, self.late = self.late, []
             await self.unsubscribe(late)
+        for launch in self.feed.due_follows():
+            refusal = self.can_follow()
+            if refusal is not None or self.stop_reads or self.halt is not None:
+                self.feed.unchoose(launch.mint, now, refusal or "STOPPED")
+                continue
+            await self.subscribe(launch)  # the subscription first, then the journal
+            self.feed.start_follow(launch.mint, now)
+            self.outcome.discovery["followed"] += 1
         for request in self.feed.wanted_reads(now):
             listing = request.method == SIG_METHOD
             if self.stop_reads or self.halt is not None:
@@ -811,6 +918,13 @@ class _Run:
             return "SUBSCRIBE_TIMEOUT"
         if len(self.feed.follows) >= MAX_FOLLOWS and not self.feed.active() and not self.in_flight:
             return "FOLLOWS_COMPLETE"
+        if (
+            self.feed.screens_requested >= pf.MAX_SCREEN_READS
+            and not self.feed.active()
+            and not self.in_flight
+            and not any(c.state in ("SELECTED", "CHOSEN") for c in self.feed.pool.values())
+        ):
+            return "SELECTION_EXHAUSTED"
         return None
 
     async def loop(self) -> str:
@@ -860,6 +974,7 @@ async def run_pilot(
     monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     discovery_url: str = pumpportal.PUMPPORTAL_URL,
+    history: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[PilotOutcome, pf.PilotFeed | None]:
     outcome = PilotOutcome(started_at=clock().isoformat())
     run = _Run(
@@ -874,6 +989,8 @@ async def run_pilot(
         monotonic=monotonic,
         sleep=sleep,
     )
+    run.history = [pf.Launch(**dict(item)) for item in history]
+    run.run_seconds = min(float(RUN_SECONDS), run_seconds)
     try:
         await _run(run, discovery_port, helius_ws, helius_ws_url, discovery_url)
     finally:
@@ -937,7 +1054,13 @@ async def _run(
         )
         connected = True
         run.feed = pf.PilotFeed(
-            started_at=run.clock(), entry_quote_lamports=int(PAPER_TERMS["entry_lamports"])
+            started_at=run.clock(),
+            entry_quote_lamports=int(PAPER_TERMS["entry_lamports"]),
+            history=run.history,
+            creation_join=False,
+            run_seconds=run.run_seconds,
+            max_follows=MAX_FOLLOWS,
+            min_remaining_seconds=MIN_REMAINING_TO_FOLLOW_SECONDS,
         )
         tasks = [
             asyncio.create_task(run.reader_ws("discovery", run.discovery)),
@@ -957,12 +1080,7 @@ async def _run(
             sent=attempted,  # a handshake attempt may already count: never given back
             outcome=(outcome.stream_end or outcome.stop_reason or "NOT_SENT")[:60],
         )
-    if outcome.stream_end not in {
-        "RUN_TIME_REACHED",
-        "FOLLOWS_COMPLETE",
-        "MESSAGE_CAP",
-        "BYTE_CAP",
-    }:
+    if outcome.stream_end not in CLEAN_ENDS:
         outcome.stop_reason = outcome.stop_reason or outcome.stream_end
 
 
@@ -1033,6 +1151,10 @@ def result_document(
     )
     document.update(
         feed_started_at=feed.started_at.isoformat(),
+        feed_run_seconds=None
+        if feed.run_end is None
+        else (feed.run_end - feed.started_at).total_seconds(),
+        selection=feed.selection_report(),
         events=feed.events,
         follows=[feed.follow_report(f) for f in follows],
         snapshots=feed.snapshots,
@@ -1122,6 +1244,7 @@ async def run_live(
     """Everything before the first contact, then the pilot, then lock or finish."""
     from src.solana.live.codeversion import code_version
     from src.solana.wallets.helius import (
+        STREAM_PILOT_METHODS,
         GuardedTransport,
         HeliusEndpoint,
         HeliusProviderPort,
@@ -1213,6 +1336,7 @@ async def run_live(
             clock=wall,
             host_clock_attested=attestation is not None,
             attested_until=None if attestation is None else attestation["attested_until"],
+            methods=STREAM_PILOT_METHODS,
         )
         port = HeliusProviderPort(
             transport,
@@ -1235,6 +1359,7 @@ async def run_live(
                 clock=wall,
                 monotonic=monotonic or time.monotonic,
                 sleep=sleep,
+                history=plan["history"],
             )
         except BaseException:
             with contextlib.suppress(Exception):
@@ -1295,6 +1420,11 @@ def _brief(document: Mapping[str, Any]) -> dict[str, Any]:
         }
         for f in document.get("follows", [])
     ]
+    selection = document.get("selection") or {}
+    brief["selection"] = {
+        key: selection.get(key)
+        for key in ("pool", "by_origin", "states", "screens_requested", "holders_requested")
+    }
     brief["bundle_sha256"] = document.get("bundle", {}).get("content_sha256")
     brief["eligible_instants"] = sum(1 for i in document.get("instants", []) if i["eligible"])
     return brief
@@ -1305,6 +1435,7 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     make = commands.add_parser("plan")
     make.add_argument("--out", required=True, type=Path)
+    make.add_argument("--history-result", action="append", default=[], type=Path)
     issue = commands.add_parser("issue")
     issue.add_argument("--plan", required=True, type=Path)
     issue.add_argument("--approval-id", required=True)
@@ -1344,7 +1475,7 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             _print({"stop_file": str(state_dir / STOP_FILE)})
             return 0
         if args.command == "plan":
-            plan = build_plan()
+            plan = build_plan(history=history_from_results(args.history_result))
             path = save_private(plan, args.out, repository=REPOSITORY)
             _print({"plan": str(path), **verify_plan(plan, expect_fixture=False)})
             return 0

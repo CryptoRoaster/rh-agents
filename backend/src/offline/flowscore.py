@@ -116,13 +116,20 @@ def assess(view: CaseView, *, creator: str | None) -> dict[str, Any]:
     components: dict[str, dict[str, Any]] = {}
     captured = status not in {market.FLOW_NOT_CAPTURED}
     complete = status == market.FLOW_COMPLETE and not conflicts
-    net_complete = status in {market.FLOW_COMPLETE, market.FLOW_NET_ONLY} and not conflicts
+    # Within a complete observation section the window's own flow is exact;
+    # what happened before it is UNKNOWN, so nothing about the whole history
+    # (no creator sale, the total reading) is ever scored from it.
+    windowed = complete or (status == market.FLOW_SECTION_COMPLETE and not conflicts)
+    net_complete = (
+        status in {market.FLOW_COMPLETE, market.FLOW_NET_ONLY, market.FLOW_SECTION_COMPLETE}
+        and not conflicts
+    )
     buys = [e for e in events if e.facts.get("side") == "BUY"]
     sells = [e for e in events if e.facts.get("side") == "SELL"]
     bought = sum((_amount(e) for e in buys), Decimal(0))
     sold = sum((_amount(e) for e in sells), Decimal(0))
 
-    if not complete:
+    if not windowed:
         components["buy_pressure"] = _unscored(f"NEEDS_COMPLETE_COVERAGE_{status}")
     elif bought + sold == 0:
         components["buy_pressure"] = _unscored("NO_TRADED_VOLUME")
@@ -150,14 +157,14 @@ def assess(view: CaseView, *, creator: str | None) -> dict[str, Any]:
         components["participation"] = _unscored("TRADE_FLOW_NOT_CAPTURED")
     elif len(buyers) >= BROAD_BUYERS:
         components["participation"] = _scored("BROAD", len(buyers))
-    elif complete:
+    elif windowed:
         components["participation"] = _scored(
             "NARROW" if len(buyers) >= 2 else "SINGLE", len(buyers)
         )
     else:
         components["participation"] = _unscored(f"FEWER_THAN_{BROAD_BUYERS}_SEEN_ON_{status}")
 
-    if not complete:
+    if not windowed:
         components["concentration"] = _unscored(f"NEEDS_COMPLETE_COVERAGE_{status}")
     elif bought <= 0:
         components["concentration"] = _unscored("NO_BUYS")
@@ -174,7 +181,7 @@ def assess(view: CaseView, *, creator: str | None) -> dict[str, Any]:
 
     observed_from = _instant(cover.get("observed_from"))
     observed_to = _instant(cover.get("observed_to"))
-    if not complete or observed_from is None or observed_to is None:
+    if not windowed or observed_from is None or observed_to is None:
         components["activity"] = _unscored(f"NEEDS_COMPLETE_COVERAGE_{status}")
     elif len(events) < ACTIVITY_MIN_TRADES:
         components["activity"] = _unscored(f"FEWER_THAN_{ACTIVITY_MIN_TRADES}_TRADES")
