@@ -794,7 +794,7 @@ candidates were still below the age floor, and the run ended with 26 of its
 the age floor, and drop history candidates that fail the liquidity floor
 after their first screen.
 
-## 12. Liquid-market paper pilot RH-LIQUID-MARKET-PAPER-PILOT-03 (implemented; approval `RH_SOLANA_STREAM_PAPER_PILOT_03` not issued)
+## 12. Liquid-market paper pilot RH-LIQUID-MARKET-PAPER-PILOT-03 (ran once 2026-12-18; approval `RH_SOLANA_STREAM_PAPER_PILOT_03` retired)
 
 Goal: paper trading on curves that already trade, hold liquidity and are
 security-checked. Any edge has to come from the decision, not from speed.
@@ -907,3 +907,49 @@ As 11.6, with `RH_SOLANA_STREAM_PAPER_PILOT_03`, the plan made with
 after the operator's approval, retired after its one run. If no candidate
 qualifies again, the causes are recorded and no further comparable pilot is
 started without a new order.
+
+### 12.7 Live result (MEASURED, RH_SOLANA_STREAM_PAPER_PILOT_03, 2026-12-18)
+
+One run, code `3b321f9` (activation merge, main CI green), ledger `wglive01`,
+16:46:51–17:16:52Z (`RUN_TIME_REACHED`), SNTP offset +0.002 s (clock
+confirmation not needed), watchdog armed; plan `f2487aee…` with 4 history
+candidates (12.2); approval **CONSUMED**, then retired in code. A first run
+attempt was refused before any claim, reservation or provider contact (the
+run's state directory did not exist; approval stayed ACTIVE, 0
+reservations); the run step was then started once. `stream_pilot replay`:
+feed, bundle and instants **equivalent** (feed `d7442db1…`, bundle `82d06148…`).
+
+| Measure | Value |
+|---|---|
+| Discovery | 529 frames, 420 new pump curves pooled (+ 4 history): pool 424 |
+| Screens (s after start) | 181 / 436 / 691 / 946 / 1 297 (the fifth waited for follow 2), 28 / 50 / 50 / 50 / 50 candidates, 211 curves screened |
+| Refusals (last per curve) | liquidity below 1 SOL 101, Mayhem 84, age floor 10, non-SOL quote 5, no net inflow 5, inflow below 0.1 SOL 1; passed 5 |
+| Pool exits | `ILLIQUID` 67, `HISTORY_BELOW_LIQUIDITY` 4 (all four history curves), `INACTIVE` 1, young Mayhem 7 |
+| Holder reads | 4: one rejected (56.6 SOL curve, top-10 0.487 > 0.35), three chosen (top-10 0.056 / 0.311 / 0.279) |
+| Follows | 1: 1.64 SOL, 692–866 s, 2 trades, quiet; 2: 12.7 SOL, 947–1 297 s, 16 trades, quiet; 3: 16.4 SOL, 1 298–1 799 s, 136 trades, stream end |
+| Stream | 6 subscriptions, 2 489 messages, 1.81 MB, coverage CONTINUOUS on all three |
+| Instants | 46 eligible (32 / 12 / 2 per follow); security verified on 46 of 46 |
+| Agents | ATLAS CLEAR 46; VECTOR setup 17, no setup 9, insufficient history 20; PULSE TRIGGERED 4; ORBIT usable 20; FUSE INSUFFICIENT 46; ANCHOR quote UNKNOWN 46; SIGNAL UNKNOWN 46; COMMANDER OBSERVE_MODE 46; 0 executions forwarded |
+| Resources | 9 HTTP reads (5 screens, 4 holders, 0 listings); reserved 291 ≤ 321; estimate 39 WS + 9 read credits |
+
+Paper books (same instants, security, fills, exits, costs; 0.1 SOL entry):
+
+| Rule | Entries | Exit | Hold | Result before costs | After all costs | Hit rate | Max drawdown |
+|---|---|---|---|---|---|---|---|
+| `AGENTS` | 1 (follow 3, 17:12:37Z) | `TAKE_PROFIT` (+30.7 % mid) | 45 s | +0.0307 SOL | **+0.0222 SOL** | 1/1 | 0 |
+| `FLOW_MOMENTUM` | 1 (follow 3, 17:10:07Z) | `TAKE_PROFIT` (+24.8 % mid) | 150 s | +0.0248 SOL | **+0.0166 SOL** | 1/1 | 0 |
+| `FIRST_SECURE_INSTANT` | 1 (follow 1, 16:58:52Z) | no proven exit state (2 trades, quiet release) | – | not evidenced | excluded | – | – |
+
+Costs on the agents' trade: curve fees and impact 0.0037 SOL, haircut,
+network and rent 0.0048 SOL (28 % of the gross result). Why the agents
+did not trade more often (per decision, several reasons each): no PULSE
+trigger on an earlier VECTOR setup 42, FUSE adverse or insufficient 18,
+COMMANDER rejecting 3, paper limits (one open, one per curve) 3.
+
+Economic: with the pacing fixed, the selection found tradeable curves
+(three followed, 1.6–16.4 SOL of real liquidity, security verified) and
+both signal rules made one positive trade after all costs on the same
+curve. **This is one trade per rule on one curve in one half hour: a sample,
+not a proof of profitability.** FIRST_SECURE_INSTANT entered the
+thinnest curve, which then went quiet; the exit could not be proven and is
+excluded, not counted as zero.

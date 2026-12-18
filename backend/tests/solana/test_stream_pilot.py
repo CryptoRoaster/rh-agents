@@ -111,10 +111,13 @@ def test_the_paper_terms_are_fixed_and_bound_by_the_digest() -> None:
         sp.verify_plan(changed, expect_fixture=True)
 
 
-def test_only_the_third_pilot_approval_is_open() -> None:
-    assert sp.OPEN_APPROVALS == frozenset({"RH_SOLANA_STREAM_PAPER_PILOT_03"})
-    assert sp.approval_id_for("RH_SOLANA_STREAM_PAPER_PILOT_03", simulated=False)
-    for used in ("RH_SOLANA_STREAM_PAPER_PILOT_01", "RH_SOLANA_STREAM_PAPER_PILOT_02"):
+def test_no_approval_is_open_in_this_code() -> None:
+    assert sp.OPEN_APPROVALS == frozenset()
+    for used in (
+        "RH_SOLANA_STREAM_PAPER_PILOT_01",
+        "RH_SOLANA_STREAM_PAPER_PILOT_02",
+        "RH_SOLANA_STREAM_PAPER_PILOT_03",
+    ):
         assert used in RETIRED_APPROVALS
         with pytest.raises(sp.PilotRefused, match="APPROVAL_CONSUMED"):
             sp.approval_id_for(used, simulated=False)
