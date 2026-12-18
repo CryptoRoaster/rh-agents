@@ -101,9 +101,16 @@ class _Trace(logging.Handler):
 
 class WebsocketsPort:
     """`trace`, when given, collects the handshake's debug lines (request
-    line, status line, headers: the URL carries no key) for a diagnosis."""
+    line, status line, headers: the URL carries no key) for a diagnosis.
+    `max_frame_bytes` lowers the frame cap (a larger frame closes the
+    connection): the stream probe bounds its byte budget with it."""
 
-    def __init__(self, *, trace: list[str] | None = None) -> None:
+    def __init__(
+        self, *, trace: list[str] | None = None, max_frame_bytes: int = MAX_FRAME_BYTES
+    ) -> None:
+        if not 0 < max_frame_bytes <= MAX_FRAME_BYTES:
+            raise ValueError("max_frame_bytes must be positive and at most MAX_FRAME_BYTES")
+        self._max_frame = max_frame_bytes
         self._logger: logging.Logger | None = None
         if trace is not None:
             logger = logging.getLogger(f"rh.solana.ws.trace.{id(trace)}")
@@ -117,7 +124,7 @@ class WebsocketsPort:
             inner = await _NoRedirect(
                 url,
                 open_timeout=timeout_seconds,
-                max_size=MAX_FRAME_BYTES,
+                max_size=self._max_frame,
                 ping_interval=20,
                 ping_timeout=20,
                 close_timeout=5,

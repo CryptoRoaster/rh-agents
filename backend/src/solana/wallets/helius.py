@@ -170,6 +170,11 @@ class HeliusEndpoint:
     def url(self) -> str:
         return f"https://{HELIUS_HOST}/?api-key={self._key}"
 
+    @property
+    def ws_url(self) -> str:
+        """The Standard WebSocket endpoint (same key): only the stream probe uses it."""
+        return f"wss://{HELIUS_HOST}/?api-key={self._key}"
+
     def redact(self, text: str) -> str:
         return text.replace(self._key, "<redacted>")
 

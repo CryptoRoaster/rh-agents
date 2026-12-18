@@ -1,0 +1,510 @@
+# Market stream feasibility (RH-MARKET-STREAM-FEASIBILITY-01, RH-MARKET-STREAM-VALIDATION-02)
+
+Status: **offline feasibility positive; live proof `RH_SOLANA_STREAM_PROBE_01`
+run once on 2026-12-17 (approval CONSUMED, section 8): decoding, freshness and
+cost confirmed; the reserve-chain gap detector is NOT yet validated live.
+`RH_SOLANA_STREAM_PROBE_02` ran once on 2026-12-17 (approval CONSUMED and
+retired in code, section 9): every chain break it saw is explained (a Mayhem
+curve resets its virtual SOL reserve within each trade); chained on real
+reserves, both curves were continuous (244 trades, 0 breaks), fresh (p90 1.4 s)
+and confirmed by every account state and control read. A stream-based paper
+pilot is prepared, not approved (9.5).**
+PILOT05 stays prepared and not approved. No budget raised, no runtime switched.
+
+Every number carries its origin: **REAL** (the four public pump.fun
+transactions `RH_SOLANA_VERSION_PROBE_01` recorded,
+`backend/tests/solana/fixtures/transaction_version_probe_01.json`),
+**HISTORICAL** (PILOT04 / PILOT05 documents), **DOCUMENTED** (Helius pages read
+2026-12-17), **DERIVED** (arithmetic on the above). Nothing here is measured
+live.
+
+## 1. Provider terms (DOCUMENTED)
+
+| Item | Helius | Source |
+| --- | --- | --- |
+| Standard WebSocket (`logsSubscribe`, `accountSubscribe`, ...) | all plans, Free included | helius.dev/docs/rpc/websocket |
+| Billing | **2 credits per 0.1 MB** uncompressed streamed data, **1 credit per connection** | same; helius.dev/docs/billing/credits |
+| Free plan limits | 1 M credits/month, 10 RPC req/s, 5 WebSocket connections, 1 000 subscriptions/connection | helius.dev/docs/billing/plans, /rate-limits |
+| `logsSubscribe` filter | `mentions` takes **one** pubkey per subscription; `processed`/`confirmed`/`finalized` | api-reference/rpc/websocket/logssubscribe |
+| Connection | 10 min inactivity timer; "missed messages often indicate disconnections"; reconnect is the client's job, **no replay** | rpc/websocket |
+| Enhanced WebSocket (`transactionSubscribe`) | Developer plan and up, **not** Free | rpc/websocket, rate-limits |
+| `getTransaction` | 1 credit (our ledger reserves 10) | billing/credits; `costs.py` |
+
+WebSocket traffic is not free: it is metered by volume. A program-wide stream
+was measured in LIVE01 at 34.9 MB/min (≈ 700 credits/min, HISTORICAL) and stays
+excluded. A **targeted** subscription per followed curve is what is assessed.
+
+## 2. What the logs alone carry (REAL, offline)
+
+The four recorded pump.fun trades (legacy, v0, v1; standard and Mayhem) were
+reduced to what a `logsNotification` carries (signature, error, logs; no
+accounts, no block time) and decoded with the existing extractor
+(`src/solana/transactions.py`) and the pinned `TradeEvent` layout:
+
+| Check | Result |
+| --- | --- |
+| `TradeEvent` as `Program data:` log line | 4 / 4 |
+| Same event as self-CPI (`emit_cpi!`) in `getTransaction` | 4 / 4, **identical payload digest** |
+| Log-only decode equals full `getTransaction` decode (mint, side, trader, amounts, post reserves, fees, Mayhem, slot) | 4 / 4 |
+| Equals the trade stored by LIVE (side, trader, raw amounts, slot) | 4 / 4 |
+| Fees = ceil(amount × bps / 10 000), protocol 95 bps, creator 30 bps | 4 / 4 |
+| Sales: constant product on virtual reserves, exact to the lamport | 3 / 3 (incl. 1 Mayhem) |
+| Buy (`buy_exact_sol_in`): tokens = ⌊vt·(s−1)/(vs+s−1)⌋ | 1 / 1 (exact) |
+| Notification size | 2 067 – 3 965 bytes per trade (5 752 for a non-trade tx) |
+
+So the log line holds everything the trade flow needs **without a
+`getTransaction` call**: mint, side, trader, SOL and token amounts, the
+curve's virtual and real reserves after the trade, fee basis points and
+amounts, Mayhem flag, instruction name and the program clock's second.
+Missing from a notification: block time (the event's own `timestamp` stands
+in, 1 s resolution), instruction accounts, balances.
+
+**Failure modes** (all handled fail-closed by `tradestream`, tested):
+
+- failed transaction: delivered with `err`, reverted, no event (`FAILED`, counted);
+- truncated log (`Log truncated`), unbalanced invocation stack, undecodable
+  `Program data:`: `GAP` (the self-CPI copy is not in the notification);
+- event of another mint in the same transaction: `FOREIGN`, ignored;
+- duplicate delivery: de-duplicated by (signature, payload digest);
+- **missed notification** (disconnect, provider drop, reordering): every
+  `TradeEvent` carries the post-trade virtual reserves, and its own amounts
+  restore the pre-trade state exactly (integer additions, no rounding). Each
+  trade's pre-state must equal the previous post-state; otherwise
+  `CHAIN_BREAK`. This is a **deterministic gap detector without any RPC**.
+  The three REAL trades of one mint (other trades in between) are correctly
+  flagged as two chain breaks.
+
+Coverage is `CONTINUOUS` only while no gap was seen; once `GAPPED` it stays
+gapped (a gap is never read as inactivity). A chain break can be repaired by
+a bounded `getSignaturesForAddress` + `getTransaction` read of that interval
+(path A's machinery, used only for the gap).
+
+## 3. Cost: A (PILOT05 data path) against B (targeted stream)
+
+| | A: `getSignaturesForAddress` + `getTransaction` (depth-runner-v5) | B: `logsSubscribe` per followed curve + sparse RPC check |
+| --- | --- | --- |
+| Billed per trade | ≈ 1 credit (`getTransaction`) + page share | ≈ 0.04–0.08 credit (2–4 KB at 2 credits/0.1 MB) |
+| Reserved per trade (our ledger) | 10 | volume-reserved up front (1 MB = 20 credits) |
+| Busy curve, 536 successful trades in a window (HISTORICAL PILOT04) | 5 360 reserved / ≈ 536 billed | ≈ 1.6 MB ≈ 32 credits (+ failed tx share, unmeasured) |
+| PILOT04 actual | 40.8 credits per market trade (HISTORICAL) | – |
+| PILOT05 simulation | 27.0 credits per complete active window, 52.4 per usable verdict (SIMULATED) | – |
+| Completeness | complete only up to the paced budget; busy curves dropped (`BACKLOG`) | complete while connected; gaps proven by the reserve chain |
+| Selection bias | drops the busiest curves first | none from cost up to the byte budget |
+
+DERIVED: B is ≈ 12–25× cheaper than A in billed credits and ≈ 120–250× in
+reserved credits per trade. The `paced-budget-v1` pace (433 credits/h) that
+bound PILOT04/05 would cover ≈ 5 000–10 000 streamed trades an hour.
+Unknowns that only a live measurement settles: the share and size of failed
+transactions on a busy curve, the account-notification volume, and whether
+the provider delivers every notification.
+
+## 4. Freshness
+
+| | A | B |
+| --- | --- | --- |
+| HISTORICAL PILOT04 capture latency | p50 64 s, p90 653 s, max 783 s | – |
+| SIMULATED PILOT05 trade data age | p50 115 s, p90 765 s | – |
+| Expected (not measured) | page + read per window, ≥ cadence | push at `confirmed`, ≈ 1–2 s after the slot |
+
+VECTOR's 120 s horizon and PULSE's 120 s observation age are unchanged; B
+could meet them for followed curves, A met them for at most one or two
+moderately active launches per run.
+
+## 5. ANCHOR / indicative quote
+
+The REAL trades show: standard curves execute on the constant product of the
+virtual reserves (sales exact, the buy within one lamport), fees are taken
+outside the reserves at the basis points the event itself reports, rounded
+up. With a continuously streamed state this gives a **conservative indicative
+paper quote** (`tradestream.indicative_quote`, `indicative-curve-quote-v1`):
+newest streamed state ≤ 120 s old, fee bps from the curve's own newest trade,
+one-lamport rounding margin, 1 % haircut, bounded by the real reserves;
+network fee, priority fee, tips, token-account rent and trades before
+execution are excluded and named. It is labelled `INDICATIVE`,
+`executable: false`, `guaranteed: false`. It refuses a gapped stream, a stale
+state, a curve without an observed trade and every **Mayhem** curve
+(`MAYHEM_NOT_MODELLED_RESERVE_ADJUSTMENT`; Mayhem stays separate).
+
+ANCHOR is **not changed**: its verdict stays `QUOTE_UNKNOWN`, SENTINEL is
+untouched. Wiring the indicative quote into a paper-only ANCHOR capability is
+a separate, reviewed step.
+
+Trader SOL deltas of the four REAL transactions match
+`sol_amount ∓ (fee + creator_fee)` up to 0.12–0.47 mSOL (sales) and 2.86 mSOL
+(buy, incl. ≈ 2.04 mSOL token-account rent): the residuals are outside the
+curve (tips/priority/rent) and are why those inputs stay excluded.
+
+## 6. The live proof
+
+`src.solana.live.stream_probe`, one run, hard bounds pinned by the plan
+digest and the ledger approval (`MARKET_STREAM_FEASIBILITY`):
+
+| Bound | Value |
+| --- | --- |
+| Run time | 300 s (discovery ≤ 90 s inside it) |
+| Launches | 2 (first new curves from **one** free PumpPortal connection, `subscribeNewToken` only) |
+| Helius WebSocket | 1 connection, never reopened |
+| Subscriptions | 4: `logsSubscribe` + `accountSubscribe` per curve, `confirmed` |
+| Messages / bytes | 500 / 1 000 000 (stop at 1 MB − one 64 KiB frame; frames capped at 64 KiB) |
+| Control reads | 6 `getTransaction` (per launch: first, last, failed-or-middle) |
+| Reserved credits | 21 (connection + 1 MB) + 6 × 10 = **81** ≤ 100 |
+| Retries / reconnects | 0 / 0 |
+
+Order of contact: PumpPortal (free) first; Helius only after two launches
+were found. A failed discovery leaves Helius uncontacted and locks the
+approval. Any halt locks it; a clean end consumes it.
+
+What it reports: per curve trades, buys/sells, duplicates, failed
+transactions, gaps by kind, coverage, receipt latency (receipt − event
+second), account states matched by streamed states, volume, the WebSocket
+credit estimate, each control read's match and carrier agreement, and the
+indicative quotes. **A 300 s sample proves no general completeness.**
+
+Runbook (operator, after explicit approval; same environment as the version
+probe: `SOLANA_BUDGET_DATABASE_URL`, `SOLANA_BUDGET_LEDGER_ID`, the Helius key
+file, `SOLANA_STREAM_PROBE_STATE_DIR` owner-only, external watchdog):
+
+```sh
+cd backend
+uv run python -m src.solana.live.stream_probe plan --out ~/rh-private/stream-probe-plan.json
+uv run python -m src.solana.live.stream_probe issue --plan ~/rh-private/stream-probe-plan.json \
+  --approval-id RH_SOLANA_STREAM_PROBE_01 --starts-at <UTC> --ends-at <UTC+30min> --issued-by <operator>
+uv run python -m src.solana.live.stream_probe activate --plan ~/rh-private/stream-probe-plan.json \
+  --approval-id RH_SOLANA_STREAM_PROBE_01 --confirm-approval-id RH_SOLANA_STREAM_PROBE_01 --operator <operator>
+SOLANA_STREAM_PROBE_APPROVAL=RH_SOLANA_STREAM_PROBE_01 \
+uv run python -m src.solana.live.stream_probe run --plan ~/rh-private/stream-probe-plan.json \
+  --approval-id RH_SOLANA_STREAM_PROBE_01 --confirm-live-provider-calls RH_SOLANA_STREAM_PROBE_01 \
+  --identity-file <watchdog identity> --out ~/rh-private/stream-probe-result.json \
+  --stated-utc <independent UTC> --clock-source <source> --operator <operator>
+```
+
+PILOT01 lost its run to 21 PumpPortal handshake timeouts: check that PumpPortal
+answers a handshake shortly before `activate`, and activate just before `run`.
+
+## 7. Decision
+
+| | A (PILOT05 as prepared) | B (targeted stream + sparse RPC) |
+| --- | --- | --- |
+| Correctness of decoded trades | proven (REAL, version probe) | proven offline on the same REAL trades; live sample pending |
+| Cost per trade | ≈ 1 billed / 10 reserved | ≈ 0.04–0.08 |
+| Freshness | minutes (HISTORICAL) | seconds (expected) |
+| Gap detection | page bounds, labelled windows | reserve chain, deterministic |
+| Infrastructure | existing | one WebSocket on the Free plan; no paid service |
+
+**Recommendation:** do not start PILOT05 as prepared. Path B is confirmed for
+decoding, freshness and cost (section 8). Before it replaces PILOT05's trade
+path, one more bounded probe (same limits, now storing the compact trade and
+account-state lists) must explain the chain breaks of section 8; until then a
+`CHAIN_BREAK` stays a gap and coverage stays `GAPPED`, fail-closed. Then run a
+stream-based paper pilot with path A used only to repair proven breaks, and
+the indicative quote shown to ANCHOR as analytical evidence only (verdict
+unchanged until a separate review).
+
+**Update (section 9.4):** PROBE_02 explained the breaks (Mayhem virtual SOL
+reset, not missed trades) and the link chain is continuous on both curves.
+The stream-based paper pilot is prepared (9.5), not approved.
+
+## 8. Live result (MEASURED, RH_SOLANA_STREAM_PROBE_01, 2026-12-17)
+
+Code `85c5ead`, ledger `wglive01`, host clock confirmed by SNTP
+(`time.apple.com`, offset < 0.1 ms), external watchdog bound to the run
+(`observer_gone`, no signal). 13:48:28–13:51:32 UTC (184 s). Approval
+`CONSUMED`, 3 HTTP attempts, no halt, no retry, no reconnect.
+
+| Bound | Limit | Used |
+| --- | ---: | ---: |
+| Run time | 300 s | 184 s |
+| PumpPortal connections | 1 | 1 (2 launches from 3 frames) |
+| Helius WebSocket connections | 1 | 1 |
+| Subscriptions | 4 | 4 |
+| Messages | 500 | **500** (stream end `MESSAGE_CAP`) |
+| Bytes | 1 000 000 | 845 549 |
+| `getTransaction` | 6 | 3 |
+| Reserved credits | 100 | 51 (21 + 3 × 10) |
+| WebSocket credits (estimate, 2 / 0.1 MB + 1) | – | 19 |
+
+| | Launch `5ViyFGMt…` | Launch `6FGmB24d…` |
+| --- | ---: | ---: |
+| Log notifications | 2 | 354 |
+| Failed transactions | 0 | **195 (55 %)** |
+| Trades (buy / sell) | 0 | 159 (83 / 76) |
+| Duplicates / foreign events | 0 / 0 | 0 / 0 |
+| Account notifications | 2 | 138 |
+| Receipt − event second p50 / p90 / max | – | **0.92 / 1.30 / 1.53 s** |
+| Chain breaks | 0 | **109** |
+| Coverage | `NO_TRADE_YET` | `GAPPED` |
+
+Control reads (`confirmed`, version ≤ 1): the first and the last streamed
+trade decode from the stream exactly as from `getTransaction` (all compared
+fields, log copy = self-CPI copy); received 0.24 s and 0.98 s after the block
+time. The streamed failed transaction is failed in RPC too, with no event on
+either side. Indicative quotes were refused as designed
+(`FEES_UNKNOWN_NO_TRADE_OBSERVED`, `STREAM_GAPPED`).
+
+**Cost, measured volume:** 837 049 bytes for 159 trades on the busy curve =
+5.3 KB per trade *including* the failed transactions (2.4 KB per
+notification): ≈ 0.105 credits per trade, against ≈ 1 billed / 10 reserved per
+`getTransaction` (≈ 10× / ≈ 95× cheaper). At this launch's pace (≈ 0.9 trades
+per second) one curve costs ≈ 210 credits an hour; the 500-message cap was
+reached after 3 minutes. Billed credits were not read from the provider
+dashboard (estimate only).
+
+**Open: the chain breaks.** 109 of 159 trades did not chain to the previous
+streamed state. The run kept only counts, not the trades, so the cause cannot
+be decided after the fact: candidates are delivery order within a slot,
+Mayhem reserve adjustment, notifications the provider did not deliver, or an
+instruction variant whose reserve movement differs from its amounts. The
+reported "138 of 138 account states matched" compared against post- *and*
+pre-trade states and therefore does not exclude missed trades. The adapter now
+matches against post-trade states only, diagnoses each break (same slot,
+Mayhem, instruction) and the probe stores the compact trades and account
+states (public chain data) in its private result file; a second bounded run
+needs a new approval (`RH_SOLANA_STREAM_PROBE_02`; `_01` is retired in code).
+
+## 9. Validation 02: what PROBE_01 could not tell, and how PROBE_02 tells it
+
+`RH-MARKET-STREAM-VALIDATION-02`. Code: `tradestream` (`curve-trade-stream-v3`),
+`stream_probe` (`market-stream-probe-v2`), `streamdiag` (offline),
+`tests/solana/stream_agent_eval.py` (harness).
+
+### 9.1 Found offline before any new provider call
+
+- **Receipt order is not chain order.** PROBE_01 compared each trade with the
+  previously *received* one. Two trades of one slot delivered in reverse
+  order count as a break, as does a predecessor from an earlier slot
+  delivered a moment late. `tradestream` now chains by reserves only (a
+  trade follows the head when its pre-state equals the head's post-state
+  exactly and its slot is not earlier) and lets a trade wait for its
+  predecessor within a **hold** (4 s after receipt, or until the curve's
+  notifications are 10 slots further; PROBE_01's receipt latency was p90
+  1.3 s, max 1.5 s). At the hold's end it starts a new section after a
+  `CHAIN_BREAK`. A predecessor arriving after the deadline is never spliced
+  in (`LATE_DELIVERY`, a gap; the break records `filled_late_by`); two
+  waiting trades from one state are `ORDER_AMBIGUOUS`; a trade whose reserves
+  follow the head while its slot precedes it is `SLOT_REGRESSION`. While a
+  trade waits, coverage is `PENDING` (fail-closed: not proven), and the
+  quote refuses `STREAM_PENDING`. The receipt-order count is still reported
+  (`receipt_order_breaks`).
+- **An account state is the end-of-slot state.** If the account notification
+  of slot S arrives before S's logs, PROBE_01's adapter anchored the chain on
+  the state *after* S's trades, so S's first trade broke against it. An
+  account anchor now holds only for later slots; a trade of slot ≤ S
+  withdraws it (`ANCHOR_WITHDRAWN`, the state stays a checkpoint).
+- **Real reserves separate a missed trade from a reserve adjustment.** Each
+  break records the virtual and the real reserve delta between the head and
+  the next trade's restored pre-state. A missed trade moves both alike; a
+  Mayhem or other reserve adjustment moves the virtual reserves alone.
+- **The curve account keeps part of a sale's fees.** In the two REAL standard
+  sales the curve's lamport change is `-(sol_amount - buyback_fee -
+  holder_rewards)` (±1 lamport); the Mayhem sale and the buy match
+  `sol_amount` exactly. The control reads report this residual
+  (`lamport_residual`) as a diagnostic, not a match criterion; the virtual
+  reserves the chain uses are unaffected (sales stay exact on the constant
+  product).
+
+### 9.2 PROBE_02: same caps, recorded notifications, aimed reads
+
+| Bound | Value (unchanged unless marked) |
+| --- | --- |
+| Run time / launches / Helius WebSocket / subscriptions | 300 s / 2 / 1 / 4 |
+| Messages / bytes | 500 / 1 000 000 |
+| HTTP control reads | 6 in all, **at most 2 of them `getSignaturesForAddress`** (new) |
+| Reserved credits | 21 + 6 × 10 = 81 (each read reserves 10, either method) |
+| PumpPortal | 1 free connection, `subscribeNewToken` only |
+| Retries / reconnects | 0 / 0 |
+
+Every received logs and account notification is kept in the private result
+file (`journal`): receipt sequence and time, slot, signature, error, the log
+lines as received, the instructions they name, decode status and gap flags,
+each decoded trade (side, amounts, pre/post virtual and real reserves, fees,
+Mayhem, instruction, event second), and each account state (raw base64,
+decoded reserves, lamports). Failed and non-trade transactions included.
+No key, no URL, no header is written: notifications carry none.
+
+Control reads, in this order, until six are sent:
+
+1. for up to two unresolved breaks received ≥ 40 s before the stream ended
+   (so their interval is finalized; first the earliest whose deltas agree,
+   then the earliest whose deltas differ): a `getSignaturesForAddress` of the
+   curve between the two trades (`before` = the trade after the break,
+   `until` = the head, `finalized`, ≤ 100), set against every signature the
+   stream delivered; then a `getTransaction` of the oldest successful
+   signature the stream lacked (does it lead from the head to the next
+   trade?), or, if none, of the trade after the break;
+2. the busiest launch's creation transaction (does the first streamed trade
+   start at the state the creation buy left? Only then can the stream's
+   coverage start at detection);
+3. decoder checks: first trade, a failed transaction, the other launch's
+   creation and first trade, last and middle trades.
+
+### 9.3 Offline: `streamdiag`
+
+Three replays of the recorded notifications through `tradestream`:
+**RECEIPT** (no hold: PROBE_01's count), **LIVE** (the probe's hold: what was
+known at each instant) and **OFFLINE** (unbounded hold: all evidence; never
+available in time). Remaining OFFLINE breaks are classified
+(`MAYHEM_RESERVE_ADJUSTMENT`, `VIRTUAL_RESERVE_ADJUSTMENT`, `LOG_GAP`,
+`MISSING_TRANSACTION_CONFIRMED`, `MISSING_TRANSACTION_LIKELY`,
+`NO_MISSING_TRANSACTION_LISTED`, `UNEXPLAINED`); account states are
+attributed to the chain state at their slot; the indicative quote is
+backtested on every chained pair (`quote_backtest`: the quote on the
+previous trade's post-state, with the fees *it* carried, for the next
+trade's actual input, against what that trade actually got).
+
+Agents: a grid of instants (15 s) over the LIVE replay. An instant is
+**eligible** only with an open section, no waiting trade, the newest chained
+state ≤ 120 s old by receipt *and* by event second, and a frame within 30 s.
+Only eligible instants are shown to VECTOR and PULSE (STRICT point-in-time
+views over an `rh-solana-evidence-v1` bundle; TRADE known when chained,
+CURVE_READ = account state on receipt, TRADE_COVERAGE = the open section up
+to the instant less the hold). ANCHOR and SENTINEL are not touched.
+
+### 9.4 Live result (MEASURED, RH_SOLANA_STREAM_PROBE_02, 2026-12-17)
+
+Code `e8b2a12` (PR #166, CI green), ledger `wglive01`, host clock confirmed by
+SNTP (`time.apple.com`, offset −0.7 ms), external watchdog bound to the run
+(`observer_gone`, no signal). Run 17:46:03–17:47:24 UTC; stream 17:46:19–17:47:19
+(60 s), ended by `BYTE_CAP`. Approval `CONSUMED`, no halt, no retry, no
+reconnect; then retired in code (`RETIRED_APPROVALS`).
+
+| Bound | Limit | Used |
+| --- | ---: | ---: |
+| Run time | 300 s | 81 s (stream 60 s) |
+| PumpPortal connections (free) | 1 | 1 (2 launches from 3 frames) |
+| Helius WebSocket connections / subscriptions | 1 / 4 | 1 / 4 |
+| Messages | 500 | 491 (265 logs, 222 account, 4 confirmations) |
+| Bytes | 1 000 000 | 935 310 (stream end `BYTE_CAP`) |
+| HTTP control reads | 6 (≤ 2 `getSignaturesForAddress`) | 6 (2 `getSignaturesForAddress`, 4 `getTransaction`) |
+| Reserved credits | 81 | 81 (21 + 6 × 10) |
+
+Both launches were **Mayhem** curves; 79 % of their trades (192 of 244) came
+from one fee-free account (`BwWK17cb…`, 0 bps), the rest paid 95 + 30 bps.
+
+| | Launch `FwGYdX6a…` | Launch `HM4u57sk…` |
+| --- | ---: | ---: |
+| Trades / failed transactions | 126 / 20 | 118 / 1 |
+| Trades per second | 2.1 | 2.0 |
+| Receipt − event second p50 / p90 / max | 0.95 / 1.40 / 1.54 s | 0.96 / 1.35 / 1.55 s |
+| Breaks, chained on the virtual reserves (v2) | 101 | 90 |
+| Breaks, chained on the link (v3: real reserves + virtual token) | **0** | **0** |
+| Sections (v3) | 1 (126 trades) | 1 (118 trades) |
+| Account states = chain state at their slot | 115 / 115 | 107 / 107 |
+| … of them received before their slot's logs | 2 | 4 |
+| Receipt order = chain order | yes (0 reorders) | yes (0 reorders) |
+
+**Cause of the chain breaks.** In every break the real reserves and the
+virtual token reserve continued exactly (`delta_real = [0, 0]`); only the
+virtual SOL reserve jumped, with the trade's sign. Recomputed on the constant
+product, every Mayhem trade priced *exactly* against its predecessor's
+reported post-state (buys: difference 0 raw tokens; sells: rounding); its own
+reported post-state then differed from "pre + amount". The program resets a
+Mayhem curve's virtual SOL reserve within each trade, after the swap. So
+`pre = post ∓ amount` is wrong for the virtual SOL reserve on Mayhem curves
+and right for the real reserves and the virtual token reserve. Independent
+confirmation: the two `getSignaturesForAddress` reads over two break
+intervals listed **no** transaction between the trades (`finalized`), the two
+break trades read by `getTransaction` matched the stream in every compared
+field, and every account state equals the chain state at its slot.
+
+| Candidate cause (order) | Finding |
+| --- | --- |
+| Delivery order within a slot | none: receipt order equals chain order in all 244 trades |
+| Late events | none: no trade waited for a predecessor |
+| Mayhem reserve adjustment | **all 191 breaks** (virtual SOL reserve reset within the trade) |
+| Other instruction variants | none: `buy`, `sell`, `buy_exact_quote_in`, `buy_exact_sol_in` chain alike |
+| Missing or truncated logs | none (no `LOG_*` gap) |
+| Transactions actually missing | none (2 of 2 listed intervals empty; 0 link breaks) |
+| Wrong attribution of account updates | none: 222 of 222 at the chain state of their slot |
+
+PROBE_01's 109 breaks were counted the same way; its result kept no trades
+and no Mayhem flag, so the same cause is **likely but not provable** there.
+
+**Fix (`curve-trade-stream-v3`).** A trade chains on its `Link`: the real
+SOL and token reserves and the virtual token reserve, plus the virtual SOL
+reserve outside Mayhem mode (unchanged strictness there). A missed trade
+still breaks the chain (it moves the real reserves); a reset outside Mayhem
+mode is still a break (tests). The reset is counted (`virtual_resets`), never
+hidden; no reordering is involved.
+
+**Creation join.** The creation read showed the first streamed trade does
+*not* start at the state the creation left: the subscription began about 2 s
+after detection and the trades in between were not streamed. Coverage from
+detection is therefore not proven (`first_section_starts_at_creation =
+false`), and stays partial.
+
+**Indicative quote, backtested on the chain** (on Mayhem curves; standard
+curves were not in this sample). The fee tier is now the newest *fee-paying*
+trade's (`fee_tier`; a fee-free trade said nothing about a paper trade's fee
+and would have overstated a buy); trades of another tier are counted apart.
+Of the 50 fee-paying trades priced on their predecessor's state: 49 expected
+exact, 1 off by 114 913 raw tokens (low), **50 conservative**, minimum below
+actual by the 1 % haircut. The live quote still refuses Mayhem curves
+(`MAYHEM_NOT_MODELLED_RESERVE_ADJUSTMENT`); lifting that is a separate review.
+
+**Agents (causal, STRICT, eligible instants only).** On a 15 s grid, 6 of 8
+instants were eligible (complete and fresh; the others: no section yet, or
+after the stream's end). VECTOR: 6 × `INSUFFICIENT_MARKET_HISTORY` (class A:
+60 s observed < 120 s needed, flow coverage `PARTIAL` because of the
+creation join). PULSE: 6 fresh observations, 6 × `NOT_TRIGGERED` (no earlier
+VECTOR setup). No usable verdict — for these two named reasons, not for
+stream quality.
+
+**Resources (ESTIMATE: 2 credits per started 0.1 MB + 1 per connection; not
+a billed figure).** 3.8 KB per trade including failed transactions and
+account states = **≈ 0.08 credits per trade** (0.079 / 0.085); the stream
+cost ≈ 21 credits, the control reads ≈ 6 billed (60 reserved): ≈ 27 in all.
+A curve this busy (2 trades/s) costs ≈ 560–580 credits an hour. Within the
+daily cap (20 000) less discovery at its pace (433/h ≈ 10 392/day) 9 608 a
+day remain: ≈ 0.7 such curves all day, or ≈ 16 curve-hours. Within the
+existing `MONITORING` allotment (1 000/day) it is ≈ 1.7 busy curve-hours, or
+≈ 1.4 curves all day at 0.1 trades/s (≈ 29 credits an hour each). Shifting
+allotments is a budget decision and was not made.
+
+### 9.5 Stream-based paper pilot (prepared, NOT approved, NOT started)
+
+PILOT05 stays disabled. A stream pilot needs its own order, approval and
+watchdog run; nothing below is enabled in code.
+
+```json
+{
+  "approval_id": "RH_SOLANA_STREAM_PAPER_PILOT_01 (not issued)",
+  "mode": "PAPER",
+  "trade_release": "NOT_GRANTED",
+  "consumer": "MONITORING (existing 1 000 credits/day; no raise)",
+  "discovery": {"provider": "PUMPPORTAL", "method": "subscribeNewToken", "paid": false},
+  "stream": {
+    "transport": "Helius Standard WebSocket, 1 connection, 0 reconnects",
+    "per_curve": ["logsSubscribe mentions=curve (confirmed)", "accountSubscribe base64"],
+    "max_concurrent_curves": 2,
+    "follow_seconds_per_curve": 600,
+    "skip_mayhem_curves": true,
+    "subscribe_on_detection": "before any other work; the creation read checks the join",
+    "chain": "curve-trade-stream-v3 link; hold 4 s / 10 slots",
+    "caps": {"run_seconds": 3600, "bytes": 25000000, "credits_estimate": 520}
+  },
+  "control_reads": {
+    "creation_getTransaction": "1 per curve (join to detection)",
+    "repair": "only for a proven break: getSignaturesForAddress over the interval, then getTransaction of what it lists (path A), at most 2 per break, at most 20 per run",
+    "reserved_credits_per_read": 10
+  },
+  "agents": {
+    "evaluated": "only eligible instants: open section, nothing waiting, newest state <= 120 s old by receipt and by event second, a frame within 30 s",
+    "grid_seconds": 15,
+    "VECTOR": "needs >= 120 s and coverage from detection (creation joined, else PARTIAL)",
+    "PULSE": "fresh CURVE_READ from accountSubscribe; watches a VECTOR setup from an earlier instant",
+    "ANCHOR": "unchanged; indicative quote as analytical evidence only",
+    "SENTINEL": "unchanged"
+  },
+  "quote": "indicative, non-executable, standard curves only, fee tier of the newest fee-paying trade, 100 bps haircut",
+  "fail_closed": ["CHAIN_BREAK", "PENDING", "LATE_DELIVERY", "ORDER_AMBIGUOUS", "SLOT_REGRESSION", "LOG_*", "stale state", "silent connection"]
+}
+```
+
+Budget check of this configuration (estimates): two standard curves at 0.1–0.5
+trades/s for 10 minutes each cost ≈ 5–25 credits per curve; 520 credits an
+hour leave the `MONITORING` day's 1 000 for about two such hours. The
+`skip_mayhem_curves` default follows from 9.4: Mayhem curves are dominated by
+one fee-free account and refused by the quote. Open before approval: the
+creation join under a faster subscription (measure the detection-to-subscribe
+gap), and a first run that proves VECTOR receives ≥ 120 s of
+detection-covered flow.
