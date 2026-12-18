@@ -73,7 +73,7 @@ export interface Position {
   rule: Rule;
   follow: number | null;
   mint: string | null;
-  status: "CLOSED" | "UNRESOLVED";
+  status: "CLOSED" | "UNRESOLVED" | "OPEN";
   entry: {
     decision_at: string | null;
     fill_at: string | null;
@@ -152,6 +152,8 @@ export interface Book {
   entries: number;
   closed_trades: number;
   unresolved_positions: number;
+  // while a run lasts: positions on a curve still followed (exit pending)
+  open_positions?: number;
   wins: number | null;
   losses: number | null;
   hit_rate: string | null;
@@ -279,6 +281,7 @@ export interface PilotView {
   code_sha: string | null;
   plan_digest: string | null;
   study: {
+    interim?: boolean;
     name: string | null;
     version: string | null;
     written_at: string | null;
@@ -288,7 +291,12 @@ export interface PilotView {
   replay: { equivalent?: boolean } | null;
   recompute: {
     status:
-      "MATCH" | "MISMATCH" | "NOT_NEEDED" | "NOT_APPLICABLE" | "UNAVAILABLE";
+      | "MATCH"
+      | "MISMATCH"
+      | "NOT_NEEDED"
+      | "NOT_APPLICABLE"
+      | "UNAVAILABLE"
+      | "LIVE";
     reason?: string;
     differs?: Record<string, string[]>;
   };
@@ -314,6 +322,103 @@ export interface PilotView {
   claim: string;
   trade_release: "NOT_GRANTED";
   read_at: string;
+  // A running pilot's local interim state (null when the run has ended).
+  live?: LiveState | null;
+  // The operational dashboard's reading of the same pilot.
+  agents?: AgentsView;
+  network?: NetworkView;
+  timeline?: Timeline;
+}
+
+export interface LiveState {
+  phase: "RUNNING" | "ENDED" | null;
+  as_of: string | null;
+  written_at: string | null;
+  interval_seconds: number | null;
+  rows: number | null;
+  flushes: number | null;
+  journal_dropped: number | null;
+  feed_started_at: string | null;
+  feed_run_seconds: number | null;
+  problem: string | null;
+  provisional: true;
+  final_only: string[];
+  counters?: "AS_WRITTEN_BY_THE_RUNNER" | "NOT_RECORDED_BEFORE_THE_END";
+  age_seconds?: number | null;
+  stale?: boolean;
+  stale_after_seconds?: number;
+}
+
+export interface RoleView {
+  name: string;
+  task: string;
+  kind: "specialist" | "control" | "service";
+  state:
+    "EVALUATED" | "INTERIM" | "NO_DECISION_INSTANT" | "NOT_PRESENT" | "NO_DATA";
+  decisions?: number;
+  usable?: number | null;
+  verdicts?: [string, number][];
+  judgements?: [string, number][];
+  abstentions?: [string, number][];
+  evidence_gaps?: [string, number][];
+  latest?: {
+    at: string | null;
+    judgement: string | null;
+    basis: string | null;
+    evidence_available: string[];
+    evidence_missing: string[];
+  } | null;
+  last_instant_at?: string | null;
+  last_finding?: string | null;
+  blocked_entries?: number;
+  blocking?: [string, number][];
+}
+
+export interface AgentsView {
+  state: "EVALUATED" | "INTERIM" | "NOT_EVALUATED";
+  instants?: number;
+  ledger_entries?: number | null;
+  pulse_triggers?: number | null;
+  vector_setups?: number | null;
+  note: string;
+  roles: RoleView[];
+}
+
+export interface NetworkView {
+  edges: { from: string; to: string; instants: number }[];
+  note: string;
+  active?: boolean;
+}
+
+export interface TimelineEvent {
+  at: string;
+  kind: string;
+  actor: string;
+  code: string;
+  tone: "info" | "success" | "warning" | "danger";
+  mint?: string | null;
+  rule?: string | null;
+  follow?: number | null;
+  candidates?: number | null;
+  passed?: number | null;
+  chosen?: string | null;
+  refusals?: [string, number][];
+  top10_share?: string | null;
+  failed?: string[];
+  commander?: string | null;
+  lamports?: number | null;
+  net_lamports?: number | null;
+}
+
+export interface Timeline {
+  events: TimelineEvent[];
+  total: number;
+  truncated: boolean;
+  discoveries_shown: number;
+  counts: Record<string, number>;
+  sources: Record<string, string>;
+  first_at: string | null;
+  last_at: string | null;
 }
 
 // --- paths ------------------------------------------------------------------
@@ -531,6 +636,13 @@ const WORDS: Record<string, string> = {
   POST_LAUNCH: "Nach dem Launch",
   QUIET_NO_TRADE: "Ruhig, kein Umsatz",
   STREAM_END: "Laufende",
+  // interim state of a running pilot
+  LIVE: "Vorläufig: Zwischenstand des laufenden Piloten nachgespielt",
+  EXIT_PENDING_RUN_ONGOING: "Lauf läuft: Exit noch nicht belegt",
+  NOT_PROVABLE_OPEN_POSITION_EXIT_PENDING:
+    "Nicht belegbar: offene Position, Exit noch ausstehend",
+  LIVE_STATE_STALE: "Zwischenstand veraltet: der Runner schreibt nicht mehr",
+  LIVE_JOURNAL_INCOMPLETE: "Zwischenstand unvollständig (Journal gekürzt)",
   // recompute
   MATCH: "Nachrechnung = Studie",
   MISMATCH: "Nachrechnung ≠ Studie",
@@ -542,6 +654,8 @@ const WORDS: Record<string, string> = {
 export function word(code: string | null | undefined): string {
   if (code === null || code === undefined || code === "") return "unbekannt";
   if (WORDS[code]) return WORDS[code];
+  if (code.startsWith("LIVE_STATE_NOT_SHOWN:"))
+    return `Zwischenstand nicht lesbar (${untrustedText(code.slice(21), 60)})`;
   if (code.startsWith("STREAM_END:")) {
     const rest = code.slice("STREAM_END:".length);
     return `Laufende: ${WORDS[rest] ?? untrustedText(rest)}`;

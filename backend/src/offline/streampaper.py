@@ -792,9 +792,24 @@ def books(document: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
+def study_and_books(
+    document: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """`evaluate` and `books` on one replay of the agents (for an interim state)."""
+    replay = _replay(document)
+    whole = {
+        name: paper_book(document, replay.result.records, replay.terms, replay.mints, rule=name)
+        for name in HYPOTHESES
+    }
+    return _evaluate(document, replay), whole
+
+
 def evaluate(document: Mapping[str, Any]) -> dict[str, Any]:
     """Agents and the virtual book on one pilot result (network locked by the caller)."""
-    replay = _replay(document)
+    return _evaluate(document, _replay(document))
+
+
+def _evaluate(document: Mapping[str, Any], replay: _Replay) -> dict[str, Any]:
     plan, terms, bundle, mints = document["plan"], replay.terms, replay.bundle, replay.mints
     config, result = replay.config, replay.result
     records = result.records
@@ -920,6 +935,7 @@ __all__ = [
     "ENTRY_REQUIRES",
     "EXIT_RULES",
     "books",
+    "study_and_books",
     "buy_quote",
     "entry_check",
     "evaluate",

@@ -31,8 +31,10 @@ darker shades of the same hues (`--info-text`, `--success-text`,
 `--danger-text`, `--warning-text`), so text reaches at least 4.5 : 1 on the
 console surfaces; fills, charts and brand colours are unchanged.
 
-The dashboard keeps all its panels, sortable tiles and demo data. Visible text
-is German; demo values are labelled `DEMO` and real values `ECHTE DATEN`.
+The dashboard keeps all its panels and sortable tiles. Since
+RH-OPERATIONAL-DASHBOARD-01 it has no demo data: every operational figure is a
+paper pilot's own (see `docs/paper-trading-cockpit.md`). Visible text is
+German.
 
 ## The ten agents
 

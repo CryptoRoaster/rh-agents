@@ -67,7 +67,11 @@ FILES: Final = (
     "watchdog.out",
     "replay.json",
     "eval.out",
+    "live/progress.json",
+    "live/journal.jsonl",
 )
+# A run's interim state is shown as stale when its progress is older than this.
+LIVE_STALE_SECONDS: Final = 30.0
 CLAIM: Final = (
     "Paper only: a virtual book on recorded market states. No order, no fill on any "
     "chain, no wallet. One small pilot proves no profitability."
@@ -238,6 +242,79 @@ def _recomputed(directory: Path, study: Mapping[str, Any]) -> dict[str, Any]:
     return {"status": "MATCH", "books": books}
 
 
+# --- a running pilot's interim state ------------------------------------------------
+
+
+def _interim(directory: Path, plan: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The run's local interim state (`livejournal`), rebuilt by the same
+    replay and evaluated by the same offline code as a finished run. Only what
+    had arrived by the progress instant is in it; nothing is sent anywhere."""
+    from src.offline import streampaper
+    from src.solana.live import livejournal as lj
+    from src.solana.live import stream_pilot as sp
+
+    interim = lj.read(directory / lj.DIR_NAME)
+    progress = interim.progress or {}
+    info: dict[str, Any] = {
+        "phase": progress.get("phase"),
+        "as_of": progress.get("at"),
+        "written_at": progress.get("written_at"),
+        "interval_seconds": progress.get("interval_seconds"),
+        "rows": progress.get("rows"),
+        "flushes": progress.get("flushes"),
+        "journal_dropped": progress.get("journal_dropped"),
+        "feed_started_at": progress.get("feed_started_at"),
+        "feed_run_seconds": progress.get("feed_run_seconds"),
+        "problem": interim.problem,
+        "provisional": True,
+        "final_only": ["REPLAY_CHECK", "STUDY_FILE", "BOOKS_READ_AGAIN_AGAINST_STUDY"],
+    }
+    if interim.problem is not None or interim.progress is None:
+        return {"info": info}
+    if plan is None:
+        info["problem"] = "PLAN_MISSING"
+        return {"info": info}
+    try:
+        document = sp.live_document(plan, interim.progress, interim.rows)
+        study, books = streampaper.study_and_books(document)
+    except sp.PilotRefused as refused:
+        info["problem"] = f"REFUSED:{refused.code}"
+        return {"info": info}
+    except streampaper.EvaluationRefused as refused:
+        info["problem"] = f"EVALUATION_REFUSED:{refused.code}"
+        return {"info": info}
+    except (KeyError, TypeError, ValueError) as error:
+        info["problem"] = f"NOT_REBUILT:{type(error).__name__}"
+        return {"info": info}
+    released = {
+        int(f["number"]): f.get("released_at") is not None for f in document.get("follows") or []
+    }
+    # a counter the progress does not carry is not recorded (never a zero)
+    state = interim.progress.get("state") or {}
+    for key in ("messages", "bytes", "reads_sent", "reads_reserved", "subscriptions"):
+        if key not in state:
+            document[key] = None
+    if "ws_reserved" not in state or "reads_reserved" not in state:
+        document["reserved_credits"] = None
+    if "messages" not in state:
+        document["resources"] = {
+            **(document.get("resources") or {}),
+            "estimated_credits": None,
+            "messages": None,
+            "bytes": None,
+        }
+        info["counters"] = "NOT_RECORDED_BEFORE_THE_END"
+    else:
+        info["counters"] = "AS_WRITTEN_BY_THE_RUNNER"
+    return {
+        "info": info,
+        "document": document,
+        "study": study,
+        "books": books,
+        "released": released,
+    }
+
+
 # --- one book -------------------------------------------------------------------------
 
 
@@ -368,7 +445,7 @@ def _equity(
                 "follow": item["follow"],
             }
         )
-    unresolved = [p for p in positions if p["status"] == "UNRESOLVED"]
+    unresolved = [p for p in positions if p["status"] != "CLOSED"]
     first_open = min((str(p["entry"]["fill_at"]) for p in unresolved), default=None)
     if not unresolved and ended_at is not None:
         points.append({"at": ended_at, "lamports": running, "event": "END", "follow": None})
@@ -641,6 +718,29 @@ def _number(directory: Path) -> int:
     return int(match.group(1)) if match else 0
 
 
+def _flag_open_positions(books: Sequence[dict[str, Any]], released: Mapping[int, bool]) -> None:
+    """While a run lasts, a position on a curve still followed is open: its exit
+    is pending, not missing. Its value stays unknown all the same."""
+    for book in books:
+        open_ = 0
+        for position in book.get("positions") or []:
+            if position["status"] != "UNRESOLVED":
+                continue
+            if released.get(int(position.get("follow") or 0), True):
+                continue
+            position["status"] = "OPEN"
+            position["unresolved"] = {
+                **position["unresolved"],
+                "reason": "EXIT_PENDING_RUN_ONGOING",
+                "note": "the run goes on: no exit proven yet, no value shown",
+            }
+            open_ += 1
+        if open_:
+            book["open_positions"] = open_
+            book["unresolved_positions"] = int(book.get("unresolved_positions") or 0) - open_
+            book["portfolio_basis"] = "NOT_PROVABLE_OPEN_POSITION_EXIT_PENDING"
+
+
 @lru_cache(maxsize=16)
 def _view(directory_text: str, stamp: tuple[tuple[str, int, int], ...]) -> dict[str, Any]:
     """Everything of one pilot that does not depend on the clock (cached per file state)."""
@@ -661,6 +761,9 @@ def _view(directory_text: str, stamp: tuple[tuple[str, int, int], ...]) -> dict[
     exit_code = track("exit-code", _read_text(directory / "exit-code"))
     files["result.json"] = "PRESENT" if (directory / "result.json").is_file() else "MISSING"
     files["identity.json"] = "PRESENT" if (directory / "identity.json").is_file() else "MISSING"
+    files["live/progress.json"] = (
+        "PRESENT" if (directory / "live" / "progress.json").is_file() else "MISSING"
+    )
     study_path, warnings = _study_path(directory, eval_brief)
     study = None
     if study_path is not None:
@@ -669,11 +772,29 @@ def _view(directory_text: str, stamp: tuple[tuple[str, int, int], ...]) -> dict[
         files["study"] = "MISSING"
     result = None
     # The candidates' liquidity sits in the result itself (selection.chosen).
-    if brief is not None and isinstance(brief.get("selection"), dict):
+    if brief is not None:
         result = _read_json(directory / "result.json").value
     plan = plan if isinstance(plan, dict) else None
     brief = brief if isinstance(brief, dict) else None
     study = study if isinstance(study, dict) else None
+    live: dict[str, Any] | None = None
+    live_books: dict[str, Any] | None = None
+    released: dict[int, bool] = {}
+    if brief is None and files["live/progress.json"] == "PRESENT":
+        from src.solana.live import stream_pilot as sp
+
+        interim = _interim(directory, plan)
+        live = interim["info"]
+        if "document" in interim:
+            result = interim["document"]
+            brief = sp._brief(result)
+            study = interim["study"]
+            live_books = interim["books"]
+            released = interim["released"]
+        else:
+            warnings.append(f"LIVE_STATE_NOT_SHOWN:{live['problem']}")
+        if live.get("journal_dropped"):
+            warnings.append("LIVE_JOURNAL_INCOMPLETE")
     limits = (plan or {}).get("limits") or ((issue or {}).get("binding") or {}).get("limits") or {}
     terms = (plan or {}).get("paper") or {}
     mints = {
@@ -681,7 +802,14 @@ def _view(directory_text: str, stamp: tuple[tuple[str, int, int], ...]) -> dict[
         for f in (brief or {}).get("follows") or []
         if isinstance(f, dict) and "number" in f and "mint" in f
     }
-    if study is not None:
+    recompute: dict[str, Any]
+    if live_books is not None:
+        recompute = {
+            "status": "LIVE",
+            "reason": "INTERIM_STATE_EVALUATED_WHOLE",
+            "books": live_books,
+        }
+    elif study is not None:
         recompute = _recomputed(directory, study)
         if recompute["status"] == "MISMATCH":
             warnings.append("BOOKS_READ_AGAIN_DIFFER_FROM_STUDY")
@@ -711,7 +839,7 @@ def _view(directory_text: str, stamp: tuple[tuple[str, int, int], ...]) -> dict[
         reason = None
         if rule == "AGENTS":
             whole = paper
-        elif recompute["status"] == "MATCH":
+        elif recompute["status"] in ("MATCH", "LIVE"):
             whole = recompute["books"][rule]
         elif recorded is not None and not int(recorded.get("entries") or 0):
             whole = {"positions": [], "decisions": []}
@@ -736,7 +864,9 @@ def _view(directory_text: str, stamp: tuple[tuple[str, int, int], ...]) -> dict[
         )
     if replay is not None and isinstance(replay, dict) and replay.get("equivalent") is not True:
         warnings.append("REPLAY_NOT_EQUIVALENT")
-    if replay is None and brief is not None:
+    if live_books is not None:
+        _flag_open_positions(books, released)
+    if replay is None and brief is not None and live is None:
         warnings.append("REPLAY_NOT_CHECKED")
     if brief is not None and study is None:
         warnings.append("RUN_NOT_EVALUATED")
@@ -787,6 +917,14 @@ def _view(directory_text: str, stamp: tuple[tuple[str, int, int], ...]) -> dict[
             },
             "resources": _resources(brief, limits),
         }
+    from src.solana import operations
+
+    agent_view = operations.agents(study, books, interim=live is not None)
+    operation = {
+        "agents": agent_view,
+        "network": operations.network(agent_view),
+        "timeline": operations.timeline(result if isinstance(result, dict) else None, study, books),
+    }
     issued = (issue or {}).get("issued") if isinstance(issue, dict) else None
     approval_id = (brief or {}).get("approval_id") or (issued if isinstance(issued, str) else None)
     if approval_id is None:
@@ -804,6 +942,7 @@ def _view(directory_text: str, stamp: tuple[tuple[str, int, int], ...]) -> dict[
         "study": None
         if study is None
         else {
+            "interim": live is not None,
             "name": study_path.name if study_path else None,
             "version": study.get("study"),
             "written_at": study.get("written_at"),
@@ -831,7 +970,9 @@ def _view(directory_text: str, stamp: tuple[tuple[str, int, int], ...]) -> dict[
         if not any(b.get("entries") for b in books)
         else [],
         "warnings": warnings,
-        "_brief": brief,
+        "live": live,
+        **operation,
+        "_brief": None if live is not None else brief,
         "_identity_present": files["identity.json"] == "PRESENT",
         "_exit_code": exit_code,
         "_plan_present": plan is not None,
@@ -860,6 +1001,36 @@ def pilot(directory: Path, *, now: datetime) -> dict[str, Any]:
     view = {k: v for k, v in cached.items() if not k.startswith("_")}
     stale = status["phase"] == "STALE"
     warnings = list(view["warnings"]) + (["RUN_STATE_STALE_NO_END_RECORDED"] if stale else [])
+    live = view.get("live")
+    if live is not None:
+        written = _at(live.get("written_at"))
+        age = None if written is None else round(max(0.0, (now - written).total_seconds()), 1)
+        interval = float(live.get("interval_seconds") or 0.0)
+        limit = max(LIVE_STALE_SECONDS, 6 * interval)
+        live_stale = live.get("phase") == "RUNNING" and (age is None or age > limit)
+        view["live"] = {
+            **live,
+            "age_seconds": age,
+            "stale": live_stale,
+            "stale_after_seconds": limit,
+        }
+        if live_stale:
+            warnings.append("LIVE_STATE_STALE")
+        if status["progress"] is not None:
+            status["progress"]["basis"] = (
+                "the run's identity and watchdog deadlines; counts and books are the "
+                "local interim state, rebuilt up to its instant"
+            )
+    # Data flows only while the stream itself runs and its state is fresh: not
+    # once the runner wrote its end, not when the state is stale or unreadable.
+    flowing = (
+        status["phase"] == "RUNNING"
+        and live is not None
+        and view["live"]["phase"] == "RUNNING"
+        and view["live"]["problem"] is None
+        and not view["live"]["stale"]
+    )
+    view["network"] = {**view["network"], "active": flowing}
     return {
         **view,
         "status": status,

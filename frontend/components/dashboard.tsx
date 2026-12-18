@@ -1,6 +1,14 @@
 "use client";
 import dynamic from "next/dynamic";
 import { ShieldCheck, CircleHelp } from "lucide-react";
+import Link from "next/link";
+import {
+  OperationsProvider,
+  PilotPicker,
+  usePilotView,
+} from "./console/operations";
+import { phaseText } from "@/lib/paper-trading";
+import { clock } from "@/lib/cockpit";
 import { SortableGroup } from "./console/sortable";
 import { Sidebar } from "./console/sidebar";
 import { TopBar } from "./console/top-bar";
@@ -19,10 +27,55 @@ import {
 const EquityChart = dynamic(() => import("./equity-chart"), {
   ssr: false,
   loading: () => (
-    <section className="panel chart-loading">Lade Paper-Equity-Chart …</section>
+    <section className="panel chart-loading">Lade Paper-Equity …</section>
   ),
 });
+// What the banner says about the data: the chosen pilot, recorded or a
+// running pilot's interim state, never demo figures.
+function DataBanner() {
+  const view = usePilotView();
+  const live = view?.live;
+  return (
+    <div className="demo-banner" data-source="pilot">
+      <span>
+        <CircleHelp size={13} />
+        <strong>Operative Leitstelle · Paper</strong> ·{" "}
+        {view
+          ? live && !live.problem
+            ? `PILOT${String(view.number).padStart(2, "0")} ${live.phase === "ENDED" ? "Stream beendet, Auswertung folgt" : "läuft"} · vorläufiger Zwischenstand ${clock(live.as_of)}${live.stale ? " (veraltet)" : ""}`
+            : `PILOT${String(view.number).padStart(2, "0")} · ${phaseText(view.status.phase)} · aufgezeichnete Laufdaten`
+          : "Pilotdaten werden gelesen …"}{" "}
+        · <PilotPicker />{" "}
+        <Link
+          href={
+            view
+              ? `/solana/paper-trading?pilot=${view.id}`
+              : "/solana/paper-trading"
+          }
+        >
+          Paper Trading im Detail
+        </Link>
+      </span>
+      <span>
+        <ShieldCheck size={13} />
+        SENTINEL unverändert{" "}
+        <span className="policy-note">
+          trade_release NOT_GRANTED · keine Wallet
+        </span>
+      </span>
+    </div>
+  );
+}
+
 export function Dashboard() {
+  return (
+    <OperationsProvider>
+      <DashboardBody />
+    </OperationsProvider>
+  );
+}
+
+function DashboardBody() {
   return (
     <div className="workspace">
       <a className="skip-link" href="#dashboard">
@@ -32,21 +85,7 @@ export function Dashboard() {
       <div className="main-wrap">
         <TopBar />
         <main id="dashboard">
-          <div className="demo-banner">
-            <span>
-              <CircleHelp size={13} />
-              <strong>Paper-Arbeitsbereich</strong> · Portfolio, Performance und
-              Agentenaktivität sind illustrative Demodaten. Echte Daten sind als
-              solche gekennzeichnet.
-            </span>
-            <span>
-              <ShieldCheck size={13} />
-              SENTINEL: AKTIV{" "}
-              <span className="policy-note">
-                Paper-Policy · keine Laufzeit-Telemetrie
-              </span>
-            </span>
-          </div>
+          <DataBanner />
           <KpiRow />
           <div className="top-grid">
             <EquityChart />
@@ -63,12 +102,12 @@ export function Dashboard() {
               items={[
                 {
                   id: "analytics",
-                  label: "Markt- und Signalanalyse",
+                  label: "Marktbeobachtung",
                   content: <MarketAnalytics />,
                 },
                 {
                   id: "risk",
-                  label: "Risikoverteilung",
+                  label: "Ressourcen je Lauf",
                   content: <RiskDistribution />,
                 },
               ]}
@@ -94,8 +133,8 @@ export function Dashboard() {
           <MarketFeedIndicator />
           <footer>
             <span>
-              <ShieldCheck size={12} /> Echte Marktdaten / simulierte Ausführung
-              · Live-Ausführung deaktiviert
+              <ShieldCheck size={12} /> Aufgezeichnete Marktdaten / virtuelle
+              Paper-Bücher · Live-Ausführung deaktiviert
             </span>
             <span>
               rh/agents <span className="footer-divider">/</span> Evidenz vor

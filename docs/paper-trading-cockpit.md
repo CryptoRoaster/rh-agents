@@ -48,8 +48,64 @@ pilot history; books of different pilots are never added up.
   withheld and the page says why.
 - A running pilot is recognised from its identity and watchdog journal (no
   exit code yet, watchdog kill deadline not passed); its runtime progress comes
-  from the recorded deadlines. Counts arrive only with the result at the end of
-  the run; nothing is interpolated. Past its deadline without a recorded end, a
-  run is shown as stale.
+  from the recorded deadlines. Past its deadline without a recorded end, a run
+  is shown as stale.
 - `trade_release` stays `NOT_GRANTED`; every figure is
   `HYPOTHETICAL_NOT_EXECUTABLE`.
+
+## Live interim state (RH-LIVE-PAPER-TRADING-01)
+
+A pilot started by code with the live journal writes, beside its result, a
+local interim state every 5 s: `live/journal.jsonl` (the feed rows it took in,
+append-only) and `live/progress.json` (row count, journal length, its own time,
+the runner's counters). It costs no provider request; a write problem never
+reaches the run.
+
+- The cockpit plays the rows back through the same feed code, cut at the
+  state's own time, and evaluates the books with the existing strategy and cost
+  rules (`streampaper.study_and_books`). Only evidence up to that instant is
+  used: no later trade, no estimated price, no fill that did not happen.
+- The figures are marked provisional (`recompute.status = LIVE`). A position
+  on a curve still followed is **open, exit pending**
+  (`EXIT_PENDING_RUN_ONGOING`) and the book's portfolio value is not provable;
+  a position whose curve was released without a proven exit is unresolved.
+  Neither is ever a zero.
+- Only after the run: replay check, study, comparison of the books with the
+  study. The final evaluation reads `result.json` as before and is unchanged.
+- The page re-reads a running pilot every 5 s. An interim state older than
+  `max(30 s, 6 × interval)` is shown as stale; an unreadable or inconsistent
+  journal (`JOURNAL_ROWS_DIFFER`, `JOURNAL_SHORTER_THAN_PROGRESS`, …) is named
+  and nothing is shown in its place.
+- Offline playback of a recorded run, step by step, for the cockpit without a
+  live run (never into the pilots' own root):
+
+      uv run python -m src.solana.live.livereplay \
+        --result ~/.local/share/rh-solana-intelligence/stream-paper-pilot-03/result.json \
+        --into /tmp/replay-root/stream-paper-pilot-03 --step-seconds 60 --pace-seconds 5
+
+## Operational main dashboard (RH-OPERATIONAL-DASHBOARD-01)
+
+The main dashboard (`/`) is the operational overview of one paper pilot
+(`?pilot=stream-paper-pilot-NN`, default: the running one, else the newest).
+All its figures come from the same read-only API; there is no demo data left.
+
+- KPI row: runner status, AGENTS portfolio and net after costs (and FLOW / FSI
+  net beside it, never added up), trades per book, hit rate, market
+  observation, paper mode, reserved credits against the per-run limit.
+- Equity per book, recent paper buys and sells, open and unresolved
+  positions, market observation (pool, screened curves, refusals, liquidity of
+  the followed curves), resources against the run's hard limits.
+- All ten roles: task, state in the pilot, decision instants, newest evidenced
+  finding, most frequent verdict, evidence (and what was missing), how often
+  the role blocked a virtual entry (`backend/src/solana/operations.py`). Cards
+  link to `/agents#name` and to the pilot's paper-trading view; the offline
+  registry findings stay below.
+- Agent network: the architecture unchanged, each role's decision count in the
+  pilot. The flows are highlighted only while a pilot runs and its interim
+  state is fresh. The ten roles are steps of one evaluation per decision
+  instant, not ten processes.
+- Activity feed, newest first: token discovered, candidates screened, security
+  confirmed / rejected, curve followed, setup detected, trigger, agent verdict,
+  virtual buy, virtual sell, run ended. Labelled "recorded" for a finished
+  pilot and "LIVE · provisional" for a running one.
+

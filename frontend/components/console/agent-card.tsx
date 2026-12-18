@@ -18,6 +18,94 @@ import {
 } from "@/lib/agents-api";
 import { useAgents } from "./use-agents";
 import { AgentBadge, PanelHeading } from "./ui";
+import { usePilotView } from "./operations";
+import { clock, num } from "@/lib/cockpit";
+import { word, type PilotView } from "@/lib/paper-trading";
+import { ROLE_STATE } from "@/lib/operations";
+
+// The role in the chosen paper pilot: its task, whether and how often it took
+// part, its newest evidenced finding, what it lacked and how often it blocked
+// a virtual entry. Absent outside the dashboard or while no pilot is read.
+function PilotFacts({ name, view }: { name: string; view: PilotView }) {
+  const role = view.agents?.roles.find((item) => item.name === name);
+  if (!role) return null;
+  const pilot = `PILOT${String(view.number).padStart(2, "0")}`;
+  const latest = role.latest;
+  const verdict = role.verdicts?.[0];
+  const blocking = role.blocking?.[0];
+  const abstained = role.abstentions?.[0];
+  const missing = latest?.evidence_missing ?? [];
+  return (
+    <div className="agent-pilot" data-pilot-state={role.state}>
+      <div className="agent-pilot-state">
+        <i
+          className={`dot ${role.state === "INTERIM" ? "green" : role.state === "EVALUATED" ? "blue" : "slate"}`}
+        />
+        {ROLE_STATE[role.state]} · {pilot}
+      </div>
+      <p className="agent-pilot-task">{role.task}</p>
+      {role.state === "EVALUATED" || role.state === "INTERIM" ? (
+        <dl className="agent-analysis-facts">
+          <div>
+            <dt>Entscheidungen</dt>
+            <dd>
+              {num(role.decisions ?? 0)}
+              {role.usable != null ? ` · verwertbar ${num(role.usable)}` : ""}
+            </dd>
+          </div>
+          <div>
+            <dt>Letzte belegte Aktivität</dt>
+            <dd title={latest?.at ?? role.last_instant_at ?? undefined}>
+              {clock(latest?.at ?? role.last_instant_at ?? null)}
+              {latest?.judgement
+                ? ` · ${latest.judgement}`
+                : role.last_finding
+                  ? ` · ${role.last_finding}`
+                  : ""}
+            </dd>
+          </div>
+          <div>
+            <dt>Häufigstes Urteil</dt>
+            <dd title={verdict?.[0]}>
+              {verdict ? `${verdict[0]} (${verdict[1]})` : "—"}
+            </dd>
+          </div>
+          <div>
+            <dt>Evidenz</dt>
+            <dd
+              title={[...(latest?.evidence_available ?? []), ...missing].join(
+                ", ",
+              )}
+            >
+              {latest?.evidence_available.length
+                ? latest.evidence_available.slice(0, 3).join(", ")
+                : "—"}
+              {missing.length
+                ? ` · fehlt ${missing.slice(0, 2).join(", ")}`
+                : ""}
+            </dd>
+          </div>
+          <div>
+            <dt>Blockiert</dt>
+            <dd title={blocking?.[0]}>
+              {role.blocked_entries
+                ? `${num(role.blocked_entries)}× Einstieg · ${word(blocking?.[0] ?? null)}`
+                : abstained
+                  ? `kein Einstieg · Enthaltung ${abstained[0]} (${abstained[1]})`
+                  : "keinen Einstieg"}
+            </dd>
+          </div>
+        </dl>
+      ) : null}
+      <Link
+        className="agent-status-link"
+        href={`/solana/paper-trading?pilot=${view.id}`}
+      >
+        Im Pilot ansehen <ArrowUpRight size={12} aria-hidden="true" />
+      </Link>
+    </div>
+  );
+}
 
 // Roles that decide or record rather than assess: their figure is how many
 // replay decisions passed through them, not a share of usable findings.
@@ -179,12 +267,20 @@ export function AgentCard({
         unit: "Fälle bewertet",
       };
   const percent = share(facts.usable, facts.evaluated);
+  const view = usePilotView();
   return (
-    <article className="agent-card">
+    <article className="agent-card" id={`agent-${entry.name.toLowerCase()}`}>
       <div className="agent-title">
         <AgentBadge agent={agent} />
         <div>
-          <h3>{entry.name}</h3>
+          <h3>
+            <Link
+              className="agent-card-link"
+              href={`/agents#${entry.name.toLowerCase()}`}
+            >
+              {entry.name}
+            </Link>
+          </h3>
           <p title={entry.role}>{entry.role}</p>
         </div>
       </div>
@@ -196,6 +292,7 @@ export function AgentCard({
         <i className={`dot ${validated ? "green" : "slate"}`} />
         {VALIDATION_LABEL[validation.state]}
       </div>
+      {view ? <PilotFacts name={entry.name} view={view} /> : null}
       {validated ? (
         <>
           <div className="agent-meter">
@@ -249,6 +346,22 @@ export function AgentCard({
   );
 }
 
+function OverviewNotice() {
+  const view = usePilotView();
+  if (view?.network?.active)
+    return (
+      <span className="agents-notice">
+        Zwischenstand des laufenden Piloten · Rollen werten je
+        Entscheidungszeitpunkt aus · keine eigenständigen Prozesse
+      </span>
+    );
+  return (
+    <span className="agents-notice">
+      aufgezeichnete Daten · keine Live-Aktivität · kein Agent läuft
+    </span>
+  );
+}
+
 export function AgentOverview() {
   const loaded = useAgents();
   return (
@@ -279,9 +392,7 @@ export function AgentOverview() {
             {loaded.run.summary.analysis.resources?.reserved_credits ?? 0}
           </span>
         ) : null}
-        <span className="agents-notice">
-          aufgezeichnete Daten · keine Live-Aktivität · kein Agent läuft
-        </span>
+        <OverviewNotice />
       </PanelHeading>
       {loaded.state === "loading" ? (
         <p className="solana-panel-state" role="status">

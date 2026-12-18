@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import { Bell, Clock3, ChevronDown } from "lucide-react";
 import { PolicyMenu } from "./policy-menu";
 import { StatusBadge } from "./ui";
+import { usePilotView } from "./operations";
+import { phaseText } from "@/lib/paper-trading";
 export function TopBar() {
   const [session, setSession] = useState({
     time: "—",
@@ -10,6 +12,11 @@ export function TopBar() {
     elapsed: "00 h 00 min",
   });
   const [notice, setNotice] = useState(false);
+  const view = usePilotView();
+  const running = view?.status.phase === "RUNNING";
+  const ended = running && view?.live?.phase === "ENDED";
+  const fresh =
+    running && view?.live && !view.live.problem && !view.live.stale && !ended;
   useEffect(() => {
     const start = Date.now();
     const tick = () => {
@@ -39,8 +46,16 @@ export function TopBar() {
       </div>
       <div className="topbar-ops">
         <div className="operation">
-          <StatusBadge tone="green">● BEREIT</StatusBadge>
-          <small>Konsole · keine Agent-Telemetrie</small>
+          <StatusBadge tone={fresh ? "green" : running ? "orange" : "slate"}>
+            {view
+              ? `● ${running ? (fresh ? "PILOT LÄUFT" : ended ? "STREAM BEENDET · AUSWERTUNG FOLGT" : "PILOT · STAND VERALTET") : "KEIN LAUF AKTIV"}`
+              : "● PILOTSTATUS UNBEKANNT"}
+          </StatusBadge>
+          <small>
+            {view
+              ? `PILOT${String(view.number).padStart(2, "0")} · ${phaseText(view.status.phase)}`
+              : "Paper-Trading-Daten nicht gelesen"}
+          </small>
         </div>
         <div className="operation runtime">
           <Clock3 size={19} />
@@ -50,8 +65,8 @@ export function TopBar() {
           </div>
         </div>
         <div className="operation">
-          <small>Modus · RH + BSC</small>
-          <StatusBadge tone="blue">PAPER · SIMULIERT</StatusBadge>
+          <small>Modus · Solana</small>
+          <StatusBadge tone="blue">PAPER · KEINE ECHTGELD-TRADES</StatusBadge>
         </div>
         <div className="operation local-time">
           <small>{session.date} · lokal</small>
@@ -70,7 +85,10 @@ export function TopBar() {
           {notice && (
             <div className="notification-popover">
               <strong>Kein Benachrichtigungsdienst verbunden</strong>
-              <p>Die Aktivität unten ist eine gekennzeichnete Workflow-Demo.</p>
+              <p>
+                Die Aktivität unten stammt aus den Laufdaten des gewählten
+                Paper-Piloten.
+              </p>
             </div>
           )}
         </div>
