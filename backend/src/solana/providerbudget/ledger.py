@@ -111,6 +111,8 @@ RETIRED_APPROVALS: Final = CONSUMED_APPROVALS | frozenset(
         # The market stream probe's runs (2026-12-17, each once, CONSUMED in wglive01).
         "RH_SOLANA_STREAM_PROBE_01",
         "RH_SOLANA_STREAM_PROBE_02",
+        # The stream paper pilot's first run (2026-12-18, once, CONSUMED in wglive01).
+        "RH_SOLANA_STREAM_PAPER_PILOT_01",
     }
 )
 HELIUS_FREE: Final = "HELIUS_FREE"
