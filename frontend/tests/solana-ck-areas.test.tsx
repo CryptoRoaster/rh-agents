@@ -2010,7 +2010,9 @@ describe("Nur lesend", () => {
     const sidebar = screen.getByRole("navigation", { name: "Hauptnavigation" });
     expect(within(sidebar).queryAllByRole("button")).toEqual([]);
     for (const link of within(sidebar).getAllByRole("link"))
-      expect(link.getAttribute("href")).toMatch(/^\/(#[a-z]+|[a-z]*)$/);
+      expect(link.getAttribute("href")).toMatch(
+        /^\/(#[a-z]+|[a-z]*|solana\/paper-trading)$/,
+      );
     // Everything else of the Solana areas: header, area tabs and content.
     const area = container.querySelector(".ck") as HTMLElement;
     const controls = [

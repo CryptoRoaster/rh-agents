@@ -31,13 +31,16 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated, Any, Final, Literal
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Path as PathParam
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from src.solana import papertrading
 from src.solana.intelligence.depth import launch_depth, run_depth
 from src.solana.intelligence.runs import ALL_RUNS, RunWindow, UnknownRun, attribute, windows
 from src.solana.intelligence.views import IntelligenceViews
@@ -224,6 +227,7 @@ def create_app(
     schema: int = len(MIGRATIONS),
     extra: Sequence[tuple[str, async_sessionmaker[AsyncSession], int]] = (),
     primary_name: str = "primary",
+    paper_root: Path | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -395,6 +399,26 @@ def create_app(
     async def budget(request: Request, run: RunQuery = None) -> dict[str, Any]:
         source, found = await picked(request, run)
         return with_database(request, source, await scoped(found.budget(run)))
+
+    # Paper trading of the stream paper pilots: read from the pilots' own run
+    # directories (no database, no provider). Sync handlers: FastAPI runs them in
+    # its thread pool, so reading a recorded result again never blocks the loop.
+    def paper_base() -> Path:
+        return paper_root if paper_root is not None else papertrading.root()
+
+    @app.get("/api/solana/paper-trading")
+    def paper_trading() -> dict[str, Any]:
+        return papertrading.catalog(paper_base(), now=clock())
+
+    @app.get("/api/solana/paper-trading/{pilot}")
+    def paper_trading_pilot(
+        pilot: Annotated[str, PathParam(pattern=r"^stream-paper-pilot-[0-9]{2}$")],
+    ) -> dict[str, Any]:
+        base = paper_base()
+        found = next((d for d in papertrading.pilot_dirs(base) if d.name == pilot), None)
+        if found is None:
+            raise HTTPException(status_code=404, detail="Unknown pilot")
+        return papertrading.pilot(found, now=clock())
 
     @app.get("/api/solana/depth")
     async def depth(request: Request, run: RunQuery = None) -> dict[str, Any]:
