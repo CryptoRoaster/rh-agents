@@ -751,8 +751,17 @@ def roles_summary(records: Sequence[Mapping[str, Any]], log_entries: int) -> dic
     }
 
 
-def evaluate(document: Mapping[str, Any]) -> dict[str, Any]:
-    """Agents and the virtual book on one pilot result (network locked by the caller)."""
+@dataclass(frozen=True)
+class _Replay:
+    terms: Terms
+    bundle: Any
+    mints: dict[str, str]
+    config: ReplayConfig
+    result: Any
+
+
+def _replay(document: Mapping[str, Any]) -> _Replay:
+    """The plan checks and the agents' replay over one pilot result."""
     plan = document["plan"]
     if plan.get("digest") != _plan_digest(plan) or document.get("plan_digest") != plan["digest"]:
         raise EvaluationRefused("PLAN_DIGEST_MISMATCH")
@@ -769,7 +778,25 @@ def evaluate(document: Mapping[str, Any]) -> dict[str, Any]:
         schedule=schedule,
         schedule_digest=schedule_digest,
     )
-    result = pipeline.run(bundle, config)
+    return _Replay(terms, bundle, mints, config, pipeline.run(bundle, config))
+
+
+def books(document: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """Every compared rule's whole virtual book (positions, decisions and
+    ledger included), as `evaluate` computes them; `evaluate` keeps only the
+    agents' book whole. For reading a recorded result again, nothing else."""
+    replay = _replay(document)
+    return {
+        name: paper_book(document, replay.result.records, replay.terms, replay.mints, rule=name)
+        for name in HYPOTHESES
+    }
+
+
+def evaluate(document: Mapping[str, Any]) -> dict[str, Any]:
+    """Agents and the virtual book on one pilot result (network locked by the caller)."""
+    replay = _replay(document)
+    plan, terms, bundle, mints = document["plan"], replay.terms, replay.bundle, replay.mints
+    config, result = replay.config, replay.result
     records = result.records
     book = paper_book(document, records, terms, mints)
     keep = (
@@ -892,6 +919,7 @@ if __name__ == "__main__":
 __all__ = [
     "ENTRY_REQUIRES",
     "EXIT_RULES",
+    "books",
     "buy_quote",
     "entry_check",
     "evaluate",

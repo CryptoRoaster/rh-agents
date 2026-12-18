@@ -38,6 +38,14 @@ export const AREAS = [
   { href: "/solana/system", title: "System & Budget", icon: Coins },
 ] as const;
 
+// Paper trading lives under /solana but is its own page of the main
+// navigation (its pilots are not observation runs): it has no area tab and no
+// run selection; it chooses its pilot itself.
+export const PAPER = {
+  href: "/solana/paper-trading",
+  title: "Paper Trading",
+} as const;
+
 interface CockpitState {
   // The run requested in the URL (`lauf`), `all`, or null for the default
   // (the latest run, as the API picks it).
@@ -82,6 +90,7 @@ export function CockpitShell({ children }: { children: ReactNode }) {
   // heartbeat must not keep looking live.
   const status = usePoll<SolanaStatus>("status", 30_000, version);
   const ready = catalog.state === "ready" ? catalog.data : null;
+  const paper = pathname.startsWith(PAPER.href);
   const area =
     AREAS.find((item) => item.href === pathname) ??
     AREAS.find(
@@ -106,7 +115,7 @@ export function CockpitShell({ children }: { children: ReactNode }) {
         <a className="skip-link" href="#ck-main">
           Zum Inhalt springen
         </a>
-        <Sidebar current="solana" />
+        <Sidebar current={paper ? "paper-trading" : "solana"} />
         <div className="main-wrap">
           <div className="ck" lang="de">
             <header className="ck-top">
@@ -115,37 +124,41 @@ export function CockpitShell({ children }: { children: ReactNode }) {
                   <Link href="/">rh/agents</Link>{" "}
                   <span aria-hidden="true">/</span> Solana Intelligence
                 </p>
-                <h1>{area.title}</h1>
+                <h1>{paper ? PAPER.title : area.title}</h1>
               </div>
               <div className="ck-top-tools">
-                <label className="ck-field">
-                  Lauf
-                  <select
-                    className="ck-run"
-                    value={run ?? ""}
-                    onChange={(event) => selectRun(event.target.value)}
-                    aria-describedby="ck-run-hint"
-                  >
-                    <option value="">
-                      {ready?.runs[0]
-                        ? `Neuester Lauf (${ready.runs[0].label})`
-                        : "Neuester Lauf"}
-                    </option>
-                    {ready?.runs.map((item) => (
-                      <option key={item.run_id} value={item.run_id}>
-                        {runOptionLabel(item)}
+                {paper ? null : (
+                  <label className="ck-field">
+                    Lauf
+                    <select
+                      className="ck-run"
+                      value={run ?? ""}
+                      onChange={(event) => selectRun(event.target.value)}
+                      aria-describedby="ck-run-hint"
+                    >
+                      <option value="">
+                        {ready?.runs[0]
+                          ? `Neuester Lauf (${ready.runs[0].label})`
+                          : "Neuester Lauf"}
                       </option>
-                    ))}
-                    <option value={ALL_RUNS}>
-                      Alle Läufe (Werte gemischt)
-                    </option>
-                  </select>
-                </label>
-                <span id="ck-run-hint" className="ck-sr">
-                  Die Auswahl gilt für alle Bereiche. Ohne Auswahl wird der
-                  neueste Lauf gezeigt; Läufe werden nie stillschweigend
-                  gemischt.
-                </span>
+                      {ready?.runs.map((item) => (
+                        <option key={item.run_id} value={item.run_id}>
+                          {runOptionLabel(item)}
+                        </option>
+                      ))}
+                      <option value={ALL_RUNS}>
+                        Alle Läufe (Werte gemischt)
+                      </option>
+                    </select>
+                  </label>
+                )}
+                {paper ? null : (
+                  <span id="ck-run-hint" className="ck-sr">
+                    Die Auswahl gilt für alle Bereiche. Ohne Auswahl wird der
+                    neueste Lauf gezeigt; Läufe werden nie stillschweigend
+                    gemischt.
+                  </span>
+                )}
                 <button type="button" className="ck-button" onClick={reload}>
                   <RefreshCw size={16} aria-hidden="true" /> Neu laden
                 </button>
@@ -155,7 +168,7 @@ export function CockpitShell({ children }: { children: ReactNode }) {
               <ul>
                 {AREAS.map((item) => {
                   const Icon = item.icon;
-                  const current = item.href === area.href;
+                  const current = !paper && item.href === area.href;
                   return (
                     <li key={item.href}>
                       <Link

@@ -1042,6 +1042,9 @@ const ALLOWED = [
   /^budget$/,
   // The depth collection of one run (schema 4, LIVE04).
   /^depth$/,
+  // Paper trading of the stream paper pilots (their own run directories).
+  /^paper-trading$/,
+  /^paper-trading\/stream-paper-pilot-[0-9]{2}$/,
 ];
 const QUERY: Record<string, RegExp> = {
   sort: /^(age|score)$/,

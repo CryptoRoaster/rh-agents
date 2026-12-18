@@ -10,16 +10,20 @@ import {
   ShieldCheck,
   Radar,
   Sparkles,
+  ChartCandlestick,
 } from "lucide-react";
 
-export type ConsolePage = "dashboard" | "scout" | "solana" | "agents";
+export type ConsolePage =
+  "dashboard" | "scout" | "solana" | "paper-trading" | "agents";
 
-// One navigation for the whole product. `scout`, `solana` and `agents` are
-// their own pages; every other entry is a section of the dashboard.
+// One navigation for the whole product. `scout`, `solana`, `paper-trading`
+// and `agents` are their own pages; every other entry is a section of the
+// dashboard.
 const links = [
   ["Dashboard", "dashboard", LayoutDashboard],
   ["Discovery", "scout", Radar],
   ["Solana", "solana", Sparkles],
+  ["Paper Trading", "paper-trading", ChartCandlestick],
   ["Agents", "agents", UsersRound],
   ["Handel", "trades", ArrowLeftRight],
   ["Analysen", "analytics", ChartNoAxesCombined],
@@ -28,7 +32,12 @@ const links = [
   ["Protokoll", "activity", ScrollText],
   ["Einstellungen", "controls", Settings2],
 ] as const;
-const PAGES = new Set<string>(["scout", "solana", "agents"]);
+const PAGES: Record<string, string> = {
+  scout: "/scout",
+  solana: "/solana",
+  "paper-trading": "/solana/paper-trading",
+  agents: "/agents",
+};
 
 export function Sidebar({ current = "dashboard" }: { current?: ConsolePage }) {
   return (
@@ -42,11 +51,12 @@ export function Sidebar({ current = "dashboard" }: { current?: ConsolePage }) {
       </a>
       <nav aria-label="Hauptnavigation">
         {links.map(([name, id, Icon], i) => {
-          const active = PAGES.has(id)
+          const page = PAGES[id];
+          const active = page
             ? current === id
             : current === "dashboard" && i === 0;
-          const href = PAGES.has(id)
-            ? `/${id}`
+          const href = page
+            ? page
             : current === "dashboard"
               ? `#${id}`
               : `/#${id}`;

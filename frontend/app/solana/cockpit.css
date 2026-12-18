@@ -720,3 +720,85 @@
 .ck-facts dd .ck-tag {
   white-space: normal;
 }
+
+/* --- Paper Trading ----------------------------------------------------------- */
+
+.ck-books {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+}
+.ck-book {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--ck-line);
+  border-top: 4px solid var(--ck-excluded);
+  border-radius: var(--ck-radius-s);
+  background: var(--ck-surface);
+}
+.ck-book .ck-figure-value {
+  font-size: 26px;
+}
+.ck-book .ck-facts {
+  grid-template-columns: minmax(9em, 1fr) minmax(0, 1.3fr);
+  gap: 6px 12px;
+}
+.ck-book .ck-facts dd {
+  text-align: right;
+}
+.ck [data-tone="up"] {
+  color: var(--ck-measured);
+}
+.ck [data-tone="down"] {
+  color: var(--ck-missing);
+}
+.ck-equity {
+  height: 280px;
+  min-width: 0;
+}
+.ck-plain-list {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 4px;
+}
+.ck-banner .ck-plain-list {
+  flex-basis: 100%;
+}
+.ck-progress {
+  display: grid;
+  gap: 8px;
+}
+.ck-limits {
+  display: grid;
+  gap: 12px 24px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+}
+.ck-limit {
+  display: grid;
+  gap: 6px;
+}
+.ck-limit-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14px;
+}
+.ck tr[aria-current="true"] {
+  background: var(--ck-accent-soft);
+}
+.ck-panel section > h3 {
+  margin-bottom: 10px;
+}
+@media (max-width: 860px) {
+  .ck-equity {
+    height: 220px;
+  }
+  .ck-book .ck-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ck-book .ck-facts dd {
+    text-align: left;
+  }
+}

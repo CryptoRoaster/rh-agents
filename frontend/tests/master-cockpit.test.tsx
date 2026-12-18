@@ -55,6 +55,7 @@ describe("Hauptnavigation", () => {
       "/#dashboard",
       "/scout",
       "/solana",
+      "/solana/paper-trading",
       "/agents",
       "/#trades",
       "/#analytics",
