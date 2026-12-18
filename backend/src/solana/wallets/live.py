@@ -142,6 +142,8 @@ CONSUMER_PATTERNS: Final = {
     # The one-time transaction-version diagnostic's run (RH-TRANSACTION-VERSION-RECOVERY-01).
     "VERSION_PROBE": re.compile(r"src[./]solana[./]live[./]version_probe\b.*\brun\b"),
     "STREAM_PROBE": re.compile(r"src[./]solana[./]live[./]stream_probe\b.*\brun\b"),
+    # The stream paper pilot's run (RH-STREAM-PAPER-PILOT-01).
+    "STREAM_PILOT": re.compile(r"src[./]solana[./]live[./]stream_pilot\b.*\brun\b"),
     # The PumpPortal connection probe (one connection: never beside an observer).
     "PUMPPORTAL_PROBE": re.compile(r"src[./]solana[./]live[./]probe\b.*\bpumpportal\b"),
 }
