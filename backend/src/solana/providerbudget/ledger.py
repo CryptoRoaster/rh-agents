@@ -113,6 +113,8 @@ RETIRED_APPROVALS: Final = CONSUMED_APPROVALS | frozenset(
         "RH_SOLANA_STREAM_PROBE_02",
         # The stream paper pilot's first run (2026-12-18, once, CONSUMED in wglive01).
         "RH_SOLANA_STREAM_PAPER_PILOT_01",
+        # The post-launch paper pilot's run (2026-12-18, once, CONSUMED in wglive01).
+        "RH_SOLANA_STREAM_PAPER_PILOT_02",
     }
 )
 HELIUS_FREE: Final = "HELIUS_FREE"
