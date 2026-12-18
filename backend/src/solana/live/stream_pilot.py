@@ -105,7 +105,8 @@ FIXTURE_APPROVAL_PATTERN: Final = re.compile(r"FIXTURE_[A-Z0-9_]{1,60}")
 # Opened only by an activation commit after the operator's concrete start
 # approval, and closed again (RETIRED_APPROVALS) after its one run.
 # RH_SOLANA_STREAM_PAPER_PILOT_01 ran once (2026-12-18) and is retired.
-OPEN_APPROVALS: Final[frozenset[str]] = frozenset()
+# RH-POST-LAUNCH-PAPER-PILOT-02: the operator's start approval (one run).
+OPEN_APPROVALS: Final[frozenset[str]] = frozenset({"RH_SOLANA_STREAM_PAPER_PILOT_02"})
 COMMAND_MARKER: Final = "src.solana.live.stream_pilot"
 WS_METHOD: Final = "websocket"
 TX_METHOD: Final = "getTransaction"
