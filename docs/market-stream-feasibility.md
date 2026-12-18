@@ -508,3 +508,96 @@ one fee-free account and refused by the quote. Open before approval: the
 creation join under a faster subscription (measure the detection-to-subscribe
 gap), and a first run that proves VECTOR receives ≥ 120 s of
 detection-covered flow.
+
+## 10. Stream paper pilot RH-STREAM-PAPER-PILOT-01 (implemented; approval `RH_SOLANA_STREAM_PAPER_PILOT_01` pending)
+
+The first integrated paper pilot on live trade data: discovery, trade stream,
+all ten roles, indicative quotes, virtual decisions and their evaluation.
+**PAPER only**: no order, no intent, no wallet, no signature anywhere;
+`trade_release` stays `NOT_GRANTED`; SENTINEL and every operational release
+are unchanged. It narrows the draft of 9.5 to the order's caps (30 min instead
+of 60, 10 MB instead of 25, 12 reads instead of 20, 321 reserved credits
+instead of 520).
+
+### 10.1 Shape
+
+```
+PumpPortal subscribeNewToken ─┐            (free, 1 connection)
+Helius WS logs+account per curve ─┼─> PilotFeed (src/solana/live/pilotfeed.py)
+Helius getTransaction / getSignatures ─┘     journal · snapshots · joins · bundle
+                                                   │  private result file (0600)
+                                                   ▼
+             src/offline/streampaper.py  (network locked, no provider, no model)
+             pipeline.run: ORBIT ATLAS SIGNAL VECTOR PULSE ANCHOR FUSE COMMANDER SENTINEL LEDGER
+             virtual book: entries / exits / costs, hash-chained paper ledger
+```
+
+`src.solana` may not import the agents and `src.offline` may not import
+`src.solana` (isolation tests), so the live run only *collects* evidence and
+the roles judge it afterwards **as if live**: at exactly the instants the
+stream judged eligible, each on a STRICT point-in-time view (nothing known
+after the instant). `stream_pilot replay` re-feeds the journal through a
+fresh `PilotFeed` and must reproduce the feed digest, the bundle digest and
+the instants (`replay_check`); the evaluation is deterministic (decision log
+head, paper ledger head).
+
+### 10.2 Configuration (fixed before the approval)
+
+`config_digest()` = **`bb22147398b31719c1b25b2653b9967d50b4979e72af3c48c42377de81d16a6c`**
+(sha256 of `config_document()`; a test pins this value to this section, the
+plan adds only its run id, and `verify_plan` refuses any other key or value).
+
+| Item | Value |
+|---|---|
+| Run | ≤ 1 800 s; approval window ≤ 2 400 s; 30 s local drain |
+| Discovery | PumpPortal `subscribeNewToken`, 1 connection, free; first frame within 15 s or Helius is never contacted |
+| Stream | 1 Helius Standard WebSocket, 0 reconnects, `confirmed`; per curve `logsSubscribe(mentions)` + `accountSubscribe(base64)` sent on detection, before anything else |
+| Curves | ≤ 2 concurrent, ≤ 4 followed in all, ≤ 600 s each; released early on Mayhem (trade or account), completed curve, 150 s without trade; none followed with < 240 s run left |
+| Caps | ≤ 10 000 messages, ≤ 10 MB (stream ends one 64 KiB frame below), ≤ 8 subscriptions |
+| HTTP reads | ≤ 12 in all (creation, join and repair), ≤ 4 of them listings (`finalized`, page 100), ≤ 2 fetches per gap, ≥ 1 s apart, no retry |
+| Credits (reserved) | WS 1 + 2 per started 0.1 MB of 10 MB = 201; reads 12 × 10 = 120; **321 ≤ 350**; consumer `MONITORING` (1 000/day, unchanged) |
+| Grid | decision every 15 s, fill snapshot 5 s later |
+
+Paper terms (`PAPER_TERMS`, rules `paper-stream-pilot-v1`, virtual lamports):
+
+| Term | Value |
+|---|---|
+| Virtual capital | 1 000 000 000 (1 SOL) |
+| Entry | 100 000 000 (0.1 SOL) per position; ≤ 2 open, ≤ 1 per curve, ≤ 4 in all; stop after 200 000 000 realized loss |
+| Entry requires (all) | eligible instant; PULSE `TRIGGERED` on a VECTOR setup from an earlier instant; ATLAS not `BLOCKED` and not `RISK_EVIDENCED_HARD`; FUSE direction not `ADVERSE`; COMMANDER (analytical) not `REJECT_ANALYTICAL` / `RELEASE_FROM_INTENSIVE_WATCH`; standard curve; a proven, quotable fill state 5 s later; the limits above |
+| Fill | the indicative BUY quote of the fill snapshot (fees of the newest fee-paying trade, constant product, 1 lamport rounding margin, 100 bps haircut); never the decision's price, never an unproven state |
+| Exit (first that holds, on a later eligible state) | +25 % mid (take profit), −20 % mid (stop), VECTOR invalidation level, 300 s hold, follow end; filled at the next fill snapshot's SELL quote |
+| Costs | curve fees and impact (quote); 105 000 network fee per side and 2 039 280 token-account rent on entry, not recovered (**ASSUMPTION**) |
+| Results | before costs (mid), after curve fees, after all costs; a position without a proven exit state is `UNEVIDENCED` and excluded |
+
+### 10.3 Creation join (`pilotfeed`)
+
+20 s after the subscription the creation transaction is read: the creator's
+first buy and the state it left (evidence from that read on). If the first
+streamed trade starts exactly there: `JOINED_DIRECT`. Otherwise, once that
+trade is 40 s old (finalized), one listing between creation and that trade:
+nothing missing after the window start (detection − 1 s, 3 s block-time
+margin) → `JOINED_LISTED`; one or two missing → read and chained into the
+first streamed trade → `JOINED_REPAIRED`; anything else (more missing, a full
+page, a failed or skipped read, a release before the proof) stays
+`PARTIAL:<reason>`. A join counts only from the instant it was proven: earlier
+instants keep their section coverage (never re-labelled). Breaks inside the
+follow are bridged the same way or stay `UNBRIDGED`; a gap inside the current
+section (`GAP_IN_SECTION`) makes every later instant ineligible.
+
+### 10.4 Procedure
+
+1. This PR (code, tests, this section) merged after green CI; `OPEN_APPROVALS`
+   is empty in it: no run is possible.
+2. Activation PR: `OPEN_APPROVALS = {"RH_SOLANA_STREAM_PAPER_PILOT_01"}`;
+   merged only after green CI and the operator's start approval.
+3. `plan` → `issue` (window ≤ 40 min) → `confirm-clock` if the ledger
+   watermark asks for it → `activate` → `run` (watchdog identity, SNTP
+   statement, Helius key exclusivity, `SOLANA_STREAM_PILOT_APPROVAL`).
+4. `stream_pilot replay --result …` (must be equivalent), then
+   `python -m src.offline.streampaper --result … --out …`.
+5. Deactivation PR: the id into `RETIRED_APPROVALS`, `OPEN_APPROVALS` empty.
+
+### 10.5 Live result
+
+Not run yet.

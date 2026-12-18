@@ -697,6 +697,10 @@ class CurveTradeStream:
             "last_admitted_at": None,
             "verified_through_slot": None,
             "closed_by": None,
+            # Every gap counted before this section opened (its own break
+            # included): a later count means a gap inside the section, which
+            # a reader must treat as not proven (the stream paper pilot does).
+            "gaps_at_open": sum(self.metrics.gaps.values()),
         }
 
     def _expired(self, trade: StreamTrade) -> bool:
