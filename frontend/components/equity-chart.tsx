@@ -1,133 +1,164 @@
 "use client";
-import { useState } from "react";
 import {
-  Area,
-  AreaChart,
   CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
-import { equity } from "@/lib/demo";
-import { PanelHeading, DemoLabel } from "./console/ui";
-const ranges = ["1H", "24H", "7D", "30D", "ALL"] as const;
+import { clock } from "@/lib/cockpit";
+import { equitySeries, isBook, sol, type Book } from "@/lib/paper-trading";
+import {
+  operationsProblem,
+  useOperations,
+  usePilotView,
+} from "./console/operations";
+import { PanelHeading } from "./console/ui";
+
+const COLOURS: Record<string, string> = {
+  AGENTS: "#1d5fd6",
+  FLOW_MOMENTUM: "#6a35b0",
+  FIRST_SECURE_INSTANT: "#8a4d00",
+};
+
+// Realized capital per book of the chosen pilot: the start, then each evidenced
+// exit after all costs. No price between two recorded points is assumed; a
+// position without a proven exit has no value (the line says where it starts).
 export default function EquityChart() {
-  const [range, setRange] = useState<(typeof ranges)[number]>("24H");
-  // Extra fixture samples provide the reference's fine-grained chart texture.
-  const samples = equity.flatMap((point, index) => {
-    const next = equity[index + 1];
-    if (!next) return [point];
-    return [0, 1, 2, 3].map((step) => ({
-      time: point.time,
-      value:
-        point.value +
-        ((next.value - point.value) * step) / 4 +
-        [0, -2, 3, -1][step],
-    }));
+  const ops = useOperations();
+  const view = usePilotView();
+  const problem = operationsProblem(ops);
+  const books: Book[] = (view?.books ?? []).filter(isBook);
+  const series = books.map((book) => ({ book, points: equitySeries(book) }));
+  const times = [
+    ...new Set(series.flatMap((s) => s.points.map((p) => p.t))),
+  ].sort((a, b) => a - b);
+  // One row per recorded instant; a book without a point there carries its
+  // last recorded value (a step line, exactly what the books recorded).
+  const rows = times.map((t) => {
+    const row: Record<string, number> = { t };
+    for (const { book, points } of series) {
+      const last = points.filter((p) => p.t <= t).at(-1);
+      if (last) row[book.rule] = last.sol;
+    }
+    return row;
   });
-  const data = samples.map((point, i) => ({
-    ...point,
-    time:
-      range === "24H"
-        ? `${String(Math.floor((i * 24) / (samples.length - 1))).padStart(2, "0")}:00`
-        : range === "1H"
-          ? `${String(Math.floor((i * 60) / (samples.length - 1))).padStart(2, "0")}m`
-          : range === "7D"
-            ? `D${Math.floor((i * 7) / samples.length) + 1}`
-            : `D${Math.floor((i * 30) / samples.length) + 1}`,
-  }));
+  const agents = books.find((b) => b.rule === "AGENTS");
   return (
-    <section className="panel equity-panel" data-source="demo">
-      <PanelHeading title="Portfolio Equity">
-        <div className="range-tabs" aria-label="Demo-Zeitraum">
-          {ranges.map((r) => (
-            <button
-              key={r}
-              aria-pressed={r === range}
-              onClick={() => setRange(r)}
-            >
-              {r}
-            </button>
-          ))}
-        </div>
+    <section className="panel equity-panel" data-source="pilot">
+      <PanelHeading title="Paper-Equity je Buch">
+        <span className="subtle-label">
+          {view?.live
+            ? "vorläufig · laufender Pilot"
+            : "realisiert nach Kosten"}
+        </span>
       </PanelHeading>
       <div className="equity-summary">
-        <strong>$10,128.40</strong>
-        <span className="positive">▲ +1.28%</span>
-        <span>({range.toLowerCase()})</span>
-        <DemoLabel />
-      </div>
-      <div
-        className="equity-chart"
-        role="img"
-        aria-label="Illustrativer Paper-Equity-Chart, keine echte Portfolio-Performance"
-      >
-        <ResponsiveContainer
-          width="100%"
-          height="100%"
-          minWidth={0}
-          initialDimension={{ width: 700, height: 205 }}
-        >
-          <AreaChart
-            data={data}
-            margin={{ top: 16, right: 17, bottom: 4, left: 0 }}
+        <strong>
+          {agents?.portfolio_value_lamports != null
+            ? sol(agents.portfolio_value_lamports)
+            : agents
+              ? "nicht belegbar"
+              : "–"}
+        </strong>
+        <span>AGENTS-Buch</span>
+        {agents?.closed_trades ? (
+          <span
+            className={
+              (agents.pnl_after_all_costs_lamports ?? 0) >= 0
+                ? "positive"
+                : "negative"
+            }
           >
-            <defs>
-              <linearGradient id="equity-fill" x1="0" y1="0" x2="0" y2="1">
-                <stop
-                  offset="0%"
-                  stopColor="var(--success)"
-                  stopOpacity={0.2}
-                />
-                <stop
-                  offset="100%"
-                  stopColor="var(--success)"
-                  stopOpacity={0.015}
-                />
-              </linearGradient>
-            </defs>
-            <CartesianGrid vertical={false} stroke="var(--border)" />
-            <XAxis
-              dataKey="time"
-              tickLine={false}
-              axisLine={false}
-              minTickGap={32}
-              tick={{ fill: "var(--text-secondary)", fontSize: 10 }}
-            />
-            <YAxis
-              domain={[9950, 10150]}
-              ticks={[9950, 10000, 10050, 10100, 10150]}
-              tickFormatter={(v: number) => `${(v / 1000).toFixed(2)}k`}
-              width={48}
-              tickLine={false}
-              axisLine={false}
-              tick={{ fill: "var(--text-secondary)", fontSize: 10 }}
-            />
-            <Tooltip
-              formatter={(v) => [`$${Number(v).toFixed(2)}`, "Demo-Equity"]}
-              contentStyle={{
-                fontSize: 11,
-                border: "1px solid var(--border)",
-                borderRadius: 5,
-              }}
-            />
-            <Area
-              type="linear"
-              dataKey="value"
-              stroke="var(--success)"
-              strokeWidth={2}
-              fill="url(#equity-fill)"
-              isAnimationActive={false}
-            />
-          </AreaChart>
-        </ResponsiveContainer>
+            {sol(agents.pnl_after_all_costs_lamports, { sign: true })} netto
+          </span>
+        ) : null}
       </div>
+      {problem || !rows.length ? (
+        <p className="solana-panel-state" role="status">
+          {problem ??
+            "Keine Equity-Punkte: dieser Pilot hat kein ausgewertetes Buch."}
+        </p>
+      ) : (
+        <div
+          className="equity-chart"
+          role="img"
+          aria-label={`Realisierte Paper-Equity je Buch: ${series
+            .map(
+              ({ book }) =>
+                `${book.rule} ${sol(book.portfolio_value_lamports)}`,
+            )
+            .join(", ")}`}
+        >
+          <ResponsiveContainer
+            width="100%"
+            height="100%"
+            minWidth={0}
+            initialDimension={{ width: 700, height: 205 }}
+          >
+            <LineChart
+              data={rows}
+              margin={{ top: 16, right: 17, bottom: 4, left: 0 }}
+            >
+              <CartesianGrid vertical={false} stroke="var(--border)" />
+              <XAxis
+                dataKey="t"
+                type="number"
+                scale="time"
+                domain={["dataMin", "dataMax"]}
+                tickFormatter={(t: number) => clock(new Date(t).toISOString())}
+                tickLine={false}
+                axisLine={false}
+                minTickGap={32}
+                tick={{ fill: "var(--text-secondary)", fontSize: 10 }}
+              />
+              <YAxis
+                domain={["auto", "auto"]}
+                tickFormatter={(v: number) => v.toFixed(3)}
+                width={48}
+                tickLine={false}
+                axisLine={false}
+                tick={{ fill: "var(--text-secondary)", fontSize: 10 }}
+              />
+              <Tooltip
+                labelFormatter={(t) => clock(new Date(Number(t)).toISOString())}
+                formatter={(v, name) => [
+                  `${Number(v).toFixed(4)} SOL`,
+                  String(name),
+                ]}
+                contentStyle={{
+                  fontSize: 11,
+                  border: "1px solid var(--border)",
+                  borderRadius: 5,
+                }}
+              />
+              <Legend wrapperStyle={{ fontSize: 10 }} />
+              {series.map(({ book }) => (
+                <Line
+                  key={book.rule}
+                  type="stepAfter"
+                  dataKey={book.rule}
+                  stroke={COLOURS[book.rule]}
+                  strokeWidth={2}
+                  dot={{ r: 2 }}
+                  connectNulls={false}
+                  isAnimationActive={false}
+                />
+              ))}
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      )}
       <div className="chart-caption">
+        <span>Startkapital, dann jeder belegte Exit nach allen Kosten</span>
         <span>
-          <i className="dot green" /> Paper-Portfolio
+          {books.some((b) => b.equity.unresolved_from)
+            ? "Offene oder ungelöste Position: ab ihrem Einstieg kein Portfoliowert"
+            : "keine Kurse zwischen zwei belegten Punkten"}
         </span>
-        <span>Illustrative Reihe · Zeitraumvorschau</span>
       </div>
     </section>
   );

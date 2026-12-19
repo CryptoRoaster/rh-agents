@@ -34,6 +34,7 @@ import {
   type Activity,
   type AnyBook,
   type Book,
+  type LiveState,
   type PaperCatalog,
   type PilotSummary,
   type PilotView,
@@ -64,7 +65,8 @@ const COLOR: Record<Rule, string> = {
 // Paper Trading: the stream paper pilots' virtual books, one pilot at a time.
 // Read from the pilots' own run directories through the read-only API; the
 // page starts nothing and asks no provider. A running pilot is re-read every
-// 30 s from its own files; nothing between two reads is made up.
+// 5 s from its own interim state (the runner writes it every 5 s); nothing
+// between two reads is made up.
 export function PaperTradingArea() {
   const { version } = useCockpit();
   const params = useSearchParams();
@@ -76,7 +78,7 @@ export function PaperTradingArea() {
   const running = ready?.running.includes(id ?? "") ?? false;
   const pilot = usePoll<PilotView>(
     pilotPath(id),
-    running ? 30_000 : null,
+    running ? 5_000 : null,
     version,
   );
   const choose = (next: string) => {
@@ -239,7 +241,10 @@ function PilotDetail({ view }: { view: PilotView }) {
   return (
     <>
       <StatusPanel view={view} />
-      <Panel title={`Strategiebücher · ${pilotName(view.number)}`} id="buecher">
+      <Panel
+        title={`Strategiebücher · ${pilotName(view.number)}${view.live ? " · vorläufig" : ""}`}
+        id="buecher"
+      >
         <p className="ck-note">
           Drei getrennte virtuelle Bücher auf denselben Kurvenzuständen, je{" "}
           {sol(view.terms.virtual_capital_lamports)} Startkapital und{" "}
@@ -274,6 +279,47 @@ function PilotDetail({ view }: { view: PilotView }) {
   );
 }
 
+// A running pilot's interim state: how old it is, that it is provisional, and
+// what only the end of the run can show.
+function LiveNote({ live }: { live: LiveState }) {
+  const unreadable = live.problem !== null;
+  return (
+    <div
+      className="ck-banner"
+      data-tone={unreadable || live.stale ? "warn" : "info"}
+      role="status"
+      aria-label="Zwischenstand"
+    >
+      <strong>
+        {unreadable
+          ? "Zwischenstand nicht lesbar."
+          : live.stale
+            ? "Zwischenstand veraltet."
+            : live.phase === "ENDED"
+              ? "Stream beendet – Ergebnis und Auswertung folgen."
+              : "Vorläufiger Zwischenstand."}
+      </strong>{" "}
+      {unreadable ? (
+        <>Grund: {word(live.problem)}. Es werden keine Ersatzwerte gezeigt.</>
+      ) : (
+        <>
+          Stand {clock(live.as_of)}
+          {typeof live.age_seconds === "number"
+            ? ` (vor ${Math.round(live.age_seconds)} s geschrieben)`
+            : ""}
+          , {num(live.rows ?? 0)} Journalzeilen, alle{" "}
+          {num(live.interval_seconds ?? 0)} s aktualisiert. Nur Evidenz bis zu
+          diesem Zeitpunkt; erst nach Laufende: Replay-Prüfung, Studie und
+          Abgleich der Bücher.
+          {live.counters === "NOT_RECORDED_BEFORE_THE_END"
+            ? " Ressourcenzähler sind in dieser Wiedergabe erst am Ende aufgezeichnet."
+            : ""}
+        </>
+      )}
+    </div>
+  );
+}
+
 function StatusPanel({ view }: { view: PilotView }) {
   const status = view.status;
   const progress = status.progress;
@@ -299,11 +345,14 @@ function StatusPanel({ view }: { view: PilotView }) {
             {duration(progress.elapsed_seconds)} von{" "}
             {duration(progress.planned_seconds)} beobachtet, noch{" "}
             {duration(progress.remaining_seconds)} bis{" "}
-            {clock(progress.observation_end_at)}. Zahlen zu Kandidaten und
-            Trades schreibt der Lauf erst an seinem Ende.
+            {clock(progress.observation_end_at)}.
+            {view.live
+              ? " Kandidaten, Entscheidungen und Trades: vorläufiger Zwischenstand des Runners."
+              : " Zahlen zu Kandidaten und Trades schreibt dieser Lauf erst an seinem Ende."}
           </p>
         </div>
       ) : null}
+      {view.live ? <LiveNote live={view.live} /> : null}
       <Facts
         items={[
           ["Runner", phaseText(status.phase)],
@@ -668,6 +717,8 @@ function PositionRow({ position: p }: { position: Position }) {
       <td>
         {closed ? (
           <Tag evidence="measured">Geschlossen</Tag>
+        ) : p.status === "OPEN" ? (
+          <Tag evidence="pending">Offen – Exit ausstehend</Tag>
         ) : (
           <Tag evidence="missing">Ungelöst</Tag>
         )}

@@ -3223,3 +3223,128 @@ main {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+/* --- Operational dashboard (RH-OPERATIONAL-DASHBOARD-01) ---------------------
+   The chosen pilot's own figures. The network's flows move only while a pilot
+   runs and its interim state is fresh, and never for reduced motion. */
+.agent-pilot {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border, #e5e7eb);
+}
+.agent-pilot-state {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 7.5px;
+  font-weight: 700;
+}
+.agent-pilot-task {
+  margin: 4px 0 6px;
+  font-size: 7px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+.agent-card-link {
+  color: inherit;
+  text-decoration: none;
+}
+.agent-card-link:hover,
+.agent-card-link:focus-visible {
+  text-decoration: underline;
+}
+.network-count {
+  font-size: 7px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.network-note {
+  margin: 4px 0 0;
+  font-size: 7.5px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+.network-diagram.is-flowing svg g {
+  opacity: 0.9;
+}
+.network-diagram.is-flowing .flow-evidence {
+  animation: flow-dash 1.6s linear infinite;
+}
+@keyframes flow-dash {
+  to {
+    stroke-dashoffset: -12;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .network-diagram.is-flowing .flow-evidence {
+    animation: none;
+  }
+}
+.resource-rows {
+  display: grid;
+  gap: 8px;
+  padding-top: 4px;
+}
+.resource-row {
+  display: grid;
+  grid-template-columns: minmax(7em, 1fr) minmax(60px, 2fr) auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 9px;
+}
+.resource-row strong {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.plain-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  font-size: 8.5px;
+  display: grid;
+  gap: 2px;
+}
+.plain-list b {
+  font-variant-numeric: tabular-nums;
+}
+.pilot-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pilot-picker select {
+  font: inherit;
+  font-size: 10px;
+  padding: 1px 4px;
+  width: auto;
+  min-width: 9.5em;
+  max-width: none;
+}
+.demo-banner a {
+  color: inherit;
+  font-weight: 600;
+}
+.activity-message strong {
+  font-weight: 700;
+}
+/* KPI details: at most two lines, clear of the sort tools at the bottom right;
+   the full text is in the card's title. */
+.kpi-row .kpi-detail {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  padding-right: 52px;
+  line-height: 1.3;
+}
+.kpi-card > strong.negative {
+  color: var(--danger-text);
+}
+.kpi-card > strong.kpi-text {
+  display: block;
+  font-size: 15px;
+  letter-spacing: -0.2px;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

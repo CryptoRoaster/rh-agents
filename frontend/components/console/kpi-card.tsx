@@ -7,27 +7,20 @@ import {
   Crosshair,
   Layers,
   Radar,
-  ToggleRight,
   ShieldHalf,
   type LucideIcon,
 } from "lucide-react";
-import { DemoLabel } from "./ui";
-function Sparkline({ variant = 0 }: { variant?: number }) {
-  return (
-    <svg className="sparkline" viewBox="0 0 85 35" aria-hidden="true">
-      <path
-        d={
-          variant === 1
-            ? "M0 27L8 22L16 26L23 11L30 23L40 19L49 26L58 8L66 22L74 17L85 8"
-            : "M0 32L7 24L15 27L23 20L30 21L38 14L47 16L53 9L62 11L69 6L77 7L85 2"
-        }
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.4"
-      />
-    </svg>
-  );
-}
+import { num } from "@/lib/cockpit";
+import {
+  isBook,
+  phaseText,
+  ratio,
+  sol,
+  word,
+  type Book,
+  type PilotView,
+} from "@/lib/paper-trading";
+import { operationsProblem, useOperations, usePilotView } from "./operations";
 export function KpiCard({
   id,
   title,
@@ -35,7 +28,7 @@ export function KpiCard({
   detail,
   icon: Icon,
   positive = false,
-  chart = false,
+  negative = false,
 }: {
   id: string;
   title: string;
@@ -43,7 +36,7 @@ export function KpiCard({
   detail: string;
   icon: LucideIcon;
   positive?: boolean;
-  chart?: boolean;
+  negative?: boolean;
 }) {
   return (
     <article className="kpi-card" data-kpi={id}>
@@ -51,90 +44,174 @@ export function KpiCard({
         <Icon size={17} />
         <span>{title}</span>
       </div>
-      <strong className={positive ? "positive" : ""}>{value}</strong>
-      <div className="kpi-detail">
-        <span className={positive ? "positive" : ""}>{detail}</span>
-        {chart && <Sparkline variant={id === "Win Rate" ? 1 : 0} />}
+      <strong
+        title={value}
+        className={[
+          positive ? "positive" : negative ? "negative" : "",
+          /^[+\-−]?\d/.test(value) ? "" : "kpi-text",
+        ]
+          .filter(Boolean)
+          .join(" ")}
+      >
+        {value}
+      </strong>
+      <div className="kpi-detail" title={detail}>
+        <span>{detail}</span>
       </div>
     </article>
   );
 }
+function bookOf(view: PilotView | null, rule: string): Book | null {
+  const found = view?.books.find((b) => b.rule === rule);
+  return found && isBook(found) ? found : null;
+}
+
+function short(book: Book | null): string {
+  if (!book) return "–";
+  if (!book.closed_trades) return "kein Trade";
+  return sol(book.pnl_after_all_costs_lamports, { sign: true });
+}
+
+// Every figure is the chosen pilot's own (one book each, never added up
+// across books or pilots). Missing data is said, never filled in.
 export function KpiRow() {
+  const ops = useOperations();
+  const view = usePilotView();
+  const problem = operationsProblem(ops);
+  const agents = bookOf(view, "AGENTS");
+  const flow = bookOf(view, "FLOW_MOMENTUM");
+  const first = bookOf(view, "FIRST_SECURE_INSTANT");
+  const status = view?.status;
+  const live = view?.live;
+  const name = view ? `PILOT${String(view.number).padStart(2, "0")}` : "–";
+  const selection = view?.activity?.selection;
+  const credits = view?.activity?.resources.reserved_credits;
+  const share =
+    credits?.used != null && credits.limit
+      ? Math.min(100, (credits.used / credits.limit) * 100)
+      : null;
+  const agentsNet = agents?.closed_trades
+    ? agents.pnl_after_all_costs_lamports
+    : null;
   const cards = (
     <>
       <KpiCard
-        id="Paper Balance"
-        title="Paper-Kontostand"
-        value="$10,128.40"
-        detail="▲ 1.28% (24h)"
+        id="Runner"
+        title="Runner"
+        value={status ? phaseText(status.phase) : "–"}
+        detail={
+          problem ??
+          (live && !live.problem
+            ? `${name} · Zwischenstand ${live.stale ? "veraltet" : "aktuell"}`
+            : `${name} · ${word(status?.stream_end ?? null)}`)
+        }
+        icon={Radar}
+      />
+      <KpiCard
+        id="Paper Portfolio"
+        title="Paper-Portfolio AGENTS"
+        value={
+          agents?.portfolio_value_lamports != null
+            ? sol(agents.portfolio_value_lamports)
+            : agents
+              ? "nicht belegbar"
+              : "–"
+        }
+        detail={
+          agents
+            ? `Start ${sol(agents.capital_lamports)} · ${
+                agents.portfolio_value_lamports != null
+                  ? "alle Positionen geschlossen"
+                  : "Position ohne belegten Exit"
+              }`
+            : (problem ?? "kein Buch")
+        }
         icon={Wallet}
-        chart
       />
       <KpiCard
-        id="Total PnL"
-        title="Gesamt-PnL"
-        value="+$128.40"
-        detail="▲ $42.18 heute"
+        id="Net PnL"
+        title="Netto-PnL nach Kosten"
+        value={agents ? short(agents) : "nicht ausgewertet"}
+        detail={`AGENTS · FLOW ${short(flow)} · FSI ${short(first)}`}
         icon={ChartNoAxesCombined}
-        positive
-        chart
+        positive={agentsNet != null && agentsNet > 0}
+        negative={agentsNet != null && agentsNet < 0}
       />
       <KpiCard
-        id="Win Rate"
-        title="Trefferquote"
-        value="68.3%"
-        detail="28 / 41 geschlossene Trades"
-        icon={Crosshair}
-        chart
-      />
-      <KpiCard
-        id="Active Positions"
-        title="Aktive Positionen"
-        value="4"
-        detail="2 RH / 2 BSC · paper"
+        id="Trades"
+        title="Trades je Buch"
+        value={
+          view
+            ? [agents, flow, first]
+                .map((b) => (b ? b.closed_trades : "–"))
+                .join(" / ")
+            : "–"
+        }
+        detail={`AGENTS / FLOW / FSI · ohne Exit ${
+          view
+            ? [agents, flow, first]
+                .map((b) =>
+                  b ? b.unresolved_positions + (b.open_positions ?? 0) : "–",
+                )
+                .join(" / ")
+            : "–"
+        }`}
         icon={Layers}
       />
       <KpiCard
-        id="Market Candidates"
-        title="Marktkandidaten"
-        value="27"
-        detail="32 geprüft · Demo"
+        id="Hit Rate"
+        title="Trefferquote AGENTS"
+        value={
+          agents?.hit_rate != null ? ratio(agents.hit_rate) : "nicht messbar"
+        }
+        detail={
+          agents
+            ? `${agents.wins ?? 0} Gewinn · ${agents.losses ?? 0} Verlust · kleine Stichprobe`
+            : "kein Buch"
+        }
+        icon={Crosshair}
+      />
+      <KpiCard
+        id="Market"
+        title="Marktbeobachtung"
+        value={selection?.pool != null ? num(selection.pool) : "–"}
+        detail={
+          view?.activity
+            ? `Kandidaten · ${num(view.activity.candidates?.screened_curves ?? 0)} geprüft · ${num(
+                view.activity.follows.length,
+              )} verfolgt`
+            : (problem ?? "keine Laufzahlen")
+        }
         icon={Radar}
       />
-      <article className="kpi-card" data-kpi="Trading Mode">
-        <div className="kpi-label">
-          <ToggleRight size={17} />
-          <span>Handelsmodus</span>
-        </div>
-        <strong className="paper-mode">PAPER</strong>
-        <div className="kpi-detail">Simulierte Ausführung</div>
-      </article>
-      <article className="kpi-card" data-kpi="Daily Risk Used">
+      <article className="kpi-card" data-kpi="Credits">
         <div className="kpi-label">
           <ShieldHalf size={17} />
-          <span>Tagesrisiko genutzt</span>
+          <span>Reservierte Credits</span>
         </div>
         <div className="risk-kpi">
-          <strong>12.8%</strong>
+          <strong>{credits?.used != null ? num(credits.used) : "–"}</strong>
           <div>
             <div className="meter">
-              <i style={{ width: "12.8%" }} />
+              <i style={{ width: `${share ?? 0}%` }} />
             </div>
-            <small>$64 / $500</small>
+            <small>
+              {credits?.used == null && view ? "noch nicht erfasst · " : ""}
+              von {credits?.limit != null ? num(credits.limit) : "–"} je Lauf
+            </small>
           </div>
         </div>
-        <DemoLabel />
       </article>
     </>
   );
   const labels = [
-    "Paper Balance",
-    "Total PnL",
-    "Win Rate",
-    "Active Positions",
-    "Market Candidates",
-    "Trading Mode",
-    "Daily Risk Used",
+    "Runner",
+    "Paper Portfolio",
+    "Net PnL",
+    "Trades",
+    "Hit Rate",
+    "Market",
+    "Credits",
   ];
   const items = Children.toArray(cards.props.children).map(
     (content, index) => ({
@@ -144,7 +221,10 @@ export function KpiRow() {
     }),
   );
   return (
-    <section aria-label="Illustrative Paper-Kennzahlen" data-source="demo">
+    <section
+      aria-label="Kennzahlen des gewählten Paper-Piloten"
+      data-source="pilot"
+    >
       <SortableGroup
         group="kpis"
         className="kpi-row"

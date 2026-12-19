@@ -754,9 +754,132 @@ describe("Paper Trading", () => {
         String(c[0]).endsWith("paper-trading/stream-paper-pilot-04"),
       ).length;
     const before = reads();
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(5_100);
     await waitFor(() => expect(reads()).toBeGreaterThan(before));
     readOnly(fetch);
+  });
+
+  it("zeigt den vorläufigen Zwischenstand eines laufenden Piloten", async () => {
+    const open: Position = {
+      ...closed("AGENTS", "2026-12-18T16:19:00+00:00", 0),
+      status: "OPEN",
+      exit: null,
+      result: null,
+      costs: null,
+      unresolved: {
+        reason: "EXIT_PENDING_RUN_ONGOING",
+        last_quoted_state_at: null,
+        note: "the run is still following this curve",
+      },
+    };
+    const running = view({
+      id: "stream-paper-pilot-05",
+      number: 5,
+      recompute: { status: "LIVE" },
+      books: [
+        {
+          ...book("AGENTS", [open]),
+          unresolved_positions: 0,
+          open_positions: 1,
+          portfolio_value_lamports: null,
+          portfolio_basis: "NOT_PROVABLE_OPEN_POSITION_EXIT_PENDING",
+        },
+        book("FLOW_MOMENTUM", []),
+        book("FIRST_SECURE_INSTANT", []),
+      ],
+      status: {
+        ...view().status,
+        phase: "RUNNING",
+        ended_at: null,
+        duration_seconds: null,
+        stream_end: null,
+        progress: {
+          elapsed_seconds: 600,
+          planned_seconds: 1800,
+          remaining_seconds: 1200,
+          fraction: 0.3333,
+          observation_end_at: END,
+          watchdog_kill_at: END,
+          basis: "identity",
+        },
+      },
+      live: {
+        phase: "RUNNING",
+        as_of: "2026-12-18T16:10:00+00:00",
+        written_at: "2026-12-18T16:10:00+00:00",
+        interval_seconds: 5,
+        rows: 321,
+        flushes: 120,
+        journal_dropped: 0,
+        feed_started_at: START,
+        feed_run_seconds: 1800,
+        problem: null,
+        provisional: true,
+        final_only: ["replay", "study"],
+        counters: "AS_WRITTEN_BY_THE_RUNNER",
+        age_seconds: 4,
+        stale: false,
+        stale_after_seconds: 30,
+      },
+    });
+    show({
+      "paper-trading": catalog([running], ["stream-paper-pilot-05"]),
+      "paper-trading/stream-paper-pilot-05": running,
+    });
+    const note = await screen.findByRole("status", { name: "Zwischenstand" });
+    expect(note.textContent).toMatch(/Vorläufiger Zwischenstand/);
+    expect(note.textContent).toMatch(/vor 4 s geschrieben/);
+    expect(note.textContent).toMatch(/erst nach Laufende/);
+    expect(screen.getByText("Offen – Exit ausstehend")).toBeTruthy();
+    expect(
+      screen.getAllByText(
+        /Nicht belegbar: offene Position, Exit noch ausstehend/,
+      ).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("zeigt einen veralteten oder unlesbaren Zwischenstand offen", async () => {
+    const base = view({
+      id: "stream-paper-pilot-05",
+      number: 5,
+      status: { ...view().status, phase: "RUNNING", ended_at: null },
+    });
+    const live = {
+      phase: "RUNNING" as const,
+      as_of: START,
+      written_at: START,
+      interval_seconds: 5,
+      rows: 1,
+      flushes: 1,
+      journal_dropped: 0,
+      feed_started_at: START,
+      feed_run_seconds: 1800,
+      problem: null,
+      provisional: true as const,
+      final_only: [],
+      age_seconds: 300,
+      stale: true,
+    };
+    show({
+      "paper-trading": catalog([base], ["stream-paper-pilot-05"]),
+      "paper-trading/stream-paper-pilot-05": { ...base, live },
+    });
+    expect(
+      (await screen.findByRole("status", { name: "Zwischenstand" }))
+        .textContent,
+    ).toMatch(/Zwischenstand veraltet/);
+    cleanup();
+    show({
+      "paper-trading": catalog([base], ["stream-paper-pilot-05"]),
+      "paper-trading/stream-paper-pilot-05": {
+        ...base,
+        live: { ...live, stale: false, problem: "JOURNAL_ROWS_DIFFER" },
+      },
+    });
+    expect(
+      (await screen.findByRole("status", { name: "Zwischenstand" }))
+        .textContent,
+    ).toMatch(/nicht lesbar.*keine Ersatzwerte/);
   });
 
   it("kennzeichnet veraltete Laufdaten", async () => {

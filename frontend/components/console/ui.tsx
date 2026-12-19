@@ -24,9 +24,6 @@ export function PanelHeading({
     </header>
   );
 }
-export function DemoLabel() {
-  return <span className="demo-label">DEMO</span>;
-}
 export function AgentBadge({ agent }: { agent: ConsoleAgent }) {
   const Icon =
     agent.name === "SENTINEL"

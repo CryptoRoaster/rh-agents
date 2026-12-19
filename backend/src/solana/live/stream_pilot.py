@@ -20,6 +20,16 @@ standard SOL curve with at least one entry's real SOL that was still moving
 (`history_from_results`). `reproduce` shows offline what the pacing changes
 on a recorded run, without inventing a market answer.
 
+While it runs (RH-LIVE-PAPER-TRADING-01) the runner also writes a local
+interim state beside its result, `live/journal.jsonl` and `live/progress.json`
+(`livejournal`): every 5 s the rows it has taken in since the last write, and
+its counters. Nothing is asked of a provider for it and a writing problem never
+reaches the run. `live_document` plays those rows back through the same feed,
+cut at the state's own time, so the cockpit can show a provisional evaluation
+that uses only what had arrived by then; the run's final result and its offline
+evaluation are unchanged. `livereplay` plays a recorded run back step by step
+into a scratch directory, for the cockpit without a live run.
+
     uv run python -m src.solana.live.stream_pilot plan --out FILE [--history-result FILE ...]
     uv run python -m src.solana.live.stream_pilot issue --plan FILE --approval-id ID \\
         --starts-at UTC --ends-at UTC --issued-by NAME
@@ -91,6 +101,7 @@ from uuid import UUID, uuid4
 
 from src.solana.accounts import is_bonding_curve_of
 from src.solana.live import calibration as cal
+from src.solana.live import livejournal as lj
 from src.solana.live import pilotfeed as pf
 from src.solana.live import pumpportal
 from src.solana.live import tradestream as ts
@@ -730,6 +741,12 @@ class _Run:
         self.in_flight = 0
         self.history: list[pf.Launch] = []
         self.run_seconds: float = float(RUN_SECONDS)
+        # The local interim state for the cockpit (display only, never decides).
+        self.live: lj.LiveJournal | None = None
+
+    def tick_live(self, *, phase: str = "RUNNING", force: bool = False) -> None:
+        if self.live is not None:
+            self.live.tick(self.feed, live_state(self.outcome), phase=phase, force=force)
 
     # -- reads (one worker, sequential) ------------------------------------------------
 
@@ -1027,6 +1044,7 @@ class _Run:
     async def loop(self) -> str:
         assert self.feed is not None
         while True:
+            self.tick_live()
             if (reason := self.finished()) is not None:
                 return reason
             try:
@@ -1072,6 +1090,7 @@ async def run_pilot(
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     discovery_url: str = pumpportal.PUMPPORTAL_URL,
     history: Sequence[Mapping[str, Any]] = (),
+    live: lj.LiveJournal | None = None,
 ) -> tuple[PilotOutcome, pf.PilotFeed | None]:
     outcome = PilotOutcome(started_at=clock().isoformat())
     run = _Run(
@@ -1088,10 +1107,13 @@ async def run_pilot(
     )
     run.history = [pf.Launch(**dict(item)) for item in history]
     run.run_seconds = min(float(RUN_SECONDS), run_seconds)
+    run.live = live
     try:
         await _run(run, discovery_port, helius_ws, helius_ws_url, discovery_url)
     finally:
         outcome.ended_at = clock().isoformat()
+        # the last interim state is the whole journal: it rebuilds the result's feed
+        run.tick_live(phase="ENDED", force=True)
     return outcome, run.feed
 
 
@@ -1160,6 +1182,8 @@ async def _run(
             min_remaining_seconds=MIN_REMAINING_TO_FOLLOW_SECONDS,
             selection_rules=pf.SELECTION_RULES,
         )
+        if run.live is not None:
+            run.live.start()
         tasks = [
             asyncio.create_task(run.reader_ws("discovery", run.discovery)),
             asyncio.create_task(run.reader_ws("helius", run.helius)),
@@ -1264,6 +1288,63 @@ def result_document(
     return document
 
 
+_OUTCOME_FIELDS: Final = (
+    "started_at",
+    "ended_at",
+    "stop_reason",
+    "halted",
+    "discovery",
+    "stream_end",
+    "subscriptions",
+    "unsubscriptions",
+    "messages",
+    "bytes",
+    "frames",
+    "first_frame_at",
+    "last_frame_at",
+    "ws_reserved",
+    "ws_estimated_credits",
+    "reads",
+    "reads_reserved",
+    "reads_sent",
+    "listings_issued",
+)
+
+
+def live_state(outcome: PilotOutcome) -> dict[str, Any]:
+    """The outcome's counters as they stand (for the interim progress file)."""
+    found = {name: getattr(outcome, name) for name in _OUTCOME_FIELDS}
+    found["discovery"] = dict(outcome.discovery)
+    found["frames"] = dict(outcome.frames)
+    found["reads"] = [dict(item) for item in outcome.reads]
+    return found
+
+
+def live_document(
+    plan: Mapping[str, Any],
+    progress: Mapping[str, Any],
+    rows: list[tuple[int, str, dict[str, Any]]],
+) -> dict[str, Any]:
+    """A result document from an interim state: the journal rows rebuilt by
+    the same replay that checks a finished run, up to the progress instant,
+    with the counters as they stood. Nothing after that instant is in it."""
+    if progress.get("plan_digest") != plan.get("digest"):
+        raise PilotRefused("LIVE_PLAN_MISMATCH")
+    inputs = lj.result_inputs(plan, progress, rows)
+    feed = pf.replay(inputs, entry_quote_lamports=int(plan["paper"]["entry_lamports"]))
+    if feed.ended_at is None:
+        feed.advance(datetime.fromisoformat(str(progress["at"])))
+    state = dict(progress.get("state") or {})
+    outcome = PilotOutcome(
+        **{name: state[name] for name in _OUTCOME_FIELDS if name in state},
+    )
+    outcome.discovery = Counter(outcome.discovery)
+    outcome.frames = Counter(outcome.frames)
+    document = result_document(plan, outcome, feed, approval_id=str(progress["approval_id"]))
+    loaded: dict[str, Any] = json.loads(json.dumps(document, sort_keys=True))
+    return loaded
+
+
 def resources(outcome: PilotOutcome, feed: pf.PilotFeed) -> dict[str, Any]:
     trades = sum(len(f.stream.received) for f in feed.follows.values())
     credits = outcome.ws_estimated_credits
@@ -1362,6 +1443,7 @@ async def run_live(
     sleep: Callable[[float], Any] = asyncio.sleep,
     run_seconds: float | None = None,
     monotonic: Callable[[], float] | None = None,
+    live_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Everything before the first contact, then the pilot, then lock or finish."""
     from src.solana.live.codeversion import code_version
@@ -1482,6 +1564,19 @@ async def run_live(
                 monotonic=monotonic or time.monotonic,
                 sleep=sleep,
                 history=plan["history"],
+                live=None
+                if live_dir is None
+                else lj.LiveJournal(
+                    live_dir,
+                    header={
+                        "approval_id": approval_id,
+                        "run_id": str(plan["run_id"]),
+                        "plan_digest": plan["digest"],
+                        "rules": RULES,
+                    },
+                    clock=wall,
+                    monotonic=monotonic or time.monotonic,
+                ),
             )
         except BaseException:
             with contextlib.suppress(Exception):
@@ -1669,6 +1764,7 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             simulated=False,
             environ=environ,
             identity_file=args.identity_file,
+            live_dir=out.parent / lj.DIR_NAME,
             clock_statement=ClockStatement(
                 stated=cal._utc(args.stated_utc),
                 source=args.clock_source[:80],
