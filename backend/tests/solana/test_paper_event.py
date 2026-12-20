@@ -579,6 +579,36 @@ async def test_revocation_and_the_ceiling_stop_the_operation(ledger: Any, tmp_pa
     assert code == ps.STOPPED_EXIT and _status(other)["reason"] == "SERIES_REVOKED"
 
 
+async def test_a_lost_clock_answer_is_asked_again_and_discovery_keeps_running(
+    ledger: Any, tmp_path: Path
+) -> None:
+    clock = Clock()
+    budget = await ledger(clock)
+    await _operation(budget, clock)
+    root = _root(tmp_path)
+    _discover(root, clock, _candidate(clock, "k-1", 3.0, age=1))
+    log: list[str] = []
+    watcher = FakeWatcher(log)
+    answers = iter([False, False, False, False, True])
+
+    async def flaky() -> ps.ClockReading:
+        if not next(answers, True):
+            raise ps.ClockUnavailable("NO_VALID_ANSWER")
+        assert watcher.running, "discovery was stopped for the time query"
+        return ps.ClockReading(offset_seconds=0.01, source="test", read_at=clock())
+
+    runner = ObservedRunner(budget, clock, watcher)
+    controller = _controller(
+        budget, clock, root, runner, steps=12, watcher=watcher, clock_reader=flaky
+    )
+    assert await controller.run() == ps.STOPPED_EXIT
+    skipped = [r for r in _journal(root) if r["event"] == "SEGMENT_SKIPPED"]
+    assert len(skipped) == 1 and skipped[0]["attempts"] == pe.CLOCK_ATTEMPTS
+    assert skipped[0]["reason"] == "CLOCK_SOURCE_UNAVAILABLE:NO_VALID_ANSWER"
+    (request,) = runner.requests  # the second check found the clock and ran the segment
+    assert request.slot == "EVENT:CANDIDATES"
+
+
 async def test_another_series_controller_blocks_the_start(tmp_path: Path) -> None:
     root = _root(tmp_path)
     old = ps._private_dir(ps.series_dir(root, OLD))

@@ -60,6 +60,11 @@ TRIGGER_MIN_CANDIDATES: Final = 1
 CANDIDATES_PER_SEGMENT: Final = pf.HISTORY_LIMIT
 RESERVE_SEGMENTS: Final = 1
 POLL_SECONDS: Final = 10.0
+# The host clock is asked before every segment (as the slot series does); a
+# lost answer is asked again, and failing that the trigger is re-checked soon.
+CLOCK_ATTEMPTS: Final = 3
+CLOCK_ATTEMPT_GAP_SECONDS: Final = 5.0
+CLOCK_RETRY_SECONDS: Final = 60.0
 WATCHER_STOP_SECONDS: Final = 20.0
 CARRY_FILE: Final = "carry.json"
 SEGMENT_INPUTS: Final = "segments"
@@ -386,6 +391,24 @@ class EventController(ps.Controller):
         }
         return await self.segment(windows, found[:CANDIDATES_PER_SEGMENT], "CANDIDATES")
 
+    async def read_clock(self) -> ps.ClockReading | None:
+        """The host clock, asked up to CLOCK_ATTEMPTS times: one lost answer
+        (SERIES_01's first slot was skipped for one) does not drop a trigger."""
+        error: ps.ClockUnavailable | None = None
+        for attempt in range(CLOCK_ATTEMPTS):
+            if attempt:
+                await self.sleep(CLOCK_ATTEMPT_GAP_SECONDS)
+            try:
+                return await self.clock_reader()
+            except ps.ClockUnavailable as failed:
+                error = failed
+        self.journal(
+            "SEGMENT_SKIPPED",
+            reason=f"CLOCK_SOURCE_UNAVAILABLE:{error}",
+            attempts=CLOCK_ATTEMPTS,
+        )
+        return None
+
     async def _discover(self) -> None:
         if self.watcher is not None and not self.stop_requested():
             await self.watcher.start()
@@ -393,17 +416,18 @@ class EventController(ps.Controller):
     async def segment(
         self, windows: list[dict[str, Any]], candidates: list[dict[str, Any]], reason: str
     ) -> int | None:
-        # The free connection ends before the segment opens its own.
-        if self.watcher is not None:
-            await self.watcher.stop()
-        try:
-            reading = await self.clock_reader()
-        except ps.ClockUnavailable as error:
-            self.journal("SEGMENT_SKIPPED", reason=f"CLOCK_SOURCE_UNAVAILABLE:{error}")
-            await self.pause(ps.RECHECK_SECONDS, "DISCOVERY", "CLOCK_SOURCE_UNAVAILABLE")
+        # The host clock first: the time query is no provider consumer, so the
+        # free discovery keeps running while it is asked and when it fails.
+        reading = await self.read_clock()
+        if reading is None:
+            await self._discover()
+            await self.pause(CLOCK_RETRY_SECONDS, "DISCOVERY", "CLOCK_SOURCE_UNAVAILABLE")
             return None
         if abs(reading.offset_seconds) >= ps.MAX_CLOCK_OFFSET_SECONDS:
             return self.finish("ERROR", "HOST_CLOCK_OFFSET", clock=asdict(reading))
+        # The free connection ends before the segment opens its own.
+        if self.watcher is not None:
+            await self.watcher.stop()
         numbers = ps.pilot_numbers(self.root)
         pilot_number = (numbers[-1] if numbers else 0) + 1
         if pilot_number > ps.MAX_PILOT_NUMBER:
