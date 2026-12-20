@@ -273,6 +273,9 @@ class Position:
     exit_due: str | None = None
     exit_due_at: datetime | None = None
     closed: dict[str, Any] | None = None
+    # The segment and follow that opened it, when an earlier segment of the
+    # event-driven operation carried it here (else None: opened in this run).
+    origin: dict[str, Any] | None = None
 
 
 def _schedule(
@@ -401,6 +404,41 @@ def paper_book(
     realized = 0
     cash = terms.capital
     entries = 0
+    plan = document["plan"]
+    # A segment of the event-driven operation (its plan names a carry, maybe
+    # empty): its stream end is a technical boundary. A follow released by it
+    # is no FOLLOW_END and a position still open there is carried, not closed.
+    segment = "carry" in plan
+    for item in plan.get("carry") or []:
+        mint = str(item["launch"]["mint"])
+        for held in item["positions"]:
+            if held["rule"] != rule:
+                continue
+            follow_here = follows.get(mint)
+            position = Position(
+                follow=0 if follow_here is None else int(follow_here["number"]),
+                mint=mint,
+                decision_at=_at(held["decision_at"]),
+                fill_at=_at(held["fill_at"]),
+                lamports_in=int(held["lamports_in"]),
+                tokens=int(held["tokens_minimum"]),
+                tokens_expected=int(held["tokens_expected"]),
+                entry_mid=Decimal(str(held["entry_mid"])),
+                invalidation=None
+                if held["invalidation"] is None
+                else Decimal(str(held["invalidation"])),
+                origin={"run_id": held["origin_run_id"], "follow": held["origin_follow"]},
+            )
+            positions.append(position)
+            cash -= position.lamports_in + terms.network_fee + terms.rent
+            log.append(
+                {
+                    "event": "PAPER_POSITION_CARRIED_IN",
+                    "follow": position.follow,
+                    "fill_at": held["fill_at"],
+                    "origin": position.origin,
+                }
+            )
 
     def fill_state(mint: str, at: datetime) -> Mapping[str, Any] | None:
         snap = snapshots.get((mint, "FILL", (at + terms.fill_delay).isoformat()))
@@ -449,6 +487,8 @@ def paper_book(
         released = follow["released_at"] is not None and _at(follow["released_at"]) <= at + (
             timedelta(seconds=float(document["plan"]["limits"]["grid_seconds"]))
         )
+        if segment and follow.get("release_reason") == "STREAM_END":
+            released = False
         # exits first: a position is watched on every proven state of its curve
         for position in positions:
             if position.mint != mint or position.closed is not None:
@@ -564,6 +604,16 @@ def paper_book(
             and _at(s["at"]) > position.fill_at
         ]
         last = follow_snaps[-1] if follow_snaps else None
+        if segment:
+            position.closed = {
+                "reason": "OPEN_AT_SEGMENT_END",
+                "evidenced": False,
+                "carried": True,
+                "marked_at_last_quoted_state": None if last is None else last["at"],
+                "label": "OPEN: carried into the next segment; no exit is invented",
+            }
+            log.append({"event": "PAPER_POSITION_CARRIED_OUT", "follow": position.follow})
+            continue
         position.closed = {
             "reason": "UNEVIDENCED_NO_PROVEN_EXIT_STATE",
             "evidenced": False,
@@ -607,6 +657,10 @@ def paper_book(
         "positions": [
             {
                 "follow": p.follow,
+                "mint": p.mint,
+                "origin": p.origin or {"run_id": document["plan"]["run_id"], "follow": p.follow},
+                "tokens_expected": p.tokens_expected,
+                "invalidation": None if p.invalidation is None else str(p.invalidation),
                 "decision_at": p.decision_at.isoformat(),
                 "fill_at": p.fill_at.isoformat(),
                 "lamports_in": p.lamports_in,

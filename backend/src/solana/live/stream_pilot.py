@@ -98,6 +98,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final
 from uuid import UUID, uuid4
@@ -123,6 +124,8 @@ from src.solana.providerbudget.ledger import (
 from src.solana.wallets.analysis import ProviderHalt, ProviderUnavailable, RunStop
 
 RULES: Final = "stream-paper-pilot-v3"
+# The evaluation's books (`src.offline.streampaper`, pinned by a test).
+RULE_NAMES: Final = frozenset({"AGENTS", "FLOW_MOMENTUM", "FIRST_SECURE_INSTANT"})
 PLAN_SCHEMA: Final = "rh-stream-paper-pilot-plan/3"
 SCOPE: Final = "STREAM_PAPER_PILOT"
 ORDER: Final = "RH-LIQUID-MARKET-PAPER-PILOT-03"
@@ -334,6 +337,74 @@ def check_history(history: Any) -> list[dict[str, Any]]:
     return [dict(item) for item in history]
 
 
+CARRY_POSITION_KEYS: Final = frozenset(
+    {
+        "rule",
+        "origin_run_id",
+        "origin_follow",
+        "decision_at",
+        "fill_at",
+        "lamports_in",
+        "tokens_minimum",
+        "tokens_expected",
+        "entry_mid",
+        "invalidation",
+    }
+)
+
+
+def check_carry(carry: Any) -> list[dict[str, Any]]:
+    """A segment's carried open paper positions (RH-EVENT-DRIVEN-PAPER-TRADING-01):
+    at most `pf.MAX_CARRY` curves, each a pump.fun curve of its own mint with the
+    positions an earlier segment of the same operation left open on it."""
+    if not isinstance(carry, list) or len(carry) > pf.MAX_CARRY:
+        raise PilotRefused("PLAN_CARRY")
+    seen: set[str] = set()
+    for item in carry:
+        if not isinstance(item, Mapping) or set(item) != {"launch", "positions"}:
+            raise PilotRefused("PLAN_CARRY")
+        check_history([dict(item["launch"])])
+        mint = str(item["launch"]["mint"])
+        positions = item["positions"]
+        if mint in seen or not isinstance(positions, list) or not positions:
+            raise PilotRefused("PLAN_CARRY")
+        seen.add(mint)
+        for position in positions:
+            if not isinstance(position, Mapping) or set(position) != CARRY_POSITION_KEYS:
+                raise PilotRefused("PLAN_CARRY")
+            if position["rule"] not in RULE_NAMES:
+                raise PilotRefused("PLAN_CARRY")
+            for key in ("lamports_in", "tokens_minimum", "tokens_expected", "origin_follow"):
+                if not isinstance(position[key], int) or position[key] < 0:
+                    raise PilotRefused("PLAN_CARRY")
+            try:
+                for key in ("decision_at", "fill_at"):
+                    datetime.fromisoformat(str(position[key]))
+                Decimal(str(position["entry_mid"]))
+                if position["invalidation"] is not None:
+                    Decimal(str(position["invalidation"]))
+            except (ValueError, ArithmeticError):
+                raise PilotRefused("PLAN_CARRY") from None
+    return [dict(item) for item in carry]
+
+
+def merge_candidates(
+    candidates: Sequence[Mapping[str, Any]], history: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """The free discovery's candidates first (already ranked), then the earlier
+    runs' history; each mint once, at most `pf.HISTORY_LIMIT`."""
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in [*candidates, *history]:
+        values = {key: item.get(key) for key in HISTORY_KEYS}
+        mint = str(values["mint"])
+        if mint in seen or not is_bonding_curve_of(values["curve"], values["mint"]):
+            continue
+        seen.add(mint)
+        merged.append(values)
+    return check_history(merged[: pf.HISTORY_LIMIT])
+
+
 def _as_launch(item: Mapping[str, Any]) -> pf.Launch:
     values: dict[str, Any] = {key: item.get(key) for key in HISTORY_KEYS}
     return pf.Launch(**values)
@@ -433,6 +504,7 @@ def build_plan(
     run_id: str | None = None,
     fixture: bool = False,
     history: Sequence[Mapping[str, Any]] = (),
+    carry: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     plan: dict[str, Any] = {
         **config_document(),
@@ -440,6 +512,10 @@ def build_plan(
         "fixture": fixture,
         "history": check_history([dict(item) for item in history]),
     }
+    # A segment of the event-driven operation always names its carry (maybe
+    # none): its stream end is a technical boundary, not a follow's end.
+    if carry is not None:
+        plan["carry"] = check_carry([dict(item) for item in carry])
     plan["digest"] = _digest(plan)
     verify_plan(plan, expect_fixture=fixture)
     return plan
@@ -469,11 +545,14 @@ def verify_plan(plan: Mapping[str, Any], *, expect_fixture: bool) -> dict[str, A
     ):
         raise PilotRefused("PLAN_METHOD")
     config = config_document()
-    if set(plan) != {*config, "run_id", "fixture", "digest", "history"} or any(
+    keys = {*config, "run_id", "fixture", "digest", "history"}
+    if set(plan) not in (keys, {*keys, "carry"}) or any(
         plan[key] != value for key, value in config.items()
     ):
         raise PilotRefused("PLAN_CONFIG_CHANGED")
     check_history(plan["history"])
+    if "carry" in plan:
+        check_carry(plan["carry"])
     try:
         UUID(str(plan.get("run_id")))
     except ValueError:
@@ -765,6 +844,7 @@ class _Run:
         self.last_sent: float | None = None
         self.in_flight = 0
         self.history: list[pf.Launch] = []
+        self.carry: list[pf.Launch] = []
         self.run_seconds: float = float(RUN_SECONDS)
         # The local interim state for the cockpit (display only, never decides).
         self.live: lj.LiveJournal | None = None
@@ -1116,6 +1196,7 @@ async def run_pilot(
     discovery_url: str = pumpportal.PUMPPORTAL_URL,
     history: Sequence[Mapping[str, Any]] = (),
     live: lj.LiveJournal | None = None,
+    carry: Sequence[pf.Launch] = (),
 ) -> tuple[PilotOutcome, pf.PilotFeed | None]:
     outcome = PilotOutcome(started_at=clock().isoformat())
     run = _Run(
@@ -1131,6 +1212,7 @@ async def run_pilot(
         sleep=sleep,
     )
     run.history = [pf.Launch(**dict(item)) for item in history]
+    run.carry = list(carry)
     run.run_seconds = min(float(RUN_SECONDS), run_seconds)
     run.live = live
     try:
@@ -1201,6 +1283,7 @@ async def _run(
             started_at=run.clock(),
             entry_quote_lamports=int(PAPER_TERMS["entry_lamports"]),
             history=run.history,
+            carry=run.carry,
             creation_join=False,
             run_seconds=run.run_seconds,
             max_follows=MAX_FOLLOWS,
@@ -1589,6 +1672,7 @@ async def run_live(
                 monotonic=monotonic or time.monotonic,
                 sleep=sleep,
                 history=plan["history"],
+                carry=pf.carried_launches(plan),
                 live=None
                 if live_dir is None
                 else lj.LiveJournal(
@@ -1678,6 +1762,10 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     make = commands.add_parser("plan")
     make.add_argument("--out", required=True, type=Path)
     make.add_argument("--history-result", action="append", default=[], type=Path)
+    # The event-driven operation's segments: the free discovery's ranked
+    # candidates and the open paper positions an earlier segment left.
+    make.add_argument("--candidates", type=Path)
+    make.add_argument("--carry", type=Path)
     issue = commands.add_parser("issue")
     issue.add_argument("--plan", required=True, type=Path)
     issue.add_argument("--approval-id", required=True)
@@ -1719,7 +1807,14 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             _print({"stop_file": str(state_dir / STOP_FILE)})
             return 0
         if args.command == "plan":
-            plan = build_plan(history=history_from_results(args.history_result))
+            history = history_from_results(args.history_result)
+            if args.candidates is not None:
+                found = json.loads(args.candidates.read_text(encoding="utf-8"))
+                history = merge_candidates(found if isinstance(found, list) else [], history)
+            carry = None
+            if args.carry is not None:
+                carry = json.loads(args.carry.read_text(encoding="utf-8"))
+            plan = build_plan(history=history, carry=carry)
             path = save_private(plan, args.out, repository=REPOSITORY)
             _print({"plan": str(path), **verify_plan(plan, expect_fixture=False)})
             return 0

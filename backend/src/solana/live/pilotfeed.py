@@ -160,6 +160,8 @@ SCREEN_MAX_CANDIDATES: Final = 50  # mint + curve each: 100 accounts per read
 MAX_SCREEN_READS: Final = 5
 MAX_HOLDER_READS: Final = 4
 HISTORY_LIMIT: Final = 24
+# The curves of open paper positions a segment may carry (one per book at most).
+MAX_CARRY: Final = 3
 # Exit feasibility for a 0.1 SOL paper position: at least ten times the entry.
 MIN_LIQUIDITY_LAMPORTS: Final = 1_000_000_000
 # Net demand since the baseline at least one paper position's size: a curve
@@ -238,7 +240,10 @@ class Candidate:
     """A launch waiting in the pool (v2): screened, maybe chosen, maybe followed."""
 
     launch: Launch
-    origin: str  # RUN (detected in this run) or HISTORY (an earlier run's detection)
+    # RUN (detected in this run), HISTORY (an earlier run's or the free
+    # discovery's detection) or CARRY (the curve of a paper position an
+    # earlier segment left open: followed at once, never judged for an entry)
+    origin: str
     pooled_at: datetime
     screens: list[dict[str, Any]] = field(default_factory=list)
     state: str = "POOLED"  # POOLED, SELECTED, CHOSEN, FOLLOWED, REJECTED:<why>
@@ -508,6 +513,11 @@ PERMANENT_REFUSALS: Final = frozenset(
 )
 
 
+def carried_launches(plan: Mapping[str, Any]) -> list[Launch]:
+    """The curves a segment plan carries (`carry`), or none for a plan without one."""
+    return [Launch(**dict(item["launch"])) for item in plan.get("carry") or []]
+
+
 class PilotFeed:
     """Everything the pilot knows, fed in receipt order; see the module text."""
 
@@ -524,6 +534,7 @@ class PilotFeed:
         max_follows: int = 4,
         min_remaining_seconds: float = 240.0,
         selection_rules: str = SELECTION_RULES,
+        carry: Sequence[Launch] = (),
     ) -> None:
         if not 0 < fill_delay_seconds < grid_seconds:
             raise ValueError("the fill instant lies between two decision instants")
@@ -537,6 +548,12 @@ class PilotFeed:
         )
         self.max_follows, self.min_remaining = max_follows, min_remaining_seconds
         self.pool: dict[str, Candidate] = {}
+        # An open paper position is watched, not selected: its curve is chosen
+        # before anything else (the entry rules judge entries, not exits).
+        for launch in list(carry)[:MAX_CARRY]:
+            self.pool.setdefault(
+                launch.mint, Candidate(launch, "CARRY", started_at, state="CHOSEN")
+            )
         for launch in list(history)[:HISTORY_LIMIT]:
             self.pool.setdefault(launch.mint, Candidate(launch, "HISTORY", started_at))
         self.screens: list[dict[str, Any]] = []
@@ -1839,6 +1856,7 @@ def replay(
         started_at=_at(result["feed_started_at"]),
         entry_quote_lamports=entry_quote_lamports,
         history=[Launch(**item) for item in plan.get("history") or []],
+        carry=carried_launches(plan),
         # v1 plans (PILOT_01) joined at creation and carry no such key
         creation_join=bool(limits.get("creation_join", True)),
         run_seconds=result.get("feed_run_seconds"),
@@ -1909,6 +1927,7 @@ def pacing_trace(result: Mapping[str, Any], *, selection_rules: str) -> dict[str
     feed = PilotFeed(
         started_at=started,
         history=[Launch(**item) for item in plan.get("history") or []],
+        carry=carried_launches(plan),
         creation_join=False,
         run_seconds=result.get("feed_run_seconds"),
         max_follows=int(limits.get("max_follows", 4)),

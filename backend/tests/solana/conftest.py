@@ -98,7 +98,9 @@ async def live_sessions(tmp_path: Any) -> AsyncIterator[async_sessionmaker[Any]]
             await admin.dispose()
 
 
-# Shared by the wallet test modules (defined next to the tests that introduced
-# them); imported last because those modules import helpers from this one.
+# Shared by the wallet test modules and the paper series' tests (defined next
+# to the tests that introduced them); imported last because those modules
+# import helpers from this one.
+from tests.solana.test_paper_series import ledger  # noqa: E402, F401
 from tests.solana.test_provider_budget import ledger_db  # noqa: E402, F401
 from tests.solana.test_wallet_intelligence import wallet_sessions  # noqa: E402, F401
