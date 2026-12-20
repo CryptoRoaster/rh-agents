@@ -18,6 +18,7 @@ import { ActivityFeed } from "./console/activity-feed";
 import { AgentNetwork } from "./console/agent-network";
 import { AgentOverview } from "./console/agent-card";
 import { SolanaPanel } from "./console/solana-panel";
+import { SeriesPanel } from "./console/series-panel";
 import {
   MarketAnalytics,
   RiskDistribution,
@@ -86,6 +87,7 @@ function DashboardBody() {
         <TopBar />
         <main id="dashboard">
           <DataBanner />
+          <SeriesPanel />
           <KpiRow />
           <div className="top-grid">
             <EquityChart />

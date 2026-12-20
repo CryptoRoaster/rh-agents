@@ -109,3 +109,10 @@ All its figures come from the same read-only API; there is no demo data left.
   virtual buy, virtual sell, run ended. Labelled "recorded" for a finished
   pilot and "LIVE · provisional" for a running one.
 
+
+## Continuous paper series (RH-CONTINUOUS-PAPER-TRADING-01)
+
+The main dashboard shows the continuous paper series above the KPI row: controller
+state, next window, remaining budget and the books summed over evidenced windows
+(`GET /api/solana/paper-series`). Each window is an ordinary `stream-paper-pilot-NN`
+directory. See `docs/paper-series.md`.

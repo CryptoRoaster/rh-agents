@@ -343,3 +343,54 @@ def test_the_root_comes_from_the_environment(tmp_path) -> None:
     assert pt.root({pt.ROOT_ENV: str(tmp_path)}) == tmp_path
     assert pt.root({}) == pt.DEFAULT_ROOT
     assert os.fspath(pt.DEFAULT_ROOT).endswith(".local/share/rh-solana-intelligence")
+
+
+async def test_the_api_serves_the_series_across_its_windows_read_only(api, tmp_path) -> None:
+    """RH-CONTINUOUS-PAPER-TRADING-01: a series window is an ordinary pilot directory."""
+    assert (await api.get("/api/solana/paper-series")).json()["reason"] == "NO_SERIES"
+    series = tmp_path / "paper-series" / "RH_SOLANA_STREAM_PAPER_SERIES_01"
+    series.mkdir(parents=True, mode=0o700)
+    (series / "status.json").write_text(
+        json.dumps(
+            {
+                "state": "WAITING_FOR_NEXT_WINDOW",
+                "reason": "NEXT_SLOT",
+                "updated_at": NOW.isoformat(),
+                "heartbeat_seconds": 30,
+                "next_window_at": "2026-12-21T13:00:00+00:00",
+                "budget": {"available": 679, "needed": 321, "enough": True},
+            }
+        )
+    )
+    rows = [
+        {
+            "event": "WINDOW_STARTED",
+            "window_id": "RH_SOLANA_STREAM_PAPER_SERIES_01_W001",
+            "pilot": "stream-paper-pilot-03",
+            "slot": "2026-12-21T05:00Z",
+        },
+        {
+            "event": "WINDOW_ENDED",
+            "window_id": "RH_SOLANA_STREAM_PAPER_SERIES_01_W001",
+            "pilot": "stream-paper-pilot-03",
+            "kind": "COMPLETED",
+            "code": "RUN_COMPLETED",
+        },
+    ]
+    (series / "windows.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    before = _snapshot(tmp_path)
+    found = (await api.get("/api/solana/paper-series")).json()
+    assert found["state"] == "WAITING_FOR_NEXT_WINDOW"
+    assert found["next_window_at"] == "2026-12-21T13:00:00+00:00"
+    assert found["windows"][0]["phase"] == "COMPLETED"
+    totals = found["cumulative"]["totals"]
+    assert totals["windows_evidenced"] == 1
+    one = (await api.get("/api/solana/paper-trading/stream-paper-pilot-03")).json()
+    for summed, book in zip(found["cumulative"]["books"], one["books"], strict=True):
+        assert summed["pnl_after_all_costs_lamports"] == book["pnl_after_all_costs_lamports"]
+        assert summed["closed_trades"] == book["closed_trades"]
+        assert summed["unresolved_positions"] == book["unresolved_positions"]
+    assert found["trade_release"] == "NOT_GRANTED"
+    for method in ("POST", "PUT", "PATCH", "DELETE"):
+        assert (await api.request(method, "/api/solana/paper-series")).status_code == 405
+    assert _snapshot(tmp_path) == before

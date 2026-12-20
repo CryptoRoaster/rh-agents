@@ -55,6 +55,7 @@ def test_every_route_is_a_get():
         "/api/solana/depth",
         "/api/solana/launches/{launch_id}/depth",
         "/api/solana/paper-trading",
+        "/api/solana/paper-series",
         "/api/solana/paper-trading/{pilot}",
     }
     assert all(route.methods == {"GET"} for route in routes)

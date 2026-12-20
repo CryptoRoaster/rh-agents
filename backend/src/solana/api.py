@@ -40,7 +40,7 @@ from fastapi import Path as PathParam
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from src.solana import papertrading
+from src.solana import papertrading, seriesview
 from src.solana.intelligence.depth import launch_depth, run_depth
 from src.solana.intelligence.runs import ALL_RUNS, RunWindow, UnknownRun, attribute, windows
 from src.solana.intelligence.views import IntelligenceViews
@@ -409,6 +409,11 @@ def create_app(
     @app.get("/api/solana/paper-trading")
     def paper_trading() -> dict[str, Any]:
         return papertrading.catalog(paper_base(), now=clock())
+
+    # The continuous paper series (controller status, windows, books across them).
+    @app.get("/api/solana/paper-series")
+    def paper_series() -> dict[str, Any]:
+        return seriesview.series(paper_base(), now=clock())
 
     @app.get("/api/solana/paper-trading/{pilot}")
     def paper_trading_pilot(

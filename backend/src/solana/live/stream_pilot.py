@@ -78,7 +78,10 @@ connection + 2 per started 0.1 MB of `MAX_BYTES`), each read 10:
 resumed; any halt locks the approval, a clean end consumes it.
 
 The approval is opened in code only by its own activation commit
-(`OPEN_APPROVALS`) and retired after its one run.
+(`OPEN_APPROVALS`) and retired after its one run. A window of a paper series
+(`paperseries`, `<series>_W<NNN>`) is the same one-time approval with the same
+caps; its series is opened in code (`paperseries.OPEN_SERIES`) and in force
+in the ledger, and the window is issued only as that series' next one.
 """
 
 import argparse
@@ -487,9 +490,26 @@ def load_plan(path: Path, *, expect_fixture: bool) -> dict[str, Any]:
     return dict(plan)
 
 
+def series_window(value: str) -> tuple[str, int] | None:
+    """A paper series window id (`<series>_W<NNN>`): its series and number, else None."""
+    from src.solana.live.paperseries import WINDOW_PATTERN
+
+    match = WINDOW_PATTERN.fullmatch(value)
+    return None if match is None else (match.group(1), int(match.group(2)))
+
+
 def approval_id_for(value: str, *, simulated: bool) -> str:
     if value in RETIRED_APPROVALS:
         raise PilotRefused("APPROVAL_CONSUMED")
+    window = None if simulated else series_window(value)
+    if window is not None:
+        from src.solana.live.paperseries import OPEN_SERIES
+
+        # A window of a series opened in code; whether the series is in force
+        # and this is its next window is the ledger's to say (`paperseries`).
+        if window[0] not in OPEN_SERIES:
+            raise PilotRefused("APPROVAL_NOT_OPEN_IN_CODE")
+        return value
     pattern = FIXTURE_APPROVAL_PATTERN if simulated else APPROVAL_PATTERN
     if not pattern.fullmatch(value):
         raise PilotRefused("APPROVAL_ID_NOT_FOR_THIS_TRANSPORT")
@@ -498,8 +518,13 @@ def approval_id_for(value: str, *, simulated: bool) -> str:
     return value
 
 
-def binding(plan: Mapping[str, Any], code_sha: str) -> dict[str, Any]:
+def binding(
+    plan: Mapping[str, Any], code_sha: str, approval_id: str | None = None
+) -> dict[str, Any]:
+    window = None if approval_id is None else series_window(approval_id)
+    series = {} if window is None else {"series": window[0], "series_window": window[1]}
     return {
+        **series,
         "order": ORDER,
         "rules": RULES,
         "code_sha": code_sha,
@@ -538,7 +563,7 @@ def pilot_approval(
         starts_at=starts_at,
         ends_at=ends_at,
         issued_by=issued_by,
-        provenance=binding(plan, code_sha),
+        provenance=binding(plan, code_sha, approval_id),
     )
 
 
@@ -573,7 +598,7 @@ def check_approval(
         or info["wallet_limit"] != 0
     ):
         raise PilotRefused("APPROVAL_LIMITS")
-    if info.get("provenance") != binding(plan, code_sha):
+    if info.get("provenance") != binding(plan, code_sha, str(info.get("approval_id"))):
         raise PilotRefused("APPROVAL_BINDING_MISMATCH")
     if expect_state == "ISSUED":
         return dict(info)
@@ -1709,7 +1734,9 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             _print(reproduction(result))
             return 0
         if args.command == "lock":
-            if not APPROVAL_PATTERN.fullmatch(args.approval_id):
+            if not (
+                APPROVAL_PATTERN.fullmatch(args.approval_id) or series_window(args.approval_id)
+            ):
                 raise PilotRefused("APPROVAL_ID_NOT_FOR_THIS_TRANSPORT")
             context = await cal._open_ledger(environ)
             state = await cal.lock(
@@ -1722,6 +1749,18 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
         plan = load_plan(args.plan, expect_fixture=False)
         context = await cal._open_ledger(environ)
         budget = context.budget
+        if series_window(approval_id) is not None:
+            from src.solana.live import paperseries as ps
+
+            # Issue: the series' next window, within its caps. Activate and
+            # run: its series still in force (not revoked, not expired).
+            in_series = ps.authorize_window if args.command == "issue" else ps.series_in_force
+            try:
+                await in_series(
+                    budget, approval_id, code_sha=code_version(environ), now=datetime.now(UTC)
+                )
+            except ps.SeriesRefused as refused:
+                raise PilotRefused(refused.code) from None
         if args.command == "issue":
             spec = pilot_approval(
                 plan,
