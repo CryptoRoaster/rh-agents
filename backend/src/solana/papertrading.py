@@ -545,6 +545,10 @@ def _approval(approval_id: str | None) -> str:
         return "RETIRED"
     if approval_id in OPEN_APPROVALS:
         return "OPEN"
+    from src.solana.live.stream_pilot import series_window
+
+    if series_window(approval_id) is not None:
+        return "SERIES_WINDOW"  # one-time; its state is the ledger's
     return "NOT_OPEN"
 
 

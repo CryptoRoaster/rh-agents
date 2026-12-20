@@ -1054,6 +1054,37 @@ class SharedBudget:
             "claimed_by": claimed,  # the run token (not a secret): who may close it
         }
 
+    async def approvals_with_prefix(self, prefix: str) -> list[dict[str, Any]]:
+        """Every approval whose id starts with `prefix` (read-only), oldest first.
+
+        A paper series counts its windows with it: each window is its own
+        one-time approval, so a window id is never issued twice."""
+        if len(prefix) < 8:
+            raise ValueError("A prefix names one series")
+        async with self.sessions() as session:
+            await self._plan(session)
+            rows = (
+                await session.execute(
+                    select(
+                        approvals.c.approval_id,
+                        approvals.c.state,
+                        approvals.c.issued_at,
+                        approvals.c.finished_at,
+                    )
+                    .where(approvals.c.approval_id.startswith(prefix, autoescape=True))
+                    .order_by(approvals.c.issued_at, approvals.c.approval_id)
+                )
+            ).all()
+        return [
+            {
+                "approval_id": row.approval_id,
+                "state": row.state,
+                "issued_at": _stored(row.issued_at),
+                "finished_at": None if row.finished_at is None else _stored(row.finished_at),
+            }
+            for row in rows
+        ]
+
     async def confirm_clock(self, *, actor: str, stated: datetime) -> datetime:
         """An operator confirms the current time after a long, unvouched gap.
 

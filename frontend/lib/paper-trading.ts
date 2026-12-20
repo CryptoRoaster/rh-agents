@@ -542,6 +542,7 @@ const APPROVAL_TEXT: Record<string, string> = {
   RETIRED: "Freigabe verbraucht und im Code zurückgezogen",
   OPEN: "Freigabe offen",
   NOT_OPEN: "Keine offene Freigabe",
+  SERIES_WINDOW: "Fenster der Serienfreigabe (einmalig)",
   UNKNOWN: "Freigabe unbekannt",
 };
 
