@@ -363,10 +363,19 @@ async def test_the_api_serves_the_series_across_its_windows_read_only(api, tmp_p
         )
     )
     rows = [
-        {"event": "WINDOW_STARTED", "window_id": "RH_SOLANA_STREAM_PAPER_SERIES_01_W001",
-         "pilot": "stream-paper-pilot-03", "slot": "2026-12-21T05:00Z"},
-        {"event": "WINDOW_ENDED", "window_id": "RH_SOLANA_STREAM_PAPER_SERIES_01_W001",
-         "pilot": "stream-paper-pilot-03", "kind": "COMPLETED", "code": "RUN_COMPLETED"},
+        {
+            "event": "WINDOW_STARTED",
+            "window_id": "RH_SOLANA_STREAM_PAPER_SERIES_01_W001",
+            "pilot": "stream-paper-pilot-03",
+            "slot": "2026-12-21T05:00Z",
+        },
+        {
+            "event": "WINDOW_ENDED",
+            "window_id": "RH_SOLANA_STREAM_PAPER_SERIES_01_W001",
+            "pilot": "stream-paper-pilot-03",
+            "kind": "COMPLETED",
+            "code": "RUN_COMPLETED",
+        },
     ]
     (series / "windows.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     before = _snapshot(tmp_path)
