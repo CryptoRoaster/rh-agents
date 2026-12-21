@@ -148,10 +148,22 @@ async def test_the_operation_is_bound_time_and_credit_limited(ledger: Any) -> No
     assert terms["limits"] == json.loads(json.dumps(sp.limits_document()))
     ps.check_series(info, code_sha=SHA, now=clock())
     assert ps.EVENT_DAY_CREDIT_EQUIVALENT == ps.MAX_WINDOWS_PER_DAY * sp.MAX_RESERVED_CREDITS
+    # the ceiling: at most every segment of every day at its 321 credits
+    assert terms["max_windows_per_day"] == ps.EVENT_DEFAULT_SEGMENTS_PER_DAY == 8
     with pytest.raises(ps.SeriesRefused, match="SERIES_CREDIT_CEILING_OUT_OF_RANGE"):
-        ps.event_terms(SHA, days=7, credit_ceiling=7 * 963 + 1, supersedes=OLD)
+        ps.event_terms(SHA, days=7, credit_ceiling=7 * 8 * 321 + 1, supersedes=OLD)
     with pytest.raises(ps.SeriesRefused, match="SERIES_SUPERSEDES_INVALID"):
-        ps.event_terms(SHA, days=7, credit_ceiling=100, supersedes=EVENT)
+        ps.event_terms(SHA, days=7, credit_ceiling=100, supersedes="RH_SOLANA_X")
+    with pytest.raises(ps.SeriesRefused, match="SERIES_SUPERSEDES_INVALID"):
+        ps.series_spec(
+            EVENT,
+            code_sha=SHA,
+            starts_at=clock(),
+            days=1,
+            issued_by="paper-series",
+            credit_ceiling=100,
+            supersedes=EVENT,
+        )
     assert pe.ceiling_for(7, 321) == 7 * 963 - 321 and pe.ceiling_for(1, 5_000) == 0
     assert sp.RULE_NAMES == set(streampaper.HYPOTHESES)
 

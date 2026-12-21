@@ -417,7 +417,7 @@ def create_app(
 
     @app.get("/api/solana/paper-trading/{pilot}")
     def paper_trading_pilot(
-        pilot: Annotated[str, PathParam(pattern=r"^stream-paper-pilot-[0-9]{2}$")],
+        pilot: Annotated[str, PathParam(pattern=r"^stream-paper-pilot-[0-9]{2,3}$")],
     ) -> dict[str, Any]:
         base = paper_base()
         found = next((d for d in papertrading.pilot_dirs(base) if d.name == pilot), None)

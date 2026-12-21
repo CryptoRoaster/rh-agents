@@ -307,3 +307,28 @@ describe("event-driven paper operation", () => {
     );
   });
 });
+
+describe("a succession of event-driven operations", () => {
+  it("names the replaced operation whose windows it carries on", async () => {
+    serve(
+      series("DISCOVERY", {
+        operation: "EVENT",
+        series_id: "RH_SOLANA_STREAM_PAPER_SERIES_03",
+        chain: [
+          "RH_SOLANA_STREAM_PAPER_SERIES_02",
+          "RH_SOLANA_STREAM_PAPER_SERIES_03",
+        ],
+        supersedes: "RH_SOLANA_STREAM_PAPER_SERIES_02",
+        segments_per_day: 48,
+        next_window_at: null,
+      }),
+    );
+    const { container } = render(<SeriesPanel />);
+    await waitFor(() =>
+      expect(container.querySelector("[data-series-chain]")).toBeTruthy(),
+    );
+    expect(
+      container.querySelector("[data-series-chain]")?.textContent,
+    ).toContain("löst ab RH_SOLANA_STREAM_PAPER_SERIES_02");
+  });
+});

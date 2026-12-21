@@ -258,7 +258,7 @@ def test_series_terms_and_ids_are_fixed() -> None:
         ps.series_terms(SHA, days=8)
     with pytest.raises(ps.SeriesRefused, match="SERIES_NOT_OPEN_IN_CODE"):
         ps.series_spec(
-            "RH_SOLANA_STREAM_PAPER_SERIES_03",
+            "RH_SOLANA_STREAM_PAPER_SERIES_04",
             code_sha=SHA,
             starts_at=T0,
             days=7,
@@ -338,7 +338,7 @@ def test_runner_accepts_only_windows_of_a_series_open_in_code() -> None:
     window = ps.window_id_for(SERIES, 1)
     assert sp.approval_id_for(window, simulated=False) == window
     with pytest.raises(sp.PilotRefused, match="APPROVAL_NOT_OPEN_IN_CODE"):
-        sp.approval_id_for("RH_SOLANA_STREAM_PAPER_SERIES_03_W001", simulated=False)
+        sp.approval_id_for("RH_SOLANA_STREAM_PAPER_SERIES_04_W001", simulated=False)
     with pytest.raises(sp.PilotRefused, match="APPROVAL_ID_NOT_FOR_THIS_TRANSPORT"):
         sp.approval_id_for(SERIES, simulated=False)  # the series itself never runs
     with pytest.raises(sp.PilotRefused, match="APPROVAL_CONSUMED"):

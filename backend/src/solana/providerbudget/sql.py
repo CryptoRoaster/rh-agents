@@ -16,6 +16,9 @@ and wallet databases: switching an analysis database never opens a new budget.
 - `pb_billing_periods` are registered explicitly (never derived from the
   clock), `pb_billing_records` keep provider usage statements with provenance.
 - `pb_approvals` (+ wallets, events) are one-time live approvals.
+- `pb_plan_changes` (schema v2) records every reallocation of the consumers'
+  day shares within the unchanged day cap: who, why, the plan before and after
+  and the day's counters it adjusted (RH-PAPER-BUDGET-OPTIMIZATION-01).
 """
 
 from typing import Final
@@ -186,6 +189,20 @@ approval_events = Table(
     Index("ix_pb_approval_events", "approval_id", "at"),
 )
 
+plan_changes = Table(
+    "pb_plan_changes",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("changed_at", DateTime(timezone=True), nullable=False),
+    Column("actor", String(80), nullable=False),
+    Column("order_id", String(80), nullable=False),
+    Column("previous_plan", Json, nullable=False),
+    Column("previous_sha256", String(64), nullable=False),
+    Column("plan", Json, nullable=False),
+    Column("plan_sha256", String(64), nullable=False),
+    Column("counters", Json, nullable=False),
+)
+
 V1_TABLES: Final = (
     identity,
     billing_periods,
@@ -199,9 +216,12 @@ V1_TABLES: Final = (
     approval_events,
 )
 
+V2_TABLES: Final = (plan_changes,)
+
 __all__ = [
     "SCHEMA",
     "V1_TABLES",
+    "V2_TABLES",
     "approval_events",
     "approval_wallets",
     "approvals",
@@ -212,6 +232,7 @@ __all__ = [
     "counters",
     "identity",
     "metadata",
+    "plan_changes",
     "reservations",
     "schema_versions",
 ]

@@ -250,6 +250,7 @@ class EventController(ps.Controller):
     last_segment_at: datetime | None = None
     trigger: dict[str, Any] | None = None
     running_state: str = "SEGMENT_RUNNING"
+    succession_checked: bool = False
 
     @property
     def carry_path(self) -> Path:
@@ -271,6 +272,8 @@ class EventController(ps.Controller):
             },
             "discovery": ew.read_status(self.directory),
             "trigger": self.trigger,
+            "supersedes": provenance.get("supersedes"),
+            "segments_per_day": provenance.get("max_windows_per_day"),
             "next_window_at": None,
             **extra,
         }
@@ -281,6 +284,23 @@ class EventController(ps.Controller):
     def load_carry(self) -> None:
         found = _read(self.carry_path)
         self.carry = sp.check_carry(found["carry"]) if isinstance(found, dict) else []
+
+    def take_over(self) -> None:
+        """Once, on the first approved step: the open paper positions of the
+        event-driven operation this one replaces become this one's carry, so a
+        succession loses none (RH-PAPER-BUDGET-OPTIMIZATION-01). Its controller is
+        not running (a start beside it is refused); its file is left as it was."""
+        self.succession_checked = True
+        provenance = (self.series_info or {}).get("provenance") or {}
+        previous = str(provenance.get("supersedes") or "")
+        if not ps.is_event_series(previous) or self.carry_path.exists():
+            return
+        found = _read(ps.series_dir(self.root, previous) / CARRY_FILE)
+        # This operation has no carry of its own yet (no file): it takes the
+        # previous one's whole, checked as every plan's carry is.
+        self.carry = sp.check_carry(found["carry"]) if isinstance(found, dict) else []
+        self.save_carry()
+        self.journal("CARRY_TAKEN_OVER", supersedes=previous, carried=open_positions(self.carry))
 
     async def pause(self, seconds: float, state: str, reason: str, **extra: Any) -> None:
         deadline = self.now() + timedelta(seconds=max(0.0, seconds))
@@ -326,6 +346,8 @@ class EventController(ps.Controller):
             if refused.code in ("SERIES_REVOKED", "SERIES_EXPIRED"):
                 return self.finish("STOPPED", refused.code)
             return self.finish("ERROR", refused.code)
+        if not self.succession_checked:
+            self.take_over()
         provenance = self.series_info["provenance"]
         needed = int(provenance["window_credit_limit"])
         windows = await self.budget.approvals_with_prefix(f"{self.series_id}_W")
