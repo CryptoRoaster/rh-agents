@@ -186,3 +186,34 @@ uv run python -m src.solana.live.paperseries issue --series-id RH_SOLANA_STREAM_
   --segments-per-day 48 --credit-ceiling <N> --supersedes RH_SOLANA_STREAM_PAPER_SERIES_02 \
   --operator paper-series
 ```
+
+## Recovery (RH-PAPER-OPERATION-RECOVERY-01)
+
+On 2026-12-21 12:46 UTC SERIES_03's controller ended on one lost SNTP answer
+(`ClockUnavailable: NO_VALID_ANSWER`). The clock retry existed but never caught
+it: `python -m src.solana.live.paperseries` ran the module as `__main__`, a second
+copy beside the one `paperevent` imports, so the reader raised another
+`ClockUnavailable` class than the one the controller catches. The command now
+hands over to the imported module.
+
+- **Temporary faults between segments** (ledger database or network not
+  answering, the host clock not answering) no longer end the operation. The
+  controller reports `RECOVERING` (`TRANSIENT:<fault>`), waits 30, 60, 120, 240,
+  480 s and then runs its full check again: series approval, windows, ceiling,
+  every budget cap. More than 5 faults in a row or 24 in a UTC day end it as
+  `ERROR RECOVERY_EXHAUSTED:<fault>`. Journal: `RECOVERY`, `RECOVERED`.
+- **Never retried**: refusals, inconsistent data and any other fault
+  (`ERROR CONTROLLER_FAILED:<fault>`), and any fault while a segment is in hand,
+  up to the saving of its carry (`ERROR SEGMENT_FAILED:<fault>`). Kill switch,
+  revocation, expiry, the ceiling and the host clock offset stop as before.
+- **A regular segment end** goes on by itself: discovery resumes, the next
+  liquid candidate (or an open position) starts the next segment under a new
+  one-time window approval. A runner's own network fault (`CONNECT_FAILED`,
+  `DISCOVERY_FAILED`) ends its segment regularly.
+- **Dashboard**: `RECOVERING` with attempt, day count, next check and the fault;
+  an `ERROR` names its fault (`failure`). A controller that stopped reporting is
+  `ERROR CONTROLLER_NOT_REPORTING`, its log's last fault since its last start is
+  named (`crash`), and its discovery is shown as not live (`discovery.live`).
+- **Not covered**: the controller process itself dying (power, reboot,
+  `kill -9`). Nothing restarts it; a start after such an end passes the start
+  check only when no window was left open (else `--acknowledge-error`).

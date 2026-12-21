@@ -17,9 +17,15 @@ Across windows (`aggregate`):
 - a position without a proven exit stays unresolved: it is counted, never
   valued, never closed at the window's end;
 - drawdown is over the realized results in exit order across windows.
+
+The controller's liveness (RH-PAPER-OPERATION-RECOVERY-01): a controller that
+stopped reporting is an ERROR, its free discovery is then not shown as
+connected (`live` false), and the cause its log ends with is named
+(`crash`). A RECOVERING controller is alive and must keep reporting.
 """
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -37,6 +43,7 @@ WAITING_OR_RUNNING: Final = (
     "DISCOVERY",
     "SEGMENT_RUNNING",
     "PAPER_POSITION_OPEN",
+    "RECOVERING",
 )
 # What the event-driven controller reports beside its state (passed through).
 EVENT_KEYS: Final = (
@@ -48,7 +55,14 @@ EVENT_KEYS: Final = (
     "pacing_ready_at",
     "supersedes",
     "segments_per_day",
+    "recovery",
+    "failure",
 )
+CONTROLLER_LOG: Final = "controller.log"
+LOG_TAIL_BYTES: Final = 16_384
+LOG_START: Final = re.compile(r"^=== start ")
+LOG_ERROR: Final = re.compile(r"^([A-Za-z_][\w.]*): (.*)$")
+LOG_REFUSED: Final = re.compile(r"^REFUSED: (\S+)")
 CLAIM: Final = (
     "Paper only: virtual books on recorded market states, summed over the series' "
     "evidenced windows. No order, no fill on any chain, no wallet. A small sample "
@@ -96,6 +110,44 @@ def effective_state(status: Mapping[str, Any], now: datetime) -> tuple[str, str]
         if updated is None or (now - updated).total_seconds() > limit:
             return "ERROR", "CONTROLLER_NOT_REPORTING"
     return state, reason
+
+
+def last_crash(directory: Path) -> dict[str, Any] | None:
+    """The fault the controller's log ends with since its last start: an
+    uncaught exception's last line or a refusal; nothing when there is none."""
+    path = directory / CONTROLLER_LOG
+    try:
+        with path.open("rb") as handle:
+            handle.seek(max(0, path.stat().st_size - LOG_TAIL_BYTES))
+            lines = handle.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    starts = [i for i, line in enumerate(lines) if LOG_START.match(line)]
+    lines = lines[starts[-1] + 1 :] if starts else lines
+    traceback = False
+    crash: dict[str, Any] | None = None
+    for line in lines:
+        if line.startswith("Traceback (most recent call last):"):
+            traceback = True
+            continue
+        refused = LOG_REFUSED.match(line)
+        if refused:
+            crash, traceback = {"error": "REFUSED", "detail": refused.group(1)}, False
+            continue
+        found = LOG_ERROR.match(line) if traceback else None
+        if found:
+            crash = {"error": found.group(1).rsplit(".", 1)[-1], "detail": found.group(2)[:200]}
+            traceback = False
+    return crash
+
+
+def _discovery(status: Mapping[str, Any] | None, state: str) -> dict[str, Any] | None:
+    """The free discovery as reported, `live` only while its controller is."""
+    found = None if status is None else status.get("discovery")
+    if not isinstance(found, Mapping):
+        return None
+    alive = state not in ("ERROR", "STOPPED")
+    return {**found, "live": alive and found.get("state") == "DISCOVERY"}
 
 
 def _position_key(position: Mapping[str, Any]) -> tuple[Any, ...]:
@@ -313,6 +365,7 @@ def series(base: Path, *, now: datetime) -> dict[str, Any]:
         state, reason = "ERROR", "STATUS_UNREADABLE"
     else:
         state, reason = effective_state(status, now)
+    crash = last_crash(directory) if reason == "CONTROLLER_NOT_REPORTING" else None
     names = []
     outcomes: dict[str, Mapping[str, Any]] = {}
     for row in journal:
@@ -385,6 +438,8 @@ def series(base: Path, *, now: datetime) -> dict[str, Any]:
         "journal_problem": problem,
         "cumulative": aggregate(views),
         **{key: None if status is None else status.get(key) for key in EVENT_KEYS},
+        "discovery": _discovery(status, state),
+        "crash": crash,
         "label": pt.LABEL,
         "claim": CLAIM,
         "trade_release": "NOT_GRANTED",
@@ -392,4 +447,4 @@ def series(base: Path, *, now: datetime) -> dict[str, Any]:
     }
 
 
-__all__ = ["aggregate", "effective_state", "series", "series_dirs"]
+__all__ = ["aggregate", "effective_state", "last_crash", "series", "series_dirs"]

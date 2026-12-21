@@ -263,6 +263,7 @@ describe("event-driven paper operation", () => {
     "FOLLOWING",
     "PAPER_POSITION_OPEN",
     "WAITING_FOR_BUDGET",
+    "RECOVERING",
   ] as SeriesState[])(
     "shows %s without a fixed trading time",
     async (state) => {
@@ -305,6 +306,79 @@ describe("event-driven paper operation", () => {
         container.querySelector("[data-series-trigger]")?.textContent,
       ).toContain("läuft: 3 Kandidaten"),
     );
+  });
+
+  // RH-PAPER-OPERATION-RECOVERY-01
+  it("shows a recovery in progress with its fault and next check", async () => {
+    serve(
+      event("RECOVERING", {
+        reason: "TRANSIENT:LedgerUnavailable",
+        recovery: {
+          error: "LedgerUnavailable",
+          detail: "not reachable",
+          attempt: 2,
+          max_attempts: 5,
+          today: 3,
+          day_limit: 24,
+          retry_at: "2026-12-21T13:00:00+00:00",
+        },
+      }),
+    );
+    const { container } = render(<SeriesPanel />);
+    await waitFor(() =>
+      expect(container.querySelector("[data-series-recovery]")).toBeTruthy(),
+    );
+    const text = container.querySelector("[data-series-recovery]")?.textContent;
+    expect(text).toContain("Versuch 2 / 5");
+    expect(text).toContain("heute 3 / 24");
+    expect(text).toContain("LedgerUnavailable: not reachable");
+    expect(container.querySelector("[data-series-reason]")?.textContent).toBe(
+      "vorübergehender Fehler: LedgerUnavailable",
+    );
+    expect(
+      container.querySelector("[data-series-trigger]")?.textContent,
+    ).toContain("kein Segment");
+  });
+
+  it("never shows a silent controller's discovery as connected", async () => {
+    serve(
+      event("ERROR", {
+        reason: "CONTROLLER_NOT_REPORTING",
+        discovery: {
+          ...event("DISCOVERY").discovery!,
+          live: false,
+        },
+        crash: { error: "ClockUnavailable", detail: "NO_VALID_ANSWER" },
+      }),
+    );
+    const { container } = render(<SeriesPanel />);
+    await waitFor(() =>
+      expect(screen.getByText("Steuerung meldet sich nicht")).toBeTruthy(),
+    );
+    const facts = container.querySelector("[data-series-event]");
+    expect(facts?.textContent).toContain("nicht live – zuletzt verbunden");
+    expect(screen.queryByText("verbunden")).toBeNull();
+    expect(
+      container.querySelector("[data-series-fault]")?.textContent,
+    ).toContain("Ursache: ClockUnavailable: NO_VALID_ANSWER");
+  });
+
+  it("names the fault an ERROR ended on", async () => {
+    serve(
+      event("ERROR", {
+        reason: "RECOVERY_EXHAUSTED:TimeoutError",
+        failure: { error: "TimeoutError", detail: "ledger" },
+      }),
+    );
+    const { container } = render(<SeriesPanel />);
+    await waitFor(() =>
+      expect(
+        screen.getByText("Wiederherstellung ausgeschöpft: TimeoutError"),
+      ).toBeTruthy(),
+    );
+    expect(
+      container.querySelector("[data-series-fault]")?.textContent,
+    ).toContain("TimeoutError: ledger");
   });
 });
 

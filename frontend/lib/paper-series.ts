@@ -17,7 +17,10 @@ export type SeriesState =
   | "DISCOVERY"
   | "SCANNING"
   | "FOLLOWING"
-  | "PAPER_POSITION_OPEN";
+  | "PAPER_POSITION_OPEN"
+  // a temporary fault, retried a bounded number of times
+  // (RH-PAPER-OPERATION-RECOVERY-01)
+  | "RECOVERING";
 
 export interface EventDiscovery {
   state: string;
@@ -28,6 +31,22 @@ export interface EventDiscovery {
   usage: { messages: number; claims: number; reconnects: number };
   limits: { day_messages: number; day_reconnects: number };
   credits: number;
+  // false when its controller stopped reporting or ended: the last reported
+  // connection is history then, not a live one
+  live?: boolean;
+}
+
+export interface SeriesFault {
+  error: string;
+  detail: string;
+}
+
+export interface SeriesRecovery extends SeriesFault {
+  attempt: number;
+  max_attempts: number;
+  today: number;
+  day_limit: number;
+  retry_at: string;
 }
 
 export interface SeriesBook {
@@ -117,6 +136,11 @@ export interface SeriesView {
   chain?: string[];
   supersedes?: string | null;
   segments_per_day?: number | null;
+  // RH-PAPER-OPERATION-RECOVERY-01: the bounded recovery in progress, the
+  // fault an ERROR ended on, and the one a silent controller's log ends with.
+  recovery?: SeriesRecovery | null;
+  failure?: SeriesFault | null;
+  crash?: SeriesFault | null;
 }
 
 export const STATE_TEXT: Record<SeriesState, string> = {
@@ -129,6 +153,7 @@ export const STATE_TEXT: Record<SeriesState, string> = {
   SCANNING: "Prüft Kandidaten",
   FOLLOWING: "Verfolgt eine Kurve",
   PAPER_POSITION_OPEN: "Paper-Position offen",
+  RECOVERING: "Wiederherstellung – automatischer neuer Versuch",
 };
 
 export const STATE_TONE: Record<SeriesState, Tone> = {
@@ -141,6 +166,7 @@ export const STATE_TONE: Record<SeriesState, Tone> = {
   SCANNING: "blue",
   FOLLOWING: "green",
   PAPER_POSITION_OPEN: "purple",
+  RECOVERING: "orange",
 };
 
 const REASON_TEXT: Record<string, string> = {
@@ -171,13 +197,30 @@ const REASON_TEXT: Record<string, string> = {
   CLOCK_SOURCE_UNAVAILABLE: "Zeitquelle nicht erreichbar",
 };
 
+// Reasons that carry the fault's name after a colon.
+const REASON_PREFIX: Record<string, string> = {
+  TRANSIENT: "vorübergehender Fehler",
+  CONTROLLER_FAILED: "Steuerung mit Fehler beendet",
+  SEGMENT_FAILED: "Fehler während eines Segments",
+  RECOVERY_EXHAUSTED: "Wiederherstellung ausgeschöpft",
+  CLOCK_SOURCE_UNAVAILABLE: "Zeitquelle nicht erreichbar",
+};
+
 export function seriesState(view: SeriesView): SeriesState | null {
   return view.available && view.state ? view.state : null;
 }
 
 export function reasonText(code: string | null | undefined): string {
   if (!code) return "–";
-  return REASON_TEXT[code] ?? code;
+  if (REASON_TEXT[code]) return REASON_TEXT[code];
+  const cut = code.indexOf(":");
+  const prefix = cut > 0 ? REASON_PREFIX[code.slice(0, cut)] : undefined;
+  return prefix ? `${prefix}: ${code.slice(cut + 1)}` : code;
+}
+
+export function faultText(fault: SeriesFault | null | undefined): string {
+  if (!fault) return "";
+  return fault.detail ? `${fault.error}: ${fault.detail}` : fault.error;
 }
 
 const CAP_NAME: Record<string, string> = {

@@ -8,6 +8,7 @@ import {
   STATE_TEXT,
   STATE_TONE,
   capName,
+  faultText,
   hitRate,
   reasonText,
   seriesState,
@@ -24,7 +25,8 @@ function eventTrigger(view: SeriesView, state: string): string {
     return view.trigger?.reason === "OPEN_POSITIONS"
       ? "läuft: offene Position"
       : `läuft: ${num(view.trigger?.count ?? null)} Kandidaten`;
-  if (state === "STOPPED" || state === "ERROR") return "kein Segment";
+  if (state === "STOPPED" || state === "ERROR" || state === "RECOVERING")
+    return "kein Segment";
   if (state === "PAPER_POSITION_OPEN" || (view.open_positions?.positions ?? 0))
     return "sobald Budget frei: offene Position";
   return "bei liquidem Kandidaten";
@@ -33,6 +35,8 @@ function eventTrigger(view: SeriesView, state: string): string {
 function discoveryText(view: SeriesView): string {
   const d = view.discovery;
   if (!d) return "nicht belegt";
+  if (d.live === false && d.state === "DISCOVERY")
+    return `nicht live – zuletzt verbunden ${when(d.updated_at)}`;
   if (d.state === "DISCOVERY") return "verbunden";
   if (d.state === "ENDED") return "pausiert (Segment oder Stopp)";
   return d.reason ? `${d.state} · ${d.reason}` : d.state;
@@ -101,6 +105,19 @@ export function SeriesPanel() {
           <h3>Status</h3>
           <strong data-series-reason>{reasonText(view.reason)}</strong>
           <small>Letzte Meldung {when(view.updated_at)}</small>
+          {view.recovery && state === "RECOVERING" ? (
+            <small data-series-recovery>
+              Versuch {view.recovery.attempt} / {view.recovery.max_attempts} ·
+              heute {view.recovery.today} / {view.recovery.day_limit} · nächste
+              Prüfung {when(view.recovery.retry_at)} ·{" "}
+              {faultText(view.recovery)}
+            </small>
+          ) : null}
+          {state === "ERROR" && (view.failure || view.crash) ? (
+            <small data-series-fault>
+              Ursache: {faultText(view.failure ?? view.crash)}
+            </small>
+          ) : null}
         </div>
         {event ? (
           <div data-series-trigger>
