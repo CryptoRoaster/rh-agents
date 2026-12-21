@@ -10,7 +10,7 @@ export const RULES = [
 ] as const;
 export type Rule = (typeof RULES)[number];
 
-export const PILOT_ID = /^stream-paper-pilot-[0-9]{2}$/;
+export const PILOT_ID = /^stream-paper-pilot-[0-9]{2,3}$/;
 export const PILOT_PARAM = "pilot";
 
 export type Phase =

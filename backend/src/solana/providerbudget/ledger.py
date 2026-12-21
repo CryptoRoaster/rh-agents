@@ -21,7 +21,11 @@ only a request proven **not sent** is released. A crash between reserve and
 settle leaves the reservation RESERVED — still counted.
 
 Plan: the limits are written into the ledger identity at `init_ledger` and
-read from there; editing code or configuration does not raise them.
+read from there; editing code or configuration does not raise them. The day,
+month and billing caps never change. Only the consumers' shares of the day can
+be reallocated, by an operator, within the unchanged day cap and never below
+what a consumer already reserved today (`reallocate_shares`, recorded in
+`pb_plan_changes` with actor, order and the plan before and after).
 
 Time: the ledger keeps a persistent watermark (the latest time it accepted).
 A clock earlier than the watermark (beyond a small tolerance) is refused
@@ -60,7 +64,7 @@ import json
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Final
@@ -82,6 +86,7 @@ from src.solana.providerbudget.sql import (
     clock_events,
     counters,
     identity,
+    plan_changes,
     reservations,
 )
 
@@ -1242,6 +1247,96 @@ class SharedBudget:
             if done.rowcount != 1:  # type: ignore[attr-defined]
                 raise BudgetRefused("APPROVAL_NOT_FINISHABLE")
             await self._approval_event(session, approval_id, state.value, actor, now)
+
+    async def reallocate_shares(
+        self, shares: Mapping[str, int], *, actor: str, order: str
+    ) -> dict[str, Any]:
+        """Reallocate the consumers' day shares (RH-PAPER-BUDGET-OPTIMIZATION-01).
+
+        Every consumer is named; the shares are validated as a plan is (none
+        negative, together within the unchanged day cap), so no consumer and no
+        mix of them can pass the day, month or billing caps. Today's open share
+        rows take the new shares at once, and a share is never set below what its
+        consumer already reserved today. A raised share's row, exhausted by the
+        lower share, is open again. Recorded with actor, order and both plans."""
+        events: list[tuple[str, datetime, str]] = []
+        try:
+            now, mono = self._guarded_now(events)
+            self._check_drift(now, mono, events)
+        except _Refused as refused:
+            await self._events(events)
+            raise BudgetRefused(refused.code) from None
+        async with self.sessions.begin() as session:
+            await session.execute(select(identity).with_for_update())
+            plan = await self._plan(session)
+            if set(shares) != set(plan.consumer_day_limits):
+                raise BudgetRefused("SHARES_MUST_NAME_EVERY_CONSUMER")
+            try:
+                changed = replace(
+                    plan, consumer_day_limits={k: int(v) for k, v in sorted(shares.items())}
+                )
+            except ValueError:
+                raise BudgetRefused("SHARES_INVALID_OR_ABOVE_DAY_CAP") from None
+            if dict(changed.consumer_day_limits) == dict(plan.consumer_day_limits):
+                raise BudgetRefused("SHARES_UNCHANGED")
+            day = _day(now)
+            adjusted: list[dict[str, Any]] = []
+            for consumer, share in sorted(changed.consumer_day_limits.items()):
+                where = and_(
+                    counters.c.provider == plan.provider,
+                    counters.c.kind == "CONSUMER_DAY",
+                    counters.c.key == f"{day}:{consumer}",
+                )
+                row = (
+                    await session.execute(select(counters).where(where).with_for_update())
+                ).one_or_none()
+                if row is None:
+                    continue
+                if int(row.reserved_used) > share:
+                    raise BudgetRefused("SHARE_BELOW_TODAYS_RESERVATIONS")
+                values: dict[str, Any] = {"reserved_limit": share, "updated_at": now}
+                reopened = row.exhausted is not None and share > int(row.reserved_limit or 0)
+                if reopened:
+                    values["exhausted"] = None
+                await session.execute(update(counters).where(where).values(**values))
+                adjusted.append(
+                    {
+                        "key": row.key,
+                        "reserved_used": int(row.reserved_used),
+                        "limit_before": row.reserved_limit,
+                        "limit_after": share,
+                        "reopened": reopened,
+                    }
+                )
+            before, after = plan.document(), changed.document()
+            await session.execute(
+                update(identity)
+                .where(identity.c.singleton == 1)
+                .values(plan=after, plan_sha256=_sha(after))
+            )
+            await session.execute(
+                plan_changes.insert().values(
+                    id=uuid4(),
+                    changed_at=now,
+                    actor=actor[:80],
+                    order_id=order[:80],
+                    previous_plan=before,
+                    previous_sha256=_sha(before),
+                    plan=after,
+                    plan_sha256=_sha(after),
+                    counters=adjusted,
+                )
+            )
+        if mono is not None:
+            self._seen = (now, mono)
+        return {
+            "changed_at": now,
+            "consumer_day_limits_before": dict(plan.consumer_day_limits),
+            "consumer_day_limits": dict(changed.consumer_day_limits),
+            "day_reserved_limit": changed.day_reserved_limit,
+            "month_reserved_limit": changed.month_reserved_limit,
+            "counters": adjusted,
+        }
 
     async def _approval_event(
         self, session: AsyncSession, approval_id: str, event: str, actor: str, now: datetime

@@ -73,17 +73,26 @@ WINDOW_PATTERN: Final = re.compile(r"(RH_SOLANA_STREAM_PAPER_SERIES_[0-9]{2})_W(
 # Opened in code by the commit the operator approves; issued (in force) and
 # revoked only in the ledger.
 OPEN_SERIES: Final[frozenset[str]] = frozenset(
-    {"RH_SOLANA_STREAM_PAPER_SERIES_01", "RH_SOLANA_STREAM_PAPER_SERIES_02"}
+    {
+        "RH_SOLANA_STREAM_PAPER_SERIES_01",
+        "RH_SOLANA_STREAM_PAPER_SERIES_02",
+        "RH_SOLANA_STREAM_PAPER_SERIES_03",
+    }
 )
 # RH-EVENT-DRIVEN-PAPER-TRADING-01: these series run event-driven segments
 # (`paperevent`), no fixed slots; every other open series runs the slots.
-EVENT_SERIES: Final[frozenset[str]] = frozenset({"RH_SOLANA_STREAM_PAPER_SERIES_02"})
+EVENT_SERIES: Final[frozenset[str]] = frozenset(
+    {"RH_SOLANA_STREAM_PAPER_SERIES_02", "RH_SOLANA_STREAM_PAPER_SERIES_03"}
+)
 EVENT_ORDER: Final = "RH-EVENT-DRIVEN-PAPER-TRADING-01"
-# At most this many segments start in one UTC day: a bound on the controller,
-# far above what the unchanged MONITORING day share pays for (it binds first).
-EVENT_MAX_SEGMENTS_PER_DAY: Final = 8
-# The financial bound of an event-driven operation, restated from what the
-# slot series was approved for: never more per day than its three windows.
+# At most this many segments start in one UTC day, as the operation's approval
+# states it (`max_windows_per_day`): 8 unless the approval names another number
+# (RH-PAPER-BUDGET-OPTIMIZATION-01), never above 48: one 1800 s segment per half
+# hour fills a day. The ledger's day shares still bind first.
+EVENT_DEFAULT_SEGMENTS_PER_DAY: Final = 8
+EVENT_MAX_SEGMENTS_PER_DAY: Final = 48
+# The slot series' daily equivalent (three windows), the bound the first
+# event operation was approved under; kept for that operation's ceiling.
 EVENT_DAY_CREDIT_EQUIVALENT: Final = 3 * 321
 SERIES_SCOPE: Final = "STREAM_PAPER_SERIES"
 # Not a provider method: the series record can never carry a reservation.
@@ -105,7 +114,9 @@ LOCK_FILE: Final = "controller.lock"
 OPERATOR: Final = "paper-series"
 SNTP_HOST: Final = "time.apple.com"
 MAX_CLOCK_OFFSET_SECONDS: Final = 1.0
-MAX_PILOT_NUMBER: Final = 99
+# Pilot directories are numbered stream-paper-pilot-NN, from 100 on with three
+# digits: a 48-segment day uses about half a hundred numbers.
+MAX_PILOT_NUMBER: Final = 999
 STATES: Final = (
     "RUNNING",
     "WAITING_FOR_BUDGET",
@@ -154,17 +165,28 @@ def is_event_series(series_id: str) -> bool:
 
 
 def event_terms(
-    code_sha: str, *, days: int, credit_ceiling: int, supersedes: str
+    code_sha: str,
+    *,
+    days: int,
+    credit_ceiling: int,
+    supersedes: str,
+    segments_per_day: int = EVENT_DEFAULT_SEGMENTS_PER_DAY,
 ) -> dict[str, Any]:
     """What an event-driven operation binds: the code, the runner's unchanged rules,
-    limits and paper terms, its time and its credit ceiling (RH-EVENT-DRIVEN-...)."""
+    limits and paper terms, its time, its segments per day and its credit ceiling
+    (RH-EVENT-DRIVEN-PAPER-TRADING-01, RH-PAPER-BUDGET-OPTIMIZATION-01).
+
+    The ceiling is at most what its days and segments could reserve: every
+    segment's unchanged 321 credits."""
     from src.solana.live import paperevent as pe
 
     if not 1 <= days <= MAX_SERIES_DAYS:
         raise SeriesRefused("SERIES_DAYS_OUT_OF_RANGE")
-    if not 0 < credit_ceiling <= days * EVENT_DAY_CREDIT_EQUIVALENT:
+    if not 1 <= segments_per_day <= EVENT_MAX_SEGMENTS_PER_DAY:
+        raise SeriesRefused("SERIES_SEGMENTS_PER_DAY_OUT_OF_RANGE")
+    if not 0 < credit_ceiling <= days * segments_per_day * sp.MAX_RESERVED_CREDITS:
         raise SeriesRefused("SERIES_CREDIT_CEILING_OUT_OF_RANGE")
-    if not SERIES_PATTERN.fullmatch(supersedes) or supersedes in EVENT_SERIES:
+    if not SERIES_PATTERN.fullmatch(supersedes):
         raise SeriesRefused("SERIES_SUPERSEDES_INVALID")
     return _doc(
         {
@@ -180,8 +202,8 @@ def event_terms(
             "days": days,
             "supersedes": supersedes,
             "credit_ceiling": credit_ceiling,
-            "max_windows": days * EVENT_MAX_SEGMENTS_PER_DAY,
-            "max_windows_per_day": EVENT_MAX_SEGMENTS_PER_DAY,
+            "max_windows": days * segments_per_day,
+            "max_windows_per_day": segments_per_day,
             "window_seconds": sp.RUN_SECONDS,
             "window_credit_limit": sp.MAX_RESERVED_CREDITS,
             "trigger": pe.trigger_document(),
@@ -198,9 +220,20 @@ def terms_of(info: Mapping[str, Any], code_sha: str) -> dict[str, Any]:
         raise SeriesRefused("SERIES_BINDING_MISMATCH")
     if is_event_series(str(info["approval_id"])):
         ceiling, supersedes = provenance.get("credit_ceiling"), provenance.get("supersedes")
-        if not isinstance(ceiling, int) or not isinstance(supersedes, str):
+        per_day = provenance.get("max_windows_per_day")
+        if (
+            not isinstance(ceiling, int)
+            or not isinstance(per_day, int)
+            or not isinstance(supersedes, str)
+        ):
             raise SeriesRefused("SERIES_BINDING_MISMATCH")
-        return event_terms(code_sha, days=days, credit_ceiling=ceiling, supersedes=supersedes)
+        return event_terms(
+            code_sha,
+            days=days,
+            credit_ceiling=ceiling,
+            supersedes=supersedes,
+            segments_per_day=per_day,
+        )
     return series_terms(code_sha, days=days)
 
 
@@ -239,11 +272,14 @@ def series_spec(
     issued_by: str,
     credit_ceiling: int | None = None,
     supersedes: str | None = None,
+    segments_per_day: int = EVENT_DEFAULT_SEGMENTS_PER_DAY,
 ) -> ApprovalSpec:
     if not SERIES_PATTERN.fullmatch(series_id):
         raise SeriesRefused("SERIES_ID_INVALID")
     if series_id not in OPEN_SERIES:
         raise SeriesRefused("SERIES_NOT_OPEN_IN_CODE")
+    if supersedes == series_id:
+        raise SeriesRefused("SERIES_SUPERSEDES_INVALID")
     if not re.fullmatch(r"[0-9a-f]{40}", code_sha):
         raise SeriesRefused("CODE_SHA_INVALID")
     return ApprovalSpec(
@@ -265,8 +301,18 @@ def series_spec(
             days=days,
             credit_ceiling=int(credit_ceiling or 0),
             supersedes=str(supersedes or ""),
+            segments_per_day=segments_per_day,
         ),
     )
+
+
+def check_succession(old: Mapping[str, Any], spec: ApprovalSpec) -> None:
+    """An operation that replaces an event-driven one never outlasts it
+    (RH-PAPER-BUDGET-OPTIMIZATION-01: no extension past the approved end)."""
+    if not is_event_series(str(old["approval_id"])):
+        return
+    if cal._aware(spec.ends_at) > cal._aware(old["ends_at"]):
+        raise SeriesRefused("SERIES_OUTLASTS_SUPERSEDED")
 
 
 def check_series(info: Mapping[str, Any] | None, *, code_sha: str, now: datetime) -> dict[str, Any]:
@@ -526,7 +572,7 @@ def unfinished_window(journal: Sequence[Mapping[str, Any]]) -> dict[str, Any] | 
     return dict(next(iter(started.values()))) if started else None
 
 
-PILOT_DIR: Final = re.compile(r"^stream-paper-pilot-(\d{2})$")
+PILOT_DIR: Final = re.compile(r"^stream-paper-pilot-(\d{2,3})$")
 
 
 def pilot_numbers(root: Path) -> list[int]:
@@ -1201,6 +1247,7 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     # series it supersedes (which must no longer be in force).
     issue.add_argument("--credit-ceiling", type=int, default=None)
     issue.add_argument("--supersedes", default=None)
+    issue.add_argument("--segments-per-day", type=int, default=EVENT_DEFAULT_SEGMENTS_PER_DAY)
     revoke = commands.add_parser("revoke")
     revoke.add_argument("--series-id", required=True)
     revoke.add_argument("--confirm-series-id", required=True)
@@ -1251,6 +1298,7 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
         code_sha = code_version(environ)
         if args.command == "issue":
             starts = datetime.now(UTC) if args.starts_at is None else cal._utc(args.starts_at)
+            old: dict[str, Any] | None = None
             if is_event_series(args.series_id):
                 old = await series_record(budget, str(args.supersedes or ""))
                 if old is None:
@@ -1265,7 +1313,10 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
                 issued_by=args.operator[:80],
                 credit_ceiling=args.credit_ceiling,
                 supersedes=args.supersedes,
+                segments_per_day=args.segments_per_day,
             )
+            if old is not None:
+                check_succession(old, spec)
             await budget.issue(spec)
             _print(await series_record(budget, args.series_id))
             return 0

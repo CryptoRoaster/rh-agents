@@ -112,6 +112,11 @@ export interface SeriesView {
     best?: { mint: string; provider_real_sol_lamports: number };
   } | null;
   pacing_ready_at?: string | null;
+  // RH-PAPER-BUDGET-OPTIMIZATION-01: the replaced event-driven operations,
+  // oldest first, whose windows and books this view carries on.
+  chain?: string[];
+  supersedes?: string | null;
+  segments_per_day?: number | null;
 }
 
 export const STATE_TEXT: Record<SeriesState, string> = {

@@ -23,11 +23,17 @@ from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.schema import CreateSchema
 
-from src.solana.providerbudget.sql import SCHEMA, V1_TABLES, metadata, schema_versions
+from src.solana.providerbudget.sql import (
+    SCHEMA,
+    V1_TABLES,
+    V2_TABLES,
+    metadata,
+    schema_versions,
+)
 
 BUDGET_URL_ENV: Final = "SOLANA_BUDGET_DATABASE_URL"
 LEDGER_ID_ENV: Final = "SOLANA_BUDGET_LEDGER_ID"
-VERSION: Final = 1
+VERSION: Final = 2
 
 
 class BudgetIsolationError(RuntimeError):
@@ -123,6 +129,16 @@ async def migrate(
                 version=1,
                 description="Shared provider budget: identity, billing periods, counters, "
                 "reservations, clock watermark, billing records, approvals",
+                applied_at=now(),
+            )
+        )
+    if current < 2:
+        await connection.run_sync(lambda sync: metadata.create_all(sync, tables=list(V2_TABLES)))
+        await connection.execute(
+            schema_versions.insert().values(
+                version=2,
+                description="Plan changes: audited reallocations of the consumers' day shares "
+                "within the unchanged day cap",
                 applied_at=now(),
             )
         )

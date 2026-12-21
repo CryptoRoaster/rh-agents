@@ -152,6 +152,12 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     attest.add_argument("--stated-utc", required=True)
     attest.add_argument("--source", required=True)
     attest.add_argument("--operator", required=True)
+    shares = commands.add_parser("reallocate-shares")
+    for name in ("discovery", "wallet-intel", "atlas", "monitoring"):
+        shares.add_argument(f"--{name}", required=True, type=int)
+    shares.add_argument("--confirm-ledger-id", required=True)
+    shares.add_argument("--operator", required=True)
+    shares.add_argument("--order", required=True)
     args = parser.parse_args(argv)
     engine = None
     try:
@@ -163,8 +169,11 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
                 await migrate(connection)
                 _print({"budget_schema_version": await schema_version(connection)})
                 return 0
-            if await schema_version(connection) is None:
+            version = await schema_version(connection)
+            if version is None:
                 raise LedgerUnavailable("The ledger schema is missing: run `migrate` first")
+            if args.command == "reallocate-shares" and version < 2:
+                raise LedgerUnavailable("Reallocation needs budget schema 2: run `migrate` first")
         if args.command == "init":
             ledger_id = await init_ledger(sessions, label=args.label, now=datetime.now(UTC))
             _print({"ledger_id": str(ledger_id), "pin_with": "SOLANA_BUDGET_LEDGER_ID"})
@@ -221,6 +230,21 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
                 now=datetime.now(UTC),
             )
             _print((await budget.status())["billing_statements"])
+            return 0
+        if args.command == "reallocate-shares":
+            if args.confirm_ledger_id != str(budget.ledger_id):
+                raise BudgetRefused("LEDGER_ID_NOT_CONFIRMED")
+            reallocated = await budget.reallocate_shares(
+                {
+                    "DISCOVERY": args.discovery,
+                    "WALLET_INTEL": args.wallet_intel,
+                    "ATLAS": args.atlas,
+                    "MONITORING": args.monitoring,
+                },
+                actor=_name(args.operator),
+                order=_name(args.order),
+            )
+            _print(reallocated)
             return 0
         if args.command == "confirm-clock":
             stated = datetime.fromisoformat(args.stated_utc)

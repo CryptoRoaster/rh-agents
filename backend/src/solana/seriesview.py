@@ -46,6 +46,8 @@ EVENT_KEYS: Final = (
     "discovery",
     "trigger",
     "pacing_ready_at",
+    "supersedes",
+    "segments_per_day",
 )
 CLAIM: Final = (
     "Paper only: virtual books on recorded market states, summed over the series' "
@@ -262,8 +264,33 @@ def series_dirs(base: Path) -> list[Path]:
     return sorted(p for p in folder.iterdir() if p.is_dir() and SERIES_PATTERN.fullmatch(p.name))
 
 
+def series_chain(base: Path, directory: Path, status: Any) -> list[Path]:
+    """The newest series and the event-driven operations it replaced, oldest
+    first (RH-PAPER-BUDGET-OPTIMIZATION-01): a succession keeps its windows and
+    books in one view. Followed only along operations that say they are
+    event-driven and name, by a valid id, a series directory that exists."""
+    from src.solana.live.paperseries import SERIES_PATTERN
+
+    chain, seen, current = [directory], {directory.name}, status
+    while isinstance(current, Mapping) and current.get("operation") == "EVENT":
+        previous = current.get("supersedes")
+        if not isinstance(previous, str) or not SERIES_PATTERN.fullmatch(previous):
+            break
+        folder = base / SERIES_DIR / previous
+        if previous in seen or not folder.is_dir():
+            break
+        earlier = _read_json(folder / "status.json")
+        if not isinstance(earlier, Mapping) or earlier.get("operation") != "EVENT":
+            break
+        chain.insert(0, folder)
+        seen.add(previous)
+        current = earlier
+    return chain
+
+
 def series(base: Path, *, now: datetime) -> dict[str, Any]:
-    """The newest series: its controller state, its windows, its books across them."""
+    """The newest series: its controller state, its windows, its books across them,
+    with the windows of the event-driven operations it replaced."""
     found = series_dirs(base)
     if not found:
         return {
@@ -275,7 +302,13 @@ def series(base: Path, *, now: datetime) -> dict[str, Any]:
         }
     directory = found[-1]
     status = _read_json(directory / "status.json")
-    journal, problem = _journal(directory / "windows.jsonl")
+    chain = series_chain(base, directory, status)
+    journal: list[dict[str, Any]] = []
+    problem = None
+    for folder in chain:
+        rows, found_problem = _journal(folder / "windows.jsonl")
+        journal.extend({**row, "series_id": folder.name} for row in rows)
+        problem = problem or found_problem
     if status is None:
         state, reason = "ERROR", "STATUS_UNREADABLE"
     else:
@@ -305,6 +338,7 @@ def series(base: Path, *, now: datetime) -> dict[str, Any]:
             {},
         )
         item["window_id"] = start.get("window_id")
+        item["series_id"] = start.get("series_id")
         item["slot"] = start.get("slot")
         if directory_of is None:
             item["phase"] = "NO_DIRECTORY"
@@ -337,6 +371,7 @@ def series(base: Path, *, now: datetime) -> dict[str, Any]:
         "view": VIEW,
         "available": True,
         "series_id": directory.name,
+        "chain": [folder.name for folder in chain],
         "state": state,
         "reason": reason,
         "reported_state": None if status is None else status.get("state"),

@@ -87,6 +87,13 @@ export function SeriesPanel() {
         <StatusBadge tone={STATE_TONE[state]}>{STATE_TEXT[state]}</StatusBadge>
         <span className="subtle-label">
           {view.series_id} · nur Paper · trade_release {view.trade_release}
+          {(view.chain?.length ?? 0) > 1 ? (
+            <span data-series-chain>
+              {" "}
+              · löst ab {view.chain?.slice(0, -1).join(", ")} (Fenster und
+              Bücher fortgeführt)
+            </span>
+          ) : null}
         </span>
       </PanelHeading>
       <div className="series-facts">

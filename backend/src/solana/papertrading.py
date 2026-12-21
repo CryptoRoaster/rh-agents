@@ -28,7 +28,7 @@ from typing import Any, Final
 
 ROOT_ENV: Final = "SOLANA_PAPER_PILOT_ROOT"
 DEFAULT_ROOT: Final = Path.home() / ".local" / "share" / "rh-solana-intelligence"
-PILOT_DIR: Final = re.compile(r"^stream-paper-pilot-(\d{2})$")
+PILOT_DIR: Final = re.compile(r"^stream-paper-pilot-(\d{2,3})$")
 RULES: Final = ("AGENTS", "FLOW_MOMENTUM", "FIRST_SECURE_INSTANT")
 LABEL: Final = "HYPOTHETICAL_NOT_EXECUTABLE (virtual book, no order, no fill on any chain)"
 VIEW: Final = "paper-trading-view-v1"
@@ -88,7 +88,8 @@ def pilot_dirs(base: Path) -> list[Path]:
     if not base.is_dir():
         return []
     found = [p for p in base.iterdir() if PILOT_DIR.match(p.name) and p.is_dir()]
-    return sorted(found, key=lambda p: p.name)
+    # By number: stream-paper-pilot-100 comes after -99.
+    return sorted(found, key=_number)
 
 
 @dataclass(frozen=True)

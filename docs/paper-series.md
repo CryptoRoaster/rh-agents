@@ -145,3 +145,44 @@ uv run python -m src.solana.live.paperseries issue --series-id RH_SOLANA_STREAM_
   --supersedes RH_SOLANA_STREAM_PAPER_SERIES_01 --operator paper-series
 ops/paper-series/start.sh RH_SOLANA_STREAM_PAPER_SERIES_02 <pilot.env>
 ```
+
+## Budget optimisation (RH-PAPER-BUDGET-OPTIMIZATION-01)
+
+The first event-driven operation stopped for its budget, not for the market. The
+MONITORING share of the Helius day (1000 of 20000) paid for about three segments a
+day, one of them held back for open positions. The other consumers' shares
+(DISCOVERY 13000, WALLET_INTEL 5000, ATLAS 1000) were last used on 2026-12-16,
+2026-12-08 and never.
+
+- **Reallocate, don't raise.** `providerbudget.cli reallocate-shares` names every
+  consumer's new day share.
+  - The shares are validated as a plan is: none negative, together within the
+    unchanged day cap. The day, month and billing caps never change.
+  - A share is never set below what its consumer already reserved today.
+  - Today's share rows take the new shares at once; a raised share's exhausted row
+    reopens.
+  - Every change is recorded in `pb_plan_changes` (budget schema 2,
+    `providerbudget.cli migrate`) with actor, order and the plan before and after.
+- **Segments per day are a term of the approval** (`issue --segments-per-day`,
+  1..48, default 8). The credit ceiling is at most days × segments × 321.
+- **A succession loses nothing.**
+  - An event-driven operation may replace another (`--supersedes`). It never
+    outlasts it (`SERIES_OUTLASTS_SUPERSEDED`; issue with `--starts-at` and `--days`
+    so that it ends with the replaced one).
+  - On its first step it takes over the open positions of the replaced operation's
+    `carry.json` (`CARRY_TAKEN_OVER`); the old file is left as it was.
+  - The dashboard follows the chain of replaced event-driven operations, so their
+    windows and books stay in one view.
+- **Pilot numbers** run to 999 (`stream-paper-pilot-100` on), ordered by number.
+
+```bash
+# the switch, after approval (controller of the running operation stopped first)
+uv run python -m src.solana.providerbudget.cli migrate
+uv run python -m src.solana.providerbudget.cli reallocate-shares --discovery 2000 \
+  --wallet-intel 1000 --atlas 1000 --monitoring 16000 --confirm-ledger-id <id> \
+  --operator paper-series --order RH-PAPER-BUDGET-OPTIMIZATION-01
+uv run python -m src.solana.live.paperseries issue --series-id RH_SOLANA_STREAM_PAPER_SERIES_03 \
+  --confirm-series-id RH_SOLANA_STREAM_PAPER_SERIES_03 --starts-at <02's start> --days 6 \
+  --segments-per-day 48 --credit-ceiling <N> --supersedes RH_SOLANA_STREAM_PAPER_SERIES_02 \
+  --operator paper-series
+```

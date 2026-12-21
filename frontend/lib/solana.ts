@@ -1044,7 +1044,7 @@ const ALLOWED = [
   /^depth$/,
   // Paper trading of the stream paper pilots (their own run directories).
   /^paper-trading$/,
-  /^paper-trading\/stream-paper-pilot-[0-9]{2}$/,
+  /^paper-trading\/stream-paper-pilot-[0-9]{2,3}$/,
   // The continuous paper series (controller status, windows, books across them).
   /^paper-series$/,
 ];
