@@ -227,3 +227,83 @@ describe("continuous paper series panel", () => {
     expect(solanaTarget(["paper-series", "..", "status"], empty)).toBeNull();
   });
 });
+
+describe("event-driven paper operation", () => {
+  const event = (state: SeriesState, changes: Partial<SeriesView> = {}) =>
+    series(state, {
+      operation: "EVENT",
+      reason: "NO_CANDIDATE",
+      next_window_at: null,
+      series: {
+        starts_at: "2026-12-20T21:00:00+00:00",
+        ends_at: "2026-12-27T21:00:00+00:00",
+        max_windows: 56,
+        max_windows_per_day: 8,
+        slots_utc: null,
+      },
+      open_positions: { positions: 1, by_rule: { AGENTS: 1 }, curves: ["m"] },
+      credits: { spent_reserved: 642, ceiling: 6420 },
+      discovery: {
+        state: "DISCOVERY",
+        reason: null,
+        updated_at: "2026-12-21T12:00:00+00:00",
+        connected_since: "2026-12-21T11:00:00+00:00",
+        last_claim_at: "2026-12-21T11:59:58+00:00",
+        usage: { messages: 1200, claims: 1180, reconnects: 0 },
+        limits: { day_messages: 250000, day_reconnects: 200 },
+        credits: 0,
+      },
+      trigger: null,
+      ...changes,
+    });
+
+  it.each([
+    "DISCOVERY",
+    "SCANNING",
+    "FOLLOWING",
+    "PAPER_POSITION_OPEN",
+    "WAITING_FOR_BUDGET",
+  ] as SeriesState[])(
+    "shows %s without a fixed trading time",
+    async (state) => {
+      serve(event(state));
+      const { container } = render(<SeriesPanel />);
+      await waitFor(() =>
+        expect(screen.getByText(STATE_TEXT[state])).toBeTruthy(),
+      );
+      expect(container.textContent).not.toContain("Nächstes Fenster");
+      expect(container.textContent).not.toContain("Slots UTC");
+      expect(container.textContent).toContain("keine feste Uhrzeit");
+      expect(container.querySelector("[data-series-event]")).toBeTruthy();
+    },
+  );
+
+  it("shows the free discovery, open positions and the credit ceiling", async () => {
+    serve(event("DISCOVERY"));
+    const { container } = render(<SeriesPanel />);
+    await waitFor(() => expect(screen.getByText("verbunden")).toBeTruthy());
+    const facts = container.querySelector("[data-series-event]");
+    expect(facts?.textContent).toContain("0 Credits");
+    expect(facts?.textContent).toContain("1.180 neue Kurven");
+    expect(facts?.textContent).toContain("642 / 6.420");
+    expect(facts?.textContent).toContain("kein erfundener");
+    expect(
+      container.querySelector("[data-series-trigger]")?.textContent,
+    ).toContain("offene Position");
+  });
+
+  it("names a running segment's trigger", async () => {
+    serve(
+      event("SCANNING", {
+        open_positions: { positions: 0, by_rule: {}, curves: [] },
+        trigger: { reason: "CANDIDATES", count: 3 },
+      }),
+    );
+    const { container } = render(<SeriesPanel />);
+    await waitFor(() =>
+      expect(
+        container.querySelector("[data-series-trigger]")?.textContent,
+      ).toContain("läuft: 3 Kandidaten"),
+    );
+  });
+});

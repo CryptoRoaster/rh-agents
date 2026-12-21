@@ -362,8 +362,12 @@ def _position(
     found: dict[str, Any] = {
         "rule": rule,
         "follow": item.get("follow"),
-        "mint": mints.get(int(item.get("follow") or 0)),
+        "mint": item.get("mint") or mints.get(int(item.get("follow") or 0)),
         "status": "CLOSED" if evidenced else "UNRESOLVED",
+        # event-driven segments: the segment that opened it, and whether it was
+        # handed on open (never closed at a segment's end)
+        "origin": item.get("origin"),
+        "carried": bool((exit_ or {}).get("carried")),
         "entry": {
             "decision_at": item.get("decision_at"),
             "fill_at": item.get("fill_at"),

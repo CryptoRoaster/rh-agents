@@ -60,6 +60,10 @@ CALIBRATION_LAUNCHER = SOLANA / "live" / "calibration.py"
 VERSION_PROBE_LAUNCHER = SOLANA / "live" / "version_probe.py"
 STREAM_PROBE_LAUNCHER = SOLANA / "live" / "stream_probe.py"
 STREAM_PILOT_LAUNCHER = SOLANA / "live" / "stream_pilot.py"
+# The event-driven operation's free discovery (RH-EVENT-DRIVEN-PAPER-TRADING-01):
+# PumpPortal `subscribeNewToken` only; imports the network module once, in its
+# command, after the series directory and the kill switch are checked.
+EVENT_WATCH = SOLANA / "live" / "eventwatch.py"
 # The PumpPortal connection probe: imports the network module once, inside its
 # one authorised series, after every check.
 PROBE = SOLANA / "live" / "probe.py"
@@ -125,6 +129,7 @@ def test_only_the_approved_live_command_imports_the_network_module():
         STREAM_PROBE_LAUNCHER,
         STREAM_PILOT_LAUNCHER,
         PROBE,
+        EVENT_WATCH,
     }
     assert sum(1 for path, _ in importers if path == PILOT_LAUNCHER) == 1
     assert sum(1 for path, _ in importers if path == CALIBRATION_LAUNCHER) == 1
@@ -132,7 +137,21 @@ def test_only_the_approved_live_command_imports_the_network_module():
     assert sum(1 for path, _ in importers if path == VERSION_PROBE_LAUNCHER) == 1
     assert sum(1 for path, _ in importers if path == STREAM_PROBE_LAUNCHER) == 1
     assert sum(1 for path, _ in importers if path == STREAM_PILOT_LAUNCHER) == 1
-    assert len(importers) == 8
+    assert sum(1 for path, _ in importers if path == EVENT_WATCH) == 1
+    assert len(importers) == 9
+    watch = EVENT_WATCH.read_text()
+    watch_tree = ast.parse(watch)
+    for path, node in importers:
+        if path == EVENT_WATCH:
+            assert ast.dump(node) not in {ast.dump(item) for item in watch_tree.body}
+    watch_command = watch[watch.index("async def run(argv") :]
+    watch_import = watch_command.index("from src.solana.live import net")
+    assert all(
+        watch_command.index(item) < watch_import
+        for item in ("SERIES_DIR_MISSING", "STOP_FILE_PRESENT")
+    )
+    assert "subscribeTokenTrade" not in watch and "api-key" not in watch.lower()
+    importers = [item for item in importers if item[0] != EVENT_WATCH]
     for launcher in (STREAM_PROBE_LAUNCHER, STREAM_PILOT_LAUNCHER):
         stream_probe = launcher.read_text()
         stream_tree = ast.parse(stream_probe)

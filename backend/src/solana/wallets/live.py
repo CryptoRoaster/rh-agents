@@ -146,6 +146,9 @@ CONSUMER_PATTERNS: Final = {
     "STREAM_PILOT": re.compile(r"src[./]solana[./]live[./]stream_pilot\b.*\brun\b"),
     # The PumpPortal connection probe (one connection: never beside an observer).
     "PUMPPORTAL_PROBE": re.compile(r"src[./]solana[./]live[./]probe\b.*\bpumpportal\b"),
+    # The event-driven operation's free discovery (one PumpPortal connection):
+    # never beside a run that opens its own (RH-EVENT-DRIVEN-PAPER-TRADING-01).
+    "EVENT_DISCOVERY": re.compile(r"src[./]solana[./]live[./]eventwatch\b.*\brun\b"),
 }
 
 

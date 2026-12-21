@@ -11,8 +11,9 @@ Across windows (`aggregate`):
   when its positions are shown (the study's AGENTS book, the other two only on
   a recompute MATCH) and add up to the book's own total; a running window is
   shown apart as provisional and never added;
-- each run counts once (by run id) and each position once (run, book,
-  follow, mint, entry fill);
+- each run counts once (by run id) and each position once (book, mint, entry
+  fill): a position an event-driven segment handed on open is counted in the
+  newest window that shows it (where it closed, or is still open), never twice;
 - a position without a proven exit stays unresolved: it is counted, never
   valued, never closed at the window's end;
 - drawdown is over the realized results in exit order across windows.
@@ -29,7 +30,23 @@ from src.solana import papertrading as pt
 VIEW: Final = "paper-series-view-v1"
 SERIES_DIR: Final = "paper-series"
 STALE_MIN_SECONDS: Final = 180.0
-WAITING_OR_RUNNING: Final = ("RUNNING", "WAITING_FOR_BUDGET", "WAITING_FOR_NEXT_WINDOW")
+WAITING_OR_RUNNING: Final = (
+    "RUNNING",
+    "WAITING_FOR_BUDGET",
+    "WAITING_FOR_NEXT_WINDOW",
+    "DISCOVERY",
+    "SEGMENT_RUNNING",
+    "PAPER_POSITION_OPEN",
+)
+# What the event-driven controller reports beside its state (passed through).
+EVENT_KEYS: Final = (
+    "operation",
+    "open_positions",
+    "credits",
+    "discovery",
+    "trigger",
+    "pacing_ready_at",
+)
 CLAIM: Final = (
     "Paper only: virtual books on recorded market states, summed over the series' "
     "evidenced windows. No order, no fill on any chain, no wallet. A small sample "
@@ -79,15 +96,25 @@ def effective_state(status: Mapping[str, Any], now: datetime) -> tuple[str, str]
     return state, reason
 
 
-def _position_key(run_id: str, position: Mapping[str, Any]) -> tuple[Any, ...]:
+def _position_key(position: Mapping[str, Any]) -> tuple[Any, ...]:
     entry = position.get("entry") or {}
-    return (
-        run_id,
-        position.get("rule"),
-        position.get("follow"),
-        position.get("mint"),
-        entry.get("fill_at"),
-    )
+    return (position.get("rule"), position.get("mint"), entry.get("fill_at"))
+
+
+def _newest_windows(views: Sequence[Mapping[str, Any]]) -> dict[tuple[Any, ...], int]:
+    """Per position, the newest evidenced window that shows it."""
+    newest: dict[tuple[Any, ...], int] = {}
+    runs: set[str] = set()
+    for index, view in enumerate(views):
+        if (view.get("status") or {}).get("phase") != "COMPLETED" or view.get("study") is None:
+            continue
+        if str(view.get("run_id")) in runs:
+            continue  # a run seen again is not counted (RUN_COUNTED_ALREADY)
+        runs.add(str(view.get("run_id")))
+        for book in view.get("books") or []:
+            for position in book.get("positions") or []:
+                newest[_position_key(position)] = index
+    return newest
 
 
 def aggregate(views: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -123,7 +150,8 @@ def aggregate(views: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "run_seconds": 0,
     }
     verdicts: dict[str, dict[str, int]] = {}
-    for view in views:
+    newest = _newest_windows(views)
+    for index, view in enumerate(views):
         pilot = str(view.get("id"))
         phase = (view.get("status") or {}).get("phase")
         run_id = str(view.get("run_id"))
@@ -165,18 +193,22 @@ def aggregate(views: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                     {"pilot": pilot, "rule": rule, "reason": "BOOK_POSITIONS_NOT_SHOWN"}
                 )
                 continue
-            done = [p for p in positions if p.get("status") == "CLOSED"]
+            every = [p for p in positions if p.get("status") == "CLOSED"]
             total = sum(
-                int((p.get("result") or {}).get("pnl_after_all_costs_lamports") or 0) for p in done
+                int((p.get("result") or {}).get("pnl_after_all_costs_lamports") or 0) for p in every
             )
             if total != int(book.get("pnl_after_all_costs_lamports") or 0):
                 excluded.append({"pilot": pilot, "rule": rule, "reason": "BOOK_TOTAL_DIFFERS"})
                 continue
-            keys = [_position_key(run_id, p) for p in positions]
+            keys = [_position_key(p) for p in positions]
             if len(set(keys)) != len(keys) or seen_positions & set(keys):
                 excluded.append({"pilot": pilot, "rule": rule, "reason": "POSITION_TWICE"})
                 continue
+            # A position handed on open is counted where it shows last.
+            positions = [p for p in positions if newest.get(_position_key(p)) == index]
+            keys = [_position_key(p) for p in positions]
             seen_positions.update(keys)
+            done = [p for p in positions if p.get("status") == "CLOSED"]
             into = books[rule]
             into["windows_counted"] += 1
             into["entries"] += len(positions)
@@ -286,8 +318,16 @@ def series(base: Path, *, now: datetime) -> dict[str, Any]:
         item["books"] = pt._summary(view)["books"]
         windows.append(item)
         if view["status"]["phase"] == "RUNNING":
-            current = {"pilot": name, "provisional": True, "live": view.get("live")}
+            follows = (view.get("activity") or {}).get("follows") or []
+            current = {
+                "pilot": name,
+                "provisional": True,
+                "live": view.get("live"),
+                "following": any(f.get("release_reason") is None for f in follows),
+            }
         views.append(view)
+    if state == "SEGMENT_RUNNING":
+        state = "FOLLOWING" if current is not None and current.get("following") else "SCANNING"
     skipped = [
         {"slot": r.get("slot"), "reason": r.get("reason"), "at": r.get("at")}
         for r in journal
@@ -309,6 +349,7 @@ def series(base: Path, *, now: datetime) -> dict[str, Any]:
         "skipped_slots": skipped[-20:],
         "journal_problem": problem,
         "cumulative": aggregate(views),
+        **{key: None if status is None else status.get(key) for key in EVENT_KEYS},
         "label": pt.LABEL,
         "claim": CLAIM,
         "trade_release": "NOT_GRANTED",

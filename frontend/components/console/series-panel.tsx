@@ -19,6 +19,25 @@ import { PanelHeading, StatusBadge } from "./ui";
 // controller's state, the next window, the remaining budget and the books
 // summed over the evidenced windows only. A running window is shown apart as
 // provisional; an unresolved position is counted, never valued.
+function eventTrigger(view: SeriesView, state: string): string {
+  if (state === "SCANNING" || state === "FOLLOWING")
+    return view.trigger?.reason === "OPEN_POSITIONS"
+      ? "läuft: offene Position"
+      : `läuft: ${num(view.trigger?.count ?? null)} Kandidaten`;
+  if (state === "STOPPED" || state === "ERROR") return "kein Segment";
+  if (state === "PAPER_POSITION_OPEN" || (view.open_positions?.positions ?? 0))
+    return "sobald Budget frei: offene Position";
+  return "bei liquidem Kandidaten";
+}
+
+function discoveryText(view: SeriesView): string {
+  const d = view.discovery;
+  if (!d) return "nicht belegt";
+  if (d.state === "DISCOVERY") return "verbunden";
+  if (d.state === "ENDED") return "pausiert (Segment oder Stopp)";
+  return d.reason ? `${d.state} · ${d.reason}` : d.state;
+}
+
 export function SeriesPanel() {
   const polled = usePoll<SeriesView>(SERIES_PATH, 15_000, 0);
   if (polled.state === "loading")
@@ -57,6 +76,7 @@ export function SeriesPanel() {
   const windows = view.windows ?? [];
   const budget = view.budget;
   const series = view.series;
+  const event = view.operation === "EVENT";
   return (
     <section
       className="panel series-panel"
@@ -75,22 +95,33 @@ export function SeriesPanel() {
           <strong data-series-reason>{reasonText(view.reason)}</strong>
           <small>Letzte Meldung {when(view.updated_at)}</small>
         </div>
+        {event ? (
+          <div data-series-trigger>
+            <h3>Auslöser</h3>
+            <strong>{eventTrigger(view, state)}</strong>
+            <small>
+              keine feste Uhrzeit · max. {series?.max_windows_per_day ?? "–"}{" "}
+              Segmente je Tag
+            </small>
+          </div>
+        ) : (
+          <div>
+            <h3>Nächstes Fenster</h3>
+            <strong>
+              {state === "RUNNING"
+                ? "läuft jetzt"
+                : state === "STOPPED" || state === "ERROR"
+                  ? "keines geplant"
+                  : when(view.next_window_at)}
+            </strong>
+            <small>
+              Slots UTC {(series?.slots_utc ?? []).join(" · ") || "–"} · max.{" "}
+              {series?.max_windows_per_day ?? "–"} je Tag
+            </small>
+          </div>
+        )}
         <div>
-          <h3>Nächstes Fenster</h3>
-          <strong>
-            {state === "RUNNING"
-              ? "läuft jetzt"
-              : state === "STOPPED" || state === "ERROR"
-                ? "keines geplant"
-                : when(view.next_window_at)}
-          </strong>
-          <small>
-            Slots UTC {(series?.slots_utc ?? []).join(" · ") || "–"} · max.{" "}
-            {series?.max_windows_per_day ?? "–"} je Tag
-          </small>
-        </div>
-        <div>
-          <h3>Fenster</h3>
+          <h3>{event ? "Segmente" : "Fenster"}</h3>
           <strong>
             {num(windows.length)} / {num(series?.max_windows ?? null)}
           </strong>
@@ -107,13 +138,41 @@ export function SeriesPanel() {
           </strong>
           <small>
             {budget
-              ? `${num(budget.needed)} je Fenster nötig · knappste Grenze ${capName(budget.binding)}${
+              ? `${num(budget.needed)} je ${event ? "Segment" : "Fenster"} nötig · knappste Grenze ${capName(budget.binding)}${
                   budget.reset_at ? ` · frei ab ${when(budget.reset_at)}` : ""
                 }`
               : "noch keine Budgetprüfung"}
           </small>
         </div>
       </div>
+      {event ? (
+        <div className="series-facts" data-series-event>
+          <div>
+            <h3>Kostenlose Discovery</h3>
+            <strong>{discoveryText(view)}</strong>
+            <small>
+              PumpPortal subscribeNewToken · 0 Credits · heute{" "}
+              {num(view.discovery?.usage.claims ?? null)} neue Kurven
+            </small>
+          </div>
+          <div>
+            <h3>Offene Paper-Positionen</h3>
+            <strong>{num(view.open_positions?.positions ?? null)}</strong>
+            <small>
+              werden im nächsten Segment weiter beobachtet · kein erfundener
+              Exit
+            </small>
+          </div>
+          <div>
+            <h3>Credits der Freigabe</h3>
+            <strong>
+              {num(view.credits?.spent_reserved ?? null)} /{" "}
+              {num(view.credits?.ceiling ?? null)}
+            </strong>
+            <small>reserviert (Obergrenze, tatsächlich ≤)</small>
+          </div>
+        </div>
+      ) : null}
       {view.current ? (
         <p className="series-current" role="status">
           Laufendes Fenster{" "}

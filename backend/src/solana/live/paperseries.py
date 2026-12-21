@@ -72,7 +72,19 @@ SERIES_PATTERN: Final = re.compile(r"RH_SOLANA_STREAM_PAPER_SERIES_[0-9]{2}")
 WINDOW_PATTERN: Final = re.compile(r"(RH_SOLANA_STREAM_PAPER_SERIES_[0-9]{2})_W([0-9]{3})")
 # Opened in code by the commit the operator approves; issued (in force) and
 # revoked only in the ledger.
-OPEN_SERIES: Final[frozenset[str]] = frozenset({"RH_SOLANA_STREAM_PAPER_SERIES_01"})
+OPEN_SERIES: Final[frozenset[str]] = frozenset(
+    {"RH_SOLANA_STREAM_PAPER_SERIES_01", "RH_SOLANA_STREAM_PAPER_SERIES_02"}
+)
+# RH-EVENT-DRIVEN-PAPER-TRADING-01: these series run event-driven segments
+# (`paperevent`), no fixed slots; every other open series runs the slots.
+EVENT_SERIES: Final[frozenset[str]] = frozenset({"RH_SOLANA_STREAM_PAPER_SERIES_02"})
+EVENT_ORDER: Final = "RH-EVENT-DRIVEN-PAPER-TRADING-01"
+# At most this many segments start in one UTC day: a bound on the controller,
+# far above what the unchanged MONITORING day share pays for (it binds first).
+EVENT_MAX_SEGMENTS_PER_DAY: Final = 8
+# The financial bound of an event-driven operation, restated from what the
+# slot series was approved for: never more per day than its three windows.
+EVENT_DAY_CREDIT_EQUIVALENT: Final = 3 * 321
 SERIES_SCOPE: Final = "STREAM_PAPER_SERIES"
 # Not a provider method: the series record can never carry a reservation.
 SERIES_METHOD: Final = "paper-series-authorization"
@@ -98,6 +110,16 @@ STATES: Final = (
     "RUNNING",
     "WAITING_FOR_BUDGET",
     "WAITING_FOR_NEXT_WINDOW",
+    "STOPPED",
+    "ERROR",
+)
+# The event-driven operation's controller states (`paperevent`); the dashboard
+# tells SCANNING from FOLLOWING by the running segment's own live state.
+EVENT_STATES: Final = (
+    "DISCOVERY",
+    "SEGMENT_RUNNING",
+    "PAPER_POSITION_OPEN",
+    "WAITING_FOR_BUDGET",
     "STOPPED",
     "ERROR",
 )
@@ -127,6 +149,61 @@ def _doc(value: Mapping[str, Any]) -> dict[str, Any]:
     return dict(_json(value))
 
 
+def is_event_series(series_id: str) -> bool:
+    return series_id in EVENT_SERIES
+
+
+def event_terms(
+    code_sha: str, *, days: int, credit_ceiling: int, supersedes: str
+) -> dict[str, Any]:
+    """What an event-driven operation binds: the code, the runner's unchanged rules,
+    limits and paper terms, its time and its credit ceiling (RH-EVENT-DRIVEN-...)."""
+    from src.solana.live import paperevent as pe
+
+    if not 1 <= days <= MAX_SERIES_DAYS:
+        raise SeriesRefused("SERIES_DAYS_OUT_OF_RANGE")
+    if not 0 < credit_ceiling <= days * EVENT_DAY_CREDIT_EQUIVALENT:
+        raise SeriesRefused("SERIES_CREDIT_CEILING_OUT_OF_RANGE")
+    if not SERIES_PATTERN.fullmatch(supersedes) or supersedes in EVENT_SERIES:
+        raise SeriesRefused("SERIES_SUPERSEDES_INVALID")
+    return _doc(
+        {
+            "kind": SERIES_SCOPE,
+            "mode": "EVENT",
+            "order": EVENT_ORDER,
+            "code_sha": code_sha,
+            "pilot_order": sp.ORDER,
+            "rules": sp.RULES,
+            "consumer": CONSUMER.value,
+            "limits": sp.limits_document(),
+            "paper": dict(sp.PAPER_TERMS),
+            "days": days,
+            "supersedes": supersedes,
+            "credit_ceiling": credit_ceiling,
+            "max_windows": days * EVENT_MAX_SEGMENTS_PER_DAY,
+            "max_windows_per_day": EVENT_MAX_SEGMENTS_PER_DAY,
+            "window_seconds": sp.RUN_SECONDS,
+            "window_credit_limit": sp.MAX_RESERVED_CREDITS,
+            "trigger": pe.trigger_document(),
+            "trade_release": "NOT_GRANTED",
+        }
+    )
+
+
+def terms_of(info: Mapping[str, Any], code_sha: str) -> dict[str, Any]:
+    """The terms a ledger series record must carry for this code (by its mode)."""
+    provenance = info.get("provenance") or {}
+    days = provenance.get("days")
+    if not isinstance(days, int):
+        raise SeriesRefused("SERIES_BINDING_MISMATCH")
+    if is_event_series(str(info["approval_id"])):
+        ceiling, supersedes = provenance.get("credit_ceiling"), provenance.get("supersedes")
+        if not isinstance(ceiling, int) or not isinstance(supersedes, str):
+            raise SeriesRefused("SERIES_BINDING_MISMATCH")
+        return event_terms(code_sha, days=days, credit_ceiling=ceiling, supersedes=supersedes)
+    return series_terms(code_sha, days=days)
+
+
 def series_terms(code_sha: str, *, days: int) -> dict[str, Any]:
     """What a series binds: the code, the runner's unchanged rules and limits, the caps."""
     if not 1 <= days <= MAX_SERIES_DAYS:
@@ -154,7 +231,14 @@ def series_terms(code_sha: str, *, days: int) -> dict[str, Any]:
 
 
 def series_spec(
-    series_id: str, *, code_sha: str, starts_at: datetime, days: int, issued_by: str
+    series_id: str,
+    *,
+    code_sha: str,
+    starts_at: datetime,
+    days: int,
+    issued_by: str,
+    credit_ceiling: int | None = None,
+    supersedes: str | None = None,
 ) -> ApprovalSpec:
     if not SERIES_PATTERN.fullmatch(series_id):
         raise SeriesRefused("SERIES_ID_INVALID")
@@ -174,7 +258,14 @@ def series_spec(
         starts_at=starts_at,
         ends_at=starts_at + timedelta(days=days),
         issued_by=issued_by,
-        provenance=series_terms(code_sha, days=days),
+        provenance=series_terms(code_sha, days=days)
+        if not is_event_series(series_id)
+        else event_terms(
+            code_sha,
+            days=days,
+            credit_ceiling=int(credit_ceiling or 0),
+            supersedes=str(supersedes or ""),
+        ),
     )
 
 
@@ -196,8 +287,7 @@ def check_series(info: Mapping[str, Any] | None, *, code_sha: str, now: datetime
     if list(info["methods"]) != [SERIES_METHOD]:
         raise SeriesRefused("SERIES_METHODS")
     provenance = info.get("provenance") or {}
-    days = provenance.get("days")
-    if not isinstance(days, int) or provenance != series_terms(code_sha, days=days):
+    if provenance != terms_of(info, code_sha):
         raise SeriesRefused("SERIES_BINDING_MISMATCH")
     if now < cal._aware(info["starts_at"]):
         raise SeriesRefused("SERIES_NOT_STARTED")
@@ -246,8 +336,8 @@ async def authorize_window(
     if number > int(info["provenance"]["max_windows"]):
         raise SeriesRefused("SERIES_WINDOWS_EXHAUSTED")
     today = now.date()
-    if sum(1 for w in windows if cal._aware(w["issued_at"]).date() == today) >= (
-        MAX_WINDOWS_PER_DAY
+    if sum(1 for w in windows if cal._aware(w["issued_at"]).date() == today) >= int(
+        info["provenance"]["max_windows_per_day"]
     ):
         raise SeriesRefused("SERIES_DAY_WINDOWS_EXHAUSTED")
     return {"series_id": series_id, "window": number, "series": info}
@@ -471,6 +561,10 @@ class WindowRequest:
     code_sha: str
     clock: ClockReading
     slot: str
+    # Event-driven segments: the free discovery's ranked candidates and the
+    # open paper positions to watch (files the plan reads), else None.
+    candidates: Path | None = None
+    carry: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -508,6 +602,7 @@ def refusal_code(stderr: str) -> str:
 # interpreter, and the system SNTP client (as the single pilots' launch scripts).
 RUNNER_MODULES: Final = frozenset(
     {
+        "src.solana.live.eventwatch",
         "src.solana.live.stream_pilot",
         "src.solana.live.watchdog",
         "src.solana.providerbudget.cli",
@@ -634,6 +729,10 @@ class SubprocessExecutor:
         history: list[str] = []
         for path in request.history:
             history += ["--history-result", str(path)]
+        if request.candidates is not None:
+            history += ["--candidates", str(request.candidates)]
+        if request.carry is not None:
+            history += ["--carry", str(request.carry)]
         code, err = await self._step(
             request, "plan", sp_module, "plan", "--out", str(run / "plan.json"), *history
         )
@@ -795,6 +894,10 @@ class Controller:
     current: dict[str, Any] | None = None
     last_budget: dict[str, Any] | None = None
     series_info: dict[str, Any] | None = None
+    running_state: str = "RUNNING"
+
+    def running_values(self) -> dict[str, Any]:
+        return {}
 
     @property
     def directory(self) -> Path:
@@ -815,7 +918,7 @@ class Controller:
         append_journal(self.journal_path, {"event": event, "at": self.now().isoformat(), **values})
 
     def status(self, state: str, reason: str, **values: Any) -> None:
-        if state not in STATES:
+        if state not in (*STATES, *EVENT_STATES):
             raise ValueError(state)
         series = self.series_info or {}
         provenance = series.get("provenance") or {}
@@ -860,7 +963,7 @@ class Controller:
 
     async def heartbeat(self) -> bool:
         """While a window runs: still allowed? (A revoked series stops the run.)"""
-        self.status("RUNNING", "WINDOW_RUNNING")
+        self.status(self.running_state, "WINDOW_RUNNING", **self.running_values())
         try:
             check_series(
                 await series_record(self.budget, self.series_id),
@@ -1036,6 +1139,34 @@ def single_controller(directory: Path) -> Any:
         os.close(descriptor)
 
 
+def now_in_force(info: Mapping[str, Any]) -> bool:
+    return str(info["state"]) == ApprovalState.ISSUED and datetime.now(UTC) < cal._aware(
+        info["ends_at"]
+    )
+
+
+def other_controllers(root: Path, series_id: str) -> list[str]:
+    """Other series whose controller holds its lock now: never two at once."""
+    busy = []
+    folder = root / SERIES_DIR
+    for path in sorted(folder.iterdir()) if folder.is_dir() else []:
+        if path.name == series_id or not SERIES_PATTERN.fullmatch(path.name):
+            continue
+        lock = path / LOCK_FILE
+        if not lock.exists():
+            continue
+        fd = os.open(lock, os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            busy.append(path.name)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+    return busy
+
+
 def start_check(directory: Path, *, acknowledge_error: bool) -> list[dict[str, Any]]:
     """What a start must not pass over: an ERROR or a window that never ended."""
     status_path = directory / STATUS_FILE
@@ -1066,6 +1197,10 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     issue.add_argument("--days", type=int, default=MAX_SERIES_DAYS)
     issue.add_argument("--starts-at", default=None)
     issue.add_argument("--operator", required=True)
+    # An event-driven operation (EVENT_SERIES): its credit ceiling and the
+    # series it supersedes (which must no longer be in force).
+    issue.add_argument("--credit-ceiling", type=int, default=None)
+    issue.add_argument("--supersedes", default=None)
     revoke = commands.add_parser("revoke")
     revoke.add_argument("--series-id", required=True)
     revoke.add_argument("--confirm-series-id", required=True)
@@ -1116,12 +1251,20 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
         code_sha = code_version(environ)
         if args.command == "issue":
             starts = datetime.now(UTC) if args.starts_at is None else cal._utc(args.starts_at)
+            if is_event_series(args.series_id):
+                old = await series_record(budget, str(args.supersedes or ""))
+                if old is None:
+                    raise SeriesRefused("SUPERSEDED_SERIES_UNKNOWN")
+                if now_in_force(old):
+                    raise SeriesRefused("SUPERSEDED_SERIES_STILL_IN_FORCE")
             spec = series_spec(
                 args.series_id,
                 code_sha=code_sha,
                 starts_at=starts,
                 days=args.days,
                 issued_by=args.operator[:80],
+                credit_ceiling=args.credit_ceiling,
+                supersedes=args.supersedes,
             )
             await budget.issue(spec)
             _print(await series_record(budget, args.series_id))
@@ -1143,6 +1286,23 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
                         "code": "CONTROLLER_RESTARTED_ACKNOWLEDGED",
                     },
                 )
+            if is_event_series(args.series_id):
+                from src.solana.live import paperevent as pe
+
+                busy = other_controllers(_root(environ), args.series_id)
+                if busy:
+                    raise SeriesRefused("OTHER_CONTROLLER_RUNNING")
+                return await pe.EventController(
+                    budget=budget,
+                    series_id=args.series_id,
+                    root=_root(environ),
+                    code_sha=code_sha,
+                    executor=SubprocessExecutor(environ),
+                    clock_reader=_clock_reader,
+                    watcher=pe.WatcherProcess(directory, dict(environ)),
+                ).run()
+            if other_controllers(_root(environ), args.series_id):
+                raise SeriesRefused("OTHER_CONTROLLER_RUNNING")
             controller = Controller(
                 budget=budget,
                 series_id=args.series_id,

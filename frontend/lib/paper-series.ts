@@ -12,7 +12,23 @@ export type SeriesState =
   | "WAITING_FOR_BUDGET"
   | "WAITING_FOR_NEXT_WINDOW"
   | "STOPPED"
-  | "ERROR";
+  | "ERROR"
+  // the event-driven operation (RH-EVENT-DRIVEN-PAPER-TRADING-01)
+  | "DISCOVERY"
+  | "SCANNING"
+  | "FOLLOWING"
+  | "PAPER_POSITION_OPEN";
+
+export interface EventDiscovery {
+  state: string;
+  reason: string | null;
+  updated_at: string | null;
+  connected_since: string | null;
+  last_claim_at: string | null;
+  usage: { messages: number; claims: number; reconnects: number };
+  limits: { day_messages: number; day_reconnects: number };
+  credits: number;
+}
 
 export interface SeriesBook {
   rule: Rule;
@@ -82,6 +98,20 @@ export interface SeriesView {
     excluded: { pilot: string; rule?: string; reason: string }[];
   };
   trade_release: string;
+  operation?: "EVENT" | null;
+  open_positions?: {
+    positions: number;
+    by_rule: Record<string, number>;
+    curves: string[];
+  } | null;
+  credits?: { spent_reserved: number; ceiling: number | null } | null;
+  discovery?: EventDiscovery | null;
+  trigger?: {
+    reason: string;
+    count?: number;
+    best?: { mint: string; provider_real_sol_lamports: number };
+  } | null;
+  pacing_ready_at?: string | null;
 }
 
 export const STATE_TEXT: Record<SeriesState, string> = {
@@ -90,6 +120,10 @@ export const STATE_TEXT: Record<SeriesState, string> = {
   WAITING_FOR_NEXT_WINDOW: "Wartet auf nächstes Fenster",
   STOPPED: "Gestoppt",
   ERROR: "Fehler – gestoppt, kein automatischer Neustart",
+  DISCOVERY: "Discovery – sucht Marktchancen",
+  SCANNING: "Prüft Kandidaten",
+  FOLLOWING: "Verfolgt eine Kurve",
+  PAPER_POSITION_OPEN: "Paper-Position offen",
 };
 
 export const STATE_TONE: Record<SeriesState, Tone> = {
@@ -98,6 +132,10 @@ export const STATE_TONE: Record<SeriesState, Tone> = {
   WAITING_FOR_NEXT_WINDOW: "blue",
   STOPPED: "slate",
   ERROR: "red",
+  DISCOVERY: "cyan",
+  SCANNING: "blue",
+  FOLLOWING: "green",
+  PAPER_POSITION_OPEN: "purple",
 };
 
 const REASON_TEXT: Record<string, string> = {
@@ -118,6 +156,14 @@ const REASON_TEXT: Record<string, string> = {
   DAY: "Tagesbudget ausgeschöpft",
   MONTH: "Monatsbudget ausgeschöpft",
   BILLING: "Abrechnungsperiode ausgeschöpft oder nicht registriert",
+  NO_CANDIDATE: "kein liquider Kandidat in der Discovery",
+  BUDGET_PACING: "Budget über den Tag verteilt",
+  RESERVE_FOR_OPEN_POSITIONS: "Reserve für offene Positionen",
+  DAY_SEGMENTS_EXHAUSTED: "Tagesgrenze der Segmente erreicht",
+  SEGMENT_STARTING: "Segment startet",
+  CARRY_PENDING: "offene Position wird weiter beobachtet",
+  CREDIT_CEILING_REACHED: "Credit-Obergrenze der Freigabe erreicht",
+  CLOCK_SOURCE_UNAVAILABLE: "Zeitquelle nicht erreichbar",
 };
 
 export function seriesState(view: SeriesView): SeriesState | null {
