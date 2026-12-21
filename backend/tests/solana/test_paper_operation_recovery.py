@@ -382,6 +382,45 @@ def test_a_second_controller_of_the_same_series_is_refused(tmp_path: Path) -> No
                 pass
 
 
+def test_series_04_succeeds_03_without_outlasting_it() -> None:
+    """The fixed code runs as SERIES_03's successor: same end, its open positions
+    taken over, the credits it reserved off the ceiling (RECOVERY-01)."""
+    start = Clock()()
+    old = ps.series_spec(
+        "RH_SOLANA_STREAM_PAPER_SERIES_03",
+        code_sha="f" * 40,
+        starts_at=start,
+        days=6,
+        issued_by="paper-series",
+        credit_ceiling=89_238,
+        supersedes="RH_SOLANA_STREAM_PAPER_SERIES_02",
+        segments_per_day=48,
+    )
+    record = {
+        "approval_id": old.approval_id,
+        "state": ApprovalState.ISSUED,
+        "ends_at": old.ends_at,
+        "provenance": old.provenance,
+    }
+
+    def successor(days: int) -> Any:
+        return ps.series_spec(
+            "RH_SOLANA_STREAM_PAPER_SERIES_04",
+            code_sha=SHA,
+            starts_at=start,
+            days=days,
+            issued_by="paper-series",
+            credit_ceiling=89_238 - 1_997,
+            supersedes="RH_SOLANA_STREAM_PAPER_SERIES_03",
+            segments_per_day=48,
+        )
+
+    assert ps.is_event_series("RH_SOLANA_STREAM_PAPER_SERIES_04")
+    ps.check_succession(record, successor(6))
+    with pytest.raises(ps.SeriesRefused, match="SERIES_OUTLASTS_SUPERSEDED"):
+        ps.check_succession(record, successor(7))
+
+
 # -- the dashboard ---------------------------------------------------------------------------------
 
 CRASH_LOG = """=== start RH_SOLANA_STREAM_PAPER_SERIES_02 head=f44dd38 2026-12-21T10:19:17Z ===

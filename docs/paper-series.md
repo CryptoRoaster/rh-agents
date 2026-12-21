@@ -217,3 +217,9 @@ hands over to the imported module.
 - **Not covered**: the controller process itself dying (power, reboot,
   `kill -9`). Nothing restarts it; a start after such an end passes the start
   check only when no window was left open (else `--acknowledge-error`).
+- **Succession for the fixed code.** An approval binds exactly its code
+  (`check_series`), so SERIES_03 (bound to `f44dd38`) cannot run the recovered
+  controller. `RH_SOLANA_STREAM_PAPER_SERIES_04` is opened in code to succeed it
+  under the same terms: same start and end (`--starts-at <03's start> --days 6`),
+  48 segments a day, credit ceiling 03's ceiling less what 03 reserved, its open
+  positions taken over (`CARRY_TAKEN_OVER`).
