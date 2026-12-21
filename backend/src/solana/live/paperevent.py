@@ -34,6 +34,16 @@ The free discovery and a segment never run at once: the watcher is ended and
 its exit awaited before a segment starts. Kill switch, revocation, expiry and
 errors behave as in the slot series (`paperseries`): no automatic restart.
 
+**Recovery** (RH-PAPER-OPERATION-RECOVERY-01). A temporary fault between
+segments (the ledger database, the network, the host clock: `transient`) does
+not end the operation: the controller reports RECOVERING, waits
+(`RECOVERY_BACKOFF_SECONDS`) and runs its full check again (series approval,
+windows, ceiling, budget) before anything else. It gives up, as an ERROR, after
+`len(RECOVERY_BACKOFF_SECONDS)` faults in a row or `RECOVERY_DAY_LIMIT` in a UTC
+day. Never retried: any other fault (refusals, inconsistent data, a bug) and
+any fault while a segment is in hand; they end the controller as an ERROR with
+their cause in the status.
+
 PAPER only. `trade_release` stays NOT_GRANTED; SENTINEL is unchanged.
 """
 
@@ -47,12 +57,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
+
 from src.solana.live import calibration as cal
 from src.solana.live import eventwatch as ew
 from src.solana.live import paperseries as ps
 from src.solana.live import pilotfeed as pf
 from src.solana.live import stream_pilot as sp
 from src.solana.providerbudget.ledger import ApprovalState
+from src.solana.providerbudget.persistence import LedgerUnavailable
 
 CANDIDATE_MAX_AGE_SECONDS: Final = 600.0
 CANDIDATE_MIN_REAL_LAMPORTS: Final = pf.MIN_LIQUIDITY_LAMPORTS
@@ -66,6 +79,11 @@ CLOCK_ATTEMPTS: Final = 3
 CLOCK_ATTEMPT_GAP_SECONDS: Final = 5.0
 CLOCK_RETRY_SECONDS: Final = 60.0
 WATCHER_STOP_SECONDS: Final = 20.0
+# Temporary faults between segments: waits before the next full check, one per
+# fault in a row; one more in a row, or more than the day limit, is an ERROR.
+RECOVERY_BACKOFF_SECONDS: Final = (30.0, 60.0, 120.0, 240.0, 480.0)
+RECOVERY_DAY_LIMIT: Final = 24
+FAULT_DETAIL_CHARS: Final = 200
 CARRY_FILE: Final = "carry.json"
 SEGMENT_INPUTS: Final = "segments"
 PACING_RULE: Final = "PACING_V1"
@@ -97,6 +115,21 @@ def pacing_gap(available: int, needed: int, now: datetime) -> float:
     left = (_next_midnight(now) - now).total_seconds()
     affordable = max(0, (available - RESERVE_SEGMENTS * needed) // max(1, needed))
     return left / max(1, affordable)
+
+
+def transient(error: BaseException) -> bool:
+    """A fault that passes by itself: the ledger database or the network not
+    answering, the host clock not answering. Refusals, inconsistent data and
+    every other fault are not (they stop the operation)."""
+    if isinstance(error, DBAPIError):
+        return isinstance(error, (OperationalError, InterfaceError)) or bool(
+            error.connection_invalidated
+        )
+    return isinstance(error, (LedgerUnavailable, ps.ClockUnavailable, OSError, TimeoutError))
+
+
+def fault_of(error: BaseException) -> dict[str, str]:
+    return {"error": type(error).__name__, "detail": str(error)[:FAULT_DETAIL_CHARS]}
 
 
 def _next_midnight(now: datetime) -> datetime:
@@ -251,6 +284,8 @@ class EventController(ps.Controller):
     trigger: dict[str, Any] | None = None
     running_state: str = "SEGMENT_RUNNING"
     succession_checked: bool = False
+    faults_in_row: int = 0
+    recoveries: dict[str, int] = field(default_factory=dict)
 
     @property
     def carry_path(self) -> Path:
@@ -325,12 +360,47 @@ class EventController(ps.Controller):
         self.journal("CONTROLLER_STARTED", pid=os.getpid(), code_sha=self.code_sha, mode="EVENT")
         try:
             while True:
-                code = await self.step()
+                try:
+                    code = await self.step()
+                except Exception as error:  # noqa: BLE001 - recovered or recorded as the cause
+                    code = await self.recover(error)
+                else:
+                    if self.faults_in_row:
+                        self.journal("RECOVERED", after=self.faults_in_row)
+                        self.faults_in_row = 0
                 if code is not None:
                     return code
         finally:
             if self.watcher is not None:
                 await self.watcher.stop()
+
+    async def recover(self, error: Exception) -> int | None:
+        """A fault out of a step: waited out when temporary and between segments
+        (bounded), else the operation ends as an ERROR naming it."""
+        fault = fault_of(error)
+        if self.current is not None or not transient(error):
+            where = "SEGMENT" if self.current is not None else "CONTROLLER"
+            return self.finish("ERROR", f"{where}_FAILED:{fault['error']}", failure=fault)
+        day = self.now().date().isoformat()
+        self.recoveries = {day: self.recoveries.get(day, 0) + 1}
+        self.faults_in_row += 1
+        if (
+            self.faults_in_row > len(RECOVERY_BACKOFF_SECONDS)
+            or self.recoveries[day] > RECOVERY_DAY_LIMIT
+        ):
+            return self.finish("ERROR", f"RECOVERY_EXHAUSTED:{fault['error']}", failure=fault)
+        wait = RECOVERY_BACKOFF_SECONDS[self.faults_in_row - 1]
+        recovery = {
+            **fault,
+            "attempt": self.faults_in_row,
+            "max_attempts": len(RECOVERY_BACKOFF_SECONDS),
+            "today": self.recoveries[day],
+            "day_limit": RECOVERY_DAY_LIMIT,
+            "retry_at": (self.now() + timedelta(seconds=wait)).isoformat(),
+        }
+        self.journal("RECOVERY", **recovery)
+        await self.pause(wait, "RECOVERING", f"TRANSIENT:{fault['error']}", recovery=recovery)
+        return None
 
     async def step(self) -> int | None:
         if self.stop_requested():
@@ -506,12 +576,14 @@ class EventController(ps.Controller):
             code=outcome.code,
             exit_code=outcome.exit_code,
         )
-        self.current = None
         self.windows_run += 1
         if outcome.kind == "COMPLETED":
+            # Still in hand until its carry is saved: a fault before that is
+            # never retried (a retry would go on without the positions).
             self.carry = carry_from_pilot(request.pilot_dir)
             self.save_carry()
             self.journal("CARRY", **open_positions(self.carry))
+        self.current = None
         if outcome.kind == "STOPPED":
             record = await ps.series_record(self.budget, self.series_id)
             if record is not None and record["state"] == ApprovalState.REVOKED:

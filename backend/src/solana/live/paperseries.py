@@ -77,12 +77,19 @@ OPEN_SERIES: Final[frozenset[str]] = frozenset(
         "RH_SOLANA_STREAM_PAPER_SERIES_01",
         "RH_SOLANA_STREAM_PAPER_SERIES_02",
         "RH_SOLANA_STREAM_PAPER_SERIES_03",
+        # RH-PAPER-OPERATION-RECOVERY-01: an approval binds its code, so the
+        # recovered controller runs as SERIES_03's successor.
+        "RH_SOLANA_STREAM_PAPER_SERIES_04",
     }
 )
 # RH-EVENT-DRIVEN-PAPER-TRADING-01: these series run event-driven segments
 # (`paperevent`), no fixed slots; every other open series runs the slots.
 EVENT_SERIES: Final[frozenset[str]] = frozenset(
-    {"RH_SOLANA_STREAM_PAPER_SERIES_02", "RH_SOLANA_STREAM_PAPER_SERIES_03"}
+    {
+        "RH_SOLANA_STREAM_PAPER_SERIES_02",
+        "RH_SOLANA_STREAM_PAPER_SERIES_03",
+        "RH_SOLANA_STREAM_PAPER_SERIES_04",
+    }
 )
 EVENT_ORDER: Final = "RH-EVENT-DRIVEN-PAPER-TRADING-01"
 # At most this many segments start in one UTC day, as the operation's approval
@@ -131,6 +138,9 @@ EVENT_STATES: Final = (
     "SEGMENT_RUNNING",
     "PAPER_POSITION_OPEN",
     "WAITING_FOR_BUDGET",
+    # A temporary fault outside a segment, retried a bounded number of times
+    # (RH-PAPER-OPERATION-RECOVERY-01).
+    "RECOVERING",
     "STOPPED",
     "ERROR",
 )
@@ -1384,7 +1394,14 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    # `python -m` runs this file as `__main__`, a second copy beside the module
+    # that `paperevent` imports: its classes (ClockUnavailable, SeriesRefused)
+    # would differ from the ones the controller catches, and one lost SNTP
+    # answer ended SERIES_03's controller (RH-PAPER-OPERATION-RECOVERY-01).
+    # Everything therefore runs in the one imported module.
+    from src.solana.live import paperseries as _module
+
+    _module.main()
 
 
 __all__ = [
