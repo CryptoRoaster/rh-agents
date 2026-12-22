@@ -41,6 +41,8 @@ def test_every_route_is_a_get():
         "/api/solana/wallets",
         "/api/solana/wallets/analysis",
         "/api/solana/wallets/analysis/queue",
+        "/api/solana/wallets/trades/summary",
+        "/api/solana/wallets/{address}/trades",
         "/api/solana/wallets/{address}",
         "/api/solana/wallets/{address}/funding",
         "/api/solana/wallets/{address}/graph",

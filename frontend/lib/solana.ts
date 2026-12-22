@@ -1326,3 +1326,140 @@ export function radarGeometry(
     });
   return { axes, points };
 }
+
+// --- observed curve trades (wallet schema v4, RH-WALLET-DATA-FOUNDATION-01) --------
+
+export type TradeVerdict = "OBSERVED_ONLY" | "INSUFFICIENT_DATA";
+export type TradeHistory = "COMPLETE_IN_OBSERVATION" | "INCOMPLETE";
+
+export interface TradeJournal {
+  label: string;
+  source_key: string;
+  status: string;
+  lines_done: number;
+  counts: Record<string, number>;
+  updated_at: string | null;
+}
+
+export interface ActiveTradeWallet {
+  address: string;
+  trades: number;
+  mints: number;
+  positions_closed: number;
+  history: TradeHistory;
+  verdict: TradeVerdict;
+  bot_like: boolean;
+  in_memory: boolean;
+}
+
+export interface WalletTradeSummary {
+  available: boolean;
+  reason?: string;
+  scope?: string;
+  label?: string;
+  trades?: number;
+  truncated?: boolean;
+  buys?: number;
+  sells?: number;
+  first_trade_at?: string | null;
+  last_trade_at?: string | null;
+  wallets?: number;
+  mints?: number;
+  wallets_in_memory?: number;
+  wallets_evaluable?: number;
+  wallets_sufficient?: number;
+  wallets_history_complete?: number;
+  wallets_with_sells_without_buy?: number;
+  wallets_with_open_positions?: number;
+  wallets_bot_like?: number;
+  sufficient_rule?: string;
+  import?: {
+    journals: TradeJournal[];
+    complete: number;
+    failed_tx_excluded: number;
+    duplicates_skipped: number;
+    rejects: Record<string, number>;
+    provider_calls: number;
+  };
+  most_active?: ActiveTradeWallet[];
+  most_active_rule?: string;
+}
+
+export interface WalletTradePerformance {
+  verdict: TradeVerdict;
+  verdict_rule: string;
+  history: TradeHistory;
+  gaps: string[];
+  fees_not_observed: string[];
+  bot_like: boolean;
+  trades: number;
+  buys: number;
+  sells: number;
+  mints: number;
+  realized_observed_lamports: number | null;
+  cost_basis_matched_lamports: number;
+  known_fees_lamports: number;
+  positions_closed: number;
+  positions_open: number;
+  open_cost_basis_lamports: number;
+  wins: number;
+  losses: number;
+  hit_rate: string | null;
+  hold_seconds_median: number | null;
+  hold_seconds_max: number | null;
+  sells_without_buy: number;
+  unmatched_tokens: number;
+  proceeds_unknown_basis_lamports: number;
+  matched_sell_share: string | null;
+  non_sol_trades: number;
+}
+
+export interface WalletTradeRow {
+  signature: string;
+  event_index: number;
+  slot: number;
+  event_time: string | null;
+  mint: string;
+  side: "BUY" | "SELL";
+  quote: string;
+  quote_amount: string;
+  token_amount: string;
+  known_fees: string;
+  curve_kind: string;
+  source: string;
+}
+
+export interface WalletTrades {
+  available: boolean;
+  reason?: string;
+  address?: string;
+  in_memory?: boolean;
+  truncated?: boolean;
+  performance?: WalletTradePerformance;
+  trades?: WalletTradeRow[];
+  trades_total?: number;
+}
+
+export function walletTradesPath(address: string): string {
+  return `wallets/${encodeURIComponent(address)}/trades?limit=25`;
+}
+
+/** Lamports (number or integer string) as SOL text; never a guess for null. */
+export function lamportsAsSol(
+  value: number | string | null | undefined,
+): string {
+  if (value === null || value === undefined || value === "") return "unbekannt";
+  let lamports: bigint;
+  try {
+    lamports = BigInt(value);
+  } catch {
+    return "unbekannt";
+  }
+  const zero = BigInt(0);
+  const unit = BigInt(1_000_000_000);
+  const negative = lamports < zero;
+  const abs = negative ? -lamports : lamports;
+  const whole = abs / unit;
+  const frac = (abs % unit).toString().padStart(9, "0").slice(0, 4);
+  return `${negative ? "−" : ""}${whole.toString()},${frac} SOL`;
+}

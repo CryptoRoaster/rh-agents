@@ -339,15 +339,124 @@ function fundingEdge(overrides: Record<string, unknown> = {}) {
 
 type Routes = [string, unknown][];
 
+// Labelled UI fixture: observed curve trades (wallet schema v4).
+const TRADE_SUMMARY = {
+  available: true,
+  scope: "Recorded pump.fun curve trades",
+  label: "OBSERVED_ONLY",
+  trades: 3887,
+  truncated: false,
+  buys: 2044,
+  sells: 1843,
+  first_trade_at: "2026-12-21T05:11:34+00:00",
+  last_trade_at: "2026-12-21T19:41:28+00:00",
+  wallets: 1835,
+  mints: 85,
+  wallets_in_memory: 0,
+  wallets_evaluable: 328,
+  wallets_sufficient: 2,
+  wallets_history_complete: 964,
+  wallets_with_sells_without_buy: 871,
+  wallets_with_open_positions: 931,
+  wallets_bot_like: 12,
+  sufficient_rule: "at least 10 closed positions",
+  import: {
+    journals: [
+      {
+        label: "stream-paper-pilot-13",
+        source_key: "journal:x",
+        status: "COMPLETE",
+        lines_done: 9000,
+        counts: { trade_events: 300 },
+        updated_at: null,
+      },
+    ],
+    complete: 1,
+    failed_tx_excluded: 21515,
+    duplicates_skipped: 0,
+    rejects: {},
+    provider_calls: 0,
+  },
+  most_active: [
+    {
+      address: WALLET,
+      trades: 75,
+      mints: 17,
+      positions_closed: 25,
+      history: "INCOMPLETE",
+      verdict: "INSUFFICIENT_DATA",
+      bot_like: true,
+      in_memory: true,
+    },
+  ],
+  most_active_rule: "by observed trade count, never by result",
+};
+
+const WALLET_TRADES = {
+  available: true,
+  address: WALLET,
+  in_memory: true,
+  truncated: false,
+  trades_total: 2,
+  performance: {
+    verdict: "INSUFFICIENT_DATA",
+    verdict_rule: "at least 10 closed positions",
+    history: "INCOMPLETE",
+    gaps: ["SELLS_WITHOUT_OBSERVED_BUY", "NETWORK_FEES_NOT_OBSERVED"],
+    fees_not_observed: ["NETWORK_FEE", "PRIORITY_FEE", "TIP"],
+    bot_like: false,
+    trades: 2,
+    buys: 0,
+    sells: 2,
+    mints: 1,
+    realized_observed_lamports: null,
+    cost_basis_matched_lamports: 0,
+    known_fees_lamports: 15000000,
+    positions_closed: 0,
+    positions_open: 0,
+    open_cost_basis_lamports: 0,
+    wins: 0,
+    losses: 0,
+    hit_rate: null,
+    hold_seconds_median: null,
+    hold_seconds_max: null,
+    sells_without_buy: 2,
+    unmatched_tokens: 100,
+    proceeds_unknown_basis_lamports: 1500000000,
+    matched_sell_share: "0.0000",
+    non_sol_trades: 0,
+  },
+  trades: [
+    {
+      signature: SIGNATURE,
+      event_index: 0,
+      slot: 7,
+      event_time: "2026-12-21T12:00:00+00:00",
+      mint: MINT,
+      side: "SELL",
+      quote: "SOL",
+      quote_amount: "1500000000",
+      token_amount: "100",
+      known_fees: "15000000",
+      curve_kind: "STANDARD",
+      source: "stream-paper-pilot-13",
+    },
+  ],
+};
+
 function routes(
   options: {
     graph?: unknown;
     funding?: unknown;
     analysis?: unknown;
     summary?: unknown;
+    trades?: unknown;
+    walletTrades?: unknown;
   } = {},
 ): Routes {
   return [
+    ["solana/wallets/trades/summary", options.trades ?? TRADE_SUMMARY],
+    [`solana/wallets/${WALLET}/trades`, options.walletTrades ?? WALLET_TRADES],
     ["solana/wallets/summary", options.summary ?? summary()],
     ["solana/wallets/analysis/queue", QUEUE],
     ["solana/wallets/analysis", options.analysis ?? ANALYSIS],
@@ -1051,5 +1160,59 @@ describe("Wallet Intelligence (Cockpit)", () => {
     ).toMatch(/Unbekannt, keine Entwarnung/);
     await within(view).findByRole("region", { name: "Funding-Historie" });
     expect(urls()).toContain(`/api/solana/wallets/${FUNDER}/funding`);
+  });
+
+  it("zeigt beobachtete Trades mit Datenqualität und wählt nach Aktivität, nie nach Ergebnis", async () => {
+    const { fetch } = setup();
+    const panel = await screen.findByRole("region", {
+      name: "Beobachtete Trades und Datenqualität",
+    });
+    await within(panel).findByText("1.835");
+    expect(panel.textContent).toMatch(/0 Provider-Aufrufe|Provider-Aufrufe0/);
+    expect(panel.textContent).toMatch(/keine Profitabilitätsbewertung/);
+    expect(panel.textContent).toContain("Unzureichende Datenbasis");
+    expect(panel.textContent).toContain("bot-ähnlich");
+    expect(panel.textContent).toContain("nie nach Ergebnis");
+    expect(panel.textContent).toMatch(/21\.515 fehlgeschlagene Transaktionen/);
+    fireEvent.click(
+      within(panel).getByRole("button", { name: /im Detail öffnen/ }),
+    );
+    const view = await screen.findByRole("region", { name: "Wallet-Detail" });
+    await within(view).findByRole("region", { name: "Trade-Historie" });
+    readOnly(fetch);
+  });
+
+  it("wertet eine unbekannte Kostenbasis nie als 0 und nennt fehlende Gebühren", async () => {
+    setup();
+    const view = await openWallet();
+    const trades = await within(view).findByRole("region", {
+      name: "Trade-Historie",
+    });
+    await within(trades).findByText(/kein beobachteter Kauf zugeordnet/);
+    expect(trades.textContent).toContain("Unbekannt");
+    expect(trades.textContent).not.toMatch(/Beobachtete realisierte PnL0,0000/);
+    expect(trades.textContent).toMatch(
+      /1,5000 SOL mit unbekannter Kostenbasis, nicht gewertet/,
+    );
+    expect(trades.textContent).toContain(
+      "Netzwerk-, Priority- und Tip-Gebühren nicht erfasst",
+    );
+    expect(trades.textContent).toContain(
+      "Unvollständig: Verkäufe ohne beobachteten Kauf",
+    );
+    expect(trades.textContent).toContain("stream-paper-pilot-13");
+  });
+
+  it("sagt, wenn die Trade-Historie fehlt (Schema nicht migriert)", async () => {
+    const reason = {
+      available: false,
+      reason: "WALLET_SCHEMA_BELOW_4: migration not applied",
+    };
+    setup(routes({ trades: reason, walletTrades: reason }));
+    const panel = await screen.findByRole("region", {
+      name: "Beobachtete Trades und Datenqualität",
+    });
+    await within(panel).findByText(/Trade-Historie nicht verfügbar/);
+    expect(panel.textContent).toContain("WALLET_SCHEMA_BELOW_4");
   });
 });

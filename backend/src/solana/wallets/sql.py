@@ -570,6 +570,91 @@ service_roles = Table(
     Index("ix_wi_service_roles_address", "chain", "address", "known_at"),
 )
 
+# --- schema v4: observed curve trades (RH-WALLET-DATA-FOUNDATION-01) ---------------
+#
+# One row per decoded pump.fun TradeEvent: who bought or sold how much of which
+# mint, the fees the event states and the curve reserves after it. The key is
+# the event's identity in its transaction (signature, order of the event among
+# the transaction's log events), so the same trade seen in two journals is one
+# row. Failed transactions never get a row. A trade row is never updated.
+trades = Table(
+    "wi_trades",
+    metadata,
+    Column("chain", String(20), primary_key=True),
+    Column("signature", Signature, primary_key=True),
+    Column("event_index", Integer, primary_key=True),
+    Column("event_digest", String(64), nullable=False),  # sha256 of the event payload
+    Column("slot", BigInteger, nullable=False),
+    Column("event_time", DateTime(timezone=True), nullable=False),  # program clock, 1 s
+    Column("wallet", Address, nullable=False),
+    Column("mint", Address, nullable=False),
+    Column("side", String(4), nullable=False),  # BUY / SELL
+    Column("quote_mint", Address),  # None: SOL; amounts then are lamports
+    Column("quote_amount", Raw, nullable=False),  # curve input (BUY) / output (SELL)
+    Column("token_amount", Raw, nullable=False),
+    Column("fee", Raw, nullable=False),
+    Column("fee_bps", Integer, nullable=False),
+    Column("creator_fee", Raw, nullable=False),
+    Column("creator_fee_bps", Integer, nullable=False),
+    Column("virtual_quote_reserves", Raw, nullable=False),  # after the trade
+    Column("virtual_token_reserves", Raw, nullable=False),
+    Column("real_quote_reserves", Raw, nullable=False),
+    Column("real_token_reserves", Raw, nullable=False),
+    Column("curve_kind", String(20), nullable=False),  # STANDARD / MAYHEM
+    Column("ix_name", String(40), nullable=False),
+    Column("decoder", String(20), nullable=False),
+    Column("source_key", String(80), ForeignKey(f"{SCHEMA}.wi_sources.source_key"), nullable=False),
+    Column("known_at", DateTime(timezone=True), nullable=False),  # first received
+    Column("imported_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_trades_wallet", "chain", "wallet", "slot"),
+    Index("ix_wi_trades_mint", "chain", "mint", "slot"),
+)
+
+# How far the import of one journal got: committed together with the trades
+# of each batch, so an interrupted import resumes after the last committed
+# line and never processes a committed line again. `prefix_sha256` covers the
+# bytes already processed: a journal that changed underneath is refused.
+trade_import_progress = Table(
+    "wi_trade_import_progress",
+    metadata,
+    Column(
+        "source_key",
+        String(80),
+        ForeignKey(f"{SCHEMA}.wi_sources.source_key"),
+        primary_key=True,
+    ),
+    Column("path", String(400), nullable=False),
+    Column("bytes_done", BigInteger, nullable=False),
+    Column("lines_done", BigInteger, nullable=False),
+    Column("prefix_sha256", String(64), nullable=False),
+    Column("status", String(20), nullable=False),  # RUNNING / COMPLETE
+    Column("counts", Json, nullable=False),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("is_fixture", Boolean, nullable=False),
+)
+
+# A line or event the import could not use: kept with its reason, never
+# silently dropped, and never the end of the import.
+trade_rejects = Table(
+    "wi_trade_rejects",
+    metadata,
+    Column(
+        "source_key",
+        String(80),
+        ForeignKey(f"{SCHEMA}.wi_sources.source_key"),
+        primary_key=True,
+    ),
+    Column("line_no", BigInteger, primary_key=True),
+    Column("item", Integer, primary_key=True),  # -1: the line; otherwise the event index
+    Column("reason", String(60), nullable=False),
+    Column("line_sha256", String(64), nullable=False),
+    Column("at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+)
+
 V2_TABLES: Final = (
     tx_cache,
     wallet_signatures,
@@ -581,6 +666,8 @@ V2_TABLES: Final = (
 )
 
 V3_TABLES: Final = (transport_diagnostics,)
+
+V4_TABLES: Final = (trades, trade_import_progress, trade_rejects)
 
 V1_TABLES: Final = (
     sources,
@@ -607,12 +694,16 @@ __all__ = [
     "V1_TABLES",
     "V2_TABLES",
     "V3_TABLES",
+    "V4_TABLES",
     "analysis_checkpoints",
     "analysis_queue",
     "analysis_runs",
     "provider_calls",
     "service_roles",
     "transport_diagnostics",
+    "trade_import_progress",
+    "trade_rejects",
+    "trades",
     "tx_cache",
     "wallet_signatures",
     "edges",

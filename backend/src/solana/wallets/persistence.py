@@ -33,6 +33,7 @@ from src.solana.wallets.sql import (
     V1_TABLES,
     V2_TABLES,
     V3_TABLES,
+    V4_TABLES,
     metadata,
     schema_versions,
 )
@@ -69,6 +70,10 @@ def _v3(sync: Connection) -> None:
     metadata.create_all(sync, tables=list(V3_TABLES))
 
 
+def _v4(sync: Connection) -> None:
+    metadata.create_all(sync, tables=list(V4_TABLES))
+
+
 MIGRATIONS: Final = (
     WalletMigration(
         1,
@@ -88,6 +93,12 @@ MIGRATIONS: Final = (
         "Transport diagnostics per provider request (status, size, duration, Date "
         "headers, provider clock, header names; no values): additive",
         _v3,
+    ),
+    WalletMigration(
+        4,
+        "Observed curve trades from recorded stream journals (one row per TradeEvent), "
+        "resumable import progress, rejected lines: additive",
+        _v4,
     ),
 )
 
