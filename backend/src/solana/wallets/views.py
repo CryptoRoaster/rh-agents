@@ -17,6 +17,7 @@ from typing import Any, Final
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from src.solana.wallets import tradeviews
 from src.solana.wallets.address import AddressKind, canonical
 from src.solana.wallets.history import Coverage
 from src.solana.wallets.rules import (
@@ -168,6 +169,14 @@ def run_summary(summary: Any) -> Any:
 class WalletViews:
     def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
         self.sessions = sessions
+
+    async def trade_summary(self) -> dict[str, Any]:
+        """Observed curve trades (schema v4): import state, coverage, quality."""
+        return await tradeviews.trade_summary(self.sessions)
+
+    async def wallet_trades(self, address: str, *, limit: int) -> dict[str, Any]:
+        """One wallet's observed trades and its FIFO performance with its gaps."""
+        return await tradeviews.wallet_trades(self.sessions, address, limit=limit)
 
     async def _group(self, session: AsyncSession, column: Any) -> dict[Any, int]:
         rows = (await session.execute(select(column, func.count()).group_by(column))).all()

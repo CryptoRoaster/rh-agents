@@ -110,6 +110,14 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
         "--fixture", action="store_true", help="the file is a synthetic test fixture"
     )
     commands.add_parser("summary")
+    imported = commands.add_parser(
+        "import-trades", help="recorded stream journals -> wi_trades (offline, resumable)"
+    )
+    imported.add_argument("--root", type=Path, default=None)
+    imported.add_argument("--journal", type=Path, action="append", default=[])
+    imported.add_argument("--batch-lines", type=int, default=500)
+    imported.add_argument("--max-batches", type=int, default=None)
+    commands.add_parser("trade-summary")
     cost = commands.add_parser("cost-model")
     cost.add_argument("--known-wallets", type=int, default=0)
     commands.add_parser("pilot-cost-model")
@@ -144,6 +152,33 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             engines.append(engine)
             async with engine.connect() as connection:
                 _print({"wallet_schema_version": await schema_version(connection)})
+            return 0
+        if args.command == "import-trades":
+            from src.solana.wallets.trades import (
+                find_journals,
+                import_journals,
+                report_document,
+            )
+
+            root = args.root or Path(
+                environ.get("SOLANA_PAPER_PILOT_ROOT")
+                or Path.home() / ".local/share/rh-solana-intelligence"
+            )
+            paths = [path.resolve() for path in args.journal] or find_journals(root)
+            engine, sessions = await _wallet_sessions(environ)
+            engines.append(engine)
+            reports = await import_journals(
+                sessions,
+                paths,
+                batch_lines=args.batch_lines,
+                max_batches=args.max_batches,
+            )
+            _print(report_document(reports))
+            return 0 if all(not r.status.startswith("REFUSED") for r in reports) else REFUSED
+        if args.command == "trade-summary":
+            engine, sessions = await _wallet_sessions(environ)
+            engines.append(engine)
+            _print(await WalletViews(sessions).trade_summary())
             return 0
         if args.command == "import-observation":
             source_engine, source_sessions, database = await _source_sessions(environ)

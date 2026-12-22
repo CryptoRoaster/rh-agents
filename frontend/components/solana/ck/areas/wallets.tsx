@@ -41,6 +41,7 @@ import {
   Tag,
 } from "../ui";
 import { edgeProof, relationLabel, WalletGraphView } from "../wallet-graph";
+import { TradeDataPanel, WalletTradesView } from "../wallet-trades";
 
 // Wallet Intelligence: the global wallet database (creators, roles, evidenced
 // funding relations) and the coverage of its funding analysis. Read-only:
@@ -250,6 +251,7 @@ function Workspace({ summary }: { summary: WalletSummary }) {
       <KeyFigures summary={summary} analysis={analysis} />
       <ProofLegend />
       <WalletList selected={selected} onSelect={setSelected} />
+      <TradeDataPanel onSelect={setSelected} />
       {selected !== null && isSolanaAddress(selected) ? (
         <WalletDetailPanel address={selected} onSelect={setSelected} />
       ) : null}
@@ -674,6 +676,7 @@ function WalletDetailPanel({
       ) : (
         <DetailBody detail={detail.data} />
       )}
+      <WalletTradesView address={address} />
       <FundingView address={address} />
       <WalletGraphView address={address} onSelect={onSelect} />
     </Panel>

@@ -591,6 +591,24 @@ def create_app(
         }
         return found
 
+    # Registered before `/wallets/{address}`: "trades" is a path, not an address.
+    @app.get("/api/solana/wallets/trades/summary")
+    async def wallet_trade_summary(request: Request) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return {
+                "available": False,
+                "reason": f"WALLET_DATABASE_NOT_CONFIGURED ({WALLET_URL_ENV} is not set)",
+            }
+        return await wallets(request).trade_summary()
+
+    @app.get("/api/solana/wallets/{address}/trades")
+    async def wallet_trades(
+        request: Request,
+        address: str,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    ) -> dict[str, Any]:
+        return await wallets(request).wallet_trades(_address(address), limit=limit)
+
     @app.get("/api/solana/wallets/analysis/queue")
     async def wallet_analysis_queue(
         request: Request,

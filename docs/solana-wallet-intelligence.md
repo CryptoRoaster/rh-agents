@@ -347,3 +347,89 @@ Fill the funding graph for creator wallets only, within the LEAN plan:
   services not expanded, budget reserved before every call;
 * needs an explicit approval for live provider calls, its own budget key, and
   the hardening of blockers 1–2 first.
+
+## 14. Observed curve trades (schema v4, RH-WALLET-DATA-FOUNDATION-01)
+
+The wallet memory is the project's foundation. Schema v4 adds, additively, the
+trades the stream pilots already recorded. There is no new database and no
+provider call.
+
+**Tables.**
+
+- `wi_trades`: one row per decoded pump.fun `TradeEvent` of a successful
+  transaction.
+  - Key: `(chain, signature, event_index)`. A trade seen by two journals is one
+    row.
+  - Contents: slot, program time, wallet, mint, side, quote and token amounts,
+    the protocol and creator fee, the reserves after the trade, curve kind,
+    decoder, source and `known_at` (first received).
+- `wi_trade_import_progress`: per journal, the bytes and lines done, a sha256
+  over the bytes done, and the counts. It is committed together with each
+  batch.
+- `wi_trade_rejects`: every unusable line or event, with its reason and the
+  line's sha256.
+
+**Import.**
+
+```
+uv run python -m src.solana.wallets.cli import-trades [--root DIR | --journal FILE …] \
+    [--batch-lines 500] [--max-batches N]
+uv run python -m src.solana.wallets.cli trade-summary
+```
+
+The importer reads `stream-paper-pilot-*/live/journal.jsonl`. It decodes with
+`transactions.from_logs_notification`, `extract_events` and
+`tradestream.decode_trade`, so no decoder is re-implemented.
+
+- **Resumable.** A batch's trades, rejects and progress are one transaction.
+  After an interruption the import resumes after the last committed line and
+  never reprocesses a line.
+- **Refused journals.** The import refuses a journal whose processed bytes
+  changed (`SOURCE_CHANGED`) or whose identity line changed
+  (`SOURCE_KEY_CONFLICT`). Two concurrent imports of one journal cannot both
+  commit (`CONCURRENT_IMPORT`).
+- **Error isolation.** Bad JSON, an invalid envelope or an undecodable event
+  becomes a reject, and the import goes on. Failed transactions are counted and
+  never stored. A refused journal does not stop the others.
+- **Unfinished lines.** A trailing line without a newline (still being written)
+  waits for the next run.
+- **Migration.** The `import-trades` command migrates the target memory to v4
+  first. Run it only on an approved target.
+
+**Performance** (`performance.py`) is FIFO per wallet and mint.
+
+- A BUY costs the curve input plus both fees. A SELL returns the curve output
+  less both fees.
+- A sell without an observed earlier buy has an **unknown** cost basis. It is
+  never valued at 0: it is counted as `sells_without_buy` and its proceeds as
+  `proceeds_unknown_basis`.
+- Open positions keep their cost basis and are not valued.
+- Network, priority and tip fees are not in the event and are always listed as
+  missing.
+- Verdict:
+  - `INSUFFICIENT_DATA` below 10 closed positions or below 90 % of sold tokens
+    matched to observed buys.
+  - Otherwise only `OBSERVED_ONLY`, never a profitability verdict.
+
+**API and cockpit.**
+
+- `GET /api/solana/wallets/trades/summary`: import state, coverage, quality,
+  and the most active wallets. The list is ordered by trade count, never by
+  result.
+- `GET /api/solana/wallets/{address}/trades`: the wallet's trades and
+  performance with its gaps.
+- The Wallet Intelligence view shows both: a panel *Beobachtete Trades und
+  Datenqualität*, and a *Trade-Historie* in the wallet detail.
+- Before migration the views answer `WALLET_SCHEMA_BELOW_4`.
+
+**First import** (isolated copy of `wglive01`, 2026-12-22):
+
+- 16 pilot directories hold 13 journals with 80,179 lines and 75,823 log frames.
+- 21,515 failed transactions were excluded.
+- **3,887 trades**, with 0 duplicates and 0 rejects.
+- 1,835 wallets and 85 mints; 11 of these wallets are already in the memory.
+- 328 wallets are evaluable (at least one closed position), but only 2 meet
+  the sufficiency rule. 871 have sells without an observed buy.
+
+The data covers one day (2026-12-21) and only the followed curves. It is a
+foundation, not evidence of any wallet's skill.
