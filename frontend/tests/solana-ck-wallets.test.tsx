@@ -7,6 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import { WalletArea } from "@/components/solana/ck/areas/wallets";
+import { solanaTarget, walletTradesPath } from "@/lib/solana";
 
 // The area only reads; the shell's navigation hooks are never called here, but
 // the shell module imports them.
@@ -1214,5 +1215,26 @@ describe("Wallet Intelligence (Cockpit)", () => {
     });
     await within(panel).findByText(/Trade-Historie nicht verfügbar/);
     expect(panel.textContent).toContain("WALLET_SCHEMA_BELOW_4");
+  });
+
+  it("lässt die Trade-Pfade durch den Proxy, nur lesend und mit geprüfter Abfrage", () => {
+    const toTarget = (path: string) => {
+      const [route, query = ""] = path.split("?");
+      return solanaTarget(
+        route.split("/"),
+        new URLSearchParams(query),
+        "http://127.0.0.1:8103",
+      );
+    };
+    expect(toTarget("wallets/trades/summary")?.pathname).toBe(
+      "/api/solana/wallets/trades/summary",
+    );
+    const detail = toTarget(walletTradesPath(WALLET));
+    expect(detail?.pathname).toBe(`/api/solana/wallets/${WALLET}/trades`);
+    expect(detail?.searchParams.get("limit")).toBe("25");
+    expect(toTarget("wallets/trades")).toBeNull();
+    expect(toTarget("wallets/trades/import")).toBeNull();
+    expect(toTarget(`wallets/${WALLET}/trades/x`)).toBeNull();
+    expect(toTarget("wallets/not-an-address!/trades")).toBeNull();
   });
 });
