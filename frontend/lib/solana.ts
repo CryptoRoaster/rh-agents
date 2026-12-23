@@ -1031,6 +1031,9 @@ const ALLOWED = [
   new RegExp(`^wallets/${BASE58}$`),
   new RegExp(`^wallets/${BASE58}/graph$`),
   new RegExp(`^wallets/${BASE58}/funding$`),
+  // Observed curve trades (wallet schema v4).
+  /^wallets\/trades\/summary$/,
+  new RegExp(`^wallets/${BASE58}/trades$`),
   /^wallet-incidents$/,
   // Per-run intelligence views (read-only).
   /^runs$/,
