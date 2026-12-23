@@ -655,6 +655,93 @@ trade_rejects = Table(
     Column("is_fixture", Boolean, nullable=False),
 )
 
+# The enrichment of observed trade histories (schema v5, RH-WALLET-CONTINUOUS-
+# ENRICHMENT-01). One work item per selected wallet and mint: the wallet's
+# associated token account for that mint, how far its history was listed
+# (newest/oldest signature read, start reached) and what was done with it.
+# Committed with the data of each step, so a stopped pass resumes there.
+enrichment_items = Table(
+    "wi_enrichment_items",
+    metadata,
+    Column("batch_id", Uuid, primary_key=True),  # = wi_analysis_queue.batch_id
+    Column("wallet", Address, primary_key=True),
+    Column("mint", Address, primary_key=True),
+    Column("priority", Integer, nullable=False),
+    Column("reason", String(40), nullable=False),  # why this mint first
+    Column("token_program", Address),  # the mint's owner, once read
+    Column("token_account", Address),  # the associated token account derived from it
+    # PENDING, LISTED (history listed, transactions open), DONE, FAILED, SKIPPED
+    Column("state", String(20), nullable=False),
+    Column("note", String(120)),
+    Column("attempts", Integer, nullable=False),  # consecutive provider failures
+    Column("newest_signature", Signature),
+    Column("oldest_signature", Signature),
+    Column("reached_start", Boolean, nullable=False),
+    Column("pages_read", Integer, nullable=False),
+    Column("listed", Integer, nullable=False),
+    Column("fetched", Integer, nullable=False),
+    Column("known", Integer, nullable=False),  # already in wi_trades or wi_trade_tx
+    Column("trades_added", Integer, nullable=False),
+    Column("unsupported", Integer, nullable=False),
+    Column("failed_listed", Integer, nullable=False),  # failed transactions listed
+    Column("account_confirmed", Boolean),  # the listing holds a known trade of it
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_enrichment_items_state", "batch_id", "state", "priority"),
+)
+
+# What one fetched transaction shows for one (wallet, mint): its network fee
+# and who paid it, tips to known tip accounts, the wallet's token balance
+# change for the mint and what kind of movement that was. One row per
+# transaction and subject; never updated. Its curve trades go to wi_trades.
+trade_tx = Table(
+    "wi_trade_tx",
+    metadata,
+    Column("chain", String(20), primary_key=True),
+    Column("signature", Signature, primary_key=True),
+    Column("wallet", Address, primary_key=True),
+    Column("mint", Address, primary_key=True),
+    Column("slot", BigInteger, nullable=False),
+    Column("block_time", DateTime(timezone=True)),
+    Column("success", Boolean, nullable=False),
+    Column("fee_payer", Address, nullable=False),
+    Column("network_fee", Raw, nullable=False),  # meta.fee: base plus priority fee
+    Column("wallet_paid_fee", Boolean, nullable=False),
+    Column("tips", Raw, nullable=False),  # lamports from the wallet to known tip accounts
+    Column("tip_accounts", Json, nullable=False),
+    # TRADE, TRANSFER_IN, TRANSFER_OUT, NO_TOKEN_CHANGE, UNSUPPORTED, FAILED
+    Column("classification", String(20), nullable=False),
+    Column("token_delta", Raw, nullable=False),  # the wallet's change of this mint
+    Column("curve_trades", Integer, nullable=False),  # the wallet's curve trades of this mint
+    Column("detail", Json, nullable=False),
+    Column("raw_sha256", String(64), nullable=False),
+    Column("source_key", String(80), ForeignKey(f"{SCHEMA}.wi_sources.source_key"), nullable=False),
+    Column("fetched_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_trade_tx_wallet", "chain", "wallet", "mint", "slot"),
+)
+
+# The continuous enrichment operation as its controller last wrote it: the
+# state, why, what it works on and when it last made progress. Read by the
+# dashboard; written only by the one controller of a series.
+enrichment_state = Table(
+    "wi_enrichment_state",
+    metadata,
+    Column("series_id", String(80), primary_key=True),
+    Column("batch_id", Uuid),
+    Column("state", String(30), nullable=False),
+    Column("reason", String(120)),
+    Column("window_id", String(80)),
+    Column("current_wallet", Address),
+    Column("current_mint", Address),
+    Column("detail", Json, nullable=False),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("progress_at", DateTime(timezone=True)),
+    Column("heartbeat_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+)
+
 V2_TABLES: Final = (
     tx_cache,
     wallet_signatures,
@@ -668,6 +755,8 @@ V2_TABLES: Final = (
 V3_TABLES: Final = (transport_diagnostics,)
 
 V4_TABLES: Final = (trades, trade_import_progress, trade_rejects)
+
+V5_TABLES: Final = (enrichment_items, trade_tx, enrichment_state)
 
 V1_TABLES: Final = (
     sources,
@@ -695,18 +784,13 @@ __all__ = [
     "V2_TABLES",
     "V3_TABLES",
     "V4_TABLES",
+    "V5_TABLES",
     "analysis_checkpoints",
     "analysis_queue",
     "analysis_runs",
-    "provider_calls",
-    "service_roles",
-    "transport_diagnostics",
-    "trade_import_progress",
-    "trade_rejects",
-    "trades",
-    "tx_cache",
-    "wallet_signatures",
     "edges",
+    "enrichment_items",
+    "enrichment_state",
     "evidence",
     "evidence_status",
     "external_labels",
@@ -719,10 +803,19 @@ __all__ = [
     "launch_sources",
     "launches",
     "metadata",
+    "provider_calls",
     "reputation",
     "schema_versions",
     "service_labels",
+    "service_roles",
     "sources",
+    "trade_import_progress",
+    "trade_rejects",
+    "trade_tx",
+    "trades",
+    "transport_diagnostics",
+    "tx_cache",
     "wallet_roles",
+    "wallet_signatures",
     "wallets",
 ]

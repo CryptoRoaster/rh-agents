@@ -445,6 +445,64 @@ const WALLET_TRADES = {
   ],
 };
 
+const ENRICHMENT = {
+  available: true,
+  scope: "Trade histories of the selected wallets",
+  controller: {
+    series_id: "RH_WALLET_ENRICHMENT_SERIES_01",
+    state: "WAITING_FOR_BUDGET",
+    reported_state: "WAITING_FOR_BUDGET",
+    reason: "BUDGET:SERIES_DAY",
+    window_id: null,
+    current_wallet: WALLET,
+    current_mint: MINT,
+    started_at: "2026-12-23T10:00:00+00:00",
+    progress_at: "2026-12-23T10:20:00+00:00",
+    heartbeat_at: "2026-12-23T10:30:00+00:00",
+    resume_at: "2026-12-24T00:00:00+00:00",
+    is_fixture: true,
+  },
+  batch: {
+    batch_id: "00000000-0000-0000-0000-000000000001",
+    wallets: [
+      {
+        address: WALLET,
+        priority: 6,
+        reasons: ["CLOSED_POSITIONS_5_PLUS", "MISSING_COST_BASIS"],
+        comparison_sample: false,
+        state: "QUEUED",
+        items: { DONE: 2, PENDING: 3 },
+      },
+    ],
+    items: { DONE: 2, PENDING: 3 },
+    items_total: 5,
+  },
+  wallets_selected: 20,
+  wallets_done: 7,
+  wallets_remaining: 13,
+  quality: {
+    transactions: { TRADE: 11, TRANSFER_IN: 2, UNSUPPORTED: 1 },
+    trades_added: 11,
+    transactions_known_skipped: 40,
+    token_accounts_confirmed: 9,
+    token_accounts_not_confirmed: 1,
+    items_failed: 1,
+    items_skipped: 0,
+    unsupported: 1,
+  },
+  credits: {
+    requests: 62,
+    reserved: 571,
+    expected: 62,
+    requests_today: 30,
+    reserved_today: 280,
+    not_ok: 1,
+    basis: "the wallet memory's audit of every request",
+  },
+  last_pass: null,
+  last_progress_at: "2026-12-23T10:20:00+00:00",
+};
+
 function routes(
   options: {
     graph?: unknown;
@@ -453,9 +511,11 @@ function routes(
     summary?: unknown;
     trades?: unknown;
     walletTrades?: unknown;
+    enrichment?: unknown;
   } = {},
 ): Routes {
   return [
+    ["solana/wallets/enrichment", options.enrichment ?? ENRICHMENT],
     ["solana/wallets/trades/summary", options.trades ?? TRADE_SUMMARY],
     [`solana/wallets/${WALLET}/trades`, options.walletTrades ?? WALLET_TRADES],
     ["solana/wallets/summary", options.summary ?? summary()],
@@ -1217,6 +1277,53 @@ describe("Wallet Intelligence (Cockpit)", () => {
     expect(panel.textContent).toContain("WALLET_SCHEMA_BELOW_4");
   });
 
+  it("zeigt den Anreicherungsbetrieb mit Fortschritt, Pausegrund, Qualität und Credits", async () => {
+    setup();
+    const panel = await screen.findByRole("region", {
+      name: "Historien-Anreicherung",
+    });
+    await within(panel).findByText("Pausiert: Tagesbudget aufgebraucht");
+    expect(panel.textContent).toContain("BUDGET:SERIES_DAY");
+    expect(panel.textContent).toContain("Wallets bearbeitet");
+    expect(panel.textContent).toContain("von 20 ausgewählten");
+    expect(panel.textContent).toContain("Verbleibende Warteschlange");
+    expect(panel.textContent).toContain("571");
+    expect(panel.textContent).toContain("1 fehlgeschlagene");
+    expect(panel.textContent).toContain("MISSING_COST_BASIS");
+    expect(
+      within(panel).queryByRole("button", { name: /start|stopp|kauf/i }),
+    ).toBeNull();
+  });
+
+  it("nennt einen stummen Controller und ein fehlendes Schema", async () => {
+    setup(
+      routes({
+        enrichment: {
+          ...ENRICHMENT,
+          controller: { ...ENRICHMENT.controller, state: "NOT_REPORTING" },
+        },
+      }),
+    );
+    const panel = await screen.findByRole("region", {
+      name: "Historien-Anreicherung",
+    });
+    await within(panel).findByText("Meldet sich nicht (Status veraltet)");
+    cleanup();
+    setup(
+      routes({
+        enrichment: {
+          available: false,
+          reason: "WALLET_SCHEMA_BELOW_5: migration not applied",
+        },
+      }),
+    );
+    const missing = await screen.findByRole("region", {
+      name: "Historien-Anreicherung",
+    });
+    await within(missing).findByText(/Anreicherung nicht verfügbar/);
+    expect(missing.textContent).toContain("WALLET_SCHEMA_BELOW_5");
+  });
+
   it("lässt die Trade-Pfade durch den Proxy, nur lesend und mit geprüfter Abfrage", () => {
     const toTarget = (path: string) => {
       const [route, query = ""] = path.split("?");
@@ -1234,6 +1341,10 @@ describe("Wallet Intelligence (Cockpit)", () => {
     expect(detail?.searchParams.get("limit")).toBe("25");
     expect(toTarget("wallets/trades")).toBeNull();
     expect(toTarget("wallets/trades/import")).toBeNull();
+    expect(toTarget("wallets/enrichment")?.pathname).toBe(
+      "/api/solana/wallets/enrichment",
+    );
+    expect(toTarget("wallets/enrichment/start")).toBeNull();
     expect(toTarget(`wallets/${WALLET}/trades/x`)).toBeNull();
     expect(toTarget("wallets/not-an-address!/trades")).toBeNull();
   });

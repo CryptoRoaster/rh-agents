@@ -601,6 +601,15 @@ def create_app(
             }
         return await wallets(request).trade_summary()
 
+    @app.get("/api/solana/wallets/enrichment")
+    async def wallet_enrichment(request: Request) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return {
+                "available": False,
+                "reason": f"WALLET_DATABASE_NOT_CONFIGURED ({WALLET_URL_ENV} is not set)",
+            }
+        return await wallets(request).enrichment_status()
+
     @app.get("/api/solana/wallets/{address}/trades")
     async def wallet_trades(
         request: Request,

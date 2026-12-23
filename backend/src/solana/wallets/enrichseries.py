@@ -1,0 +1,1195 @@
+"""The continuous trade history enrichment (RH-WALLET-CONTINUOUS-ENRICHMENT-01).
+
+The operator approves a **series** once: a time-bounded, revocable record in
+the existing provider-budget ledger (scope `WALLET_ENRICHMENT_SERIES`) bound to
+one code commit, one queue batch and its caps (≤ 20 wallets, ≤ 7 days,
+≤ 1,000 reserved credits a UTC day, ≤ 7,000 in all). It reserves nothing
+itself. A controller, detached from any session, then runs the enrichment
+(`enrichment.EnrichmentPass`) in **windows**: each its own one-time approval
+`<series>_W<NNN>` (scope `WALLET_ENRICHMENT_WINDOW`, the three read methods,
+≤ 1,800 s, ≤ 20 wallets, credits = what the day and the series still allow,
+requests = credits / 10). The ledger's own day, month, billing and
+WALLET_INTEL caps stay exactly as they are; the lower one always binds.
+
+The controller's states (`STATES`, written to `wi_enrichment_state` for the
+dashboard, to `status.json` and to an append-only journal):
+
+- RUNNING: a window runs.
+- WAITING_FOR_BUDGET: the day's allowance is spent (series day cap, the
+  WALLET_INTEL share, the ledger's day): it waits for the next UTC day and goes
+  on. A budget refusal pauses, it never ends the operation.
+- COOLDOWN: the provider answered 429: the window ended at once (no retry);
+  the next starts after `COOLDOWN_SECONDS` (15, 30, 60 min), at most
+  `MAX_COOLDOWNS_PER_DAY` a UTC day, then the next day.
+- RECOVERING: the provider did not answer usably three times in a row, or SNTP
+  or exclusivity could not be checked: it waits (`RECOVERY_BACKOFF_SECONDS`)
+  and checks everything again; after the last backoff it waits for the next UTC
+  day instead of hammering a provider that is down.
+- STOPPED: a stop request (STOP file, `stop`, SIGTERM), a revoked or expired
+  series, the batch done, the series' credits spent, the billing period over.
+- ERROR: anything safety-critical — refused credentials, a redirect, an answer
+  for another request, a provider clock that cannot be trusted, a host clock
+  off by a second or more, a ledger clock refusal, a fault of the audit or of
+  the code. It never restarts by itself; `start` after an ERROR needs
+  `--acknowledge-error`.
+
+One controller per host and series (a file lock), one window at a time (the
+ledger refuses a second open window; an advisory lock on the ledger and on the
+wallet memory is held for each window), no other provider consumer beside it
+(the process and key-file scan of the wallet pilot, again before every window).
+
+The clock (the lessons of the paper series and the wallet pilots): before each
+window the controller reads SNTP. More than one second off ends it (ERROR).
+That reading is the independent statement the window attests the host clock
+with (`host_clock_evidence`), so an answer without a provider `Date` is
+accepted for that window only. A ledger watermark older than its forward-jump
+window (a quiet day) is confirmed with the same reading (`confirm_clock`)
+instead of refusing the next window; a confirmation the ledger finds not
+needed is a pass.
+
+Nothing here signs, holds a wallet or sends an order: read-only provider
+methods only, `trade_release` NOT_GRANTED.
+"""
+
+import asyncio
+import contextlib
+import fcntl
+import json
+import os
+import re
+import time
+from collections import defaultdict
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any, Final, Protocol
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from src.solana.providerbudget.ledger import (
+    HELIUS_FREE,
+    ApprovalSpec,
+    ApprovalState,
+    BudgetRefused,
+    Consumer,
+    SharedBudget,
+)
+from src.solana.providerbudget.sql import approvals
+from src.solana.wallets import enrichment as en
+from src.solana.wallets.helius import ALLOWED_METHODS
+from src.solana.wallets.sql import enrichment_state
+from src.solana.wallets.store import _insert
+
+ORDER: Final = en.ORDER
+SERIES_SCOPE: Final = "WALLET_ENRICHMENT_SERIES"
+WINDOW_SCOPE: Final = "WALLET_ENRICHMENT_WINDOW"
+SERIES_METHOD: Final = "wallet-enrichment-authorization"
+SERIES_PATTERN: Final = re.compile(r"RH_WALLET_ENRICHMENT_SERIES_[0-9]{2}")
+WINDOW_PATTERN: Final = re.compile(r"(RH_WALLET_ENRICHMENT_SERIES_[0-9]{2})_W([0-9]{3})")
+# A series id must be opened here (in code, reviewed) before it can be issued.
+OPEN_SERIES: Final = frozenset({"RH_WALLET_ENRICHMENT_SERIES_01"})
+CONSUMER: Final = Consumer.WALLET_INTEL
+RESERVED_PER_REQUEST: Final = 10  # getSignaturesForAddress, getTransaction, getMultipleAccounts
+MAX_DAYS: Final = 7
+MAX_WALLETS: Final = 20
+MAX_DAY_CREDITS: Final = 1_000
+MAX_TOTAL_CREDITS: Final = 7_000
+MAX_WINDOWS_PER_DAY: Final = 6
+WINDOW_SECONDS: Final = 1_800
+WINDOW_VALID_SECONDS: Final = WINDOW_SECONDS + 300
+MIN_WINDOW_CREDITS: Final = 5 * RESERVED_PER_REQUEST  # below: not worth a window, wait
+COOLDOWN_SECONDS: Final = (900.0, 1_800.0, 3_600.0)
+MAX_COOLDOWNS_PER_DAY: Final = len(COOLDOWN_SECONDS)
+RECOVERY_BACKOFF_SECONDS: Final = (60.0, 120.0, 300.0, 600.0, 1_800.0)
+HEARTBEAT_SECONDS: Final = 30.0
+MAX_CLOCK_OFFSET_SECONDS: Final = 1.0
+OPERATOR: Final = "wallet-enrichment"
+STATE_DIR: Final = "wallet-enrichment"
+STATUS_FILE: Final = "status.json"
+JOURNAL_FILE: Final = "journal.jsonl"
+LOCK_FILE: Final = "controller.lock"
+STOP_FILE: Final = "STOP"
+STATES: Final = (
+    "STARTING",
+    "RUNNING",
+    "WAITING_FOR_BUDGET",
+    "COOLDOWN",
+    "RECOVERING",
+    "STOPPED",
+    "ERROR",
+)
+
+# How a window's end is read. Anything not named here is safety-critical.
+RATE_LIMITED: Final = frozenset({"PROVIDER_RATE_LIMITED"})
+# CLOCK_DRIFT: the ledger saw the wall clock move against this process's
+# monotonic clock (a Mac asleep mid-window). The window ends as refused; the
+# next round starts a fresh ledger view and verifies the wall clock against
+# SNTP (≤ 1 s) before it may reserve again, so the bridge is checked, not assumed.
+TRANSIENT: Final = frozenset(
+    {"PROVIDER_UNAVAILABLE", "EXCLUSIVITY_LOST", "BUDGET:CLOCK_DRIFT", "NO_PROGRESS"}
+)
+WINDOW_DONE: Final = frozenset({"TIME_LIMIT"})
+STOP_CODES: Final = frozenset({"STOP_REQUESTED"})
+# The ledger's refusal codes (`<counter>_EXHAUSTED`): the day's or the
+# window's allowance is spent; the next round reads the budget again.
+BUDGET_PAUSE: Final = frozenset(
+    {
+        "CONSUMER_DAY_EXHAUSTED",
+        "DAY_EXHAUSTED",
+        "MONTH_EXHAUSTED",
+        "APPROVAL_EXHAUSTED",
+        "APPROVAL_EXPIRED",
+    }
+)
+BUDGET_END: Final = frozenset({"BILLING_PERIOD_UNREGISTERED", "BILLING_EXHAUSTED"})
+
+
+class SeriesRefused(RuntimeError):
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class ClockUnavailable(RuntimeError):
+    """SNTP gave no usable answer: transient, the controller recovers."""
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def _json(value: Any) -> Any:
+    return json.loads(json.dumps(value, default=str, sort_keys=True))
+
+
+def next_midnight(now: datetime) -> datetime:
+    tomorrow = now.date() + timedelta(days=1)
+    return datetime(tomorrow.year, tomorrow.month, tomorrow.day, tzinfo=UTC)
+
+
+# -- the series record -----------------------------------------------------------------
+
+
+async def approval_record(budget: SharedBudget, approval_id: str) -> dict[str, Any] | None:
+    """The ledger's approval with its provenance (the binding check needs it)."""
+    info = await budget.approval(approval_id)
+    if info is None:
+        return None
+    async with budget.sessions() as session:
+        provenance = (
+            await session.execute(
+                select(approvals.c.provenance).where(approvals.c.approval_id == approval_id)
+            )
+        ).scalar_one()
+    return {**info, "provenance": dict(provenance or {})}
+
+
+def series_terms(
+    code_sha: str,
+    *,
+    batch_id: UUID,
+    days: int,
+    wallets: int,
+    day_credits: int,
+    total_credits: int,
+) -> dict[str, Any]:
+    """What a series binds: code, batch, caps, rules. Caps above the order's refuse."""
+    if not 1 <= days <= MAX_DAYS:
+        raise SeriesRefused("SERIES_DAYS_OUT_OF_RANGE")
+    if not 1 <= wallets <= MAX_WALLETS:
+        raise SeriesRefused("SERIES_WALLETS_OUT_OF_RANGE")
+    if not MIN_WINDOW_CREDITS <= day_credits <= MAX_DAY_CREDITS:
+        raise SeriesRefused("SERIES_DAY_CREDITS_OUT_OF_RANGE")
+    if not day_credits <= total_credits <= min(MAX_TOTAL_CREDITS, day_credits * days):
+        raise SeriesRefused("SERIES_TOTAL_CREDITS_OUT_OF_RANGE")
+    if not re.fullmatch(r"[0-9a-f]{40}", code_sha):
+        raise SeriesRefused("CODE_SHA_INVALID")
+    return dict(
+        _json(
+            {
+                "kind": SERIES_SCOPE,
+                "order": ORDER,
+                "rules": en.RULES,
+                "code_sha": code_sha,
+                "batch_id": str(batch_id),
+                "consumer": CONSUMER.value,
+                "provider": HELIUS_FREE,
+                "methods": sorted(ALLOWED_METHODS),
+                "days": days,
+                "wallets": wallets,
+                "day_credit_limit": day_credits,
+                "total_credit_limit": total_credits,
+                "reserved_per_request": RESERVED_PER_REQUEST,
+                "window_seconds": WINDOW_SECONDS,
+                "max_windows_per_day": MAX_WINDOWS_PER_DAY,
+                "cooldown_seconds": list(COOLDOWN_SECONDS),
+                "recovery_backoff_seconds": list(RECOVERY_BACKOFF_SECONDS),
+                "clock": "SNTP before every window: offset <= 1 s, attests the window, confirms "
+                "a stale ledger watermark",
+                "lower_ledger_limits_bind": True,
+                "trade_release": "NOT_GRANTED",
+            }
+        )
+    )
+
+
+def series_spec(
+    series_id: str,
+    *,
+    code_sha: str,
+    batch_id: UUID,
+    starts_at: datetime,
+    days: int,
+    issued_by: str,
+    wallets: int = MAX_WALLETS,
+    day_credits: int = MAX_DAY_CREDITS,
+    total_credits: int = MAX_TOTAL_CREDITS,
+) -> ApprovalSpec:
+    if not SERIES_PATTERN.fullmatch(series_id):
+        raise SeriesRefused("SERIES_ID_INVALID")
+    if series_id not in OPEN_SERIES:
+        raise SeriesRefused("SERIES_NOT_OPEN_IN_CODE")
+    terms = series_terms(
+        code_sha,
+        batch_id=batch_id,
+        days=days,
+        wallets=wallets,
+        day_credits=day_credits,
+        total_credits=total_credits,
+    )
+    return ApprovalSpec(
+        approval_id=series_id,
+        scope=SERIES_SCOPE,
+        provider=HELIUS_FREE,
+        methods=(SERIES_METHOD,),
+        max_duration_seconds=WINDOW_VALID_SECONDS,
+        wallet_limit=0,
+        request_limit=0,
+        credit_limit=0,
+        starts_at=starts_at,
+        ends_at=starts_at + timedelta(days=days),
+        issued_by=issued_by,
+        provenance=terms,
+    )
+
+
+def check_series(info: Mapping[str, Any] | None, *, code_sha: str, now: datetime) -> dict[str, Any]:
+    """The ledger's series record is in force and bound to exactly this code."""
+    if info is None:
+        raise SeriesRefused("SERIES_UNKNOWN")
+    if info["approval_id"] not in OPEN_SERIES:
+        raise SeriesRefused("SERIES_NOT_OPEN_IN_CODE")
+    if info["scope"] != SERIES_SCOPE:
+        raise SeriesRefused("SERIES_SCOPE")
+    state = str(info["state"])
+    if state == ApprovalState.REVOKED:
+        raise SeriesRefused("SERIES_REVOKED")
+    if state != ApprovalState.ISSUED:
+        raise SeriesRefused(f"SERIES_{state}")
+    if info["credit_limit"] or info["request_limit"] or info["wallet_limit"]:
+        raise SeriesRefused("SERIES_CAPS")
+    if list(info["methods"]) != [SERIES_METHOD]:
+        raise SeriesRefused("SERIES_METHODS")
+    terms = dict(info.get("provenance") or {})
+    try:
+        expected = series_terms(
+            code_sha,
+            batch_id=UUID(str(terms.get("batch_id"))),
+            days=int(terms.get("days", 0)),
+            wallets=int(terms.get("wallets", 0)),
+            day_credits=int(terms.get("day_credit_limit", 0)),
+            total_credits=int(terms.get("total_credit_limit", 0)),
+        )
+    except (ValueError, TypeError):
+        raise SeriesRefused("SERIES_BINDING_MISMATCH") from None
+    if terms != expected:
+        raise SeriesRefused("SERIES_BINDING_MISMATCH")
+    if now < _aware(info["starts_at"]):
+        raise SeriesRefused("SERIES_NOT_STARTED")
+    if now >= _aware(info["ends_at"]):
+        raise SeriesRefused("SERIES_EXPIRED")
+    return dict(info)
+
+
+def window_id_for(series_id: str, number: int) -> str:
+    return f"{series_id}_W{number:03d}"
+
+
+def window_spec(
+    series_id: str, number: int, *, credits: int, wallets: int, now: datetime, issued_by: str
+) -> ApprovalSpec:
+    if credits < MIN_WINDOW_CREDITS:
+        raise SeriesRefused("WINDOW_TOO_SMALL")
+    return ApprovalSpec(
+        approval_id=window_id_for(series_id, number),
+        scope=WINDOW_SCOPE,
+        provider=HELIUS_FREE,
+        methods=tuple(sorted(ALLOWED_METHODS)),
+        max_duration_seconds=WINDOW_SECONDS,
+        wallet_limit=wallets,
+        request_limit=credits // RESERVED_PER_REQUEST,
+        credit_limit=credits,
+        starts_at=now,
+        ends_at=now + timedelta(seconds=WINDOW_VALID_SECONDS),
+        issued_by=issued_by,
+        provenance={"series": series_id, "window": number, "order": ORDER},
+    )
+
+
+# -- budget -------------------------------------------------------------------------
+
+
+def allowance(
+    status: Mapping[str, Any],
+    windows: Sequence[Mapping[str, Any]],
+    terms: Mapping[str, Any],
+    now: datetime,
+) -> dict[str, Any]:
+    """Reserved credits a window may take now: the smallest of the series' day
+    and total remainders and the ledger's own day, WALLET_INTEL, month and
+    billing remainders (a cap the ledger does not show yet counts as unused;
+    no running billing period: nothing)."""
+    plan = status["plan"]
+    day, month = now.strftime("%Y-%m-%d"), now.strftime("%Y-%m")
+    used = {(str(c["kind"]), str(c["key"])): int(c["reserved_used"]) for c in status["counters"]}
+    window_used = {
+        str(w["approval_id"]): used.get(("APPROVAL", str(w["approval_id"])), 0) for w in windows
+    }
+    today = [w for w in windows if _aware(w["issued_at"]).date() == now.date()]
+    running = [p for p in status["billing_periods"] if p.get("running")]
+    share = plan["consumer_day_limits"].get(CONSUMER.value)
+    caps = {
+        "SERIES_DAY": int(terms["day_credit_limit"])
+        - sum(window_used[str(w["approval_id"])] for w in today),
+        "SERIES_TOTAL": int(terms["total_credit_limit"]) - sum(window_used.values()),
+        "LEDGER_DAY": int(plan["day_reserved_limit"]) - used.get(("DAY", day), 0),
+        "CONSUMER_DAY": (0 if share is None else int(share))
+        - used.get(("CONSUMER_DAY", f"{day}:{CONSUMER.value}"), 0),
+        "MONTH": int(plan["month_reserved_limit"]) - used.get(("MONTH", month), 0),
+        "BILLING": (
+            int(running[0]["reserved_limit"])
+            - used.get(("BILLING", str(running[0]["period_id"])), 0)
+            if len(running) == 1
+            else 0
+        ),
+    }
+    caps = {key: max(0, value) for key, value in caps.items()}
+    binding = min(caps, key=lambda key: caps[key])
+    available = caps[binding]
+    # Whole requests only: a window never holds credits it cannot spend.
+    available -= available % RESERVED_PER_REQUEST
+    return {
+        "available": available,
+        "binding": binding,
+        "caps": caps,
+        "windows_today": len(today),
+        "windows": len(windows),
+        "series_used": sum(window_used.values()),
+        "series_used_today": sum(window_used[str(w["approval_id"])] for w in today),
+    }
+
+
+# -- the clock ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ClockReading:
+    offset_seconds: float
+    source: str
+    read_at: datetime
+
+    @property
+    def stated(self) -> datetime:
+        """The UTC time the source gave: the host clock corrected by the offset."""
+        return self.read_at + timedelta(seconds=self.offset_seconds)
+
+
+SNTP_BINARY: Final = "/usr/bin/sntp"
+SNTP_HOST: Final = "time.apple.com"
+
+
+async def read_sntp(host: str = SNTP_HOST) -> ClockReading:
+    """One reading of the system SNTP client (as the paper series reads it)."""
+    from src.solana.live.paperseries import sntp_offset_of
+
+    try:
+        process = await asyncio.create_subprocess_exec(
+            SNTP_BINARY,
+            host,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        out, _ = await asyncio.wait_for(process.communicate(), timeout=10.0)
+    except (OSError, TimeoutError):
+        raise ClockUnavailable("SNTP_UNAVAILABLE") from None
+    if process.returncode != 0:
+        raise ClockUnavailable("SNTP_FAILED")
+    try:
+        offset = sntp_offset_of(out.decode("utf-8", errors="replace"))
+    except Exception:  # noqa: BLE001 - the paper series' own ClockUnavailable
+        raise ClockUnavailable("SNTP_NO_VALID_ANSWER") from None
+    return ClockReading(offset, f"sntp {host} (wallet-enrichment)", datetime.now(UTC))
+
+
+# -- files ----------------------------------------------------------------------------
+
+
+def private_dir(path: Path) -> Path:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = path.stat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise SeriesRefused("STATE_DIR_NOT_PRIVATE")
+    return path
+
+
+def append_journal(path: Path, row: Mapping[str, Any]) -> None:
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(_json(row), sort_keys=True) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def read_journal(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+def write_status(path: Path, document: Mapping[str, Any]) -> None:
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump(_json(document), handle, indent=1, sort_keys=True)
+        handle.write("\n")
+    os.replace(temporary, path)
+
+
+@contextlib.contextmanager
+def single_controller(directory: Path) -> Any:
+    """One controller per series on this host: a second start is refused."""
+    private_dir(directory)
+    descriptor = os.open(directory / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SeriesRefused("CONTROLLER_ALREADY_RUNNING") from None
+        os.ftruncate(descriptor, 0)
+        os.write(descriptor, f"{os.getpid()}\n".encode())
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def unfinished_window(journal: Sequence[Mapping[str, Any]]) -> str | None:
+    started: dict[str, bool] = {}
+    for row in journal:
+        if row.get("event") == "WINDOW_STARTED":
+            started[str(row["window_id"])] = True
+        elif row.get("event") == "WINDOW_ENDED":
+            started.pop(str(row["window_id"]), None)
+    return next(iter(started), None)
+
+
+def start_check(directory: Path, *, acknowledge_error: bool) -> str | None:
+    """What a start must not pass over: an ERROR or a window that never ended."""
+    status_path = directory / STATUS_FILE
+    previous = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
+    open_window = unfinished_window(read_journal(directory / JOURNAL_FILE))
+    if (previous.get("state") == "ERROR" or open_window) and not acknowledge_error:
+        raise SeriesRefused(
+            "UNFINISHED_WINDOW" if open_window else f"PREVIOUS_ERROR:{previous.get('reason')}"
+        )
+    return open_window
+
+
+# -- the controller -------------------------------------------------------------------
+
+
+@dataclass
+class WindowOutcome:
+    stop_reason: str | None
+    exhausted: bool
+    summary: dict[str, Any] = field(default_factory=dict)
+
+
+class WindowExecutor(Protocol):
+    async def __call__(
+        self,
+        window_id: str,
+        *,
+        budget: SharedBudget,
+        batch_id: UUID,
+        reading: ClockReading,
+        stop_requested: Callable[[], str | None],
+        on_progress: Callable[[str, str], Awaitable[None]],
+    ) -> WindowOutcome: ...
+
+
+Sleep = Callable[[float], Awaitable[None]]
+
+
+class Controller:
+    """The loop: check, window, read its end, pause or stop. Every wait is
+    chunked (heartbeat, stop file) and every decision journalled."""
+
+    def __init__(
+        self,
+        *,
+        series_id: str,
+        code_sha: str,
+        budget_factory: Callable[[], SharedBudget],
+        wallet_sessions: async_sessionmaker[AsyncSession],
+        directory: Path,
+        executor: WindowExecutor,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Sleep = asyncio.sleep,
+        read_clock: Callable[[], Awaitable[ClockReading]] = read_sntp,
+        exclusive: Callable[[], bool] = lambda: True,
+        is_fixture: bool = False,
+        pid: int | None = None,
+    ) -> None:
+        self.series_id, self.code_sha = series_id, code_sha
+        # A fresh ledger view every round: its drift anchor starts anew, so a
+        # host that slept between windows is checked again (SNTP), not refused
+        # for the rest of the process.
+        self.budget_factory, self.wallet_sessions = budget_factory, wallet_sessions
+        self.budget = budget_factory()
+        self.directory, self.executor = directory, executor
+        self.clock, self._sleep, self.read_clock = clock, sleep, read_clock
+        self.exclusive, self.is_fixture = exclusive, is_fixture
+        self.pid = os.getpid() if pid is None else pid
+        self.state = "STARTING"
+        self.reason: str | None = None
+        self.started_at = clock()
+        self.window_id: str | None = None
+        self.current: tuple[str | None, str | None] = (None, None)
+        self.progress_at: datetime | None = None
+        self.detail: dict[str, Any] = {}
+        self.batch_id: UUID | None = None
+        self.terms: dict[str, Any] = {}
+        self.cooldowns: dict[date, int] = defaultdict(int)
+        self.faults_in_row = 0
+        self.stop_flag = False
+        self.windows_run = 0
+
+    # -- state ---------------------------------------------------------------------
+
+    def stop_requested(self) -> str | None:
+        if self.stop_flag or (self.directory / STOP_FILE).exists():
+            return "STOP_REQUESTED"
+        return None
+
+    def journal(self, event: str, **values: Any) -> None:
+        append_journal(
+            self.directory / JOURNAL_FILE,
+            {"event": event, "at": self.clock(), "series_id": self.series_id, **values},
+        )
+
+    async def publish(self) -> None:
+        now = self.clock()
+        document = {
+            "series_id": self.series_id,
+            "state": self.state,
+            "reason": self.reason,
+            "window_id": self.window_id,
+            "current_wallet": self.current[0],
+            "current_mint": self.current[1],
+            "batch_id": None if self.batch_id is None else str(self.batch_id),
+            "started_at": self.started_at,
+            "progress_at": self.progress_at,
+            "heartbeat_at": now,
+            "pid": self.pid,
+            "code_sha": self.code_sha,
+            "detail": self.detail,
+        }
+        write_status(self.directory / STATUS_FILE, document)
+        values = {
+            "batch_id": self.batch_id,
+            "state": self.state,
+            "reason": None if self.reason is None else self.reason[:120],
+            "window_id": self.window_id,
+            "current_wallet": self.current[0],
+            "current_mint": self.current[1],
+            "detail": _json({**self.detail, "pid": self.pid, "code_sha": self.code_sha}),
+            "started_at": self.started_at,
+            "progress_at": self.progress_at,
+            "heartbeat_at": now,
+            "updated_at": now,
+            "is_fixture": self.is_fixture,
+        }
+        async with self.wallet_sessions.begin() as session:
+            await session.execute(
+                _insert(session, enrichment_state)
+                .values(series_id=self.series_id, **values)
+                .on_conflict_do_update(index_elements=["series_id"], set_=values)
+            )
+
+    async def set_state(self, state: str, reason: str | None = None, **detail: Any) -> None:
+        self.state, self.reason = state, reason
+        self.detail = {**self.detail, **detail}
+        self.journal("STATE", state=state, reason=reason, **detail)
+        await self.publish()
+
+    async def on_progress(self, wallet: str, mint: str) -> None:
+        self.current = (wallet, mint)
+        self.progress_at = self.clock()
+        await self.publish()
+
+    async def pause(self, until: datetime, state: str, reason: str, **detail: Any) -> bool:
+        """Wait until `until` in chunks; False if a stop came meanwhile."""
+        await self.set_state(state, reason, resume_at=until, **detail)
+        while self.clock() < until:
+            if self.stop_requested():
+                return False
+            await self._sleep(min(HEARTBEAT_SECONDS, (until - self.clock()).total_seconds()))
+            await self.publish()
+        return self.stop_requested() is None
+
+    def finish(self, state: str, reason: str) -> int:
+        self.state, self.reason = state, reason
+        return 0 if state == "STOPPED" else 1
+
+    # -- one round ---------------------------------------------------------------------
+
+    async def _series(self) -> dict[str, Any]:
+        info = await approval_record(self.budget, self.series_id)
+        series = check_series(info, code_sha=self.code_sha, now=self.clock())
+        self.terms = dict(series["provenance"])
+        self.batch_id = UUID(str(self.terms["batch_id"]))
+        return series
+
+    async def _confirm_clock(self, reading: ClockReading, status: Mapping[str, Any]) -> None:
+        watermark = status.get("watermark")
+        if watermark is None:
+            return
+        stale = (
+            self.clock() - _aware(datetime.fromisoformat(str(watermark)))
+        ).total_seconds() > float(status["plan"]["forward_jump_audit_seconds"]) - 300
+        if not stale:
+            return
+        try:
+            await self.budget.confirm_clock(actor=OPERATOR, stated=reading.stated)
+            self.journal("CLOCK_CONFIRMED", stated=reading.stated, source=reading.source)
+        except BudgetRefused as refused:
+            if refused.code != "NOT_NEEDED" and not refused.code.endswith("NOT_NEEDED"):
+                raise
+
+    async def run(self) -> int:
+        """Until STOPPED or ERROR. Returns the exit code (0 stopped, 1 error)."""
+        self.journal("CONTROLLER_STARTED", pid=self.pid, code_sha=self.code_sha)
+        await self.set_state("STARTING")
+        while True:
+            if self.stop_requested():
+                await self.set_state("STOPPED", "STOP_REQUESTED")
+                return self.finish("STOPPED", "STOP_REQUESTED")
+            try:
+                code = await self._round()
+            except SeriesRefused as refused:
+                stopped = refused.code in ("SERIES_REVOKED", "SERIES_EXPIRED")
+                state = "STOPPED" if stopped else "ERROR"
+                await self.set_state(state, refused.code)
+                return self.finish(state, refused.code)
+            except ClockUnavailable as error:
+                if not await self._recover(f"CLOCK_UNAVAILABLE:{error}"):
+                    return self.finish(self.state, self.reason or "STOPPED")
+                continue
+            except Exception as error:  # noqa: BLE001 - every unexpected fault ends it
+                reason = f"UNEXPECTED:{type(error).__name__}"
+                self.journal("UNEXPECTED", error=type(error).__name__, text=str(error)[:200])
+                await self.set_state("ERROR", reason)
+                return self.finish("ERROR", reason)
+            if code is not None:
+                return code
+
+    async def _recover(self, reason: str) -> bool:
+        """A transient fault: back off and check again; after the last backoff,
+        the next UTC day. False when a stop came while waiting."""
+        self.faults_in_row += 1
+        if self.faults_in_row > len(RECOVERY_BACKOFF_SECONDS):
+            self.faults_in_row = 0
+            return await self.pause(
+                next_midnight(self.clock()), "RECOVERING", reason, backoff="NEXT_UTC_DAY"
+            )
+        wait = RECOVERY_BACKOFF_SECONDS[self.faults_in_row - 1]
+        return await self.pause(
+            self.clock() + timedelta(seconds=wait),
+            "RECOVERING",
+            reason,
+            backoff=wait,
+            attempt=self.faults_in_row,
+        )
+
+    async def _round(self) -> int | None:
+        self.budget = self.budget_factory()
+        await self._series()
+        assert self.batch_id is not None
+        progress = await en.batch_progress(self.wallet_sessions, self.batch_id)
+        if progress is None or not any(progress["items"].get(state) for state in en.OPEN_STATES):
+            await self.set_state("STOPPED", "BATCH_COMPLETE", batch=progress)
+            return self.finish("STOPPED", "BATCH_COMPLETE")
+        status = await self.budget.status()
+        windows = await self.budget.approvals_with_prefix(f"{self.series_id}_W")
+        for window in windows:
+            if window["state"] not in (ApprovalState.ISSUED, ApprovalState.ACTIVE):
+                continue
+            # Left open by a crash: never reused, never continued. Its credits
+            # stay counted; it is waited out until its end, then passed over.
+            info = await self.budget.approval(str(window["approval_id"]))
+            ends = _aware(info["ends_at"]) if info is not None else self.clock()
+            if self.clock() < ends:
+                ok = await self.pause(
+                    ends, "RECOVERING", "WINDOW_LEFT_OPEN", window_id=window["approval_id"]
+                )
+                return None if ok else self._stopped()
+            self.journal("WINDOW_LEFT_OPEN_EXPIRED", window_id=window["approval_id"])
+        now = self.clock()
+        room = allowance(status, windows, self.terms, now)
+        if room["caps"]["SERIES_TOTAL"] < MIN_WINDOW_CREDITS:
+            await self.set_state("STOPPED", "SERIES_CREDITS_SPENT", budget=room)
+            return self.finish("STOPPED", "SERIES_CREDITS_SPENT")
+        if room["caps"]["BILLING"] < MIN_WINDOW_CREDITS:
+            await self.set_state("STOPPED", "BILLING_PERIOD_END", budget=room)
+            return self.finish("STOPPED", "BILLING_PERIOD_END")
+        if room["available"] < MIN_WINDOW_CREDITS or room["windows_today"] >= MAX_WINDOWS_PER_DAY:
+            ok = await self.pause(
+                next_midnight(now), "WAITING_FOR_BUDGET", f"BUDGET:{room['binding']}", budget=room
+            )
+            return None if ok else self._stopped()
+        if self.cooldowns[now.date()] >= MAX_COOLDOWNS_PER_DAY:
+            ok = await self.pause(next_midnight(now), "COOLDOWN", "RATE_LIMITED_TODAY")
+            return None if ok else self._stopped()
+        if not self.exclusive():
+            if not await self._recover("NOT_EXCLUSIVE"):
+                return self._stopped()
+            return None
+        reading = await self.read_clock()
+        if abs(reading.offset_seconds) > MAX_CLOCK_OFFSET_SECONDS:
+            reason = f"HOST_CLOCK_OFF:{reading.offset_seconds:+.3f}s"
+            await self.set_state("ERROR", reason)
+            return self.finish("ERROR", reason)
+        await self._confirm_clock(reading, status)
+        number = len(windows) + 1
+        spec = window_spec(
+            self.series_id,
+            number,
+            credits=room["available"],
+            wallets=int(self.terms["wallets"]),
+            now=self.clock(),
+            issued_by=OPERATOR,
+        )
+        await self.budget.issue(spec)
+        await self.budget.activate(spec.approval_id, actor=OPERATOR)
+        self.window_id = spec.approval_id
+        self.journal("WINDOW_STARTED", window_id=spec.approval_id, credits=spec.credit_limit)
+        await self.set_state("RUNNING", None, window_credits=spec.credit_limit, budget=room)
+        try:
+            outcome = await self.executor(
+                spec.approval_id,
+                budget=self.budget,
+                batch_id=self.batch_id,
+                reading=reading,
+                stop_requested=self.stop_requested,
+                on_progress=self.on_progress,
+            )
+        finally:
+            self.windows_run += 1
+        self.journal(
+            "WINDOW_ENDED",
+            window_id=spec.approval_id,
+            stop_reason=outcome.stop_reason,
+            exhausted=outcome.exhausted,
+            summary=outcome.summary,
+        )
+        self.window_id = None
+        return await self._after(outcome)
+
+    def _stopped(self) -> int:
+        self.state, self.reason = "STOPPED", "STOP_REQUESTED"
+        return 0
+
+    async def _after(self, outcome: WindowOutcome) -> int | None:
+        reason = outcome.stop_reason
+        if reason is None or outcome.exhausted:
+            self.faults_in_row = 0
+            return None  # the next round sees the batch done, or runs on
+        code = reason.split(":", 1)[1] if reason.startswith("BUDGET:") else reason
+        if reason in STOP_CODES:
+            await self.set_state("STOPPED", reason)
+            return self.finish("STOPPED", reason)
+        if reason in WINDOW_DONE or (reason.startswith("BUDGET:") and code in BUDGET_PAUSE):
+            self.faults_in_row = 0
+            return None  # the next round reads the budget again and waits if spent
+        if reason.startswith("BUDGET:") and code in BUDGET_END:
+            await self.set_state("STOPPED", "BILLING_PERIOD_END")
+            return self.finish("STOPPED", "BILLING_PERIOD_END")
+        if reason in RATE_LIMITED:
+            today = self.clock().date()
+            self.cooldowns[today] += 1
+            used = self.cooldowns[today]
+            if used > MAX_COOLDOWNS_PER_DAY:
+                ok = await self.pause(next_midnight(self.clock()), "COOLDOWN", reason)
+            else:
+                wait = COOLDOWN_SECONDS[used - 1]
+                ok = await self.pause(
+                    self.clock() + timedelta(seconds=wait), "COOLDOWN", reason, cooldown=wait
+                )
+            return None if ok else self._stopped()
+        if reason in TRANSIENT:
+            return None if await self._recover(reason) else self._stopped()
+        await self.set_state("ERROR", reason)
+        return self.finish("ERROR", reason)
+
+
+# -- the real window ----------------------------------------------------------------------
+
+
+async def real_window(
+    window_id: str,
+    *,
+    budget: SharedBudget,
+    batch_id: UUID,
+    reading: ClockReading,
+    stop_requested: Callable[[], str | None],
+    on_progress: Callable[[str, str], Awaitable[None]],
+    budget_engine: Any,
+    wallet_engine: Any,
+    wallet_sessions: async_sessionmaker[AsyncSession],
+    key_file: Path,
+) -> WindowOutcome:
+    """One window on the live path: the pilot's transport, pace and guards."""
+    from src.solana.wallets import live
+    from src.solana.wallets.analysis import BudgetedPort
+    from src.solana.wallets.helius import GuardedTransport, HeliusProviderPort, load_key
+
+    info = await budget.approval(window_id)
+    if info is None or info["scope"] != WINDOW_SCOPE or info["state"] != ApprovalState.ACTIVE:
+        raise SeriesRefused("WINDOW_NOT_ACTIVE")
+    try:
+        evidence = await live.host_clock_evidence(
+            budget,
+            required=True,
+            statement=live.ClockStatement(
+                stated=reading.stated, source=reading.source, operator=OPERATOR
+            ),
+        )
+    except live.Refused as refused:  # nothing reserved, nothing sent
+        with contextlib.suppress(BudgetRefused):
+            await budget.finish(window_id, actor=OPERATOR)  # never left open
+        return WindowOutcome(f"HOST_CLOCK:{refused.code.split(':')[0]}"[:60], False, {})
+    assert evidence is not None
+    endpoint = load_key(key_file)
+    live._quiet_transport_logs()
+    from src.solana.live import net  # the network, only past every check above
+
+    inner = net.HttpxPort()
+    transport = GuardedTransport(
+        inner, endpoint, host_clock_attested=True, attested_until=evidence["attested_until"]
+    )
+    port = HeliusProviderPort(
+        transport,
+        endpoint,
+        max_requests=int(info["request_limit"]),
+        duration_seconds=WINDOW_SECONDS,
+    )
+    budgeted = BudgetedPort(port, budget, approval_id=window_id)
+    live.bind_window(port, budgeted)
+    scan = [time.monotonic()]
+    lost: list[str] = []
+
+    def gate() -> str | None:
+        if (reason := stop_requested()) is not None:
+            return reason
+        if not lost and time.monotonic() - scan[0] >= live.RESCAN_SECONDS:
+            scan[0] = time.monotonic()
+            try:
+                if not live.exclusivity(key_file)["exclusive"]:
+                    lost.append("EXCLUSIVITY_LOST")
+            except Exception:  # noqa: BLE001 - a scan that fails is no proof
+                lost.append("EXCLUSIVITY_LOST")
+        return lost[0] if lost else None
+
+    enrich = en.EnrichmentPass(
+        wallet_sessions,
+        budgeted,
+        batch_id=batch_id,
+        source=en.REAL_SOURCE,
+        ledger_id=budget.ledger_id,
+        duration_seconds=WINDOW_SECONDS,
+        stop_requested=gate,
+        on_progress=on_progress,
+    )
+    try:
+        async with (
+            live.advisory_lock(budget_engine, "LEDGER"),
+            live.advisory_lock(wallet_engine, "WALLET_MEMORY"),
+        ):
+            report = await enrich.run_items()
+    finally:
+        aclose = getattr(inner, "aclose", None)
+        if callable(aclose):
+            await aclose()
+    return WindowOutcome(report.stop_reason, report.exhausted, report.summary())
+
+
+# -- the command line ----------------------------------------------------------------
+
+ROOT_ENV: Final = "SOLANA_WALLET_ENRICHMENT_ROOT"
+DEFAULT_ROOT: Final = Path.home() / ".local" / "share" / "rh-solana-intelligence"
+REFUSED_EXIT: Final = 3
+
+
+def state_dir(environ: Mapping[str, str], series_id: str) -> Path:
+    if not SERIES_PATTERN.fullmatch(series_id):
+        raise SeriesRefused("SERIES_ID_INVALID")
+    value = environ.get(ROOT_ENV, "").strip()
+    root = Path(value) if value else DEFAULT_ROOT
+    if not root.is_absolute():
+        raise SeriesRefused("STATE_ROOT_NOT_ABSOLUTE")
+    return root / STATE_DIR / series_id
+
+
+def _print(value: Any) -> None:
+    import sys
+
+    sys.stdout.write(json.dumps(_json(value), indent=1, sort_keys=True) + "\n")
+
+
+async def _preview(environ: Mapping[str, str]) -> dict[str, Any]:
+    """Read only, on any wallet memory from v4 on: the selection and its cost."""
+    from src.solana.wallets.persistence import (
+        assert_wallet_database,
+        create_engine,
+        schema_version,
+        wallet_url,
+    )
+
+    engine = create_engine(wallet_url(environ))
+    try:
+        async with engine.connect() as connection:
+            await assert_wallet_database(connection)
+            version = await schema_version(connection)
+            if version is None or version < 4:
+                raise SeriesRefused("WALLET_SCHEMA_BEFORE_TRADES")
+        return {
+            "wallet_schema": version,
+            **await en.preview_batch(async_sessionmaker(engine, expire_on_commit=False)),
+        }
+    finally:
+        await engine.dispose()
+
+
+def _parser() -> Any:
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="python -m src.solana.wallets.enrichctl")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("preview", help="selection and expected cost, read only")
+    commands.add_parser("prepare", help="queue the batch (no provider call)")
+    plan = commands.add_parser("plan", help="expected cost of a batch's open items")
+    plan.add_argument("--batch-id", required=True)
+    budget = commands.add_parser("budget", help="what a window may take now, read only")
+    budget.add_argument("--series-id", required=True)
+    issue = commands.add_parser("issue", help="the operator's series approval")
+    issue.add_argument("--series-id", required=True)
+    issue.add_argument("--confirm-series-id", required=True)
+    issue.add_argument("--batch-id", required=True)
+    issue.add_argument("--operator", required=True)
+    issue.add_argument("--days", type=int, default=MAX_DAYS)
+    issue.add_argument("--wallets", type=int, default=MAX_WALLETS)
+    issue.add_argument("--day-credits", type=int, default=MAX_DAY_CREDITS)
+    issue.add_argument("--total-credits", type=int, default=MAX_TOTAL_CREDITS)
+    revoke = commands.add_parser("revoke", help="end the series for good")
+    revoke.add_argument("--series-id", required=True)
+    revoke.add_argument("--confirm-series-id", required=True)
+    revoke.add_argument("--operator", required=True)
+    start = commands.add_parser("start", help="run the controller (detached: ops/...)")
+    start.add_argument("--series-id", required=True)
+    start.add_argument("--acknowledge-error", action="store_true")
+    stop = commands.add_parser("stop", help="the kill switch: a STOP file")
+    stop.add_argument("--series-id", required=True)
+    show = commands.add_parser("status", help="controller, series and windows")
+    show.add_argument("--series-id", required=True)
+    return parser
+
+
+async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
+    """Every command; refusals print one code and exit 3."""
+    import signal
+    import sys
+    from functools import partial
+
+    from src.solana.live.codeversion import CodeVersionRefused, code_version
+    from src.solana.providerbudget.persistence import BudgetIsolationError, LedgerUnavailable
+    from src.solana.wallets import live
+    from src.solana.wallets.persistence import WalletIsolationError
+
+    args = _parser().parse_args(list(argv))
+    context: Any = None
+    try:
+        if args.command == "preview":
+            _print(await _preview(environ))
+            return 0
+        if args.command == "stop":
+            directory = private_dir(state_dir(environ, args.series_id))
+            (directory / STOP_FILE).touch()
+            _print({"stop_file": str(directory / STOP_FILE)})
+            return 0
+        if args.command in ("prepare", "plan"):
+            context = await live._open(environ, ledger=False)
+            if args.command == "prepare":
+                _print(await en.prepare_batch(context.wallet_sessions, now=datetime.now(UTC)))
+            else:
+                _print(await en.cost_plan(context.wallet_sessions, UUID(args.batch_id)))
+            return 0
+        context = await live._open(environ)
+        ledger: SharedBudget = context.budget
+        if args.command == "status":
+            directory = state_dir(environ, args.series_id)
+            status_path = directory / STATUS_FILE
+            _print(
+                {
+                    "series": await approval_record(ledger, args.series_id),
+                    "windows": await ledger.approvals_with_prefix(f"{args.series_id}_W"),
+                    "controller": json.loads(status_path.read_text(encoding="utf-8"))
+                    if status_path.exists()
+                    else None,
+                    "batch": await en.batch_progress(context.wallet_sessions),
+                }
+            )
+            return 0
+        if args.command == "budget":
+            info = await approval_record(ledger, args.series_id)
+            if info is None:
+                raise SeriesRefused("SERIES_UNKNOWN")
+            windows = await ledger.approvals_with_prefix(f"{args.series_id}_W")
+            _print(allowance(await ledger.status(), windows, info["provenance"], datetime.now(UTC)))
+            return 0
+        if args.command in ("issue", "revoke") and args.confirm_series_id != args.series_id:
+            raise SeriesRefused("SERIES_ID_NOT_CONFIRMED")
+        if args.command == "revoke":
+            await ledger.finish(
+                args.series_id, actor=args.operator[:60], state=ApprovalState.REVOKED
+            )
+            _print(await approval_record(ledger, args.series_id))
+            return 0
+        code_sha = code_version(environ)
+        if args.command == "issue":
+            batch = UUID(args.batch_id)
+            progress = await en.batch_progress(context.wallet_sessions, batch)
+            if progress is None or not progress["items_total"]:
+                raise SeriesRefused("BATCH_UNKNOWN")
+            if len(progress["wallets"]) > args.wallets:
+                raise SeriesRefused("BATCH_LARGER_THAN_SERIES")
+            await ledger.issue(
+                series_spec(
+                    args.series_id,
+                    code_sha=code_sha,
+                    batch_id=batch,
+                    starts_at=datetime.now(UTC),
+                    days=args.days,
+                    issued_by=args.operator[:80],
+                    wallets=args.wallets,
+                    day_credits=args.day_credits,
+                    total_credits=args.total_credits,
+                )
+            )
+            _print(await approval_record(ledger, args.series_id))
+            return 0
+        # start
+        directory = state_dir(environ, args.series_id)
+        key_file = live._key_file(environ)
+        with single_controller(directory):
+            abandoned = start_check(directory, acknowledge_error=args.acknowledge_error)
+            if abandoned is not None:
+                append_journal(
+                    directory / JOURNAL_FILE,
+                    {
+                        "event": "WINDOW_ENDED",
+                        "at": datetime.now(UTC),
+                        "window_id": abandoned,
+                        "stop_reason": "CONTROLLER_RESTARTED_ACKNOWLEDGED",
+                    },
+                )
+            sessions = ledger.sessions
+            ledger_id = ledger.ledger_id
+            controller = Controller(
+                series_id=args.series_id,
+                code_sha=code_sha,
+                budget_factory=lambda: SharedBudget(sessions, ledger_id=ledger_id),
+                wallet_sessions=context.wallet_sessions,
+                directory=directory,
+                executor=partial(
+                    real_window,
+                    budget_engine=context.budget_engine,
+                    wallet_engine=context.wallet_engine,
+                    wallet_sessions=context.wallet_sessions,
+                    key_file=key_file,
+                ),
+                exclusive=lambda: bool(live.exclusivity(key_file)["exclusive"]),
+            )
+            loop = asyncio.get_running_loop()
+
+            def request_stop() -> None:
+                controller.stop_flag = True
+
+            for number in (signal.SIGINT, signal.SIGTERM):
+                with contextlib.suppress(NotImplementedError, RuntimeError):
+                    loop.add_signal_handler(number, request_stop)
+            return await controller.run()
+    except (
+        SeriesRefused,
+        BudgetRefused,
+        LedgerUnavailable,
+        BudgetIsolationError,
+        WalletIsolationError,
+        CodeVersionRefused,
+        live.Refused,
+        en.EnrichmentRefused,
+    ) as error:
+        code = getattr(error, "code", None) or str(error)
+        sys.stderr.write(f"REFUSED: {code}\n")
+        return REFUSED_EXIT
+    finally:
+        if context is not None:
+            await live._close(context)
+
+
+def main() -> None:
+    import sys
+
+    raise SystemExit(asyncio.run(run(sys.argv[1:], os.environ)))
+
+
+__all__ = [
+    "BUDGET_PAUSE",
+    "COOLDOWN_SECONDS",
+    "MAX_DAY_CREDITS",
+    "MAX_TOTAL_CREDITS",
+    "OPEN_SERIES",
+    "ORDER",
+    "RECOVERY_BACKOFF_SECONDS",
+    "SERIES_SCOPE",
+    "STATES",
+    "WINDOW_SCOPE",
+    "ClockReading",
+    "ClockUnavailable",
+    "Controller",
+    "SeriesRefused",
+    "WindowOutcome",
+    "allowance",
+    "check_series",
+    "main",
+    "real_window",
+    "run",
+    "series_spec",
+    "series_terms",
+    "single_controller",
+    "start_check",
+    "window_spec",
+]

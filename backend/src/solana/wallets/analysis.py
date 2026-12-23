@@ -338,11 +338,19 @@ class BudgetedPort:
         record.persisted = True
 
     async def signatures(
-        self, address: str, *, before: str | None, until: str | None, limit: int
+        self,
+        address: str,
+        *,
+        before: str | None,
+        until: str | None,
+        limit: int,
+        wallet: str | None = None,
     ) -> object:
+        """`wallet`: the wallet the listed account belongs to (a token account's
+        owner), counted against the approval's wallet limit instead of it."""
         return await self._call(
             "getSignaturesForAddress",
-            address,
+            wallet or address,
             lambda: self.port.signatures(address, before=before, until=until, limit=limit),
         )
 

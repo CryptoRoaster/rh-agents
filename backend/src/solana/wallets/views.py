@@ -174,6 +174,10 @@ class WalletViews:
         """Observed curve trades (schema v4): import state, coverage, quality."""
         return await tradeviews.trade_summary(self.sessions)
 
+    async def enrichment_status(self) -> dict[str, Any]:
+        """The continuous trade history enrichment (schema v5): state, queue, credits."""
+        return await tradeviews.enrichment_status(self.sessions)
+
     async def wallet_trades(self, address: str, *, limit: int) -> dict[str, Any]:
         """One wallet's observed trades and its FIFO performance with its gaps."""
         return await tradeviews.wallet_trades(self.sessions, address, limit=limit)
