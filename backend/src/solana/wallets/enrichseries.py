@@ -89,14 +89,43 @@ WINDOW_SCOPE: Final = "WALLET_ENRICHMENT_WINDOW"
 SERIES_METHOD: Final = "wallet-enrichment-authorization"
 SERIES_PATTERN: Final = re.compile(r"RH_WALLET_ENRICHMENT_SERIES_[0-9]{2}")
 WINDOW_PATTERN: Final = re.compile(r"(RH_WALLET_ENRICHMENT_SERIES_[0-9]{2})_W([0-9]{3})")
-# A series id must be opened here (in code, reviewed) before it can be issued.
-OPEN_SERIES: Final = frozenset({"RH_WALLET_ENRICHMENT_SERIES_01"})
+OPT_ORDER: Final = "RH-WALLET-INTELLIGENCE-OPTIMIZATION-01"
+# The send pace a multi-batch series binds (`pacing.ENRICHMENT_PACE`).
+ENRICHMENT_PACE_TERMS: Final = {"per_second": 2, "per_minute": 60, "min_interval": 0.5}
 CONSUMER: Final = Consumer.WALLET_INTEL
 RESERVED_PER_REQUEST: Final = 10  # getSignaturesForAddress, getTransaction, getMultipleAccounts
+# The first series' ceilings (RH-WALLET-CONTINUOUS-ENRICHMENT-01): unchanged.
 MAX_DAYS: Final = 7
 MAX_WALLETS: Final = 20
 MAX_DAY_CREDITS: Final = 1_000
 MAX_TOTAL_CREDITS: Final = 7_000
+
+
+@dataclass(frozen=True)
+class SeriesProfile:
+    """What a series id may be issued with: code ceilings, reviewed here. The
+    operator issues values at or below them; lower ledger limits bind."""
+
+    order: str
+    max_days: int
+    max_wallets: int
+    max_day_credits: int
+    max_total_credits: int
+    multi_batch: bool  # several queue batches, worked through in order
+
+
+# A series id must be opened here (in code, reviewed) before it can be issued.
+# 01 keeps the terms it was issued with (its digest is never recomputed into
+# another shape); 02 is the successor of RH-WALLET-INTELLIGENCE-OPTIMIZATION-01:
+# up to the WALLET_INTEL day share the operator may grant (16,000), at most
+# seven days of it, and up to 100 wallets over its batches.
+SERIES_PROFILES: Final = {
+    "RH_WALLET_ENRICHMENT_SERIES_01": SeriesProfile(
+        en.ORDER, MAX_DAYS, MAX_WALLETS, MAX_DAY_CREDITS, MAX_TOTAL_CREDITS, False
+    ),
+    "RH_WALLET_ENRICHMENT_SERIES_02": SeriesProfile(OPT_ORDER, 7, 100, 16_000, 112_000, True),
+}
+OPEN_SERIES: Final = frozenset(SERIES_PROFILES)
 MAX_WINDOWS_PER_DAY: Final = 6
 WINDOW_SECONDS: Final = 1_800
 WINDOW_VALID_SECONDS: Final = WINDOW_SECONDS + 300
@@ -187,34 +216,62 @@ async def approval_record(budget: SharedBudget, approval_id: str) -> dict[str, A
     return {**info, "provenance": dict(provenance or {})}
 
 
+def profile_of(series_id: str) -> SeriesProfile:
+    profile = SERIES_PROFILES.get(series_id)
+    if profile is None:
+        raise SeriesRefused("SERIES_NOT_OPEN_IN_CODE")
+    return profile
+
+
 def series_terms(
     code_sha: str,
     *,
-    batch_id: UUID,
+    batch_id: UUID | None = None,
     days: int,
     wallets: int,
     day_credits: int,
     total_credits: int,
+    series_id: str = "RH_WALLET_ENRICHMENT_SERIES_01",
+    batch_ids: Sequence[UUID] | None = None,
 ) -> dict[str, Any]:
-    """What a series binds: code, batch, caps, rules. Caps above the order's refuse."""
-    if not 1 <= days <= MAX_DAYS:
+    """What a series binds: code, batch(es), caps, rules. Caps above the series
+    profile's ceilings refuse. A single-batch profile binds `batch_id` (the
+    first series' exact shape); a multi-batch one an ordered `batch_ids`."""
+    profile = profile_of(series_id)
+    batches = list(batch_ids) if batch_ids is not None else []
+    if batch_id is not None:
+        batches = [batch_id, *[b for b in batches if b != batch_id]]
+    if not batches or len(set(batches)) != len(batches):
+        raise SeriesRefused("SERIES_BATCHES_INVALID")
+    if len(batches) > 1 and not profile.multi_batch:
+        raise SeriesRefused("SERIES_SINGLE_BATCH")
+    if not 1 <= days <= profile.max_days:
         raise SeriesRefused("SERIES_DAYS_OUT_OF_RANGE")
-    if not 1 <= wallets <= MAX_WALLETS:
+    if not 1 <= wallets <= profile.max_wallets:
         raise SeriesRefused("SERIES_WALLETS_OUT_OF_RANGE")
-    if not MIN_WINDOW_CREDITS <= day_credits <= MAX_DAY_CREDITS:
+    if not MIN_WINDOW_CREDITS <= day_credits <= profile.max_day_credits:
         raise SeriesRefused("SERIES_DAY_CREDITS_OUT_OF_RANGE")
-    if not day_credits <= total_credits <= min(MAX_TOTAL_CREDITS, day_credits * days):
+    if not day_credits <= total_credits <= min(profile.max_total_credits, day_credits * days):
         raise SeriesRefused("SERIES_TOTAL_CREDITS_OUT_OF_RANGE")
     if not re.fullmatch(r"[0-9a-f]{40}", code_sha):
         raise SeriesRefused("CODE_SHA_INVALID")
+    binding: dict[str, Any] = (
+        {
+            "batch_ids": [str(b) for b in batches],
+            "pass_rules": en.PASS_RULES,
+            "pace": dict(ENRICHMENT_PACE_TERMS),
+        }
+        if profile.multi_batch
+        else {"batch_id": str(batches[0])}
+    )
     return dict(
         _json(
             {
                 "kind": SERIES_SCOPE,
-                "order": ORDER,
+                "order": profile.order,
                 "rules": en.RULES,
                 "code_sha": code_sha,
-                "batch_id": str(batch_id),
+                **binding,
                 "consumer": CONSUMER.value,
                 "provider": HELIUS_FREE,
                 "methods": sorted(ALLOWED_METHODS),
@@ -240,13 +297,14 @@ def series_spec(
     series_id: str,
     *,
     code_sha: str,
-    batch_id: UUID,
+    batch_id: UUID | None = None,
     starts_at: datetime,
     days: int,
     issued_by: str,
     wallets: int = MAX_WALLETS,
     day_credits: int = MAX_DAY_CREDITS,
     total_credits: int = MAX_TOTAL_CREDITS,
+    batch_ids: Sequence[UUID] | None = None,
 ) -> ApprovalSpec:
     if not SERIES_PATTERN.fullmatch(series_id):
         raise SeriesRefused("SERIES_ID_INVALID")
@@ -259,6 +317,8 @@ def series_spec(
         wallets=wallets,
         day_credits=day_credits,
         total_credits=total_credits,
+        series_id=series_id,
+        batch_ids=batch_ids,
     )
     return ApprovalSpec(
         approval_id=series_id,
@@ -297,11 +357,12 @@ def check_series(info: Mapping[str, Any] | None, *, code_sha: str, now: datetime
     try:
         expected = series_terms(
             code_sha,
-            batch_id=UUID(str(terms.get("batch_id"))),
+            batch_ids=batch_ids_of(terms),
             days=int(terms.get("days", 0)),
             wallets=int(terms.get("wallets", 0)),
             day_credits=int(terms.get("day_credit_limit", 0)),
             total_credits=int(terms.get("total_credit_limit", 0)),
+            series_id=str(info["approval_id"]),
         )
     except (ValueError, TypeError):
         raise SeriesRefused("SERIES_BINDING_MISMATCH") from None
@@ -312,6 +373,58 @@ def check_series(info: Mapping[str, Any] | None, *, code_sha: str, now: datetime
     if now >= _aware(info["ends_at"]):
         raise SeriesRefused("SERIES_EXPIRED")
     return dict(info)
+
+
+def batch_ids_of(terms: Mapping[str, Any]) -> list[UUID]:
+    """The batches a series binds, in order (a single `batch_id` or `batch_ids`)."""
+    if "batch_ids" in terms:
+        return [UUID(str(item)) for item in terms["batch_ids"]]
+    return [UUID(str(terms.get("batch_id")))]
+
+
+async def series_in_force(budget: SharedBudget, *, other_than: str) -> list[str]:
+    """Other enrichment series (or windows of them) not yet finished: a new
+    series is issued and started only when none is (no parallel series)."""
+    rows = await budget.approvals_with_prefix("RH_WALLET_ENRICHMENT_SERIES_")
+    return [
+        str(row["approval_id"])
+        for row in rows
+        if row["state"] in (ApprovalState.ISSUED, ApprovalState.ACTIVE)
+        and str(row["approval_id"]) != other_than
+        and not str(row["approval_id"]).startswith(f"{other_than}_W")
+    ]
+
+
+def other_controllers(directory: Path) -> list[str]:
+    """Series whose controller holds its lock on this host now (not this one)."""
+    held: list[str] = []
+    parent = directory.parent
+    if not parent.is_dir():
+        return held
+    for sibling in sorted(parent.iterdir()):
+        if sibling == directory or not SERIES_PATTERN.fullmatch(sibling.name):
+            continue
+        lock = sibling / LOCK_FILE
+        if not lock.exists():
+            continue
+        descriptor = os.open(lock, os.O_RDONLY)
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                held.append(sibling.name)
+            else:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+        finally:
+            os.close(descriptor)
+    return held
+
+
+def series_of(window_id: str) -> str:
+    match = WINDOW_PATTERN.fullmatch(window_id)
+    if match is None:
+        raise SeriesRefused("WINDOW_ID_INVALID")
+    return match.group(1)
 
 
 def window_id_for(series_id: str, number: int) -> str:
@@ -572,13 +685,31 @@ class Controller:
         self.progress_at: datetime | None = None
         self.detail: dict[str, Any] = {}
         self.batch_id: UUID | None = None
+        self.batch_ids: list[UUID] = []
         self.terms: dict[str, Any] = {}
+        # Persistent across restarts: read back from the journal (cooldowns of
+        # each UTC day, transient faults since the last window that ended well).
         self.cooldowns: dict[date, int] = defaultdict(int)
         self.faults_in_row = 0
+        self._restore_counters()
         self.stop_flag = False
         self.windows_run = 0
 
     # -- state ---------------------------------------------------------------------
+
+    def _restore_counters(self) -> None:
+        for row in read_journal(self.directory / JOURNAL_FILE):
+            event = row.get("event")
+            if event == "STATE" and row.get("state") == "COOLDOWN" and "cooldown" in row:
+                try:
+                    at = _aware(datetime.fromisoformat(str(row["at"])))
+                except ValueError:
+                    continue
+                self.cooldowns[at.date()] += 1
+            elif event == "STATE" and row.get("state") == "RECOVERING" and "attempt" in row:
+                self.faults_in_row = max(self.faults_in_row, int(row.get("attempt") or 0))
+            elif event == "WINDOW_ENDED" and row.get("stop_reason") in (None, *WINDOW_DONE):
+                self.faults_in_row = 0
 
     def stop_requested(self) -> str | None:
         if self.stop_flag or (self.directory / STOP_FILE).exists():
@@ -661,7 +792,7 @@ class Controller:
         info = await approval_record(self.budget, self.series_id)
         series = check_series(info, code_sha=self.code_sha, now=self.clock())
         self.terms = dict(series["provenance"])
-        self.batch_id = UUID(str(self.terms["batch_id"]))
+        self.batch_ids = batch_ids_of(self.terms)
         return series
 
     async def _confirm_clock(self, reading: ClockReading, status: Mapping[str, Any]) -> None:
@@ -728,9 +859,17 @@ class Controller:
     async def _round(self) -> int | None:
         self.budget = self.budget_factory()
         await self._series()
-        assert self.batch_id is not None
-        progress = await en.batch_progress(self.wallet_sessions, self.batch_id)
-        if progress is None or not any(progress["items"].get(state) for state in en.OPEN_STATES):
+        progress = None
+        self.batch_id = None
+        for batch in self.batch_ids:  # in order: the first with open items
+            progress = await en.batch_progress(self.wallet_sessions, batch)
+            if progress is not None and any(
+                progress["items"].get(state) for state in en.OPEN_STATES
+            ):
+                self.batch_id = batch
+                break
+        if self.batch_id is None:
+            self.batch_id = self.batch_ids[-1] if self.batch_ids else None
             await self.set_state("STOPPED", "BATCH_COMPLETE", batch=progress)
             return self.finish("STOPPED", "BATCH_COMPLETE")
         status = await self.budget.status()
@@ -836,6 +975,9 @@ class Controller:
                 ok = await self.pause(next_midnight(self.clock()), "COOLDOWN", reason)
             else:
                 wait = COOLDOWN_SECONDS[used - 1]
+                retry = outcome.summary.get("retry_after_seconds")
+                if isinstance(retry, int) and not isinstance(retry, bool) and retry > wait:
+                    wait = float(min(retry, COOLDOWN_SECONDS[-1]))  # the provider's, capped
                 ok = await self.pause(
                     self.clock() + timedelta(seconds=wait), "COOLDOWN", reason, cooldown=wait
                 )
@@ -866,6 +1008,7 @@ async def real_window(
     from src.solana.wallets import live
     from src.solana.wallets.analysis import BudgetedPort
     from src.solana.wallets.helius import GuardedTransport, HeliusProviderPort, load_key
+    from src.solana.wallets.pacing import ENRICHMENT_PACE, PILOT_PACE, SendPacer
 
     info = await budget.approval(window_id)
     if info is None or info["scope"] != WINDOW_SCOPE or info["state"] != ApprovalState.ACTIVE:
@@ -888,8 +1031,16 @@ async def real_window(
     from src.solana.live import net  # the network, only past every check above
 
     inner = net.HttpxPort()
+    series_terms_now = dict(
+        (await approval_record(budget, series_of(window_id)) or {}).get("provenance") or {}
+    )
+    pace = ENRICHMENT_PACE if "pace" in series_terms_now else PILOT_PACE
     transport = GuardedTransport(
-        inner, endpoint, host_clock_attested=True, attested_until=evidence["attested_until"]
+        inner,
+        endpoint,
+        host_clock_attested=True,
+        attested_until=evidence["attested_until"],
+        pacer=SendPacer(pace),
     )
     port = HeliusProviderPort(
         transport,
@@ -990,7 +1141,14 @@ def _parser() -> Any:
     parser = argparse.ArgumentParser(prog="python -m src.solana.wallets.enrichctl")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("preview", help="selection and expected cost, read only")
-    commands.add_parser("prepare", help="queue the batch (no provider call)")
+    prepare = commands.add_parser("prepare", help="queue the batch (no provider call)")
+    prepare.add_argument(
+        "--follow-up",
+        action="store_true",
+        help="a further batch while one is open: wallets not in any earlier batch",
+    )
+    prepare.add_argument("--count", type=int, default=en.SELECTED)
+    commands.add_parser("preview-follow-up", help="the next batch's selection and cost, read only")
     plan = commands.add_parser("plan", help="expected cost of a batch's open items")
     plan.add_argument("--batch-id", required=True)
     budget = commands.add_parser("budget", help="what a window may take now, read only")
@@ -998,7 +1156,7 @@ def _parser() -> Any:
     issue = commands.add_parser("issue", help="the operator's series approval")
     issue.add_argument("--series-id", required=True)
     issue.add_argument("--confirm-series-id", required=True)
-    issue.add_argument("--batch-id", required=True)
+    issue.add_argument("--batch-id", required=True, action="append", dest="batch_ids")
     issue.add_argument("--operator", required=True)
     issue.add_argument("--days", type=int, default=MAX_DAYS)
     issue.add_argument("--wallets", type=int, default=MAX_WALLETS)
@@ -1040,10 +1198,20 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             (directory / STOP_FILE).touch()
             _print({"stop_file": str(directory / STOP_FILE)})
             return 0
-        if args.command in ("prepare", "plan"):
+        if args.command in ("prepare", "plan", "preview-follow-up"):
             context = await live._open(environ, ledger=False)
             if args.command == "prepare":
-                _print(await en.prepare_batch(context.wallet_sessions, now=datetime.now(UTC)))
+                _print(
+                    await en.prepare_batch(
+                        context.wallet_sessions,
+                        now=datetime.now(UTC),
+                        follow_up=args.follow_up,
+                        count=args.count,
+                        comparison=max(1, args.count // 5),
+                    )
+                )
+            elif args.command == "preview-follow-up":
+                _print(await en.preview_batch(context.wallet_sessions, follow_up=True))
             else:
                 _print(await en.cost_plan(context.wallet_sessions, UUID(args.batch_id)))
             return 0
@@ -1080,17 +1248,22 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             return 0
         code_sha = code_version(environ)
         if args.command == "issue":
-            batch = UUID(args.batch_id)
-            progress = await en.batch_progress(context.wallet_sessions, batch)
-            if progress is None or not progress["items_total"]:
-                raise SeriesRefused("BATCH_UNKNOWN")
-            if len(progress["wallets"]) > args.wallets:
+            if await series_in_force(ledger, other_than=args.series_id):
+                raise SeriesRefused("ANOTHER_SERIES_IN_FORCE")
+            batches = [UUID(item) for item in args.batch_ids]
+            wallets_total = 0
+            for batch in batches:
+                progress = await en.batch_progress(context.wallet_sessions, batch)
+                if progress is None or not progress["items_total"]:
+                    raise SeriesRefused("BATCH_UNKNOWN")
+                wallets_total += len(progress["wallets"])
+            if wallets_total > args.wallets:
                 raise SeriesRefused("BATCH_LARGER_THAN_SERIES")
             await ledger.issue(
                 series_spec(
                     args.series_id,
                     code_sha=code_sha,
-                    batch_id=batch,
+                    batch_ids=batches,
                     starts_at=datetime.now(UTC),
                     days=args.days,
                     issued_by=args.operator[:80],
@@ -1104,6 +1277,10 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
         # start
         directory = state_dir(environ, args.series_id)
         key_file = live._key_file(environ)
+        if other_controllers(directory):
+            raise SeriesRefused("ANOTHER_CONTROLLER_RUNNING")
+        if await series_in_force(ledger, other_than=args.series_id):
+            raise SeriesRefused("ANOTHER_SERIES_IN_FORCE")
         with single_controller(directory):
             abandoned = start_check(directory, acknowledge_error=args.acknowledge_error)
             if abandoned is not None:

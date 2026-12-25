@@ -355,13 +355,24 @@ class BudgetedPort:
         )
 
     async def transaction(
-        self, signature: str, address: str, *, commitment: str
+        self, signature: str, address: str, *, commitment: str, max_supported_version: int = 0
     ) -> Mapping[str, Any] | None:
-        result: Mapping[str, Any] | None = await self._call(
-            "getTransaction",
-            address,
-            lambda: self.port.transaction(signature, commitment=commitment),
-        )
+        """One budgeted `getTransaction`. `max_supported_version` 1 only for a
+        reader whose decoder verified version 1 (the enrichment); the port is
+        asked with the keyword only then, so ports of version 0 stay as they are."""
+        if max_supported_version:
+
+            def send() -> Awaitable[Any]:
+                return self.port.transaction(  # type: ignore[call-arg]
+                    signature, commitment=commitment, max_supported_version=max_supported_version
+                )
+
+        else:
+
+            def send() -> Awaitable[Any]:
+                return self.port.transaction(signature, commitment=commitment)
+
+        result: Mapping[str, Any] | None = await self._call("getTransaction", address, send)
         return result
 
     async def multiple_accounts(self, addresses: Sequence[str], address: str) -> Sequence[object]:

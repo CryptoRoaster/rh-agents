@@ -67,7 +67,8 @@ DETAIL_CAP: Final = 100
 CREATOR_STATUSES_VERIFIED: Final = ("VERIFIED_ONCHAIN_ACCOUNT", "VERIFIED_ONCHAIN_EVENT")
 MISSING_ALWAYS: Final = (
     "FUNDING_EDGES: no transfer history was read (no getSignaturesForAddress / getTransaction)",
-    "TRADE_HISTORY: only LIVE01's short trade sample; LIVE02 recorded no trades",
+    "TRADE_HISTORY: the creator register holds no trades; observed trades are kept "
+    "apart in the trade recordings (wi_trades)",
     "HOLDER_OWNERS: holder reads are aggregates; owner addresses were not stored",
     "PUMPSWAP: post-migration pools are not observed",
 )
@@ -177,6 +178,16 @@ class WalletViews:
     async def enrichment_status(self) -> dict[str, Any]:
         """The continuous trade history enrichment (schema v5): state, queue, credits."""
         return await tradeviews.enrichment_status(self.sessions)
+
+    async def enrichment_measurement(self) -> dict[str, Any]:
+        from src.solana.wallets import tradeviews
+
+        return await tradeviews.measurement(self.sessions)
+
+    async def trader_wallets(self, **query: Any) -> dict[str, Any]:
+        from src.solana.wallets import tradeviews
+
+        return await tradeviews.trader_wallets(self.sessions, **query)
 
     async def wallet_trades(self, address: str, *, limit: int) -> dict[str, Any]:
         """One wallet's observed trades and its FIFO performance with its gaps."""

@@ -10,17 +10,7 @@ import {
   type WalletTradeSummary,
 } from "@/lib/solana";
 import { useRead } from "./shell";
-import {
-  Details,
-  Empty,
-  Facts,
-  Figure,
-  Figures,
-  Panel,
-  Read,
-  Table,
-  Tag,
-} from "./ui";
+import { Details, Empty, Facts, Panel, Read, Table, Tag } from "./ui";
 
 // Observed curve trades from the recorded stream journals (wallet schema v4).
 // Read-only. Every figure is what the recordings show, never a verdict on a
@@ -55,7 +45,7 @@ const GAPS: Record<string, string> = {
   UNSUPPORTED_TOKEN_MOVEMENTS:
     "Token-Bewegungen anderer Programme (z. B. nach Migration) nicht gelesen",
   NON_ASSOCIATED_TOKEN_ACCOUNTS_NOT_READ:
-    "Nur das Standard-Token-Konto gelesen; weitere Konten unbekannt",
+    "Nur Token-Konten mit bekanntem Trade gelesen; weitere Konten unbekannt",
 };
 
 const JOURNAL_STATUS: Record<string, string> = {
@@ -77,18 +67,17 @@ function seconds(value: number | null | undefined): string {
     : `${num(value)} s`;
 }
 
-export function TradeDataPanel({
-  onSelect,
-}: {
-  onSelect: (address: string) => void;
-}) {
+export function TradeDataPanel() {
   const summary = useRead<WalletTradeSummary>("wallets/trades/summary");
   return (
-    <Panel title="Beobachtete Trades und Datenqualität" id="wallet-trades">
+    <Panel
+      title="Trade-Aufzeichnungen: Import und Datenqualität"
+      id="wallet-trades"
+    >
       <Read polled={summary} what="Trade-Historie">
         {(data) =>
           data.available ? (
-            <TradeSummaryBody data={data} onSelect={onSelect} />
+            <TradeSummaryBody data={data} />
           ) : (
             <Empty>
               <strong>Trade-Historie nicht verfügbar.</strong>{" "}
@@ -101,13 +90,7 @@ export function TradeDataPanel({
   );
 }
 
-function TradeSummaryBody({
-  data,
-  onSelect,
-}: {
-  data: WalletTradeSummary;
-  onSelect: (address: string) => void;
-}) {
+function TradeSummaryBody({ data }: { data: WalletTradeSummary }) {
   const imported = data.import;
   const rejects = Object.values(imported?.rejects ?? {}).reduce(
     (a, b) => a + b,
@@ -117,41 +100,18 @@ function TradeSummaryBody({
     <div style={{ display: "grid", gap: 16 }} data-wallet-trades="summary">
       <p className="ck-note">
         Aufgezeichnete Kurven-Trades der von den Stream-Pilots verfolgten
-        Kurven, offline aus den Journalen importiert (0 Provider-Aufrufe). Kein
-        vollständiges Wallet-Bild und keine Profitabilitätsbewertung.
+        Kurven, offline aus den Journalen importiert; der Import selbst machte 0
+        Provider-Aufrufe. Ergänzungen der Anreicherung zählt der
+        Wallet-Controller oben. Kein vollständiges Wallet-Bild und keine
+        Profitabilitätsbewertung.
       </p>
-      <Figures>
-        <Figure
-          value={num(data.trades)}
-          label="Trades"
-          hint={`${num(data.buys)} Käufe · ${num(data.sells)} Verkäufe`}
-          evidence="measured"
-        />
-        <Figure
-          value={num(data.wallets)}
-          label="Wallets"
-          hint={`${num(data.mints)} Mints · ${num(data.wallets_in_memory)} schon in der Wallet-Datenbank`}
-          evidence="measured"
-        />
-        <Figure
-          value={num(data.wallets_evaluable)}
-          label="Auswertbar"
-          hint="mindestens eine geschlossene Position mit beobachteter Kostenbasis"
-          evidence="derived"
-        />
-        <Figure
-          value={num(data.wallets_sufficient)}
-          label="Ausreichende Datenbasis"
-          hint={data.sufficient_rule}
-          evidence={data.wallets_sufficient ? "derived" : "missing"}
-        />
-      </Figures>
       <Facts
         items={[
           [
             "Zeitraum",
             `${when(data.first_trade_at)} bis ${when(data.last_trade_at)}`,
           ],
+          ["Mints", num(data.mints)],
           [
             "Historie im Fenster vollständig",
             `${num(data.wallets_history_complete)} von ${num(data.wallets)} Wallets`,
@@ -165,7 +125,7 @@ function TradeSummaryBody({
             `${num(data.wallets_with_open_positions)} Wallets`,
           ],
           [
-            "Bot-ähnlich (Median-Haltedauer ≤ 2 s)",
+            "Bot-ähnlich (Median-Haltedauer ≤ 2 s, Hinweis)",
             `${num(data.wallets_bot_like)} Wallets`,
           ],
           [
@@ -176,55 +136,12 @@ function TradeSummaryBody({
             "Ausgeschlossen",
             `${num(imported?.failed_tx_excluded)} fehlgeschlagene Transaktionen · ${num(imported?.duplicates_skipped)} Duplikate · ${num(rejects)} verworfene Einträge`,
           ],
-          ["Provider-Aufrufe", num(imported?.provider_calls)],
+          [
+            "Provider-Aufrufe des Offline-Imports",
+            num(imported?.provider_calls),
+          ],
         ]}
       />
-      <Table
-        caption="Aktivste Wallets nach Anzahl Trades (nicht nach Ergebnis)"
-        head={[
-          { text: "Wallet" },
-          { text: "Trades", numeric: true },
-          { text: "Mints", numeric: true },
-          { text: "Geschlossen", numeric: true },
-          { text: "Historie" },
-          { text: "Datenbasis" },
-        ]}
-      >
-        {(data.most_active ?? []).map((row) => (
-          <tr key={row.address}>
-            <td>
-              <button
-                type="button"
-                className="ck-row-button ck-mono"
-                aria-label={`Wallet ${short(row.address)} im Detail öffnen`}
-                onClick={() => onSelect(row.address)}
-              >
-                {short(plain(row.address, 44))}
-              </button>
-              {row.bot_like ? (
-                <>
-                  {" "}
-                  <Tag evidence="context">bot-ähnlich</Tag>
-                </>
-              ) : null}
-            </td>
-            <td className="ck-num">{num(row.trades)}</td>
-            <td className="ck-num">{num(row.mints)}</td>
-            <td className="ck-num">{num(row.positions_closed)}</td>
-            <td>{HISTORY[row.history] ?? row.history}</td>
-            <td>
-              <Tag
-                evidence={
-                  row.verdict === "OBSERVED_ONLY" ? "derived" : "missing"
-                }
-              >
-                {VERDICT[row.verdict] ?? row.verdict}
-              </Tag>
-            </td>
-          </tr>
-        ))}
-      </Table>
-      <p className="ck-note">Auswahl nach Aktivität, nie nach Ergebnis.</p>
       {imported ? (
         <Details summary="Import je Journal">
           <ul>
@@ -348,6 +265,30 @@ function TradesBody({
             "Trades",
             `${num(p.trades)} in ${num(p.mints)} Mints${data.truncated ? " (gekürzt)" : ""}`,
           ],
+          [
+            "Beobachtungszeitraum",
+            `${when(data.observed_from ?? null)} bis ${when(data.observed_to ?? null)}`,
+          ],
+          [
+            "Letzter erfolgreicher Abruf",
+            data.last_fetch_at ? when(data.last_fetch_at) : "nie angereichert",
+          ],
+          ...(p.tx_cost_coverage
+            ? ([
+                [
+                  "Fehlende Gebühren",
+                  `${num(p.tx_cost_coverage.trades_valued - p.tx_cost_coverage.trades_with_known_cost)} Trades ohne bekannte Netzwerkgebühr (nicht als 0 gewertet)`,
+                ],
+              ] as [string, string][])
+            : []),
+          ...(p.token_account_history
+            ? ([
+                [
+                  "Historien-Abdeckung",
+                  `${num(p.token_account_history.complete)} von ${num(p.token_account_history.mints)} Mints vollständig über ihre Token-Konten gelesen`,
+                ],
+              ] as [string, string][])
+            : []),
         ]}
       />
       <ul className="ck-note" aria-label="Datenlücken">

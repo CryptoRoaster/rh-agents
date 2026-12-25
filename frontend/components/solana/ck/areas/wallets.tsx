@@ -43,6 +43,7 @@ import {
 import { edgeProof, relationLabel, WalletGraphView } from "../wallet-graph";
 import { EnrichmentPanel } from "../wallet-enrichment";
 import { TradeDataPanel, WalletTradesView } from "../wallet-trades";
+import { TraderTable, WalletKeyFigures } from "../wallet-traders";
 
 // Wallet Intelligence: the global wallet database (creators, roles, evidenced
 // funding relations) and the coverage of its funding analysis. Read-only:
@@ -223,8 +224,10 @@ export function WalletArea() {
       <div className="ck-banner" role="note">
         <strong>Laufübergreifend.</strong>
         <span>
-          Die Wallet-Datenbank ist laufübergreifend; sie enthält importierte
-          Launches bis LIVE02. Die Laufauswahl oben gilt hier nicht.
+          Die Wallet-Datenbank ist laufübergreifend: Trade-Historien aus den
+          Stream-Aufzeichnungen und der Anreicherung, das Ersteller-Register aus
+          den importierten Launches (LIVE01, LIVE02). Die Laufauswahl oben gilt
+          hier nicht.
         </span>
       </div>
       <Read polled={summary} what="Wallet-Datenbank">
@@ -249,14 +252,16 @@ function Workspace({ summary }: { summary: WalletSummary }) {
   const [selected, setSelected] = useState<string | null>(null);
   return (
     <>
-      <KeyFigures summary={summary} analysis={analysis} />
-      <ProofLegend />
-      <WalletList selected={selected} onSelect={setSelected} />
-      <TradeDataPanel onSelect={setSelected} />
       <EnrichmentPanel />
+      <WalletKeyFigures />
+      <TraderTable selected={selected} onSelect={setSelected} />
       {selected !== null && isSolanaAddress(selected) ? (
         <WalletDetailPanel address={selected} onSelect={setSelected} />
       ) : null}
+      <TradeDataPanel />
+      <KeyFigures summary={summary} analysis={analysis} />
+      <ProofLegend />
+      <WalletList selected={selected} onSelect={setSelected} />
       <AnalysisPanel analysis={analysis} />
     </>
   );
@@ -307,7 +312,7 @@ function KeyFigures({
   const risks = Object.entries(summary.risk_levels ?? {});
   return (
     <Panel
-      title="Kennzahlen der Wallet-Datenbank"
+      title="Ersteller-Register"
       id="wallet-figures"
       aside={
         summary.rules_version ? (
@@ -320,9 +325,9 @@ function KeyFigures({
       <Figures>
         <Figure
           value={num(summary.wallets?.total)}
-          label="Wallets in der Datenbank"
+          label="Registrierte Wallets"
           evidence="context"
-          hint={`alle Läufe; davon ${num(summary.service_wallets)} Dienst-Wallets`}
+          hint={`Ersteller, Signer, Geldgeber aller Läufe; davon ${num(summary.service_wallets)} Dienst-Wallets`}
         />
         <Figure
           value={num(creators?.verified_onchain)}
@@ -486,7 +491,7 @@ function WalletList({
   };
   const more = page.state === "ready" && page.data.has_more;
   return (
-    <Panel title="Wallets" id="wallet-list">
+    <Panel title="Ersteller-Register: Wallets" id="wallet-list">
       <div className="ck-toolbar">
         <button
           type="button"

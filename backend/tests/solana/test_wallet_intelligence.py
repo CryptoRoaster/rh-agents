@@ -1796,6 +1796,8 @@ def test_every_wallet_route_is_a_get():
         "/api/solana/wallets/analysis/queue",
         "/api/solana/wallets/trades/summary",
         "/api/solana/wallets/enrichment",
+        "/api/solana/wallets/enrichment/measurement",
+        "/api/solana/wallets/trades/wallets",
         "/api/solana/wallets/{address}/trades",
         "/api/solana/wallets/{address}/funding",
         "/api/solana/wallets/{address}",

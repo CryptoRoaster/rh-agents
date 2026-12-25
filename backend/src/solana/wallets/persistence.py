@@ -35,6 +35,7 @@ from src.solana.wallets.sql import (
     V3_TABLES,
     V4_TABLES,
     V5_TABLES,
+    V6_TABLES,
     metadata,
     schema_versions,
 )
@@ -79,6 +80,10 @@ def _v5(sync: Connection) -> None:
     metadata.create_all(sync, tables=list(V5_TABLES))
 
 
+def _v6(sync: Connection) -> None:
+    metadata.create_all(sync, tables=list(V6_TABLES))
+
+
 MIGRATIONS: Final = (
     WalletMigration(
         1,
@@ -110,6 +115,12 @@ MIGRATIONS: Final = (
         "Trade history enrichment: work items per wallet and mint, per-transaction fees, "
         "tips and token movements, the enrichment controller's state: additive",
         _v5,
+    ),
+    WalletMigration(
+        6,
+        "Wallet intelligence optimisation: raw transaction cache, every token account read "
+        "per work item and how it was found, account discoveries: additive",
+        _v6,
     ),
 )
 

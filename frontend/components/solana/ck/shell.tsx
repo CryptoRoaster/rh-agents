@@ -188,7 +188,19 @@ export function CockpitShell({ children }: { children: ReactNode }) {
               </p>
             </nav>
             <main id="ck-main" className="ck-main" tabIndex={-1}>
-              <DataMode status={status} />
+              {area.href === "/solana/wallets" ? (
+                // The discovery runs' data mode is history here: the wallet
+                // memory has its own controller status (top of the page).
+                <details className="ck-history" data-ck="discovery-history">
+                  <summary>
+                    Discovery-Läufe (historisch, gilt nicht für die
+                    Wallet-Datenbank)
+                  </summary>
+                  <DataMode status={status} />
+                </details>
+              ) : (
+                <DataMode status={status} />
+              )}
               {catalog.state === "error" ? (
                 <div className="ck-banner" data-tone="error" role="alert">
                   <strong>Läufe nicht lesbar.</strong> Schnittstelle antwortet

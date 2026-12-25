@@ -98,7 +98,7 @@ class DecodedTransaction:
     block_time: datetime | None
     success: bool
     finality: str
-    version: str  # "legacy" or "0"
+    version: str  # "legacy", "0" or "1" (only when asked for, see MAX_DECODABLE_VERSION)
     fee_payer: str
     signers: tuple[str, ...]
     fee: int | None
@@ -225,9 +225,44 @@ def _wallet_like(address: str) -> bool:
     return address_kind(address) is AddressKind.SIGNING_KEY
 
 
+# Transaction version 1 (SIMD-0385) is read only when the caller asked the
+# provider for it (`max_version=1`, the trade history enrichment since
+# RH-WALLET-INTELLIGENCE-OPTIMIZATION-01) and only in the shape verified by
+# RH_SOLANA_VERSION_PROBE_01 (tests/solana/fixtures/transaction_version_probe_01.json):
+# a version-1 message keeps `accountKeys`, `header` and `instructions`, has no
+# `addressTableLookups` (version 1 has no lookup tables) and its
+# `meta.loadedAddresses` are empty. Its `transactionConfig` (compute budget
+# settings that replace the compute budget instructions) moves no value; the
+# fee it sets is in `meta.fee` as for every version. Any other version, or a
+# version-1 answer of another shape, is refused.
+MAX_DECODABLE_VERSION: Final = 1
+
+
+def _version_one_shape(message: Mapping[str, Any], meta: Mapping[str, Any]) -> bool:
+    if message.get("addressTableLookups"):
+        return False
+    loaded = meta.get("loadedAddresses")
+    if loaded is not None and (
+        not isinstance(loaded, Mapping) or loaded.get("writable") or loaded.get("readonly")
+    ):
+        return False
+    return (
+        isinstance(message.get("accountKeys"), list)
+        and isinstance(message.get("header"), Mapping)
+        and isinstance(message.get("instructions"), list)
+    )
+
+
 def decode(
-    result: Mapping[str, Any], *, finality: str, received_at: datetime, is_fixture: bool
+    result: Mapping[str, Any],
+    *,
+    finality: str,
+    received_at: datetime,
+    is_fixture: bool,
+    max_version: int = 0,
 ) -> DecodedTransaction:
+    if isinstance(max_version, bool) or max_version not in (0, MAX_DECODABLE_VERSION):
+        raise ValueError("max_version is 0 or 1")
     try:
         envelope = from_get_transaction(result, received_at=received_at, is_fixture=is_fixture)
     except PayloadError as error:
@@ -246,10 +281,13 @@ def decode(
         raise DecodeError("signer count outside the static account keys")
     signers = tuple(keys[:required])
     version = result.get("version", "legacy")
-    # Only what `maxSupportedTransactionVersion: 0` can return and this decoder
-    # reads: "legacy" or the integer 0. Any other value (1, a newer version, 0.0,
-    # "0", a bool) is refused, never read as if it were version 0.
-    if not (version == "legacy" or (type(version) is int and version == 0)):
+    # "legacy" or the integer 0 always; the integer 1 only when asked for and
+    # in its verified shape. Any other value (a newer version, 0.0, "0", a
+    # bool) is refused, never read as if it were an older one.
+    if version == 1 and type(version) is int and max_version >= 1:
+        if not _version_one_shape(message, meta):
+            raise DecodeError("version 1 answer of an unverified shape")
+    elif not (version == "legacy" or (type(version) is int and version == 0)):
         raise DecodeError("unsupported transaction version")
     pre = _balances(meta, "preBalances", len(keys))
     tokens = _token_accounts(meta, keys)
@@ -288,7 +326,7 @@ def decode(
         block_time=envelope.block_time,
         success=success,
         finality=finality,
-        version="legacy" if version == "legacy" else "0",
+        version="legacy" if version == "legacy" else str(version),
         fee_payer=fee_payer,
         signers=signers,
         fee=fee if isinstance(fee, int) and not isinstance(fee, bool) else None,

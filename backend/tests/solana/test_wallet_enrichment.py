@@ -31,7 +31,7 @@ from src.solana.wallets import enrichseries as es
 from src.solana.wallets import performance as perf
 from src.solana.wallets import trades as tr
 from src.solana.wallets.address import associated_token_address
-from src.solana.wallets.analysis import BudgetedPort, ProviderHalt
+from src.solana.wallets.analysis import BudgetedPort, ProviderHalt, UnsupportedTransactionVersion
 from src.solana.wallets.decoder import SYSTEM_PROGRAM
 from src.solana.wallets.sql import (
     analysis_queue,
@@ -109,9 +109,13 @@ def node_tx(
     truncated: bool = False,
     program: str = SPL_TOKEN_PROGRAM,
     logs: Sequence[str] | None = None,
+    account: str | None = None,
+    owner: str | None = None,
 ) -> dict[str, Any]:
-    """A getTransaction answer (json encoding) touching `wallet`'s token account."""
-    account = ata(wallet, mint, program)
+    """A getTransaction answer (json encoding) touching `wallet`'s token account
+    (its associated one unless `account` names another; `owner` is the owner
+    the token balances name, the wallet unless given)."""
+    account = account or ata(wallet, mint, program)
     other_account = ata(OTHER, mint, program)
     fee_payer = payer or wallet
     keys = list(
@@ -164,8 +168,8 @@ def node_tx(
             "postBalances": lamports,
             "innerInstructions": [],
             "loadedAddresses": {"writable": [], "readonly": []},
-            "preTokenBalances": [balance(index, mint, wallet, pre)],
-            "postTokenBalances": [balance(index, mint, wallet, post)],
+            "preTokenBalances": [balance(index, mint, owner or wallet, pre)],
+            "postTokenBalances": [balance(index, mint, owner or wallet, post)],
             "logMessages": logs,
         },
         "transaction": {
@@ -218,6 +222,7 @@ class EnrichPort:
         self.chain = chain
         self.faults = {k: list(v) for k, v in (faults or {}).items()}
         self.calls: list[tuple[str, Any]] = []
+        self.asked_versions: list[int] = []
 
     def _fault(self, method: str, address: str) -> None:
         queue = self.faults.get((method, address)) or self.faults.get((method, "*"))
@@ -235,11 +240,18 @@ class EnrichPort:
             start = next(i for i, item in enumerate(items) if item["signature"] == before) + 1
         return [dict(item) for item in items[start : start + limit]]
 
-    async def transaction(self, sig: str, *, commitment: str) -> Mapping[str, Any] | None:
+    async def transaction(
+        self, sig: str, *, commitment: str, max_supported_version: int = 0
+    ) -> Mapping[str, Any] | None:
         assert commitment == "finalized"
         self.calls.append(("transaction", sig))
+        self.asked_versions.append(max_supported_version)
         self._fault("transaction", sig)
-        return self.chain.transactions.get(sig)
+        found = self.chain.transactions.get(sig)
+        version = None if found is None else found.get("version")
+        if type(version) is int and version > max_supported_version:
+            raise UnsupportedTransactionVersion("UNSUPPORTED_TRANSACTION_VERSION")
+        return found
 
     async def multiple_accounts(self, addresses: Sequence[str]) -> Sequence[object]:
         self.calls.append(("accounts", tuple(addresses)))
@@ -760,7 +772,7 @@ class Rig:
         clock: Clock,
         chain: Chain,
         *,
-        outcomes: list[str | None] | None = None,
+        outcomes: list[Any] | None = None,
         sntp_offset: float = 0.05,
     ) -> None:
         self.tmp_path, self.wallet_sessions, self.budget = tmp_path, wallet_sessions, budget
@@ -795,11 +807,14 @@ class Rig:
     ) -> es.WindowOutcome:
         self.windows.append(window_id)
         if self.outcomes is not None:
-            forced = self.outcomes.pop(0) if self.outcomes else "STOP_REQUESTED"
+            forced: Any = self.outcomes.pop(0) if self.outcomes else "STOP_REQUESTED"
+            summary: dict[str, Any] = {}
+            if isinstance(forced, tuple):  # (stop reason, pass summary)
+                forced, summary = forced
             await budget.claim(window_id, run_token=f"t-{window_id}", actor="test")
             await budget.finish(window_id, actor=f"t-{window_id}")
             self.clock.move(seconds=60)
-            return es.WindowOutcome(forced, False, {})
+            return es.WindowOutcome(forced, False, summary)
         port = EnrichPort(self.chain)
         self.ports.append(port)
         info = await self.budget.approval(window_id)
@@ -890,7 +905,7 @@ def test_series_terms_refuse_caps_above_the_order():
         )
     with pytest.raises(es.SeriesRefused, match="SERIES_NOT_OPEN_IN_CODE"):
         es.series_spec(
-            "RH_WALLET_ENRICHMENT_SERIES_02",
+            "RH_WALLET_ENRICHMENT_SERIES_03",
             code_sha=SHA,
             batch_id=batch,
             starts_at=T0,

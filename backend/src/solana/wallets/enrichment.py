@@ -44,7 +44,7 @@ untrusted clock or answer) ends it at once. Nothing here retries a request.
 
 import hashlib
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -81,12 +81,15 @@ from src.solana.wallets.decoder import DECODER_VERSION, DecodeError, Movement, d
 from src.solana.wallets.history import RESERVED, AnalysisProfile, HistoryError, parse_page
 from src.solana.wallets.rules import CHAIN, Finality, canonical_json, digest
 from src.solana.wallets.sql import (
+    account_discovery,
     analysis_queue,
     analysis_runs,
     enrichment_items,
+    token_accounts,
     trade_tx,
     trades,
     tx_cache,
+    tx_raw,
     wallet_signatures,
 )
 from src.solana.wallets.store import SourceSpec, ensure_source, insert_ignore
@@ -104,6 +107,31 @@ MAX_TX_PER_STEP: Final = 6  # transactions of one item before the next item's tu
 MAX_ITEM_ATTEMPTS: Final = 3  # consecutive provider failures of one item: then FAILED
 MAX_PROVIDER_FAILURES_IN_ROW: Final = 3  # across items: the pass ends
 MAX_MINTS_PER_WALLET: Final = 100  # one getMultipleAccounts per wallet
+# The pass rules (RH-WALLET-INTELLIGENCE-OPTIMIZATION-01): accounts found from
+# known trades, coverage of the known trades, version 1, the raw cache and
+# rounds fair between wallets. The selection rules (`RULES`) are unchanged.
+PASS_RULES: Final = "wi-enrich-pass-v2"
+MAX_TX_VERSION: Final = 1  # verified for the wallet decoder (decoder.MAX_DECODABLE_VERSION)
+MAX_DISCOVERIES_PER_ITEM: Final = 3  # known trades read to find a token account
+MAX_FOLLOW_UP_WALLETS: Final = 80  # wallets of one follow-up batch
+ACCOUNT_ATA: Final = "ATA_DERIVED"
+ACCOUNT_FROM_TX: Final = "TRANSACTION_BALANCE"
+# A version-0 reader's -32015 marker: such a signature is read again at version 1.
+VERSION_REFUSED_V0: Final = UNSUPPORTED_TRANSACTION_VERSION
+# Refused at version 1 as well: a newer version, never asked again.
+VERSION_REFUSED_V1: Final = f"{UNSUPPORTED_TRANSACTION_VERSION}_ABOVE_1"
+PUMP_AMM_PROGRAM: Final = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
+# The dashboard's names of what could not be read (by cause).
+UNREADABLE_CAUSES: Final = (
+    "TRANSACTION_VERSION_ABOVE_SUPPORTED",
+    "TRANSACTION_VERSION_1_NOT_YET_READ",
+    "PUMP_AMM_TRADE_NOT_DECODED",
+    "TOKEN_MOVEMENT_BY_ANOTHER_PROGRAM",
+    "LOG_TRUNCATED",
+    "TRADE_DECODE_FAILED",
+    "UNDECODABLE",
+    "NOT_FOUND_AT_FINALIZED",
+)
 OPEN_STATES: Final = ("PENDING", "LISTED")
 TERMINAL_STATES: Final = ("DONE", "FAILED", "SKIPPED")
 TOKEN_PROGRAMS: Final = frozenset({SPL_TOKEN_PROGRAM, TOKEN_2022_PROGRAM})
@@ -341,18 +369,35 @@ def _selection_rule(count: int, comparison: int) -> str:
     )
 
 
+async def _selected_before(session: AsyncSession) -> frozenset[str]:
+    """Every wallet of an earlier enrichment batch (open or done)."""
+    rows = (
+        await session.execute(
+            select(analysis_queue.c.address).where(
+                analysis_queue.c.note.startswith(QUEUE_NOTE, autoescape=True)
+            )
+        )
+    ).scalars()
+    return frozenset(str(row) for row in rows)
+
+
 async def preview_batch(
     sessions: async_sessionmaker[AsyncSession],
     *,
     fixture: bool = False,
     count: int = SELECTED,
     comparison: int = COMPARISON,
+    follow_up: bool = False,
 ) -> dict[str, Any]:
-    """The selection and its expected provider work, read only (nothing written)."""
+    """The selection and its expected provider work, read only (nothing written).
+    `follow_up`: the next batch, from wallets in no earlier batch."""
     async with sessions() as session:
         observed = await _observed(session, fixture=fixture)
+        exclude = await _selected_before(session) if follow_up else frozenset()
     performances = {a: perf.wallet_performance(a, rows) for a, rows in observed.items()}
-    chosen = select_wallets(performances.values(), count=count, comparison=comparison)
+    chosen = select_wallets(
+        performances.values(), count=count, comparison=comparison, exclude=exclude
+    )
     reasons: dict[str, int] = defaultdict(int)
     for candidate in chosen:
         for book in performances[candidate.address]["by_mint"][:MAX_MINTS_PER_WALLET]:
@@ -368,6 +413,7 @@ async def preview_batch(
         "rules": RULES,
         "selection_rule": _selection_rule(count, comparison),
         "candidates": len(performances),
+        "excluded_earlier_batches": len(exclude),
         "wallets": [_wallet_doc(c, performances[c.address]) for c in chosen],
         "items": items,
         "items_by_reason": dict(sorted(reasons.items())),
@@ -395,9 +441,16 @@ async def prepare_batch(
     fixture: bool = False,
     count: int = SELECTED,
     comparison: int = COMPARISON,
+    follow_up: bool = False,
 ) -> dict[str, Any]:
     """A new queue batch and its work items (nothing is called). Refused while
-    an earlier enrichment batch still has open items: one batch at a time."""
+    an earlier enrichment batch still has open items, unless `follow_up`: a
+    further batch from wallets in no earlier batch, worked only by a series
+    that binds it (the earlier series' batch stays exactly as approved)."""
+    if follow_up and not 1 <= count <= MAX_FOLLOW_UP_WALLETS:
+        raise EnrichmentRefused("FOLLOW_UP_COUNT_OUT_OF_RANGE")
+    if not follow_up and count != SELECTED:
+        raise EnrichmentRefused("FIRST_BATCH_COUNT_FIXED")
     async with sessions.begin() as session:
         open_items = (
             await session.execute(
@@ -409,11 +462,14 @@ async def prepare_batch(
                 )
             )
         ).scalar_one()
-        if open_items:
+        if open_items and not follow_up:
             raise EnrichmentRefused("ENRICHMENT_BATCH_OPEN")
         observed = await _observed(session, fixture=fixture)
+        exclude = await _selected_before(session) if follow_up else frozenset()
         performances = {a: perf.wallet_performance(a, rows) for a, rows in observed.items()}
-        chosen = select_wallets(performances.values(), count=count, comparison=comparison)
+        chosen = select_wallets(
+            performances.values(), count=count, comparison=comparison, exclude=exclude
+        )
         if not chosen:
             raise EnrichmentRefused("NO_OBSERVED_TRADES")
         batch = uuid4()
@@ -443,7 +499,7 @@ async def prepare_batch(
                         wallet=candidate.address,
                         mint=book["mint"],
                         # Higher first: the item's reason, then the wallet's rank.
-                        priority=ITEM_PRIORITY[reason] * 1_000 + (SELECTED - rank),
+                        priority=ITEM_PRIORITY[reason] * 1_000 + (count - rank),
                         reason=reason,
                         state="PENDING",
                         attempts=0,
@@ -530,6 +586,10 @@ class TxFacts:
     trades: tuple[StreamTrade, ...]  # every curve trade of the transaction
     wallet_trades: int  # of them, the wallet's of this mint
     detail: dict[str, Any] = field(default_factory=dict)
+    version: str = "legacy"  # "legacy", "0" or "1"
+    # Token accounts of this mint the transaction's token balances name with
+    # this wallet as owner (pre- or post-balance): attested, not derived.
+    owned_accounts: tuple[str, ...] = ()
 
 
 def _token_amount(entry: object) -> int | None:
@@ -570,10 +630,19 @@ def trade_facts(
     finality: str,
     received_at: datetime,
     is_fixture: bool,
+    max_version: int = 0,
 ) -> tuple[TxFacts, dict[str, Any]]:
     """What one `getTransaction` answer shows for (wallet, mint), and its
-    wallet-decoder document for the cache. DecodeError: not readable here."""
-    decoded = decode(raw, finality=finality, received_at=received_at, is_fixture=is_fixture)
+    wallet-decoder document for the cache. DecodeError: not readable here.
+    `max_version`: the version the answer was asked at (1: version 1 read in
+    its verified shape, see `decoder.MAX_DECODABLE_VERSION`)."""
+    decoded = decode(
+        raw,
+        finality=finality,
+        received_at=received_at,
+        is_fixture=is_fixture,
+        max_version=max_version,
+    )
     try:
         envelope = tx.from_get_transaction(raw, received_at=received_at, is_fixture=is_fixture)
     except tx.PayloadError as error:
@@ -635,6 +704,9 @@ def trade_facts(
         kind = "UNSUPPORTED"
         detail["reason"] = "TOKEN_MOVEMENT_BY_ANOTHER_PROGRAM"
         detail["programs"] = [p for p in programs if p not in NO_VALUE_PROGRAMS][:8]
+        if PUMP_AMM_PROGRAM in programs:
+            # A trade on the migrated pool: no verified decoder here yet.
+            detail["venue"] = "PUMP_AMM"
     if decoded.fee is None:
         detail["network_fee"] = "NOT_IN_ANSWER"
     facts = TxFacts(
@@ -652,6 +724,16 @@ def trade_facts(
         trades=tuple(found),
         wallet_trades=mine,
         detail=detail,
+        version=decoded.version,
+        owned_accounts=tuple(
+            sorted(
+                {
+                    account
+                    for account, owned_mint, owner in decoded.token_owners
+                    if owned_mint == mint and owner == wallet
+                }
+            )
+        ),
     )
     return facts, decoded.document()
 
@@ -670,6 +752,7 @@ class PassReport:
     failed_items: list[dict[str, str]] = field(default_factory=list)
     exhausted: bool = False  # no open item left
     local_finish_seconds: float | None = None
+    retry_after_seconds: int | None = None  # a 429's Retry-After, for the cooldown
     provider_clock: dict[str, int] = field(default_factory=dict)
     # Read by the analyzer's closing work (`RunReport` shape).
     results: list[Any] = field(default_factory=list)
@@ -680,6 +763,8 @@ class PassReport:
         return {
             "kind": "TRADE_ENRICHMENT",
             "rules": RULES,
+            "pass_rules": PASS_RULES,
+            "retry_after_seconds": self.retry_after_seconds,
             "batch_id": str(self.batch_id),
             "items_touched": len(self.items_touched),
             "failed_items": self.failed_items[:20],
@@ -733,7 +818,7 @@ class EnrichmentPass(WalletAnalyzer):
         """Also no synthetic enrichment data in a real memory (fail closed)."""
         await super()._assert_real_memory()
         async with self.sessions() as session:
-            for table in (enrichment_items, trade_tx):
+            for table in (enrichment_items, trade_tx, tx_raw, token_accounts, account_discovery):
                 found = (
                     await session.execute(
                         select(func.count()).select_from(table).where(table.c.is_fixture.is_(True))
@@ -763,6 +848,7 @@ class EnrichmentPass(WalletAnalyzer):
             except BudgetRefused as refused:
                 report.stop_reason = f"BUDGET:{refused.code}"
             if report.stop_reason is None:
+                await self._reopen(report)
                 await self._loop(report)
         except Exception as error:
             report.stop_reason = f"ERROR:{type(error).__name__}"
@@ -784,12 +870,24 @@ class EnrichmentPass(WalletAnalyzer):
                         )
                         .order_by(
                             enrichment_items.c.priority.desc(),
+                            enrichment_items.c.updated_at,
                             enrichment_items.c.wallet,
                             enrichment_items.c.mint,
                         )
                     )
                 ).all()
             )
+
+    @staticmethod
+    def round_of(items: Sequence[Any]) -> list[Any]:
+        """One round: one item per wallet (its highest priority, then the one
+        served longest ago), wallets ordered by when their item was last served.
+        A wallet with many items or a long history gets one bounded step per
+        round like every other; none waits for another to finish."""
+        first: dict[str, Any] = {}
+        for item in items:  # already priority first, then least recently served
+            first.setdefault(str(item.wallet), item)
+        return sorted(first.values(), key=lambda item: (_utc(item.updated_at), str(item.wallet)))
 
     async def _loop(self, report: PassReport) -> None:
         in_row = 0
@@ -799,7 +897,8 @@ class EnrichmentPass(WalletAnalyzer):
                 report.exhausted = True
                 return
             progressed = False
-            for item in items:
+            report.counts["rounds"] += 1
+            for item in self.round_of(items):
                 if (reason := self._closed()) is not None:
                     report.stop_reason = reason
                     return
@@ -810,6 +909,9 @@ class EnrichmentPass(WalletAnalyzer):
                     return
                 except RunStop as stop:  # a stop, the deadline or a provider halt
                     report.stop_reason = stop.reason
+                    retry = getattr(stop, "retry_after_seconds", None)
+                    if isinstance(retry, int) and not isinstance(retry, bool):
+                        report.retry_after_seconds = retry
                     return
                 except (ProviderUnavailable, HistoryError) as error:
                     in_row += 1
@@ -828,7 +930,87 @@ class EnrichmentPass(WalletAnalyzer):
                 report.stop_reason = "NO_PROGRESS"
                 return
 
+    # -- reopening what the first pass rules left unanswered ---------------------
+
+    async def _reopen(self, report: PassReport) -> None:
+        """Items settled under the first pass rules (no account record) whose
+        known trades their associated token account did not cover go back to
+        LISTED: the coverage step then looks for the account the wallet
+        actually used. Each item at most once (its account record marks it)."""
+        async with self.sessions.begin() as session:
+            done = (
+                await session.execute(
+                    select(enrichment_items).where(
+                        enrichment_items.c.batch_id == self.batch_id,
+                        enrichment_items.c.state == "DONE",
+                        enrichment_items.c.token_account.is_not(None),
+                        enrichment_items.c.is_fixture.is_(self.source.is_fixture),
+                    )
+                )
+            ).all()
+            for item in done:
+                recorded = (
+                    await session.execute(
+                        select(func.count())
+                        .select_from(token_accounts)
+                        .where(
+                            token_accounts.c.batch_id == self.batch_id,
+                            token_accounts.c.wallet == item.wallet,
+                            token_accounts.c.mint == item.mint,
+                        )
+                    )
+                ).scalar_one()
+                if recorded:
+                    continue
+                covered, known = await self._coverage(session, item, [str(item.token_account)])
+                await self._record_account(
+                    session,
+                    item,
+                    str(item.token_account),
+                    source=ACCOUNT_ATA,
+                    state="READ" if int(item.listed) else "EMPTY",
+                    listed=int(item.listed),
+                    pages=int(item.pages_read),
+                    covered=covered,
+                )
+                refused_v0 = (
+                    await session.execute(
+                        select(func.count())
+                        .select_from(wallet_signatures)
+                        .where(
+                            wallet_signatures.c.chain == CHAIN,
+                            wallet_signatures.c.address == str(item.token_account),
+                            wallet_signatures.c.decode_error == VERSION_REFUSED_V0,
+                        )
+                    )
+                ).scalar_one()
+                if covered < known or refused_v0:
+                    # Not covered, or holding transactions a version-0 read
+                    # refused (version 1 is read now): open again.
+                    await session.execute(
+                        update(enrichment_items)
+                        .where(*self._item_key(item))
+                        .values(state="LISTED", note=None, updated_at=self._now())
+                    )
+                    await session.execute(
+                        update(analysis_queue)
+                        .where(
+                            analysis_queue.c.batch_id == self.batch_id,
+                            analysis_queue.c.address == str(item.wallet),
+                            analysis_queue.c.state == "DONE",
+                        )
+                        .values(state="QUEUED", note=QUEUE_NOTE, updated_at=self._now())
+                    )
+                    report.counts["items_reopened"] += 1
+
     # -- one bounded step of one item ---------------------------------------------
+
+    def _item_key(self, item: Any) -> tuple[Any, ...]:
+        return (
+            enrichment_items.c.batch_id == self.batch_id,
+            enrichment_items.c.wallet == str(item.wallet),
+            enrichment_items.c.mint == str(item.mint),
+        )
 
     async def _step(self, item: Any, report: PassReport) -> bool:
         wallet, mint = str(item.wallet), str(item.mint)
@@ -838,18 +1020,89 @@ class EnrichmentPass(WalletAnalyzer):
             return True
         moved = False
         if not item.reached_start:
-            await self._list(item, report)
-            moved = True
-        fetched = await self._fetch(item, report)
+            if await self._prefers_discovery(item):
+                # The wallet's associated accounts held none of its known trades
+                # before: find the account from a known trade first.
+                moved = await self._skip_to_discovery(item, report)
+            else:
+                await self._list(item, report)
+                moved = True
+            item = await self._reload(item)
+        fetched = 0
+        if item.reached_start:
+            fetched = await self._fetch(item, report)
         settled = await self._settle_item(wallet, mint, report)
         moved = moved or fetched > 0 or settled
         if self.on_progress is not None:
             await self.on_progress(wallet, mint)
         return moved
 
+    async def _reload(self, item: Any) -> Any:
+        async with self.sessions() as session:
+            return (
+                await session.execute(select(enrichment_items).where(*self._item_key(item)))
+            ).one()
+
+    async def _prefers_discovery(self, item: Any) -> bool:
+        """True for a not yet listed associated account of a wallet whose
+        associated accounts were empty or held none of its known trades, and
+        none held any: listing another would most likely be empty again."""
+        if int(item.pages_read) or item.oldest_signature is not None:
+            return False
+        async with self.sessions() as session:
+            rows = (
+                await session.execute(
+                    select(token_accounts.c.state, token_accounts.c.known_covered).where(
+                        token_accounts.c.batch_id == self.batch_id,
+                        token_accounts.c.wallet == str(item.wallet),
+                        token_accounts.c.source == ACCOUNT_ATA,
+                        token_accounts.c.state.in_(("READ", "EMPTY")),
+                    )
+                )
+            ).all()
+            current = (
+                await session.execute(
+                    select(token_accounts.c.source).where(
+                        token_accounts.c.batch_id == self.batch_id,
+                        token_accounts.c.wallet == str(item.wallet),
+                        token_accounts.c.mint == str(item.mint),
+                        token_accounts.c.account == str(item.token_account),
+                    )
+                )
+            ).scalar_one_or_none()
+        if current == ACCOUNT_FROM_TX:
+            return False
+        empty = sum(1 for row in rows if int(row.known_covered) == 0)
+        useful = sum(1 for row in rows if int(row.known_covered) > 0)
+        return empty >= 1 and useful == 0
+
+    async def _skip_to_discovery(self, item: Any, report: PassReport) -> bool:
+        """Leave the associated account unread (recorded as such) and let the
+        coverage step find the wallet's account from a known trade."""
+        now = self._now()
+        async with self.sessions.begin() as session:
+            await session.execute(
+                update(token_accounts)
+                .where(
+                    token_accounts.c.batch_id == self.batch_id,
+                    token_accounts.c.wallet == str(item.wallet),
+                    token_accounts.c.mint == str(item.mint),
+                    token_accounts.c.account == str(item.token_account),
+                )
+                .values(state="NOT_READ_WALLET_PATTERN", updated_at=now)
+            )
+            await session.execute(
+                update(enrichment_items)
+                .where(*self._item_key(item))
+                .values(reached_start=True, state="LISTED", updated_at=now)
+            )
+        report.counts["ata_listings_skipped"] += 1
+        return True
+
     async def _resolve_accounts(self, wallet: str, report: PassReport) -> None:
         """The token program of every open mint of `wallet` (one request), and
-        the associated token account derived from it."""
+        the associated token account derived from it (the first account read;
+        the coverage step may find others)."""
         async with self.sessions() as session:
             rows = (
                 await session.execute(
@@ -892,6 +1145,28 @@ class EnrichmentPass(WalletAnalyzer):
                 )
                 if values.get("state") == "SKIPPED":
                     report.counts["items_skipped"] += 1
+                else:
+                    await insert_ignore(
+                        session,
+                        token_accounts,
+                        {
+                            "batch_id": self.batch_id,
+                            "wallet": wallet,
+                            "mint": mint,
+                            "account": values["token_account"],
+                            "token_program": str(owner),
+                            "source": ACCOUNT_ATA,
+                            "evidence_signature": None,
+                            "state": "READING",
+                            "listed": 0,
+                            "pages_read": 0,
+                            "known_covered": 0,
+                            "created_at": now,
+                            "updated_at": now,
+                            "is_fixture": self.source.is_fixture,
+                        },
+                        ["batch_id", "wallet", "mint", "account"],
+                    )
         if self.on_progress is not None:
             await self.on_progress(wallet, mints[0])
 
@@ -939,11 +1214,7 @@ class EnrichmentPass(WalletAnalyzer):
                     oldest = page[-1].signature
                 await session.execute(
                     update(enrichment_items)
-                    .where(
-                        enrichment_items.c.batch_id == self.batch_id,
-                        enrichment_items.c.wallet == wallet,
-                        enrichment_items.c.mint == mint,
-                    )
+                    .where(*self._item_key(item))
                     .values(
                         newest_signature=newest,
                         oldest_signature=oldest,
@@ -955,8 +1226,26 @@ class EnrichmentPass(WalletAnalyzer):
                         updated_at=now,
                     )
                 )
+                await session.execute(
+                    update(token_accounts)
+                    .where(
+                        token_accounts.c.batch_id == self.batch_id,
+                        token_accounts.c.wallet == wallet,
+                        token_accounts.c.mint == mint,
+                        token_accounts.c.account == account,
+                    )
+                    .values(
+                        listed=token_accounts.c.listed + len(page),
+                        pages_read=token_accounts.c.pages_read + 1,
+                        updated_at=now,
+                    )
+                )
             report.counts["signatures_listed"] += added
             report.counts["failed_tx_listed"] += failed
+            if not page and oldest is None:
+                # An empty answer is no evidence of no trading: the account may
+                # not be the one the wallet used (the coverage step decides).
+                report.counts["empty_listings"] += 1
             if reached:
                 return
 
@@ -986,20 +1275,81 @@ class EnrichmentPass(WalletAnalyzer):
             )
         ).first() is not None
 
+    async def _raw(
+        self, signature: str, wallet: str, report: PassReport
+    ) -> tuple[Mapping[str, Any] | None, bool]:
+        """The transaction's answer: from the raw cache (any earlier read, for
+        any wallet or mint) or one budgeted `getTransaction` at version 1.
+        Returns (answer or None when not found, from_cache)."""
+        async with self.sessions() as session:
+            cached = (
+                await session.execute(
+                    select(tx_raw.c.raw).where(
+                        tx_raw.c.chain == CHAIN,
+                        tx_raw.c.signature == signature,
+                        tx_raw.c.finality == self.finality.value,
+                        tx_raw.c.is_fixture.is_(self.source.is_fixture),
+                    )
+                )
+            ).scalar_one_or_none()
+        if cached is not None:
+            report.counts["cache_hits"] += 1
+            return dict(cached), True
+        self._check_time()
+        raw = await self.port.transaction(
+            signature, wallet, commitment="finalized", max_supported_version=MAX_TX_VERSION
+        )
+        report.counts["transactions_fetched"] += 1
+        if raw is not None:
+            now = self._now()
+            version = raw.get("version", "legacy")
+            async with self.sessions.begin() as session:
+                await ensure_source(session, self.source, now)
+                await insert_ignore(
+                    session,
+                    tx_raw,
+                    {
+                        "chain": CHAIN,
+                        "signature": signature,
+                        "finality": self.finality.value,
+                        "max_version": MAX_TX_VERSION,
+                        "version": str(version)[:10],
+                        "slot": int(raw.get("slot") or 0),
+                        "raw": dict(raw),
+                        "raw_sha256": digest(canonical_json(raw)),
+                        "source_key": self.source.source_key,
+                        "fetched_at": now,
+                        "is_fixture": self.source.is_fixture,
+                    },
+                    ["chain", "signature"],
+                )
+        return raw, False
+
     async def _fetch(self, item: Any, report: PassReport) -> int:
-        """Up to MAX_TX_PER_STEP open transactions of the account, oldest first."""
+        """Up to MAX_TX_PER_STEP open transactions of the account, oldest first.
+        Open: never processed, or refused by a version-0 read (read again once,
+        at version 1)."""
         wallet, mint, account = str(item.wallet), str(item.mint), str(item.token_account)
         async with self.sessions() as session:
             open_rows = (
                 await session.execute(
-                    select(wallet_signatures.c.signature, wallet_signatures.c.slot)
+                    select(
+                        wallet_signatures.c.signature,
+                        wallet_signatures.c.slot,
+                        wallet_signatures.c.decode_error,
+                    )
                     .where(
                         wallet_signatures.c.chain == CHAIN,
                         wallet_signatures.c.address == account,
-                        wallet_signatures.c.processed_at.is_(None),
+                        wallet_signatures.c.failed.is_(False),
+                        (
+                            wallet_signatures.c.processed_at.is_(None)
+                            | (wallet_signatures.c.decode_error == VERSION_REFUSED_V0)
+                        ),
                         wallet_signatures.c.is_fixture.is_(self.source.is_fixture),
                     )
                     .order_by(wallet_signatures.c.slot, wallet_signatures.c.signature)
+                    .limit(MAX_TX_PER_STEP * 4)
                 )
             ).all()
         done = 0
@@ -1007,40 +1357,52 @@ class EnrichmentPass(WalletAnalyzer):
             if done >= MAX_TX_PER_STEP:
                 break
             signature, slot = str(row.signature), int(row.slot)
+            requeued = row.decode_error == VERSION_REFUSED_V0
             async with self.sessions() as session:
                 known = await self._known(session, signature, wallet, mint)
             if known:
                 await self._mark(account, signature, None, wallet, mint, known=True)
                 report.counts["transactions_known"] += 1
                 continue
-            self._check_time()
             try:
-                raw = await self.port.transaction(signature, wallet, commitment="finalized")
+                raw, from_cache = await self._raw(signature, wallet, report)
             except UnsupportedTransactionVersion:
-                await self._mark(account, signature, UNSUPPORTED_TRANSACTION_VERSION, wallet, mint)
+                await self._mark(
+                    account, signature, VERSION_REFUSED_V1, wallet, mint, count=not requeued
+                )
                 report.counts["transactions_unsupported_version"] += 1
                 done += 1
                 continue
-            report.counts["transactions_fetched"] += 1
-            done += 1
+            done += 0 if from_cache else 1
             if raw is None:
                 # Listed at finalized but not found: set aside, named, not asked again.
-                await self._mark(account, signature, "NOT_FOUND_AT_FINALIZED", wallet, mint)
+                await self._mark(
+                    account, signature, "NOT_FOUND_AT_FINALIZED", wallet, mint, count=not requeued
+                )
                 report.counts["transactions_not_found"] += 1
                 continue
-            await self._store(raw, account, signature, slot, wallet, mint, report)
+            await self._store(
+                raw, account, signature, slot, wallet, mint, report, requeued=requeued
+            )
+            if requeued:
+                report.counts["version_1_read_again"] += 1
         return done
 
     async def _store(
         self,
         raw: Mapping[str, Any],
-        account: str,
+        account: str | None,
         signature: str,
-        listed_slot: int,
+        listed_slot: int | None,
         wallet: str,
         mint: str,
         report: PassReport,
-    ) -> None:
+        *,
+        requeued: bool = False,
+    ) -> TxFacts | None:
+        """Decode and keep one answer for (wallet, mint): its curve trades, its
+        facts and the decoder document; mark the listed signature processed.
+        `account` None: a discovery read (not from a listing)."""
         now = self._now()
         try:
             facts, document = trade_facts(
@@ -1050,14 +1412,18 @@ class EnrichmentPass(WalletAnalyzer):
                 finality=self.finality.value,
                 received_at=now,
                 is_fixture=self.source.is_fixture,
+                max_version=MAX_TX_VERSION,
             )
         except DecodeError as error:
-            await self._mark(account, signature, f"DECODE:{error}"[:120], wallet, mint)
+            if account is not None:
+                await self._mark(
+                    account, signature, f"DECODE:{error}"[:120], wallet, mint, count=not requeued
+                )
             report.counts["transactions_undecodable"] += 1
-            return
+            return None
         if facts.signature != signature:
             raise ProviderUnavailable("getTransaction answered for another signature")
-        if facts.slot != listed_slot:
+        if listed_slot is not None and facts.slot != listed_slot:
             raise ProviderUnavailable("getTransaction slot contradicts the signature listing")
         raw_sha = digest(canonical_json(raw))
         added = conflicts = 0
@@ -1111,6 +1477,8 @@ class EnrichmentPass(WalletAnalyzer):
             detail = dict(facts.detail)
             if conflicts:
                 detail["digest_conflicts"] = conflicts
+            if facts.version != "legacy":
+                detail["version"] = facts.version
             await insert_ignore(
                 session,
                 trade_tx,
@@ -1138,7 +1506,17 @@ class EnrichmentPass(WalletAnalyzer):
                 },
                 ["chain", "signature", "wallet", "mint"],
             )
-            await self._mark_in(session, account, signature, None, now)
+            values: dict[str, Any] = {
+                "trades_added": enrichment_items.c.trades_added + added,
+                "attempts": 0,
+                "updated_at": now,
+            }
+            unsupported = int(facts.classification == "UNSUPPORTED") - int(requeued)
+            if unsupported:
+                values["unsupported"] = enrichment_items.c.unsupported + unsupported
+            if account is not None:
+                await self._mark_in(session, account, signature, None, now)
+                values["fetched"] = enrichment_items.c.fetched + 1
             await session.execute(
                 update(enrichment_items)
                 .where(
@@ -1146,18 +1524,14 @@ class EnrichmentPass(WalletAnalyzer):
                     enrichment_items.c.wallet == wallet,
                     enrichment_items.c.mint == mint,
                 )
-                .values(
-                    fetched=enrichment_items.c.fetched + 1,
-                    trades_added=enrichment_items.c.trades_added + added,
-                    unsupported=enrichment_items.c.unsupported
-                    + int(facts.classification == "UNSUPPORTED"),
-                    attempts=0,
-                    updated_at=now,
-                )
+                .values(**values)
             )
         report.counts["trades_added"] += added
         report.counts["trade_digest_conflicts"] += conflicts
         report.counts[f"tx_{facts.classification.lower()}"] += 1
+        if facts.version == "1":
+            report.counts["tx_version_1"] += 1
+        return facts
 
     async def _mark_in(
         self, session: AsyncSession, account: str, signature: str, error: str | None, now: datetime
@@ -1181,14 +1555,17 @@ class EnrichmentPass(WalletAnalyzer):
         mint: str,
         *,
         known: bool = False,
+        count: bool = True,
     ) -> None:
+        """Mark a listed signature processed. `count` False: it was counted
+        as unsupported before (a version-0 refusal read again)."""
         now = self._now()
         async with self.sessions.begin() as session:
             await self._mark_in(session, account, signature, error, now)
             values: dict[str, Any] = {"updated_at": now}
             if known:
                 values["known"] = enrichment_items.c.known + 1
-            else:
+            elif count:
                 values["unsupported"] = enrichment_items.c.unsupported + 1
             await session.execute(
                 update(enrichment_items)
@@ -1200,9 +1577,106 @@ class EnrichmentPass(WalletAnalyzer):
                 .values(**values)
             )
 
+    # -- accounts and coverage ----------------------------------------------------
+
+    async def _read_accounts(self, session: AsyncSession, item: Any) -> list[str]:
+        """The accounts whose listing was read (or is being read) for the item;
+        an account left unread or only named is not one of them."""
+        rows = (
+            await session.execute(
+                select(token_accounts.c.account, token_accounts.c.state).where(
+                    token_accounts.c.batch_id == self.batch_id,
+                    token_accounts.c.wallet == str(item.wallet),
+                    token_accounts.c.mint == str(item.mint),
+                )
+            )
+        ).all()
+        states = {str(row.account): str(row.state) for row in rows}
+        found = {a for a, state in states.items() if state in ("READ", "EMPTY", "READING")}
+        current = item.token_account
+        if current is not None and str(current) not in states:
+            found.add(str(current))  # an item of the first pass rules: no record yet
+        return sorted(found)
+
+    async def _coverage(
+        self, session: AsyncSession, item: Any, accounts: Sequence[str]
+    ) -> tuple[int, int]:
+        """(known trade signatures of the wallet and mint that the accounts'
+        listings hold, all known trade signatures of the wallet and mint)."""
+        known = select(func.distinct(trades.c.signature)).where(
+            trades.c.chain == CHAIN,
+            trades.c.wallet == str(item.wallet),
+            trades.c.mint == str(item.mint),
+        )
+        total = (
+            await session.execute(select(func.count()).select_from(known.subquery()))
+        ).scalar_one()
+        if not accounts:
+            return 0, int(total)
+        covered = (
+            await session.execute(
+                select(func.count(func.distinct(wallet_signatures.c.signature))).where(
+                    wallet_signatures.c.chain == CHAIN,
+                    wallet_signatures.c.address.in_(list(accounts)),
+                    wallet_signatures.c.signature.in_(known),
+                )
+            )
+        ).scalar_one()
+        return int(covered), int(total)
+
+    async def _record_account(
+        self,
+        session: AsyncSession,
+        item: Any,
+        account: str,
+        *,
+        source: str,
+        state: str,
+        listed: int,
+        pages: int,
+        covered: int,
+        evidence: str | None = None,
+    ) -> None:
+        now = self._now()
+        stored = await insert_ignore(
+            session,
+            token_accounts,
+            {
+                "batch_id": self.batch_id,
+                "wallet": str(item.wallet),
+                "mint": str(item.mint),
+                "account": account,
+                "token_program": str(item.token_program),
+                "source": source,
+                "evidence_signature": evidence,
+                "state": state,
+                "listed": listed,
+                "pages_read": pages,
+                "known_covered": covered,
+                "created_at": now,
+                "updated_at": now,
+                "is_fixture": self.source.is_fixture,
+            },
+            ["batch_id", "wallet", "mint", "account"],
+        )
+        if not stored:
+            await session.execute(
+                update(token_accounts)
+                .where(
+                    token_accounts.c.batch_id == self.batch_id,
+                    token_accounts.c.wallet == str(item.wallet),
+                    token_accounts.c.mint == str(item.mint),
+                    token_accounts.c.account == account,
+                )
+                .values(state=state, known_covered=covered, updated_at=now)
+            )
+
     async def _settle_item(self, wallet: str, mint: str, report: PassReport) -> bool:
-        """DONE once the history reached its start and nothing listed is open."""
-        async with self.sessions.begin() as session:
+        """Once the current account is listed to its start and nothing listed
+        is open: record it, then read the next account the wallet used (one a
+        discovery found, or a new discovery from a known trade it did not
+        cover), or settle the item DONE with its coverage named."""
+        async with self.sessions() as session:
             item = (
                 await session.execute(
                     select(enrichment_items).where(
@@ -1212,54 +1686,225 @@ class EnrichmentPass(WalletAnalyzer):
                     )
                 )
             ).one()
-            if not item.reached_start or item.token_account is None:
-                return False
+        if item.state not in OPEN_STATES:
+            return False
+        if not item.reached_start or item.token_account is None:
+            return False
+        account = str(item.token_account)
+        async with self.sessions() as session:
             left = (
                 await session.execute(
                     select(func.count())
                     .select_from(wallet_signatures)
                     .where(
                         wallet_signatures.c.chain == CHAIN,
-                        wallet_signatures.c.address == item.token_account,
-                        wallet_signatures.c.processed_at.is_(None),
+                        wallet_signatures.c.address == account,
+                        wallet_signatures.c.failed.is_(False),
+                        (
+                            wallet_signatures.c.processed_at.is_(None)
+                            | (wallet_signatures.c.decode_error == VERSION_REFUSED_V0)
+                        ),
                     )
                 )
             ).scalar_one()
-            if left:
-                return False
-            # The derived account is the one the wallet traded through only if
-            # its listing holds a trade already known for this wallet and mint.
-            listed = select(wallet_signatures.c.signature).where(
-                wallet_signatures.c.chain == CHAIN,
-                wallet_signatures.c.address == item.token_account,
-            )
-            confirmed = (
+        if left:
+            return False
+        async with self.sessions.begin() as session:
+            row = (
                 await session.execute(
-                    select(func.count())
-                    .select_from(trades)
-                    .where(
-                        trades.c.chain == CHAIN,
-                        trades.c.wallet == wallet,
-                        trades.c.mint == mint,
-                        trades.c.signature.in_(listed),
+                    select(token_accounts).where(
+                        token_accounts.c.batch_id == self.batch_id,
+                        token_accounts.c.wallet == wallet,
+                        token_accounts.c.mint == mint,
+                        token_accounts.c.account == account,
                     )
                 )
-            ).scalar_one() > 0
+            ).one_or_none()
+            if row is None or row.state in ("READING", "PENDING"):
+                mine, _ = await self._coverage(session, item, [account])
+                listed = 0 if row is None else int(row.listed)
+                await self._record_account(
+                    session,
+                    item,
+                    account,
+                    source=ACCOUNT_ATA if row is None else str(row.source),
+                    state="READ" if listed or int(item.listed) else "EMPTY",
+                    listed=listed,
+                    pages=0 if row is None else int(row.pages_read),
+                    covered=mine,
+                    evidence=None if row is None else row.evidence_signature,
+                )
+            accounts = await self._read_accounts(session, item)
+            covered, known = await self._coverage(session, item, accounts)
+            pending = (
+                await session.execute(
+                    select(token_accounts.c.account)
+                    .where(
+                        token_accounts.c.batch_id == self.batch_id,
+                        token_accounts.c.wallet == wallet,
+                        token_accounts.c.mint == mint,
+                        token_accounts.c.state == "PENDING",
+                    )
+                    .order_by(token_accounts.c.created_at, token_accounts.c.account)
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if pending is not None:
+                await self._switch(session, item, str(pending))
+                report.counts["accounts_switched"] += 1
+                return True
+            tried = (
+                await session.execute(
+                    select(func.count())
+                    .select_from(account_discovery)
+                    .where(
+                        account_discovery.c.batch_id == self.batch_id,
+                        account_discovery.c.wallet == wallet,
+                        account_discovery.c.mint == mint,
+                    )
+                )
+            ).scalar_one()
+        if covered < known and tried < MAX_DISCOVERIES_PER_ITEM:
+            if await self._discover(item, accounts, report):
+                return True
+        confirmed = covered > 0
+        if known and covered >= known:
+            note = None
+        elif confirmed:
+            note = "KNOWN_TRADES_NOT_COVERED"
+        else:
+            note = "TOKEN_ACCOUNT_NOT_CONFIRMED"
+        async with self.sessions.begin() as session:
             await session.execute(
                 update(enrichment_items)
-                .where(
-                    enrichment_items.c.batch_id == self.batch_id,
-                    enrichment_items.c.wallet == wallet,
-                    enrichment_items.c.mint == mint,
-                )
+                .where(*self._item_key(item))
                 .values(
                     state="DONE",
                     account_confirmed=confirmed,
-                    note=None if confirmed else "TOKEN_ACCOUNT_NOT_CONFIRMED",
+                    note=note,
                     updated_at=self._now(),
                 )
             )
         report.counts["items_done"] += 1
+        if known and covered >= known:
+            report.counts["items_fully_covered"] += 1
+        return True
+
+    async def _switch(self, session: AsyncSession, item: Any, account: str) -> None:
+        """Read `account` next: the item's listing cursor starts over for it."""
+        now = self._now()
+        await session.execute(
+            update(token_accounts)
+            .where(
+                token_accounts.c.batch_id == self.batch_id,
+                token_accounts.c.wallet == str(item.wallet),
+                token_accounts.c.mint == str(item.mint),
+                token_accounts.c.account == account,
+            )
+            .values(state="READING", updated_at=now)
+        )
+        await session.execute(
+            update(enrichment_items)
+            .where(*self._item_key(item))
+            .values(
+                token_account=account,
+                newest_signature=None,
+                oldest_signature=None,
+                reached_start=False,
+                state="LISTED",
+                updated_at=now,
+            )
+        )
+
+    async def _discover(self, item: Any, accounts: Sequence[str], report: PassReport) -> bool:
+        """Read one known trade of the wallet and mint that no account read so
+        far lists, and take the token accounts its token balances name with
+        this wallet as owner (never a derived guess). Its facts (fee, tips,
+        token change) are kept like any fetched transaction. True when a new
+        account is next to read or the discovery itself was recorded."""
+        wallet, mint = str(item.wallet), str(item.mint)
+        async with self.sessions() as session:
+            listed = select(wallet_signatures.c.signature).where(
+                wallet_signatures.c.chain == CHAIN,
+                wallet_signatures.c.address.in_(list(accounts) or [""]),
+            )
+            tried = select(account_discovery.c.signature).where(
+                account_discovery.c.batch_id == self.batch_id,
+                account_discovery.c.wallet == wallet,
+                account_discovery.c.mint == mint,
+            )
+            signature = (
+                await session.execute(
+                    select(trades.c.signature)
+                    .where(
+                        trades.c.chain == CHAIN,
+                        trades.c.wallet == wallet,
+                        trades.c.mint == mint,
+                        trades.c.signature.not_in(listed),
+                        trades.c.signature.not_in(tried),
+                    )
+                    .order_by(trades.c.slot, trades.c.signature)
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+        if signature is None:
+            return False
+        outcome, from_cache = "NOT_FOUND", False
+        new: list[str] = []
+        try:
+            raw, from_cache = await self._raw(str(signature), wallet, report)
+        except UnsupportedTransactionVersion:
+            raw, outcome = None, "UNSUPPORTED_VERSION"
+        if raw is not None:
+            facts = await self._store(raw, None, str(signature), None, wallet, mint, report)
+            if facts is None:
+                outcome = "UNDECODABLE"
+            else:
+                new = [a for a in facts.owned_accounts if a not in accounts]
+                if new:
+                    outcome = "FOUND"
+                elif facts.owned_accounts:
+                    outcome = "ALREADY_READ"
+                else:
+                    outcome = "NOT_ATTRIBUTABLE"
+        found = new[0] if new else None
+        now = self._now()
+        async with self.sessions.begin() as session:
+            await insert_ignore(
+                session,
+                account_discovery,
+                {
+                    "batch_id": self.batch_id,
+                    "wallet": wallet,
+                    "mint": mint,
+                    "signature": str(signature),
+                    "outcome": outcome,
+                    "account": found,
+                    "from_cache": from_cache,
+                    "at": now,
+                    "is_fixture": self.source.is_fixture,
+                },
+                ["batch_id", "wallet", "mint", "signature"],
+            )
+            if found is not None:
+                for account in new:
+                    await self._record_account(
+                        session,
+                        item,
+                        account,
+                        source=ACCOUNT_FROM_TX,
+                        state="PENDING",
+                        listed=0,
+                        pages=0,
+                        covered=0,
+                        evidence=str(signature),
+                    )
+                await self._switch(session, item, found)
+            else:
+                await session.execute(
+                    update(enrichment_items).where(*self._item_key(item)).values(updated_at=now)
+                )
+        report.counts[f"discovery_{outcome.lower()}"] += 1
         return True
 
     async def _item_failed(self, item: Any, error: str, report: PassReport) -> None:
@@ -1393,6 +2038,11 @@ async def batch_progress(
         "items_total": len(items),
         "account_confirmed": sum(1 for item in items if item.account_confirmed),
         "account_not_confirmed": sum(1 for item in items if item.account_confirmed is False),
+        "items_fully_covered": sum(
+            1
+            for item in items
+            if item.state == "DONE" and item.account_confirmed and item.note is None
+        ),
         "trades_added": sum(int(item.trades_added) for item in items),
         "transactions_fetched": sum(int(item.fetched) for item in items),
         "transactions_known": sum(int(item.known) for item in items),
@@ -1401,6 +2051,57 @@ async def batch_progress(
         "last_progress_at": None if last is None else last.isoformat(),
         "passes": len(mine),
         "pass_ids": [str(run.run_id) for run in mine][-10:],
+    }
+
+
+async def all_batch_progress(sessions: async_sessionmaker[AsyncSession]) -> list[dict[str, Any]]:
+    """Every enrichment batch (oldest first) as `batch_progress` reads it."""
+    async with sessions() as session:
+        rows = (
+            await session.execute(
+                select(analysis_queue.c.batch_id, func.min(analysis_queue.c.enqueued_at))
+                .where(analysis_queue.c.note.startswith(QUEUE_NOTE, autoescape=True))
+                .group_by(analysis_queue.c.batch_id)
+                .order_by(func.min(analysis_queue.c.enqueued_at), analysis_queue.c.batch_id)
+            )
+        ).all()
+    found = []
+    for batch, _ in rows:
+        progress = await batch_progress(sessions, batch)
+        if progress is not None:
+            found.append(progress)
+    return found
+
+
+def combined_progress(batches: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """Several batches' progress as one (wallets listed once per batch)."""
+    if not batches:
+        return None
+    items: dict[str, int] = defaultdict(int)
+    for batch in batches:
+        for state, count in batch["items"].items():
+            items[state] += int(count)
+    totals = (
+        "items_total",
+        "account_confirmed",
+        "account_not_confirmed",
+        "items_fully_covered",
+        "trades_added",
+        "transactions_fetched",
+        "transactions_known",
+        "unsupported",
+        "failed_tx_listed",
+        "passes",
+    )
+    last = max((str(b["last_progress_at"]) for b in batches if b["last_progress_at"]), default=None)
+    return {
+        "batch_id": str(batches[-1]["batch_id"]),
+        "batch_ids": [str(b["batch_id"]) for b in batches],
+        "wallets": [w for b in batches for w in b["wallets"]],
+        "items": dict(items),
+        **{key: sum(int(b.get(key) or 0) for b in batches) for key in totals},
+        "last_progress_at": last,
+        "pass_ids": [p for b in batches for p in b["pass_ids"]][-10:],
     }
 
 
