@@ -1034,6 +1034,8 @@ const ALLOWED = [
   // Observed curve trades (wallet schema v4).
   /^wallets\/trades\/summary$/,
   new RegExp(`^wallets/${BASE58}/trades$`),
+  // The continuous trade history enrichment (wallet schema v5, read-only status).
+  /^wallets\/enrichment$/,
   /^wallet-incidents$/,
   // Per-run intelligence views (read-only).
   /^runs$/,
@@ -1415,6 +1417,17 @@ export interface WalletTradePerformance {
   proceeds_unknown_basis_lamports: number;
   matched_sell_share: string | null;
   non_sol_trades: number;
+  // From the trade history enrichment (wallet schema v5); absent before it.
+  network_costs_known_lamports?: number;
+  tx_cost_coverage?: {
+    trades_with_known_cost: number;
+    trades_valued: number;
+    share: string | null;
+  };
+  transfers_in?: number;
+  transfers_out?: number;
+  sells_from_transfer?: number;
+  unsupported_movements?: number;
 }
 
 export interface WalletTradeRow {
@@ -1441,6 +1454,83 @@ export interface WalletTrades {
   performance?: WalletTradePerformance;
   trades?: WalletTradeRow[];
   trades_total?: number;
+}
+
+// --- the continuous trade history enrichment (wallet schema v5) ------------------
+
+export type EnrichmentState =
+  | "STARTING"
+  | "RUNNING"
+  | "WAITING_FOR_BUDGET"
+  | "COOLDOWN"
+  | "RECOVERING"
+  | "STOPPED"
+  | "ERROR"
+  | "NOT_REPORTING";
+
+export interface EnrichmentWallet {
+  address: string;
+  priority: number;
+  reasons: string[];
+  comparison_sample: boolean;
+  state: string;
+  items: Record<string, number>;
+}
+
+export interface WalletEnrichment {
+  available: boolean;
+  reason?: string;
+  scope?: string;
+  controller?: {
+    series_id: string;
+    state: EnrichmentState;
+    reported_state: string;
+    reason: string | null;
+    window_id: string | null;
+    current_wallet: string | null;
+    current_mint: string | null;
+    started_at: string | null;
+    progress_at: string | null;
+    heartbeat_at: string | null;
+    resume_at: string | null;
+    is_fixture: boolean;
+  } | null;
+  batch?: {
+    batch_id: string;
+    wallets: EnrichmentWallet[];
+    items: Record<string, number>;
+    items_total: number;
+  } | null;
+  wallets_selected?: number;
+  wallets_done?: number;
+  wallets_remaining?: number;
+  quality?: {
+    transactions: Record<string, number>;
+    trades_added: number;
+    transactions_known_skipped: number;
+    token_accounts_confirmed: number;
+    token_accounts_not_confirmed: number;
+    items_failed: number;
+    items_skipped: number;
+    unsupported: number;
+  };
+  credits?: {
+    requests: number;
+    reserved: number;
+    expected: number;
+    requests_today: number;
+    reserved_today: number;
+    not_ok: number;
+    basis: string;
+  };
+  last_pass?: {
+    approval_id: string;
+    status: string;
+    stop_reason: string | null;
+    started_at: string | null;
+    finished_at: string | null;
+  } | null;
+  last_progress_at?: string | null;
 }
 
 export function walletTradesPath(address: string): string {

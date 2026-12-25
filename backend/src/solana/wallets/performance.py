@@ -10,7 +10,18 @@ Only what was observed is counted, and every gap is named:
   realized figure and counted as `sells_without_buy` / `unmatched_tokens`,
   and the wallet's history is `INCOMPLETE`.
 - Known fees are the protocol and creator fee of each event. Network, priority
-  and tip fees are not in the event: always listed as missing.
+  and tip fees are not in the event: they are known only for a transaction the
+  enrichment fetched (`wi_trade_tx`, schema v5). There the network fee (when the
+  wallet paid it) and its tips to known tip accounts are added to the trade's
+  cost (a BUY) or taken from its proceeds (a SELL), split evenly over the
+  wallet's trades in that transaction; every other trade keeps them unknown
+  and the coverage says how many (`tx_cost_coverage`).
+- Tokens the wallet received by a plain transfer (TRANSFER_IN) are held at an
+  **unknown** cost basis: sold, they count like a sell without a buy (left out
+  of the realized figure), named `sells_from_transfer`. Tokens it sent away
+  (TRANSFER_OUT) leave its lots without a result. A token movement by another
+  program (a swap outside the curve) is UNSUPPORTED: named, never valued, and
+  the history is `INCOMPLETE`.
 - A position is closed when every observed token of it was sold; tokens still
   held are an open position at its cost basis, never valued at a price.
 - Trades in another quote token than SOL are counted but not valued.
@@ -35,6 +46,7 @@ MIN_MATCHED_SHARE: Final = Decimal("0.9")
 BOT_LIKE_MEDIAN_HOLD_SECONDS: Final = 2
 LAMPORTS_PER_SOL: Final = Decimal(1_000_000_000)
 FEES_NOT_OBSERVED: Final = ("NETWORK_FEE", "PRIORITY_FEE", "TIP")
+TIPS_UNKNOWN: Final = "TIPS_TO_UNRECOGNISED_SERVICES"
 LABEL: Final = (
     "OBSERVED_ONLY: realized on recorded curve trades in the recorded windows; "
     "no profitability verdict"
@@ -55,6 +67,17 @@ class Trade:
     token_amount: int
     fee: int
     creator_fee: int
+    tx_cost: int | None = None  # network fee and tips of its transaction, if known
+
+
+@dataclass(frozen=True)
+class TokenMovement:
+    """A change of the wallet's tokens of one mint outside its curve trades."""
+
+    signature: str
+    slot: int
+    kind: str  # TRANSFER_IN, TRANSFER_OUT, UNSUPPORTED
+    tokens: int  # the wallet's balance change (signed)
 
 
 def trade_of(row: Mapping[Any, Any]) -> Trade:
@@ -77,6 +100,7 @@ def trade_of(row: Mapping[Any, Any]) -> Trade:
 class _Lot:
     tokens: int
     cost: int
+    known: bool = True  # False: received by transfer, cost basis unknown
 
 
 @dataclass
@@ -98,6 +122,15 @@ class MintBook:
     open_tokens: int = 0
     open_cost: int = 0
     not_sol: int = 0
+    tx_costs: int = 0  # network fees and tips added (known ones only)
+    tx_cost_known: int = 0  # trades whose transaction cost is known
+    transfers_in: int = 0
+    transfers_out: int = 0
+    tokens_in_by_transfer: int = 0
+    sells_from_transfer: int = 0
+    transfer_out_unmatched: int = 0
+    unsupported: int = 0
+    open_unknown_tokens: int = 0  # held tokens received by transfer
 
 
 def _sol(lamports: int | None) -> str | None:
@@ -106,44 +139,94 @@ def _sol(lamports: int | None) -> str | None:
     return str((Decimal(lamports) / LAMPORTS_PER_SOL).quantize(Decimal("0.000000001")))
 
 
-def mint_book(mint: str, trades: Iterable[Trade]) -> MintBook:
-    """FIFO over one wallet's trades of one mint."""
+def _ordered(
+    trades: Iterable[Trade], movements: Iterable[TokenMovement]
+) -> list[Trade | TokenMovement]:
+    items: list[Trade | TokenMovement] = [*trades, *movements]
+    return sorted(
+        items,
+        key=lambda item: (
+            item.slot,
+            item.signature,
+            item.event_index if isinstance(item, Trade) else 1_000_000,
+        ),
+    )
+
+
+def mint_book(
+    mint: str, trades: Iterable[Trade], movements: Iterable[TokenMovement] = ()
+) -> MintBook:
+    """FIFO over one wallet's trades (and other token movements) of one mint.
+
+    A position opens with the first lot into an empty book and closes when the
+    book is empty again. It counts as closed (hit rate, hold time) only when
+    its last tokens left by a sale of observed cost basis; a position emptied
+    by a transfer out has no result."""
     book = MintBook(mint)
     lots: deque[_Lot] = deque()
     opened_at: datetime | None = None
     position_pnl = 0
-    ordered = sorted(trades, key=lambda t: (t.slot, t.signature, t.event_index))
-    for trade in ordered:
+
+    def take(amount: int) -> tuple[int, int, int, int]:
+        """Remove `amount` tokens FIFO: (known tokens, their cost, unknown, missing)."""
+        known = cost_known = unknown = 0
+        while amount > 0 and lots:
+            lot = lots[0]
+            part = min(amount, lot.tokens)
+            cost = lot.cost * part // lot.tokens
+            lot.tokens -= part
+            lot.cost -= cost
+            amount -= part
+            if lot.known:
+                known += part
+                cost_known += cost
+            else:
+                unknown += part
+            if lot.tokens == 0:
+                lots.popleft()
+        return known, cost_known, unknown, amount
+
+    for item in _ordered(trades, movements):
+        if isinstance(item, TokenMovement):
+            if item.kind == "UNSUPPORTED":
+                book.unsupported += 1
+            elif item.kind == "TRANSFER_IN" and item.tokens > 0:
+                book.transfers_in += 1
+                book.tokens_in_by_transfer += item.tokens
+                if not lots:
+                    opened_at, position_pnl = None, 0  # no observed opening cost
+                lots.append(_Lot(item.tokens, 0, known=False))
+            elif item.kind == "TRANSFER_OUT" and item.tokens < 0:
+                book.transfers_out += 1
+                *_, missing = take(-item.tokens)
+                book.transfer_out_unmatched += missing
+                if not lots:
+                    opened_at, position_pnl = None, 0  # left by transfer: no result
+            continue
+        trade = item
         book.trades += 1
         if trade.quote_mint is not None:
             book.not_sol += 1  # another quote token: counted, never valued
             continue
         book.known_fees += trade.fee + trade.creator_fee
+        extra = 0
+        if trade.tx_cost is not None:
+            extra = trade.tx_cost
+            book.tx_costs += extra
+            book.tx_cost_known += 1
         if trade.side == "BUY":
             book.buys += 1
             book.bought_tokens += trade.token_amount
             if not lots:
                 opened_at, position_pnl = trade.event_time, 0
             lots.append(
-                _Lot(trade.token_amount, trade.quote_amount + trade.fee + trade.creator_fee)
+                _Lot(trade.token_amount, trade.quote_amount + trade.fee + trade.creator_fee + extra)
             )
             continue
         book.sells += 1
         book.sold_tokens += trade.token_amount
-        proceeds = trade.quote_amount - trade.fee - trade.creator_fee
-        remaining = trade.token_amount
-        matched_cost = matched_tokens = 0
-        while remaining > 0 and lots:
-            lot = lots[0]
-            take = min(remaining, lot.tokens)
-            cost = lot.cost * take // lot.tokens
-            lot.tokens -= take
-            lot.cost -= cost
-            remaining -= take
-            matched_tokens += take
-            matched_cost += cost
-            if lot.tokens == 0:
-                lots.popleft()
+        proceeds = trade.quote_amount - trade.fee - trade.creator_fee - extra
+        matched_tokens, matched_cost, transfer_tokens, remaining = take(trade.token_amount)
         if trade.token_amount > 0 and matched_tokens:
             share = proceeds * matched_tokens // trade.token_amount
             pnl = share - matched_cost
@@ -154,41 +237,114 @@ def mint_book(mint: str, trades: Iterable[Trade]) -> MintBook:
             if not lots and opened_at is not None:
                 hold = (trade.event_time - opened_at).total_seconds()
                 book.closed.append((position_pnl, hold))
-                opened_at, position_pnl = None, 0
+        if transfer_tokens:
+            book.sells_from_transfer += 1
+            book.unmatched_tokens += transfer_tokens
+            if trade.token_amount > 0:
+                book.proceeds_unknown_basis += proceeds * transfer_tokens // trade.token_amount
         if remaining > 0:
             book.sells_without_buy += 1
             book.unmatched_tokens += remaining
             if trade.token_amount > 0:
                 book.proceeds_unknown_basis += proceeds * remaining // trade.token_amount
+        if not lots:
+            opened_at, position_pnl = None, 0
     book.open_tokens = sum(lot.tokens for lot in lots)
-    book.open_cost = sum(lot.cost for lot in lots)
+    book.open_cost = sum(lot.cost for lot in lots if lot.known)
+    book.open_unknown_tokens = sum(lot.tokens for lot in lots if not lot.known)
     return book
 
 
-def wallet_performance(address: str, rows: Iterable[Mapping[Any, Any]]) -> dict[str, Any]:
-    """The observed performance of one wallet over its recorded trades."""
+def _tx_costs(tx_rows: Iterable[Mapping[Any, Any]]) -> dict[str, int]:
+    """Per transaction the wallet's known network cost: its fee if it paid it, plus tips."""
+    costs: dict[str, int] = {}
+    for row in tx_rows:
+        signature = str(row["signature"])
+        if signature in costs:
+            continue  # one transaction, several mints: its cost once
+        fee = int(row["network_fee"]) if row["wallet_paid_fee"] else 0
+        costs[signature] = fee + int(row["tips"])
+    return costs
+
+
+def _movements(tx_rows: Iterable[Mapping[Any, Any]]) -> dict[str, list[TokenMovement]]:
+    found: dict[str, list[TokenMovement]] = defaultdict(list)
+    for row in tx_rows:
+        kind = str(row["classification"])
+        if kind in ("TRANSFER_IN", "TRANSFER_OUT", "UNSUPPORTED"):
+            found[str(row["mint"])].append(
+                TokenMovement(
+                    str(row["signature"]), int(row["slot"]), kind, int(row["token_delta"])
+                )
+            )
+    return found
+
+
+def wallet_performance(
+    address: str,
+    rows: Iterable[Mapping[Any, Any]],
+    *,
+    tx_rows: Iterable[Mapping[Any, Any]] = (),
+    complete_mints: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
+    """The observed performance of one wallet over its recorded trades.
+
+    `tx_rows`: the wallet's fetched transactions (`wi_trade_tx`), for the known
+    network costs and the token movements outside the curve. `complete_mints`:
+    mints whose associated token account history was read to its start."""
+    tx_list = list(tx_rows)
+    costs = _tx_costs(tx_list)
+    moved = _movements(tx_list)
+    trade_list = [trade_of(row) for row in rows]
+    per_signature: dict[str, int] = defaultdict(int)
+    for trade in trade_list:
+        per_signature[trade.signature] += 1
+    seen: dict[str, int] = defaultdict(int)
     by_mint: dict[str, list[Trade]] = defaultdict(list)
-    for row in rows:
-        trade = trade_of(row)
+    for trade in trade_list:
+        if trade.signature in costs:
+            count = per_signature[trade.signature]
+            part = costs[trade.signature] // count
+            if seen[trade.signature] == 0:
+                part += costs[trade.signature] - part * count  # the remainder once
+            seen[trade.signature] += 1
+            trade = Trade(**{**trade.__dict__, "tx_cost": part})
         by_mint[trade.mint].append(trade)
-    books = [mint_book(mint, items) for mint, items in sorted(by_mint.items())]
+    mints = sorted(set(by_mint) | set(moved))
+    books = [mint_book(mint, by_mint.get(mint, []), moved.get(mint, [])) for mint in mints]
     closed = [item for book in books for item in book.closed]
     holds = [hold for _, hold in closed]
     wins = sum(1 for pnl, _ in closed if pnl > 0)
     sold = sum(b.sold_tokens for b in books)
     matched = sum(b.matched_tokens for b in books)
     unmatched_sells = sum(b.sells_without_buy for b in books)
+    unsupported = sum(b.unsupported for b in books)
     share = (Decimal(matched) / Decimal(sold)).quantize(Decimal("0.0001")) if sold else None
-    history = "INCOMPLETE" if unmatched_sells else "COMPLETE_IN_OBSERVATION"
+    history = "INCOMPLETE" if unmatched_sells or unsupported else "COMPLETE_IN_OBSERVATION"
+    valued = sum(b.trades - b.not_sol for b in books)
+    cost_known = sum(b.tx_cost_known for b in books)
     gaps: list[str] = []
     if unmatched_sells:
         gaps.append("SELLS_WITHOUT_OBSERVED_BUY")
+    if any(b.tokens_in_by_transfer for b in books):
+        gaps.append("TOKENS_RECEIVED_BY_TRANSFER_UNKNOWN_BASIS")
+    if unsupported:
+        gaps.append("UNSUPPORTED_TOKEN_MOVEMENTS")
     if any(b.open_tokens for b in books):
         gaps.append("OPEN_POSITIONS_NOT_VALUED")
     if any(b.not_sol for b in books):
         gaps.append("NON_SOL_QUOTE_NOT_VALUED")
-    gaps.append("NETWORK_FEES_NOT_OBSERVED")
-    gaps.append("HISTORY_BEFORE_RECORDING_UNKNOWN")
+    if cost_known == 0:
+        gaps.append("NETWORK_FEES_NOT_OBSERVED")
+    elif cost_known < valued:
+        gaps.append("NETWORK_FEES_PARTIAL")
+    else:
+        gaps.append(TIPS_UNKNOWN)
+    complete = [b.mint for b in books if b.mint in complete_mints]
+    if books and len(complete) == len(books):
+        gaps.append("NON_ASSOCIATED_TOKEN_ACCOUNTS_NOT_READ")
+    else:
+        gaps.append("HISTORY_BEFORE_RECORDING_UNKNOWN")
     enough = len(closed) >= MIN_CLOSED_POSITIONS and (
         share is not None and share >= MIN_MATCHED_SHARE
     )
@@ -204,7 +360,24 @@ def wallet_performance(address: str, rows: Iterable[Mapping[Any, Any]]) -> dict[
         ),
         "history": history,
         "gaps": gaps,
-        "fees_not_observed": list(FEES_NOT_OBSERVED),
+        "fees_not_observed": (
+            list(FEES_NOT_OBSERVED) if cost_known < valued or not valued else [TIPS_UNKNOWN]
+        ),
+        "tx_cost_coverage": {
+            "trades_with_known_cost": cost_known,
+            "trades_valued": valued,
+            "share": (
+                str((Decimal(cost_known) / Decimal(valued)).quantize(Decimal("0.0001")))
+                if valued
+                else None
+            ),
+        },
+        "network_costs_known_lamports": sum(b.tx_costs for b in books),
+        "transfers_in": sum(b.transfers_in for b in books),
+        "transfers_out": sum(b.transfers_out for b in books),
+        "sells_from_transfer": sum(b.sells_from_transfer for b in books),
+        "unsupported_movements": unsupported,
+        "token_account_history": {"complete": len(complete), "mints": len(books)},
         "bot_like": hold_median is not None and hold_median <= BOT_LIKE_MEDIAN_HOLD_SECONDS,
         "trades": sum(b.trades for b in books),
         "buys": sum(b.buys for b in books),
@@ -238,7 +411,9 @@ def wallet_performance(address: str, rows: Iterable[Mapping[Any, Any]]) -> dict[
                 "buys": b.buys,
                 "sells": b.sells,
                 "status": (
-                    "OPEN"
+                    "UNSUPPORTED"
+                    if b.unsupported
+                    else "OPEN"
                     if b.open_tokens
                     else "CLOSED"
                     if b.closed
@@ -254,6 +429,11 @@ def wallet_performance(address: str, rows: Iterable[Mapping[Any, Any]]) -> dict[
                 "open_cost_basis_lamports": b.open_cost,
                 "sells_without_buy": b.sells_without_buy,
                 "unmatched_tokens": b.unmatched_tokens,
+                "transfers_in": b.transfers_in,
+                "transfers_out": b.transfers_out,
+                "unsupported_movements": b.unsupported,
+                "network_costs_known_lamports": b.tx_costs,
+                "token_account_history_complete": b.mint in complete_mints,
             }
             for b in books
         ],
@@ -270,6 +450,7 @@ __all__ = [
     "MIN_CLOSED_POSITIONS",
     "MIN_MATCHED_SHARE",
     "MintBook",
+    "TokenMovement",
     "Trade",
     "evaluable",
     "mint_book",

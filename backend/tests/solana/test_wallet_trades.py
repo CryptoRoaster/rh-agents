@@ -248,6 +248,7 @@ async def test_migration_v4_is_additive_and_the_pre_migration_copy_stays_v3(tmp_
     await engine.dispose()
     shutil.copy(tmp_path / "memory.db", tmp_path / "backup.db")  # the pre-migration copy
     monkeypatch.undo()
+    monkeypatch.setattr(persistence, "MIGRATIONS", persistence.MIGRATIONS[:4])
     engine, _, _ = _engine(tmp_path, "memory.db")
     async with engine.begin() as connection:
         assert await migrate(connection, check=_no_check) == 4

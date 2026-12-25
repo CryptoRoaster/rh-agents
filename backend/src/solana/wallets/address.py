@@ -21,10 +21,11 @@ Solana's `is_on_curve` uses): the y-coordinate is the low 255 bits reduced
 modulo p, and the point exists iff (y² − 1) / (d·y² + 1) is a square mod p.
 """
 
+import hashlib
 from enum import StrEnum
 from typing import Final
 
-from src.solana.address import Base58Error, decode_fixed
+from src.solana.address import Base58Error, b58decode, b58encode, decode_fixed
 from src.solana.programs import (
     METEORA_DBC_PROGRAM,
     PUMP_FUN_PROGRAM,
@@ -97,6 +98,31 @@ def curve_point(address: str) -> CurvePoint:
     return CurvePoint.OFF_CURVE
 
 
+ASSOCIATED_TOKEN_PROGRAM: Final = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+PDA_MARKER: Final = b"ProgramDerivedAddress"
+
+
+def associated_token_address(owner: str, mint: str, token_program: str) -> str:
+    """`owner`'s associated token account for `mint` under `token_program`.
+
+    The program-derived address of the seeds (owner, token program, mint)
+    under the associated token program with the canonical bump: the highest
+    bump (255 downward) whose sha256 is **off** the curve, as Solana's
+    `find_program_address` does. `accounts.is_associated_token_account_of`
+    recognises exactly these seeds. Nothing here reads the chain."""
+    seeds = (
+        decode_fixed(canonical(owner), 32)
+        + decode_fixed(canonical(token_program), 32)
+        + decode_fixed(canonical(mint), 32)
+    )
+    suffix = b58decode(ASSOCIATED_TOKEN_PROGRAM) + PDA_MARKER
+    for bump in range(255, -1, -1):
+        candidate = b58encode(hashlib.sha256(seeds + bytes([bump]) + suffix).digest())
+        if curve_point(candidate) is CurvePoint.OFF_CURVE:
+            return candidate
+    raise AddressError("No program address for these seeds")  # never for real seeds
+
+
 def address_kind(
     address: str, *, mints: frozenset[str] = frozenset(), curves: frozenset[str] = frozenset()
 ) -> AddressKind:
@@ -119,6 +145,7 @@ def can_hold_wallet_role(kind: AddressKind) -> bool:
 
 
 __all__ = [
+    "ASSOCIATED_TOKEN_PROGRAM",
     "KNOWN_MINTS",
     "KNOWN_PROGRAMS",
     "SYSTEM_PROGRAM",
@@ -126,6 +153,7 @@ __all__ = [
     "AddressKind",
     "CurvePoint",
     "address_kind",
+    "associated_token_address",
     "can_hold_wallet_role",
     "canonical",
     "curve_point",

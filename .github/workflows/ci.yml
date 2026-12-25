@@ -66,9 +66,10 @@ jobs:
   backend-sqlite:
     name: backend (SQLite)
     runs-on: ubuntu-24.04
-    # The slowest SQLite step observed was 674s; 20 minutes is 1.6x the
-    # slowest complete job including setup.
-    timeout-minutes: 20
+    # The SQLite step has grown with the suite: 1187s observed on 2026-12-23
+    # (8836 tests), and the job was cancelled at 20 minutes after its tests
+    # had passed. 30 minutes leaves room for setup; it only ends a genuine hang.
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: backend

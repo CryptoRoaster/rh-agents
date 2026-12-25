@@ -34,7 +34,8 @@ const VERDICT: Record<TradeVerdict, string> = {
 
 const HISTORY: Record<TradeHistory, string> = {
   COMPLETE_IN_OBSERVATION: "Im Beobachtungsfenster vollständig",
-  INCOMPLETE: "Unvollständig: Verkäufe ohne beobachteten Kauf",
+  INCOMPLETE:
+    "Unvollständig: Verkäufe ohne beobachteten Kauf oder nicht lesbare Token-Bewegungen",
 };
 
 const GAPS: Record<string, string> = {
@@ -45,6 +46,16 @@ const GAPS: Record<string, string> = {
   NETWORK_FEES_NOT_OBSERVED:
     "Netzwerk-, Priority- und Tip-Gebühren nicht erfasst",
   HISTORY_BEFORE_RECORDING_UNKNOWN: "Historie vor der Aufzeichnung unbekannt",
+  NETWORK_FEES_PARTIAL:
+    "Netzwerkgebühren und Tips nur für angereicherte Transaktionen bekannt",
+  TIPS_TO_UNRECOGNISED_SERVICES:
+    "Tips an nicht erkannte Dienste bleiben unbekannt",
+  TOKENS_RECEIVED_BY_TRANSFER_UNKNOWN_BASIS:
+    "Token per Transfer erhalten: Kostenbasis unbekannt, nicht als 0 gewertet",
+  UNSUPPORTED_TOKEN_MOVEMENTS:
+    "Token-Bewegungen anderer Programme (z. B. nach Migration) nicht gelesen",
+  NON_ASSOCIATED_TOKEN_ACCOUNTS_NOT_READ:
+    "Nur das Standard-Token-Konto gelesen; weitere Konten unbekannt",
 };
 
 const JOURNAL_STATUS: Record<string, string> = {
@@ -299,6 +310,18 @@ function TradesBody({
             lamportsAsSol(p.cost_basis_matched_lamports),
           ],
           ["Bekannte Gebühren", lamportsAsSol(p.known_fees_lamports)],
+          ...(p.network_costs_known_lamports !== undefined
+            ? ([
+                [
+                  "Netzwerkgebühren und Tips (bekannt)",
+                  `${lamportsAsSol(p.network_costs_known_lamports)} · für ${num(p.tx_cost_coverage?.trades_with_known_cost)} von ${num(p.tx_cost_coverage?.trades_valued)} Trades erfasst`,
+                ],
+                [
+                  "Transfers",
+                  `${num(p.transfers_in)} Eingänge · ${num(p.transfers_out)} Ausgänge · ${num(p.unsupported_movements)} nicht unterstützte Bewegungen`,
+                ],
+              ] as [string, string][])
+            : []),
           [
             "Positionen",
             `${num(p.positions_closed)} geschlossen · ${num(p.positions_open)} offen (Kostenbasis ${lamportsAsSol(p.open_cost_basis_lamports)}, unbewertet)`,

@@ -41,6 +41,7 @@ import {
   Tag,
 } from "../ui";
 import { edgeProof, relationLabel, WalletGraphView } from "../wallet-graph";
+import { EnrichmentPanel } from "../wallet-enrichment";
 import { TradeDataPanel, WalletTradesView } from "../wallet-trades";
 
 // Wallet Intelligence: the global wallet database (creators, roles, evidenced
@@ -252,6 +253,7 @@ function Workspace({ summary }: { summary: WalletSummary }) {
       <ProofLegend />
       <WalletList selected={selected} onSelect={setSelected} />
       <TradeDataPanel onSelect={setSelected} />
+      <EnrichmentPanel />
       {selected !== null && isSolanaAddress(selected) ? (
         <WalletDetailPanel address={selected} onSelect={setSelected} />
       ) : null}

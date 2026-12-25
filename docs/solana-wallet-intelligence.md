@@ -433,3 +433,140 @@ The importer reads `stream-paper-pilot-*/live/journal.jsonl`. It decodes with
 
 The data covers one day (2026-12-21) and only the followed curves. It is a
 foundation, not evidence of any wallet's skill.
+
+## 15. Continuous trade history enrichment (schema v5, RH-WALLET-CONTINUOUS-ENRICHMENT-01)
+
+The recorded trades (section 14) show a wallet only while a stream pilot
+followed a curve. The enrichment extends the histories of a bounded set of
+wallets from their **associated token account** of each traded mint. That is
+the account every curve trade of that wallet and mint moves its tokens
+through, and its signature listing is short.
+
+**Selection** (`enrichctl preview` reads only; `enrichctl prepare` queues):
+
+- 20 wallets, chosen by named reasons:
+  - closed positions (≥ 5: +3, ≥ 2: +1)
+  - mints (≥ 5: +2, ≥ 3: +1)
+  - sells without an observed buy (+3)
+  - open positions (+1)
+- Spread round robin over trading patterns: bot-like, short hold, long hold,
+  no closed position.
+- 4 of the 20 are a comparison sample drawn by a seeded hash
+  (`wce01-comparison-sample`).
+- Realized PnL is never a reason.
+- The batch lives in the existing `wi_analysis_queue`. Its work items, one per
+  wallet and mint, live in `wi_enrichment_items`, ordered by what they can fill:
+  a sell without a buy first, then an open position, then a closed one.
+
+**History**, per item:
+
+1. One `getMultipleAccounts` per wallet reads the mints' token programs (SPL
+   Token or Token-2022). The token account is derived from it
+   (`address.associated_token_address`).
+2. `getSignaturesForAddress` walks the account's listing back to its start.
+   Listings go into `wi_wallet_signatures`; failed transactions are listed but
+   never fetched.
+3. `getTransaction` fetches only signatures that are not already a trade of
+   that wallet and mint in `wi_trades`, nor in `wi_trade_tx`. There is no
+   double capture: the journal decoder and the transaction reader give one
+   trade the same key (signature, log event index) and digest.
+4. Each fetched transaction stores:
+   - new curve trades in `wi_trades`
+   - in `wi_trade_tx`:
+     - network fee and whether the wallet paid it
+     - tips to Jito's eight tip accounts
+     - the wallet's token delta
+     - a class: `TRADE`, `TRANSFER_IN`/`TRANSFER_OUT` (only token, system,
+       compute-budget and memo programs), `NO_TOKEN_CHANGE`, `UNSUPPORTED`
+       (another program moved the tokens, e.g. after migration, or a truncated
+       log) or `FAILED`
+   - the decoder document in the transaction cache
+5. An item is `DONE` when its listing reached the start and nothing listed is
+   open:
+   - `account_confirmed` if the listing holds a known trade of the wallet and
+     mint.
+   - Otherwise it is named `TOKEN_ACCOUNT_NOT_CONFIRMED`.
+   - A mint without a token program is `SKIPPED`.
+
+**Performance**:
+
+- `wallet_performance` takes `wi_trade_tx`:
+  - Known network fees and tips enter cost basis and proceeds.
+  - Transfers in are lots with an unknown basis, never 0.
+  - Transfers out leave without a result.
+  - Unsupported movements make the history `INCOMPLETE`.
+- Network fees of trades known only from the journals stay unobserved
+  (`NETWORK_FEES_PARTIAL`). They are not fetched again.
+
+**Continuous operation** (`enrichseries`, CLI `python -m src.solana.wallets.enrichctl`):
+
+- **Series.** The operator issues one ledger record (`issue`, typed confirmation;
+  scope `WALLET_ENRICHMENT_SERIES`, caps 0). It is bound to the code commit,
+  the batch, the 7-day end and the caps: ≤ 20 wallets, ≤ 1,000 reserved credits
+  per UTC day, ≤ 7,000 in total. Higher values are refused.
+- **Windows.** The controller issues and activates its own window approvals
+  (`<series>_W<NNN>`, ≤ 1,800 s, the three read methods). A window's credits
+  are the lowest of:
+  - the series' day and total remainders
+  - the ledger's day, `WALLET_INTEL`, month and billing remainders
+
+  The existing ledger limits stay unchanged and bind when lower.
+- **States** in `wi_enrichment_state`, `status.json` and the journal:
+  - `RUNNING`
+  - `WAITING_FOR_BUDGET`: until the next UTC day, then on.
+  - `COOLDOWN`: 429 → 15, 30, 60 min, at most 3 a day.
+  - `RECOVERING`:
+    - Three provider failures in a row → backoff 1–30 min, then the next day.
+    - A window left open by a crash is waited out, never reused.
+  - `STOPPED`:
+    - STOP file
+    - `stop`
+    - SIGTERM
+    - revoked or expired series
+    - batch complete
+    - credits spent
+    - billing period over
+  - `ERROR`: refused credentials, a redirect, a wrong answer id, an untrusted
+    provider clock, a host clock more than 1 s off SNTP, an audit fault or an
+    unexpected fault. It never restarts itself; `start --acknowledge-error`.
+- **Isolation.** A failing item counts attempts; after 3 it is `FAILED` and the
+  other items go on.
+- **Checkpoints.** Every page and every transaction commits with its item's
+  progress. A stopped pass resumes there and never pays twice.
+- **Clock.**
+  - SNTP before every window: an offset over 1 s ends the operation.
+  - A fresh ledger view per window resets the drift anchor after a sleep.
+  - A watermark older than ~6 h is confirmed with the SNTP reading.
+  - The window attests the host clock for 35 min, so an answer without a
+    provider `Date` is accepted within it (the earlier `PROVIDER_DATE_MISSING`).
+- **One consumer.**
+  - a file lock per series
+  - advisory locks on the ledger and the wallet memory
+  - the ledger claim per window
+  - the process and key-file scan before each window and every 30 s within it
+    (`WALLET_ENRICHMENT` is a consumer pattern)
+- **Detached start.** `ops/wallet-enrichment/start.sh <series> <env-file>`
+  (setsid, `env -i`, `uv run --locked --offline`). The kill switch is
+  `ops/wallet-enrichment/stop.sh <series>`.
+
+**Cost model.** The ledger reserves per request: `getMultipleAccounts` 1,
+`getSignaturesForAddress` and `getTransaction` 10 each (the higher of two
+documented figures). Billed so far ≈ 1 per answered request.
+
+- The first batch (2026-12-23, read only on `wglive01`) has 20 wallets and
+  130 items.
+- It expects about 291 requests: 20 + 130 + ~141. That is ≈ 2,730 reserved and
+  ≈ 291 billed credits.
+- At 1,000 reserved credits per day (= the existing `WALLET_INTEL` share), that
+  is about 3 days.
+
+**Dashboard.** `GET /api/solana/wallets/enrichment` shows:
+
+- the controller state (stale over 5 min → `NOT_REPORTING`) and the
+  pause or error reason
+- processed and remaining wallets, the current wallet and mint
+- data quality
+- credits from the request audit
+
+The panel *Historien-Anreicherung* in the Wallet Intelligence view shows the
+same. Before migration v5 it answers `WALLET_SCHEMA_BELOW_5`.

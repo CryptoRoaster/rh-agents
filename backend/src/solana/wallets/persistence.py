@@ -34,6 +34,7 @@ from src.solana.wallets.sql import (
     V2_TABLES,
     V3_TABLES,
     V4_TABLES,
+    V5_TABLES,
     metadata,
     schema_versions,
 )
@@ -74,6 +75,10 @@ def _v4(sync: Connection) -> None:
     metadata.create_all(sync, tables=list(V4_TABLES))
 
 
+def _v5(sync: Connection) -> None:
+    metadata.create_all(sync, tables=list(V5_TABLES))
+
+
 MIGRATIONS: Final = (
     WalletMigration(
         1,
@@ -99,6 +104,12 @@ MIGRATIONS: Final = (
         "Observed curve trades from recorded stream journals (one row per TradeEvent), "
         "resumable import progress, rejected lines: additive",
         _v4,
+    ),
+    WalletMigration(
+        5,
+        "Trade history enrichment: work items per wallet and mint, per-transaction fees, "
+        "tips and token movements, the enrichment controller's state: additive",
+        _v5,
     ),
 )
 

@@ -64,6 +64,8 @@ STREAM_PILOT_LAUNCHER = SOLANA / "live" / "stream_pilot.py"
 # PumpPortal `subscribeNewToken` only; imports the network module once, in its
 # command, after the series directory and the kill switch are checked.
 EVENT_WATCH = SOLANA / "live" / "eventwatch.py"
+# The continuous trade history enrichment window (RH-WALLET-CONTINUOUS-ENRICHMENT-01).
+ENRICHMENT_LAUNCHER = SOLANA / "wallets" / "enrichseries.py"
 # The PumpPortal connection probe: imports the network module once, inside its
 # one authorised series, after every check.
 PROBE = SOLANA / "live" / "probe.py"
@@ -130,6 +132,7 @@ def test_only_the_approved_live_command_imports_the_network_module():
         STREAM_PILOT_LAUNCHER,
         PROBE,
         EVENT_WATCH,
+        ENRICHMENT_LAUNCHER,
     }
     assert sum(1 for path, _ in importers if path == PILOT_LAUNCHER) == 1
     assert sum(1 for path, _ in importers if path == CALIBRATION_LAUNCHER) == 1
@@ -138,7 +141,28 @@ def test_only_the_approved_live_command_imports_the_network_module():
     assert sum(1 for path, _ in importers if path == STREAM_PROBE_LAUNCHER) == 1
     assert sum(1 for path, _ in importers if path == STREAM_PILOT_LAUNCHER) == 1
     assert sum(1 for path, _ in importers if path == EVENT_WATCH) == 1
-    assert len(importers) == 9
+    assert sum(1 for path, _ in importers if path == ENRICHMENT_LAUNCHER) == 1
+    assert len(importers) == 10
+    # The enrichment window imports it lazily, past the window's activation,
+    # the host clock attestation and the key file, never at module level.
+    enrichment = ENRICHMENT_LAUNCHER.read_text()
+    enrichment_tree = ast.parse(enrichment)
+    for path, node in importers:
+        if path == ENRICHMENT_LAUNCHER:
+            assert ast.dump(node) not in {ast.dump(item) for item in enrichment_tree.body}
+    window = enrichment[enrichment.index("async def real_window(") :]
+    window = window[: window.index("\n# -- ")]
+    window_import = window.index("from src.solana.live import net")
+    assert all(
+        window.index(item) < window_import
+        for item in (
+            "WINDOW_NOT_ACTIVE",
+            "host_clock_evidence(",
+            "endpoint = load_key(",
+            "_quiet_transport_logs()",
+        )
+    )
+    importers = [item for item in importers if item[0] != ENRICHMENT_LAUNCHER]
     watch = EVENT_WATCH.read_text()
     watch_tree = ast.parse(watch)
     for path, node in importers:
