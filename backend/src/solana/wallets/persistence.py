@@ -37,6 +37,7 @@ from src.solana.wallets.sql import (
     V5_TABLES,
     V6_TABLES,
     V7_TABLES,
+    V8_TABLES,
     metadata,
     schema_versions,
 )
@@ -89,6 +90,10 @@ def _v7(sync: Connection) -> None:
     metadata.create_all(sync, tables=list(V7_TABLES))
 
 
+def _v8(sync: Connection) -> None:
+    metadata.create_all(sync, tables=list(V8_TABLES))
+
+
 MIGRATIONS: Final = (
     WalletMigration(
         1,
@@ -132,6 +137,12 @@ MIGRATIONS: Final = (
         "Continuous wallet discovery: per-address trade activity and intake state, "
         "discovery market checkpoints, discovery day counters: additive",
         _v7,
+    ),
+    WalletMigration(
+        8,
+        "Permanent wallet operation: wallet lifecycle (state, analysis time, coverage, "
+        "next check) and the analysis day figures: additive",
+        _v8,
     ),
 )
 

@@ -31,7 +31,7 @@ import hashlib
 import math
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -44,8 +44,10 @@ from src.solana.wallets.rules import CHAIN, EvidenceType, Finality, Verification
 from src.solana.wallets.sql import (
     analysis_queue,
     enrichment_items,
+    operation_days,
     trades,
     wallet_activity,
+    wallet_lifecycle,
     wallet_roles,
 )
 from src.solana.wallets.store import (
@@ -89,6 +91,23 @@ DAY_TRADES: Final = 500  # trades on one UTC day
 RECENT_SECONDS: Final = 24 * 3600
 EXPENSIVE_MINTS: Final = 30  # one listing per mint: a costly history
 MAX_WAIT_BONUS: Final = 3
+
+# The wallet lifecycle (schema 8, `wi_wallet_lifecycle`).
+LIFECYCLE_RULES: Final = "wi-lifecycle-v1"
+LIFECYCLES: Final = (
+    "NEW",
+    "QUEUED",
+    "IN_ANALYSIS",
+    "PARTIAL",
+    "SUFFICIENT",
+    "REFRESH_DUE",
+    "DEFERRED",
+    "BLOCKED",
+    "INACTIVE",
+    "NOT_A_WALLET",
+)
+INACTIVE_DAYS: Final = 30
+RECHECK_DAYS: Final = 7  # an analysed wallet's next look, unless new mints come first
 
 
 def _utc(value: datetime) -> datetime:
@@ -218,6 +237,167 @@ def activity_of(address: str, rows: Sequence[Mapping[str, Any]], *, kind: str) -
         "bot_flags": bot_flags(rows),
         "is_fixture": all(bool(row["is_fixture"]) for row in rows),
     }
+
+
+def lifecycle_of(
+    *,
+    kind: str,
+    state: str,
+    need: str,
+    bot_like: bool,
+    mints: int,
+    last_trade_at: datetime,
+    items: Mapping[str, int],
+    sufficient: bool,
+    now: datetime,
+) -> tuple[str, str]:
+    """Where a wallet stands, with why (never from profit)."""
+    if kind != AddressKind.SIGNING_KEY.value:
+        return "NOT_A_WALLET", f"ADDRESS_KIND:{kind}"
+    if state == IN_ANALYSIS:
+        return "IN_ANALYSIS", "ITEMS_LISTED"
+    if state == QUEUED:
+        return "QUEUED", "ITEMS_PENDING"
+    idle = (now - _utc(last_trade_at)).days >= INACTIVE_DAYS
+    if state == DONE:
+        if need == NEED_NEW:
+            return "REFRESH_DUE", "NEW_MINTS_SINCE_ANALYSIS"
+        total, failed = int(items.get("total", 0)), int(items.get("failed", 0))
+        if total and failed == total:
+            return "BLOCKED", "EVERY_ITEM_FAILED_OR_SKIPPED"
+        if not total:
+            return "PARTIAL", "NO_ITEM_TAKEN"
+        if sufficient:
+            return "SUFFICIENT", "EVIDENCE_RULE_MET"
+        return "PARTIAL", "ITEMS_FAILED" if failed else "EVIDENCE_RULE_NOT_MET"
+    if need in ADMISSIBLE_NEEDS:
+        if bot_like:
+            return "DEFERRED", "BOT_LIKE"
+        if mints > EXPENSIVE_MINTS:
+            return "DEFERRED", "EXPENSIVE_HISTORY"
+        if idle:
+            return "INACTIVE", f"NO_TRADE_{INACTIVE_DAYS}D"
+        return "NEW", f"NEED:{need}"
+    return "INACTIVE", f"NEED:{need}"
+
+
+async def _item_counts(
+    session: AsyncSession, addresses: Sequence[str]
+) -> dict[str, dict[str, Any]]:
+    """Per wallet: its enrichment items over every batch (counts, last finish)."""
+    found: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {"total": 0, "done": 0, "failed": 0, "open": 0, "finished_at": None}
+    )
+    for start in range(0, len(addresses), CHUNK):
+        for row in (
+            await session.execute(
+                select(
+                    enrichment_items.c.wallet,
+                    enrichment_items.c.state,
+                    enrichment_items.c.updated_at,
+                ).where(enrichment_items.c.wallet.in_(addresses[start : start + CHUNK]))
+            )
+        ).all():
+            entry = found[str(row.wallet)]
+            entry["total"] += 1
+            state = str(row.state)
+            if state in ("PENDING", "LISTED"):
+                entry["open"] += 1
+                continue
+            entry["done" if state == "DONE" else "failed"] += 1
+            at = _utc(row.updated_at)
+            if entry["finished_at"] is None or at > entry["finished_at"]:
+                entry["finished_at"] = at
+    return found
+
+
+async def _write_lifecycle(
+    session: AsyncSession, rows: Sequence[dict[str, Any]], now: datetime
+) -> int:
+    """Upsert the lifecycle rows; returns how many became SUFFICIENT now."""
+    if not rows:
+        return 0
+    addresses = [str(row["address"]) for row in rows]
+    previous: dict[str, Any] = {}
+    for start in range(0, len(addresses), CHUNK):
+        for row in (
+            await session.execute(
+                select(
+                    wallet_lifecycle.c.address,
+                    wallet_lifecycle.c.lifecycle,
+                    wallet_lifecycle.c.changed_at,
+                ).where(
+                    wallet_lifecycle.c.chain == CHAIN,
+                    wallet_lifecycle.c.address.in_(addresses[start : start + CHUNK]),
+                )
+            )
+        ).all():
+            previous[str(row.address)] = row
+    became = 0
+    for values in rows:
+        old = previous.get(str(values["address"]))
+        changed = old is None or str(old.lifecycle) != values["lifecycle"]
+        # A transition only: the first write of a row (the backfill) is the
+        # starting point, not growth of that day.
+        if changed and old is not None and values["lifecycle"] == "SUFFICIENT":
+            became += 1
+        values = {
+            **values,
+            "changed_at": now if changed or old is None else _utc(old.changed_at),
+            "updated_at": now,
+        }
+        if old is None:
+            await session.execute(wallet_lifecycle.insert().values(chain=CHAIN, **values))
+        else:
+            await session.execute(
+                update(wallet_lifecycle)
+                .where(
+                    wallet_lifecycle.c.chain == CHAIN,
+                    wallet_lifecycle.c.address == values["address"],
+                )
+                .values(**values)
+            )
+    if became:
+        day = now.date()
+        existing = (
+            await session.execute(
+                select(operation_days.c.wallets_sufficient).where(
+                    operation_days.c.day == day, operation_days.c.kind == "LIFECYCLE"
+                )
+            )
+        ).first()
+        if existing is None:
+            await session.execute(
+                operation_days.insert().values(
+                    day=day,
+                    kind="LIFECYCLE",
+                    windows=0,
+                    credits_reserved=0,
+                    requests=0,
+                    trades_added=0,
+                    transactions_fetched=0,
+                    transactions_known=0,
+                    cache_hits=0,
+                    listings_skipped=0,
+                    listing_requests=0,
+                    items_done=0,
+                    tx_unsupported=0,
+                    wallets_sufficient=became,
+                    stop_reasons={},
+                    updated_at=now,
+                    is_fixture=all(bool(r["is_fixture"]) for r in rows),
+                )
+            )
+        else:
+            await session.execute(
+                update(operation_days)
+                .where(operation_days.c.day == day, operation_days.c.kind == "LIFECYCLE")
+                .values(
+                    wallets_sufficient=operation_days.c.wallets_sufficient + became,
+                    updated_at=now,
+                )
+            )
+    return became
 
 
 def sample_key(address: str, seed: str = INTAKE_SEED) -> str:
@@ -421,7 +601,9 @@ async def refresh_activity(
     roles_added = await register_traders(session, rows_by, now)
     roles = await _roles(session, wanted)
     states, held_mints = await analysis_states(session, wanted)
+    counts = await _item_counts(session, wanted)
     mints, curves = await known_accounts(session)
+    lifecycle_rows: list[dict[str, Any]] = []
     for address in wanted:
         rows = rows_by[address]
         try:
@@ -449,6 +631,42 @@ async def refresh_activity(
             priority=weight if need in ADMISSIBLE_NEEDS else 0,
             updated_at=now,
         )
+        items = counts.get(address) or {"total": 0, "done": 0, "failed": 0, "open": 0}
+        lifecycle, why = lifecycle_of(
+            kind=kind,
+            state=state,
+            need=need,
+            bot_like=bool(values["bot_flags"]),
+            mints=int(values["mints"]),
+            last_trade_at=values["last_trade_at"],
+            items=items,
+            sufficient=performance.get("verdict") == "OBSERVED_ONLY",
+            now=now,
+        )
+        analysed = items.get("finished_at") if state == DONE else None
+        next_check = None
+        if lifecycle in ("SUFFICIENT", "PARTIAL") and analysed is not None:
+            next_check = analysed + timedelta(days=RECHECK_DAYS)
+        elif lifecycle in ("NEW", "REFRESH_DUE"):
+            next_check = now
+        lifecycle_rows.append(
+            {
+                "address": address,
+                "lifecycle": lifecycle,
+                "reason": why[:60],
+                "first_seen_at": values["first_known_at"],
+                "last_seen_at": values["last_known_at"],
+                "analysed_at": analysed,
+                "items_total": int(items.get("total", 0)),
+                "items_done": int(items.get("done", 0)),
+                "items_failed": int(items.get("failed", 0)),
+                "items_open": int(items.get("open", 0)),
+                "sells_without_buy": int(performance.get("sells_without_buy") or 0),
+                "next_need": need,
+                "next_check_at": next_check,
+                "is_fixture": bool(values["is_fixture"]),
+            }
+        )
         inserted = await insert_ignore(
             session,
             wallet_activity,
@@ -463,7 +681,9 @@ async def refresh_activity(
             )
     # After the activity rows: the register's first/last seen merge them.
     await refresh_wallets(session, wanted, now)
+    sufficient = await _write_lifecycle(session, lifecycle_rows, now)
     return {
+        "became_sufficient": sufficient,
         "addresses": len(wanted),
         "new": sorted(set(wanted) - before),
         "roles_added": roles_added,
@@ -484,16 +704,16 @@ async def sync_register(
 # -- the intake --------------------------------------------------------------------------
 
 
-async def series_admitted(session: AsyncSession, series_id: str) -> int:
-    return int(
-        (
-            await session.execute(
-                select(func.count(func.distinct(analysis_queue.c.address))).where(
-                    analysis_queue.c.note == intake_note(series_id)
-                )
-            )
-        ).scalar_one()
+async def series_admitted(
+    session: AsyncSession, series_id: str, since: datetime | None = None
+) -> int:
+    """Wallets the series (or operation) took in: over its run, or since `since`."""
+    query = select(func.count(func.distinct(analysis_queue.c.address))).where(
+        analysis_queue.c.note == intake_note(series_id)
     )
+    if since is not None:
+        query = query.where(analysis_queue.c.enqueued_at >= since)
+    return int((await session.execute(query)).scalar_one())
 
 
 async def series_batches(session: AsyncSession, series_id: str) -> list[UUID]:
@@ -519,14 +739,18 @@ async def admit(
     comparison_share: float = 0.2,
     max_mints: int = 100,
     fixture: bool = False,
+    since: datetime | None = None,
+    total_cap_reason: str = "SERIES_WALLET_CAP",
 ) -> dict[str, Any]:
-    """Take ranked wallets into today's intake batch of `series_id` (idempotent)."""
+    """Take ranked wallets into today's intake batch of `series_id` (idempotent).
+    `total_wallets` bounds the series' whole intake, or with `since` (the
+    operation: the calendar month's start) the intake since then."""
     if not 0 <= comparison_share <= 0.5:
         raise ValueError("The comparison sample is at most half of an intake")
     batch = daily_batch_id(series_id, now.date())
     note = intake_note(series_id)
     async with sessions.begin() as session:
-        admitted_total = await series_admitted(session, series_id)
+        admitted_total = await series_admitted(session, series_id, since)
         today = int(
             (
                 await session.execute(
@@ -549,7 +773,7 @@ async def admit(
         }
         if room == 0:
             report["reason"] = (
-                "SERIES_WALLET_CAP" if admitted_total >= total_wallets else "DAY_WALLET_CAP"
+                total_cap_reason if admitted_total >= total_wallets else "DAY_WALLET_CAP"
             )
             return report
         rows = (
@@ -702,6 +926,8 @@ __all__ = [
     "DONE",
     "INTAKE_RULES",
     "IN_ANALYSIS",
+    "LIFECYCLES",
+    "LIFECYCLE_RULES",
     "NEED_FIRST",
     "NEED_GAP",
     "NEED_NEW",
@@ -717,6 +943,7 @@ __all__ = [
     "bot_flags",
     "daily_batch_id",
     "intake_note",
+    "lifecycle_of",
     "need_of",
     "priority_of",
     "refresh_activity",

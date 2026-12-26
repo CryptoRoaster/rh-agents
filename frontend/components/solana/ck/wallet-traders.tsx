@@ -45,6 +45,9 @@ const STATUS: Record<TraderStatus, string> = {
   SUFFICIENT: "Ausreichend auswertbar",
   INCOMPLETE: "Unvollständige Historie",
   BOT_LIKE: "Bot-ähnlich",
+  ACTIVE: "Aktiv (Aktivität in 7 Tagen)",
+  ANALYSED: "Analysiert",
+  REFRESH_DUE: "Aktualisierung fällig",
 };
 
 const ANALYSIS: Record<string, string> = {

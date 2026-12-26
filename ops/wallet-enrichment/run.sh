@@ -1,7 +1,7 @@
 #!/bin/bash
 # The controller in the foreground, for a supervisor that keeps the process
-# (launchd: com.rh-agents.wallet-operation.plist.template). Same environment
-# as start.sh; no restart logic here (the supervisor template has none either).
+# (launchd via supervise.sh: com.rh-agents.wallet-operation.plist.template). Same environment
+# as start.sh; the restart decision is supervise.sh's, not this script's.
 #
 #   ops/wallet-enrichment/run.sh <series-id> <env-file>
 set -euo pipefail

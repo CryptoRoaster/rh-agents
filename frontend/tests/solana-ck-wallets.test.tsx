@@ -1776,6 +1776,121 @@ describe("Wallet Intelligence (Cockpit)", () => {
     ).toBeTruthy();
   });
 
+  it("zeigt den Dauerbetrieb oben: Bestand, Lebenszyklus, Herkunft, Effizienz und nie geschätzte Abrechnung", async () => {
+    const PERMANENT = {
+      lifecycle: {
+        NEW: 1200,
+        QUEUED: 40,
+        IN_ANALYSIS: 5,
+        SUFFICIENT: 13,
+        PARTIAL: 7,
+      },
+      populations: {
+        register: 4123,
+        traders: 2473,
+        wallets: 2452,
+        not_wallets: 21,
+        by_kind: { SIGNING_KEY: 2452, PROGRAM_DERIVED: 21 },
+        roles: { TRADER: 2473, CURVE_CREATOR: 221 },
+      },
+      new_traders_24h: 638,
+      origin: {
+        total: { MARKET_OBSERVATION: 638, HISTORICAL_IMPORT: 1835 },
+        by_day: [{ day: "2026-12-26", MARKET_OBSERVATION: 638 }],
+      },
+      queue: {
+        items: { PENDING: 216, LISTED: 10, DONE: 88 },
+        open_items: 226,
+        open_wallets: 45,
+        in_analysis: [WALLET],
+      },
+      analysis: {
+        last_success_at: new Date(Date.now() - 60_000).toISOString(),
+        windows_today: 2,
+        trades_added_today: 571,
+      },
+      budget: {
+        enrichment_reserved_today: 6660,
+        enrichment_requests_today: 666,
+        billed_today: null,
+      },
+      efficiency: {
+        days: 7,
+        reserved_per_new_wallet: 1.9,
+        reserved_per_added_trade: 11.7,
+        reserved_per_newly_sufficient_wallet: null,
+        avoided_requests: 104,
+        cache_hit_rate: 0.15,
+        enrichment_reserved: 6660,
+        enrichment_requests: 666,
+        discovery_reserved: 1230,
+        basis: "reserved",
+      },
+      quality: {
+        sufficient: 13,
+        partial: 7,
+        missing_cost_basis: 900,
+        items_failed_or_skipped: 0,
+        transactions: { TRADE: 1333, UNSUPPORTED: 47, NO_TOKEN_CHANGE: 23 },
+        unsupported_7d: 17,
+        became_sufficient_by_day: [],
+        selection_bias: "watched markets only",
+      },
+      pumpswap_program: "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+    };
+    const { fetch } = setup(
+      routes({
+        operation: {
+          ...OPERATION,
+          schema: 8,
+          controller: {
+            ...OPERATION.controller,
+            series_id: "RH_WALLET_OPERATION_01",
+            mode: "PERMANENT",
+            recoveries: 2,
+          },
+          operation: PERMANENT,
+          discovery_budget: {
+            ...OPERATION.discovery_budget,
+            estimated_today: "740.000",
+          },
+        },
+      }),
+    );
+    const panel = await screen.findByRole("region", { name: "Wallet-Betrieb" });
+    expect(
+      await within(panel).findByText(
+        /RH_WALLET_OPERATION_01 · unbefristet, jederzeit widerrufbar/,
+      ),
+    ).toBeTruthy();
+    expect(within(panel).getByText("Wallet-Bestand")).toBeTruthy();
+    expect(within(panel).getByText("2.452")).toBeTruthy();
+    expect(
+      within(panel).getByText(/2 automatische Wiederanläufe/),
+    ).toBeTruthy();
+    expect(within(panel).getByText("226 / 45")).toBeTruthy();
+    expect(within(panel).getByText("11,7")).toBeTruthy();
+    expect(within(panel).getByText("15 %")).toBeTruthy();
+    const lifecycle = within(panel).getByRole("table", {
+      name: /Lebenszyklus der Wallets/,
+    });
+    expect(within(lifecycle).getByText("Ausreichend belegt")).toBeTruthy();
+    expect(within(lifecycle).getByText("Technisch blockiert")).toBeTruthy();
+    const origin = within(panel).getByRole("table", {
+      name: /Wachstum nach Herkunft/,
+    });
+    expect(within(origin).getByText("2026-12-26")).toBeTruthy();
+    expect(panel.textContent).toMatch(
+      /abgerechnet unbekannt \(nennt der Anbieter\)/,
+    );
+    expect(panel.textContent).toMatch(/47 nicht unterstützt/);
+    // "740.000" from the API is 740 credits, never shown as 740 thousand.
+    expect(panel.textContent).toMatch(/· 740 geschätzt ·/);
+    expect(panel.textContent).not.toMatch(/740\.000/);
+    expect(panel.textContent).not.toMatch(/Keine Live-Verbindung/);
+    readOnly(fetch);
+  });
+
   it("filtert Trader nach Status per GET und zeigt neue Wallets sofort an", async () => {
     const fresh = {
       ...TRADER,
@@ -1795,6 +1910,15 @@ describe("Wallet Intelligence (Cockpit)", () => {
     await screen.findByRole("table", { name: "Trader-Wallets" });
     const sent = urls().filter((url) => url.includes("trades/wallets"));
     expect(sent.at(-1)).toContain("trader_status=PENDING");
+    fireEvent.change(screen.getByLabelText("Status"), {
+      target: { value: "REFRESH_DUE" },
+    });
+    await screen.findByRole("table", { name: "Trader-Wallets" });
+    expect(
+      urls()
+        .filter((url) => url.includes("trades/wallets"))
+        .at(-1),
+    ).toContain("trader_status=REFRESH_DUE");
     expect(toTargetOperation()?.pathname).toBe("/api/solana/wallets/operation");
     readOnly(fetch);
   });

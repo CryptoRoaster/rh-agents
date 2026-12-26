@@ -526,13 +526,49 @@ async def prepare_batch(
     }
 
 
+MEASURED_MIN_ITEMS: Final = 10  # finished items of a reason before its measured rate is used
+
+
+async def measured_rates(sessions: async_sessionmaker[AsyncSession]) -> dict[str, dict[str, Any]]:
+    """Per item reason, what finished items really took (RH-PERMANENT-WALLET-
+    INTELLIGENCE-01): fetched transactions and listing pages per DONE item.
+    The first estimate assumed 0.5-1.5 new transactions per item; reading one
+    token account returns its whole history for the mint (every buy and sell
+    not stored yet), measured about ten times that."""
+    async with sessions() as session:
+        rows = (
+            await session.execute(
+                select(
+                    enrichment_items.c.reason,
+                    func.count(),
+                    func.sum(enrichment_items.c.fetched),
+                    func.sum(enrichment_items.c.pages_read),
+                )
+                .where(enrichment_items.c.state == "DONE")
+                .group_by(enrichment_items.c.reason)
+            )
+        ).all()
+    return {
+        str(reason): {
+            "items": int(count),
+            "transactions_per_item": round(float(fetched or 0) / count, 2),
+            "pages_per_item": round(float(pages or 0) / count, 2),
+        }
+        for reason, count, fetched, pages in rows
+        if count
+    }
+
+
 async def cost_plan(sessions: async_sessionmaker[AsyncSession], batch: UUID) -> dict[str, Any]:
     """The expected provider work of a batch's open items (assumptions named).
 
     Reserved credits per method as the ledger reserves them (`RESERVED`:
     getMultipleAccounts 1, getSignaturesForAddress and getTransaction 10 each,
     the higher of two documented figures); billed: about one per answered
-    request, as every operator statement so far showed."""
+    request, as every operator statement so far showed. Transactions and
+    listing pages per item: the measured rate of finished items of the same
+    reason once there are `MEASURED_MIN_ITEMS` of them, else the first
+    assumption (`EXPECTED_NEW_TX`, one page)."""
     async with sessions() as session:
         rows = (
             await session.execute(
@@ -542,9 +578,19 @@ async def cost_plan(sessions: async_sessionmaker[AsyncSession], batch: UUID) -> 
                 )
             )
         ).all()
+    measured = await measured_rates(sessions)
+
+    def rate(reason: str) -> tuple[float, float, str]:
+        found = measured.get(reason)
+        if found is not None and found["items"] >= MEASURED_MIN_ITEMS:
+            pages = max(1.0, float(found["pages_per_item"]))
+            return float(found["transactions_per_item"]), pages, f"MEASURED({found['items']})"
+        return EXPECTED_NEW_TX[reason], 1.0, "ASSUMED"
+
     accounts = len({row.wallet for row in rows if row.token_program is None})
-    listings = sum(1 for row in rows if not row.reached_start)
-    expected_tx = sum(EXPECTED_NEW_TX[str(row.reason)] for row in rows)
+    listings = sum(rate(str(row.reason))[1] for row in rows if not row.reached_start)
+    expected_tx = sum(rate(str(row.reason))[0] for row in rows)
+    assumed_tx = sum(EXPECTED_NEW_TX[str(row.reason)] for row in rows)
     reserved = (
         accounts * RESERVED["getMultipleAccounts"]
         + listings * RESERVED["getSignaturesForAddress"]
@@ -553,8 +599,9 @@ async def cost_plan(sessions: async_sessionmaker[AsyncSession], batch: UUID) -> 
     return {
         "items": len(rows),
         "accounts_requests": accounts,
-        "listing_requests_minimum": listings,
+        "listing_requests_minimum": round(listings, 1),
         "transactions_expected": round(expected_tx, 1),
+        "transactions_assumed_first_model": round(assumed_tx, 1),
         "requests_expected": round(accounts + listings + expected_tx, 1),
         "reserved_credits_expected": round(reserved),
         "billed_credits_expected": round(accounts + listings + expected_tx),
@@ -564,6 +611,8 @@ async def cost_plan(sessions: async_sessionmaker[AsyncSession], batch: UUID) -> 
             "reserved_per_method": dict(RESERVED),
             "billed_per_request": 1,
         },
+        "measured": measured,
+        "basis_by_reason": {reason: rate(reason)[2] for reason in EXPECTED_NEW_TX},
     }
 
 

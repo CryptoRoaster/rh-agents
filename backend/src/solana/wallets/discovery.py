@@ -780,7 +780,7 @@ class LedgerGate(Protocol):
         """A reservation for one connection, or None (not allowed now)."""
 
     async def settle_session(
-        self, reservation: Any, *, received_bytes: int, outcome: str
+        self, reservation: Any, *, received_bytes: int, outcome: str, messages: int = 0
     ) -> None: ...
 
 
@@ -798,6 +798,9 @@ class DiscoveryStatus:
     reconnects: int = 0
     trades_new: int = 0
     traders_new: int = 0
+    # Notifications still in flight for a subscription this side already ended
+    # (expected after an unsubscribe): counted, not an error.
+    late_notifications: int = 0
     errors: Counter[str] = field(default_factory=Counter)
 
     def document(self) -> dict[str, Any]:
@@ -818,6 +821,7 @@ class DiscoveryStatus:
             "reconnects": self.reconnects,
             "trades_new": self.trades_new,
             "traders_new": self.traders_new,
+            "late_notifications": self.late_notifications,
             "errors": dict(sorted(self.errors.items())[:20]),
         }
 
@@ -850,6 +854,8 @@ class TradeWatcher:
         self.slots, self.session_bytes = slots, session_bytes
         self.watches: dict[str, Watch] = {}
         self.by_subscription: dict[int, str] = {}
+        self.ended_subscriptions: set[int] = set()
+        self.messages = 0
         self.pending: dict[int, tuple[str, str]] = {}  # request id -> (action, mint)
         self.buffer: list[StreamTrade] = []
         self.started = 0
@@ -880,6 +886,7 @@ class TradeWatcher:
         self.request_id += 1
         self.pending[self.request_id] = ("unsubscribe", watch.mint)
         self.by_subscription.pop(watch.subscription, None)
+        self.ended_subscriptions.add(watch.subscription)
         await connection.send(
             json.dumps(
                 {
@@ -918,8 +925,12 @@ class TradeWatcher:
         if not isinstance(params, dict):
             self.status.errors["MALFORMED_NOTIFICATION"] += 1
             return
-        mint = self.by_subscription.get(params.get("subscription"))  # type: ignore[arg-type]
+        subscription = params.get("subscription")
+        mint = self.by_subscription.get(subscription)  # type: ignore[arg-type]
         result = params.get("result")
+        if mint is None and subscription in self.ended_subscriptions:
+            self.status.late_notifications += 1
+            return
         if mint is None or not isinstance(result, dict):
             self.status.errors["FOREIGN_SUBSCRIPTION"] += 1
             return
@@ -957,6 +968,7 @@ class TradeWatcher:
             self.started += 1
             await mark_watch(self.sessions, market, reason, now)
             await self._send_subscribe(connection, watch)
+        self.status.watching = sorted(self.watches)
 
     async def _end_due(self, connection: WsConnectionLike | None, now: datetime) -> None:
         for mint, watch in list(self.watches.items()):
@@ -986,6 +998,7 @@ class TradeWatcher:
                 await self._send_unsubscribe(connection, watch)
         await self._flush()
         self.watches.pop(watch.mint, None)
+        self.status.watching = sorted(self.watches)
         await end_watch(self.sessions, watch, end, now)
 
     async def _end_all(self, end: str) -> None:
@@ -993,7 +1006,9 @@ class TradeWatcher:
         for watch in list(self.watches.values()):
             await self._end(None, watch, end, now)
         self.by_subscription.clear()
+        self.ended_subscriptions.clear()
         self.pending.clear()
+        self.status.watching = []
 
     async def session(self) -> str:
         """One connection under one reservation; returns why it ended."""
@@ -1001,6 +1016,7 @@ class TradeWatcher:
         if reservation is None:
             return "BUDGET"
         received = 0
+        self.messages = 0
         outcome = "ENDED"
         connection: WsConnectionLike | None = None
         try:
@@ -1031,6 +1047,7 @@ class TradeWatcher:
                     self.status.session_bytes = received
                     first_message = True
                     message = _json_object(frame)
+                    self.messages += 1
                     if message is None:
                         self.status.errors["FRAME_NOT_JSON"] += 1
                     elif message.get("method") == "logsNotification":
@@ -1071,7 +1088,9 @@ class TradeWatcher:
             if connection is not None:
                 with contextlib.suppress(Exception):
                     await connection.close()
-            await self.ledger.settle_session(reservation, received_bytes=received, outcome=outcome)
+            await self.ledger.settle_session(
+                reservation, received_bytes=received, outcome=outcome, messages=self.messages
+            )
             self.status.session_bytes = 0
         return outcome
 

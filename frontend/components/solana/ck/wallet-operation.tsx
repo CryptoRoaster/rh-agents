@@ -3,13 +3,15 @@ import { apiNote, num, plain, short, when } from "@/lib/cockpit";
 import type {
   OperationDay,
   OperationDiscovery,
+  PermanentOperation,
   WalletOperation,
 } from "@/lib/solana";
 import { usePoll } from "../use-poll";
 import { useCockpit } from "./shell";
 import { Empty, Facts, Figure, Figures, Panel, Read, Table, Tag } from "./ui";
 
-// The continuous wallet operation (wallet schema 7): discovery and analysis
+// The permanent wallet operation (wallet schema 8, earlier the continuous
+// series of schema 7): discovery and analysis
 // state, heartbeat, the last real data intake, growth and its daily history.
 // Read-only and re-read every 30 s. Every figure is a stored record: days
 // without a record are not drawn, nothing is back-filled, and "new" means
@@ -58,6 +60,12 @@ const REASON: Record<string, string> = {
   "CAP:CONSUMER_DAY": "DISCOVERY-Tagesanteil",
   "CAP:SERIES_DISCOVERY_DAY": "Discovery-Tagesgrenze der Serie",
   "CAP:SERIES_DISCOVERY_TOTAL": "Discovery-Gesamtgrenze der Serie",
+  "CAP:DISCOVERY_MONTH": "Discovery-Monatsgrenze",
+  "BUDGET:OPERATION_MONTH": "Monatsgrenze der Analyse (weiter am Monatsersten)",
+  "BUDGET:BILLING": "keine laufende Abrechnungsperiode (wartet)",
+  "BUDGET:MONTH": "Ledger-Monatsgrenze",
+  MONTH_WALLET_CAP: "Monatshöchstzahl neuer Wallets erreicht",
+  WINDOW_LEFT_OPEN: "offenes Fenster nach Absturz wird abgewartet",
   NO_CANDIDATES: "keine neuen Kandidaten",
   DAY_WALLET_CAP: "Tageshöchstzahl neuer Wallets erreicht",
   SERIES_WALLET_CAP: "Wallet-Grenze der Serie erreicht",
@@ -69,6 +77,15 @@ const REASON: Record<string, string> = {
 function reason(code: string | null | undefined): string {
   if (!code) return "";
   return REASON[code] ?? plain(code, 60);
+}
+
+// A decimal string from the API ("740.000" = 740 credits): read as a number,
+// never shown raw (a German reader takes "740.000" for 740 thousand).
+function credits(value: string | null | undefined): string {
+  const parsed = Number(value);
+  return value !== null && value !== undefined && Number.isFinite(parsed)
+    ? num(Math.round(parsed * 10) / 10)
+    : "unbekannt";
 }
 
 function age(at: string | null | undefined): string {
@@ -206,13 +223,24 @@ function OperationBody({ data }: { data: WalletOperation }) {
             [
               "Discovery-Budget heute",
               budget
-                ? `${num(budget.reserved_today)} reserviert · ${budget.estimated_today} geschätzt · abgerechnet unbekannt`
+                ? `${num(budget.reserved_today)} reserviert · ${credits(budget.estimated_today)} geschätzt · abgerechnet unbekannt`
                 : "unbekannt",
             ],
-            ["Serie", controller?.series_id ?? "keine"],
+            ["Fehler und Wiederanlauf", recovery(data)],
+            [
+              controller?.mode === "PERMANENT" ? "Betriebsfreigabe" : "Serie",
+              controller?.series_id
+                ? `${controller.series_id}${
+                    controller.mode === "PERMANENT"
+                      ? " · unbefristet, jederzeit widerrufbar"
+                      : " · befristete Serie"
+                  }`
+                : "keine",
+            ],
           ]}
         />
       </div>
+      {data.operation ? <Permanent op={data.operation} /> : null}
       {growth ? (
         <Figures>
           <Figure
@@ -279,6 +307,206 @@ function OperationBody({ data }: { data: WalletOperation }) {
         Keine Aussage über Profitabilität.
       </p>
     </>
+  );
+}
+
+function recovery(data: WalletOperation): string {
+  const controller = data.controller;
+  const discovery = data.discovery;
+  const parts: string[] = [];
+  parts.push(`${num(controller?.recoveries ?? 0)} automatische Wiederanläufe`);
+  if (discovery)
+    parts.push(`${num(discovery.reconnects)} Neuverbindungen der Discovery`);
+  const errors = discovery
+    ? Object.values(discovery.errors).reduce((sum, value) => sum + value, 0)
+    : 0;
+  if (errors) parts.push(`${num(errors)} Discovery-Fehlerereignisse`);
+  if (controller?.database_fault)
+    parts.push(
+      `Datenbank gerade nicht erreichbar (${controller.database_fault})`,
+    );
+  return parts.join(" · ");
+}
+
+const LIFECYCLE: Array<[string, string]> = [
+  ["NEW", "Neu entdeckt"],
+  ["QUEUED", "Vorgemerkt"],
+  ["IN_ANALYSIS", "In Analyse"],
+  ["PARTIAL", "Teilweise analysiert"],
+  ["SUFFICIENT", "Ausreichend belegt"],
+  ["REFRESH_DUE", "Aktualisierung fällig"],
+  ["DEFERRED", "Vorübergehend zurückgestellt"],
+  ["BLOCKED", "Technisch blockiert"],
+  ["INACTIVE", "Inaktiv"],
+  ["NOT_A_WALLET", "Keine Wallet (PDA/Token-Konto)"],
+];
+
+const ORIGIN: Record<string, string> = {
+  MARKET_OBSERVATION: "Marktbeobachtung (live)",
+  HISTORICAL_IMPORT: "Historischer Import",
+  HISTORY_ENRICHMENT: "Historien-Anreicherung",
+};
+
+function ratio(value: number | null, unit = ""): string {
+  return value === null ? "–" : `${num(value)}${unit}`;
+}
+
+function Permanent({ op }: { op: PermanentOperation }) {
+  const lifecycle = op.lifecycle;
+  const total = Object.values(lifecycle).reduce((sum, v) => sum + v, 0);
+  const max = Math.max(1, ...Object.values(lifecycle));
+  const eff = op.efficiency;
+  const q = op.quality;
+  const tx = q.transactions;
+  return (
+    <div data-wallet-operation="permanent">
+      <Figures>
+        <Figure
+          value={num(op.populations.wallets)}
+          label="Wallet-Bestand"
+          hint={`signierfähige Trader, dedupliziert · ${num(op.populations.traders)} Trader-Adressen · ${num(op.populations.register)} im Register (alle Rollen) · ${num(op.populations.not_wallets)} PDAs/Token-Konten getrennt`}
+          evidence="measured"
+        />
+        <Figure
+          value={num(op.new_traders_24h)}
+          label="Neue Trader in 24 h"
+          hint="zuerst empfangen, gleitende 24 Stunden"
+          evidence="measured"
+        />
+        <Figure
+          value={`${num(op.queue.open_items)} / ${num(op.queue.open_wallets)}`}
+          label="Warteschlange: Aufgaben / Wallets"
+          hint={`in Analyse: ${op.queue.in_analysis.length ? op.queue.in_analysis.map((a) => short(a)).join(", ") : "keine"}`}
+          evidence="measured"
+        />
+        <Figure
+          value={`${num(q.sufficient)} / ${num(q.partial)}`}
+          label="Ausreichend / teilweise analysiert"
+          hint="ausreichend: Evidenzregel erfüllt (geschlossene Positionen, Abgleich der Verkäufe)"
+          evidence="measured"
+        />
+        <Figure
+          value={
+            op.analysis.last_success_at
+              ? age(op.analysis.last_success_at)
+              : "noch keine"
+          }
+          label="Letzte erfolgreiche Analyse"
+          hint={`heute ${num(op.analysis.windows_today)} Fenster · ${num(op.analysis.trades_added_today)} Trades ergänzt`}
+          evidence="measured"
+        />
+        <Figure
+          value={`${num(op.budget.enrichment_reserved_today)}`}
+          label="Analyse-Credits heute reserviert"
+          hint={`${num(op.budget.enrichment_requests_today)} Anfragen · abgerechnet unbekannt (nennt der Anbieter)`}
+          evidence="measured"
+        />
+      </Figures>
+      <Figures>
+        <Figure
+          value={ratio(eff.reserved_per_new_wallet)}
+          label="Credits je neuer Wallet"
+          hint={`Discovery, reserviert, ${eff.days} Tage`}
+          evidence="derived"
+        />
+        <Figure
+          value={ratio(eff.reserved_per_added_trade)}
+          label="Credits je ergänztem Trade"
+          hint={`Analyse, reserviert, ${eff.days} Tage`}
+          evidence="derived"
+        />
+        <Figure
+          value={ratio(eff.reserved_per_newly_sufficient_wallet)}
+          label="Credits je zusätzlich auswertbarer Wallet"
+          hint="reserviert je Wallet, die ausreichend belegt wurde"
+          evidence="derived"
+        />
+        <Figure
+          value={num(eff.avoided_requests)}
+          label="Vermiedene Provider-Abfragen"
+          hint="schon gespeicherte oder gecachte Transaktionen, übersprungene Kontolisten"
+          evidence="measured"
+        />
+        <Figure
+          value={
+            eff.cache_hit_rate === null
+              ? "–"
+              : `${num(Math.round(eff.cache_hit_rate * 1000) / 10)} %`
+          }
+          label="Cache-Trefferquote"
+          hint="bekannt oder gecacht ÷ (bekannt + abgerufen)"
+          evidence="derived"
+        />
+      </Figures>
+      <Table
+        caption={`Lebenszyklus der Wallets (${num(total)})`}
+        stacked
+        head={[{ text: "Zustand" }, { text: "Wallets", numeric: true }]}
+      >
+        {LIFECYCLE.map(([key, label]) => (
+          <tr key={key}>
+            <td data-label="Zustand">{label}</td>
+            <td className="ck-num" data-label="Wallets">
+              {num(lifecycle[key] ?? 0)}{" "}
+              <Bar value={lifecycle[key] ?? 0} max={max} />
+            </td>
+          </tr>
+        ))}
+      </Table>
+      <Table
+        caption="Wachstum nach Herkunft (erste empfangene Quelle je Trader)"
+        stacked
+        head={[
+          { text: "Tag" },
+          { text: ORIGIN.MARKET_OBSERVATION, numeric: true },
+          { text: ORIGIN.HISTORICAL_IMPORT, numeric: true },
+          { text: ORIGIN.HISTORY_ENRICHMENT, numeric: true },
+        ]}
+      >
+        {op.origin.by_day.map((day) => (
+          <tr key={String(day.day)}>
+            <td data-label="Tag">{String(day.day)}</td>
+            {Object.keys(ORIGIN).map((key) => (
+              <td className="ck-num" key={key} data-label={ORIGIN[key]}>
+                {num(Number(day[key] ?? 0))}
+              </td>
+            ))}
+          </tr>
+        ))}
+      </Table>
+      <Facts
+        items={[
+          [
+            "Herkunft insgesamt",
+            Object.entries(ORIGIN)
+              .map(
+                ([key, label]) => `${label}: ${num(op.origin.total[key] ?? 0)}`,
+              )
+              .join(" · "),
+          ],
+          [
+            "Transaktionen",
+            `${num(tx.TRADE ?? 0)} Trades · ${num(tx.UNSUPPORTED ?? 0)} nicht unterstützt · ${num(tx.NO_TOKEN_CHANGE ?? 0)} ohne Token-Bewegung`,
+          ],
+          [
+            "Datenqualität",
+            `${num(q.missing_cost_basis)} Wallets mit fehlender Kostenbasis · ${num(q.items_failed_or_skipped)} Aufgaben fehlgeschlagen/übersprungen · ${num(q.unsupported_7d)} nicht unterstützte Transaktionen (7 T)`,
+          ],
+          [
+            "Ausreichend belegt geworden",
+            q.became_sufficient_by_day.length
+              ? q.became_sufficient_by_day
+                  .map((d) => `${d.day}: ${num(d.wallets)}`)
+                  .join(" · ")
+              : "noch kein Tag aufgezeichnet",
+          ],
+          [
+            "Auswahlverzerrung",
+            "nur beobachtete Märkte: Wallets unbeobachteter Märkte sind unterrepräsentiert",
+          ],
+        ]}
+      />
+    </div>
   );
 }
 
