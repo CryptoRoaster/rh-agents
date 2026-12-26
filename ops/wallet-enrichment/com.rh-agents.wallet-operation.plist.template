@@ -1,21 +1,29 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Optional autostart of the continuous wallet operation controller (macOS,
-  RH-CONTINUOUS-WALLET-DISCOVERY-01, operating option E). NOT installed by any
-  script of this repository; an operator renders and loads it by hand:
+  Automatic restart of the permanent wallet operation (macOS launchd,
+  RH-PERMANENT-WALLET-INTELLIGENCE-01, operating option E). NOT installed by
+  any script of this repository; an operator renders and loads it after the
+  bundled approval, after the PostgreSQL agent
+  (com.rh-agents.pg-intelligence.plist.template):
 
-    sed -e "s#__REPO__#$PWD#g" -e "s#__SERIES__#RH_WALLET_ENRICHMENT_SERIES_03#g" \
-        -e "s#__ENV__#/path/to/pilot.env#g" -e "s#__LOG__#/path/to/controller.log#g" \
+    sed -e "s#__REPO__#/path/to/runtime-checkout#g" \
+        -e "s#__SERIES__#RH_WALLET_OPERATION_01#g" \
+        -e "s#__ENV__#/path/to/pilot.env#g" \
+        -e "s#__PGSOCK__#$HOME/.local/share/rh-solana-intelligence/pgsock#g" \
+        -e "s#__PGPORT__#55438#g" \
+        -e "s#__LOG__#/path/to/supervise.log#g" \
         -e "s#__PATH__#$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin#g" \
         ops/wallet-enrichment/com.rh-agents.wallet-operation.plist.template \
         > ~/Library/LaunchAgents/com.rh-agents.wallet-operation.plist
+    plutil -lint ~/Library/LaunchAgents/com.rh-agents.wallet-operation.plist
     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.rh-agents.wallet-operation.plist
 
-  It starts the controller once at load (login, reboot). It never restarts a
-  controller that ended: no KeepAlive. A STOPPED, revoked or expired series ends
-  for good, and an ERROR stays a hard stop (the controller refuses to start after
-  an ERROR without the operator's acknowledgement). Removal:
+  Starts at load (login, reboot). Restarts only an end without a final state
+  (supervise.sh exits non-zero: killed, or the database not ready in 5 min),
+  at most every ThrottleInterval seconds. Never after STOPPED (STOP file,
+  revocation), ERROR or a refusal: supervise.sh exits 0 then. A STOP file
+  stays a kill switch across reboots. Removal:
     launchctl bootout gui/$(id -u)/com.rh-agents.wallet-operation
   No secrets here; the env file names the databases only.
 -->
@@ -26,9 +34,11 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
-    <string>__REPO__/ops/wallet-enrichment/run.sh</string>
+    <string>__REPO__/ops/wallet-enrichment/supervise.sh</string>
     <string>__SERIES__</string>
     <string>__ENV__</string>
+    <string>__PGSOCK__</string>
+    <string>__PGPORT__</string>
   </array>
   <key>WorkingDirectory</key>
   <string>__REPO__/backend</string>
@@ -39,6 +49,13 @@
   </dict>
   <key>RunAtLoad</key>
   <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>300</integer>
   <key>ProcessType</key>
   <string>Standard</string>
   <key>StandardOutPath</key>

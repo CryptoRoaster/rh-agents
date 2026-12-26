@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The dedicated PostgreSQL 17 instance of the wallet memory and the provider
+  budget ledger (port 55438, socket directory and port in its own
+  postgresql.conf), RH-PERMANENT-WALLET-INTELLIGENCE-01, operating option E.
+  The wallet operation needs it; its supervisor waits for it (pg_isready,
+  at most 5 minutes, then launchd retries), so the two load in any order.
+  NOT installed by any script; the operator stops the hand-started instance
+  first (pg_ctl -D __PGDATA__ stop -m fast), then:
+
+    sed -e "s#__PGBIN__#/opt/homebrew/opt/postgresql@17/bin#g" \
+        -e "s#__PGDATA__#$HOME/.local/share/rh-solana-intelligence/pgdata#g" \
+        -e "s#__LOG__#$HOME/.local/share/rh-solana-intelligence/logs/postgres-launchd.log#g" \
+        ops/wallet-enrichment/com.rh-agents.pg-intelligence.plist.template \
+        > ~/Library/LaunchAgents/com.rh-agents.pg-intelligence.plist
+    plutil -lint ~/Library/LaunchAgents/com.rh-agents.pg-intelligence.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.rh-agents.pg-intelligence.plist
+
+  postgres runs in the foreground under launchd; KeepAlive restarts it after a
+  crash (its own WAL recovery applies), launchd's SIGTERM is a smart shutdown.
+  Removal: launchctl bootout gui/$(id -u)/com.rh-agents.pg-intelligence
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.rh-agents.pg-intelligence</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__PGBIN__/postgres</string>
+    <string>-D</string>
+    <string>__PGDATA__</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>ProcessType</key>
+  <string>Standard</string>
+  <key>StandardOutPath</key>
+  <string>__LOG__</string>
+  <key>StandardErrorPath</key>
+  <string>__LOG__</string>
+</dict>
+</plist>

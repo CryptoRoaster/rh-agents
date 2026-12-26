@@ -65,8 +65,12 @@ STATUS_FILTERS: Final = (
     "SUFFICIENT",
     "INCOMPLETE",  # history not complete within the observation
     "BOT_LIKE",
+    "ACTIVE",  # a trade within ACTIVE_SECONDS
+    "ANALYSED",  # its taken mints are analysed
+    "REFRESH_DUE",  # analysed, new mints traded since
 )
 NEW_SECONDS: Final = 24 * 3600
+ACTIVE_SECONDS: Final = 7 * 24 * 3600
 QUALITY_FILTERS: Final = (
     "ALL",
     "SUFFICIENT",
@@ -602,6 +606,12 @@ def _status_matches(status: str, row: Mapping[str, Any], item: Any, now: datetim
         return int(item.active_days) >= 2
     if status == "IN_ANALYSIS":
         return str(item.analysis_state) == "IN_ANALYSIS"
+    if status == "ACTIVE":
+        return (now - _aware(item.last_trade_at)).total_seconds() <= ACTIVE_SECONDS
+    if status == "ANALYSED":
+        return str(item.analysis_state) == "DONE"
+    if status == "REFRESH_DUE":
+        return str(item.next_need) == "NEW_ACTIVITY"
     return str(item.analysis_state) == "QUEUED" or str(item.next_need) in (
         "FIRST_ANALYSIS",
         "HISTORY_GAP",

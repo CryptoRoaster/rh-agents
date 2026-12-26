@@ -60,10 +60,17 @@ def discovery_caps(
     running = [p for p in status["billing_periods"] if p.get("running")]
     share = plan["consumer_day_limits"].get(Consumer.DISCOVERY.value)
     day_cap = int(terms["day_credit_limit"])
+    # The operation: a calendar month (`series_used` = this month's days); a
+    # series: its whole run.
+    total = (
+        {"DISCOVERY_MONTH": int(terms["month_credit_limit"]) - series_used}
+        if "month_credit_limit" in terms
+        else {"SERIES_DISCOVERY_TOTAL": int(terms["total_credit_limit"]) - series_used}
+    )
     caps = {
         "PACED": dc.paced_allowance(day_cap, now) - approval_used,
         "SERIES_DISCOVERY_DAY": day_cap - approval_used,
-        "SERIES_DISCOVERY_TOTAL": int(terms["total_credit_limit"]) - series_used,
+        **total,
         "CONSUMER_DAY": (0 if share is None else int(share))
         - used.get(("CONSUMER_DAY", f"{day}:{Consumer.DISCOVERY.value}"), 0),
         "LEDGER_DAY": int(plan["day_reserved_limit"]) - used.get(("DAY", day), 0),
@@ -86,9 +93,12 @@ class DiscoveryLedger:
         self.last_refusal: str | None = None
         self.binding: str | None = None
         self._opened_at: dict[str, datetime] = {}
+        # The discovery terms as last read from the checked record itself (not
+        # from the controller's first round: the discovery may start first).
+        self.terms: dict[str, Any] = {}
 
     def _terms(self) -> dict[str, Any]:
-        return dict(self.controller.terms.get("discovery") or {})
+        return dict(self.terms or self.controller.terms.get("discovery") or {})
 
     async def _approval(self, budget: SharedBudget, now: datetime) -> str | None:
         from src.solana.wallets.enrichseries import DISCOVERY_SCOPE, ORDER
@@ -137,13 +147,10 @@ class DiscoveryLedger:
         )
 
         controller = self.controller
-        if not self._terms() or int(self._terms().get("day_credit_limit") or 0) <= 0:
-            self.last_refusal = "DISCOVERY_NOT_GRANTED"
-            return None
         budget = controller.budget_factory()
         now = controller.clock()
         try:
-            check_series(
+            series = check_series(
                 await approval_record(budget, controller.series_id),
                 code_sha=controller.code_sha,
                 now=now,
@@ -151,11 +158,17 @@ class DiscoveryLedger:
         except SeriesRefused as refused:
             self.last_refusal = refused.code
             return None
+        self.terms = dict(dict(series.get("provenance") or {}).get("discovery") or {})
+        if not self.terms or int(self.terms.get("day_credit_limit") or 0) <= 0:
+            self.last_refusal = "DISCOVERY_NOT_GRANTED"
+            return None
+        monthly = "month_credit_limit" in self.terms
         try:
             status = await budget.status()
+            prefix = f"{controller.series_id}_D" + (f"{now:%Y%m}" if monthly else "")
             days = [
                 row
-                for row in await budget.approvals_with_prefix(f"{controller.series_id}_D")
+                for row in await budget.approvals_with_prefix(prefix)
                 if DISCOVERY_DAY_PATTERN.fullmatch(str(row["approval_id"]))
             ]
             used = {
@@ -189,9 +202,23 @@ class DiscoveryLedger:
             return None
         self.last_refusal = None
         self._opened_at[str(reservation.id)] = now
+        # Counted when reserved, not when the connection ends: the day's
+        # reserved credits on the dashboard include the running session.
+        with contextlib.suppress(Exception):
+            async with self.controller.wallet_sessions.begin() as session:
+                await dc.bump_day(
+                    session,
+                    now.date(),
+                    dc.HELIUS_SOURCE,
+                    now,
+                    credits_reserved=int(reservation.reserved),
+                    fixture=self.controller.is_fixture,
+                )
         return (budget, reservation)
 
-    async def settle_session(self, handle: Any, *, received_bytes: int, outcome: str) -> None:
+    async def settle_session(
+        self, handle: Any, *, received_bytes: int, outcome: str, messages: int = 0
+    ) -> None:
         budget, reservation = handle
         now = self.controller.clock()
         opened = self._opened_at.pop(str(reservation.id), now)
@@ -200,10 +227,10 @@ class DiscoveryLedger:
         async with self.controller.wallet_sessions.begin() as session:
             await dc.bump_day(
                 session,
-                now.date(),
+                opened.date(),
                 dc.HELIUS_SOURCE,
                 now,
-                credits_reserved=int(reservation.reserved),
+                messages=messages,
                 estimated=Decimal(dc.estimated_credits(received_bytes)),
                 connected_seconds=int((now - opened).total_seconds()),
                 fixture=self.controller.is_fixture,

@@ -926,6 +926,70 @@ V6_TABLES: Final = (tx_raw, token_accounts, account_discovery)
 
 V7_TABLES: Final = (wallet_activity, discovery_markets, discovery_days)
 
+# RH-PERMANENT-WALLET-INTELLIGENCE-01 (schema 8, additive).
+#
+# One row per wallet: where it stands in its processing (`lifecycle`, derived
+# from the register, the queue and the enrichment items, never from profit):
+# NEW (found, not yet taken in), QUEUED, IN_ANALYSIS, PARTIAL (analysed, items
+# left uncovered or failed), SUFFICIENT (analysed, every taken mint covered,
+# no cost basis missing), REFRESH_DUE (new mints traded since its analysis),
+# DEFERRED (ranked down for now: bot-like or a very costly history), BLOCKED
+# (every item failed or was skipped), INACTIVE (nothing to do, no trade for
+# 30 days), NOT_A_WALLET (a PDA or token account, never taken in). With the
+# analysis time, the item coverage and what it needs next and when.
+wallet_lifecycle = Table(
+    "wi_wallet_lifecycle",
+    metadata,
+    Column("chain", String(20), primary_key=True),
+    Column("address", Address, primary_key=True),
+    Column("lifecycle", String(20), nullable=False),
+    Column("reason", String(60), nullable=False),
+    Column("first_seen_at", DateTime(timezone=True), nullable=False),
+    Column("last_seen_at", DateTime(timezone=True), nullable=False),
+    Column("analysed_at", DateTime(timezone=True)),  # its last item finished
+    Column("items_total", Integer, nullable=False),
+    Column("items_done", Integer, nullable=False),
+    Column("items_failed", Integer, nullable=False),  # FAILED or SKIPPED
+    Column("items_open", Integer, nullable=False),
+    Column("sells_without_buy", Integer, nullable=False),
+    Column("next_need", String(40), nullable=False),
+    Column("next_check_at", DateTime(timezone=True)),
+    Column("changed_at", DateTime(timezone=True), nullable=False),  # lifecycle last changed
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_lifecycle_state", "lifecycle", "changed_at"),
+)
+
+# The analysis side's day figures (one row per UTC day and kind), written by
+# the controller after each window: reserved credits (ledger), requests (one
+# per reservation), what the windows added and what they did not have to ask
+# for (transactions already known, cached, listings skipped). Billed credits
+# are not stored: the provider states them, nothing here estimates them away.
+# `kind` LIFECYCLE rows count wallets that became SUFFICIENT that day.
+operation_days = Table(
+    "wi_operation_days",
+    metadata,
+    Column("day", Date, primary_key=True),
+    Column("kind", String(20), primary_key=True),  # ENRICHMENT, LIFECYCLE
+    Column("windows", Integer, nullable=False, default=0),
+    Column("credits_reserved", Integer, nullable=False, default=0),
+    Column("requests", Integer, nullable=False, default=0),
+    Column("trades_added", Integer, nullable=False, default=0),
+    Column("transactions_fetched", Integer, nullable=False, default=0),
+    Column("transactions_known", Integer, nullable=False, default=0),
+    Column("cache_hits", Integer, nullable=False, default=0),
+    Column("listings_skipped", Integer, nullable=False, default=0),
+    Column("listing_requests", Integer, nullable=False, default=0),
+    Column("items_done", Integer, nullable=False, default=0),
+    Column("tx_unsupported", Integer, nullable=False, default=0),
+    Column("wallets_sufficient", Integer, nullable=False, default=0),
+    Column("stop_reasons", Json, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+)
+
+V8_TABLES: Final = (wallet_lifecycle, operation_days)
+
 V1_TABLES: Final = (
     sources,
     import_runs,
@@ -947,6 +1011,9 @@ V1_TABLES: Final = (
 )
 
 __all__ = [
+    "V8_TABLES",
+    "operation_days",
+    "wallet_lifecycle",
     "SCHEMA",
     "V1_TABLES",
     "V2_TABLES",

@@ -47,6 +47,18 @@ window (a quiet day) is confirmed with the same reading (`confirm_clock`)
 instead of refusing the next window; a confirmation the ledger finds not
 needed is a pass.
 
+The permanent wallet operation (RH-PERMANENT-WALLET-INTELLIGENCE-01,
+`RH_WALLET_OPERATION_NN`) is the same controller under an approval without a
+calendar end: issued once, revocable at any time, its policy bound for good
+(`operation_terms`), a later code bound only by an audited `CODE_BOUND` event
+on its record. Day and calendar-month caps bound it (a spent month, day or
+billing period pauses it, never ends it); windows are named by UTC day
+(`W<YYYYMMDD><NN>`). The intake runs every round and during pauses, beside any
+open backlog, and open batches take turns (`fair_pick`). A database or ledger
+that is not reachable is waited out (`transient_fault`); a crash's unfinished
+window is passed over by itself on the next start. STOP, revocation, ERROR
+and ledger mismatches stay hard stops.
+
 Nothing here signs, holds a wallet or sends an order: read-only provider
 methods only, `trade_release` NOT_GRANTED.
 """
@@ -87,12 +99,25 @@ ORDER: Final = en.ORDER
 SERIES_SCOPE: Final = "WALLET_ENRICHMENT_SERIES"
 WINDOW_SCOPE: Final = "WALLET_ENRICHMENT_WINDOW"
 SERIES_METHOD: Final = "wallet-enrichment-authorization"
-SERIES_PATTERN: Final = re.compile(r"RH_WALLET_ENRICHMENT_SERIES_[0-9]{2}")
+# A time-bounded series (`..._SERIES_NN`) or the unbounded, revocable wallet
+# operation (`RH_WALLET_OPERATION_NN`, RH-PERMANENT-WALLET-INTELLIGENCE-01).
+_ID: Final = r"RH_WALLET_(?:ENRICHMENT_SERIES|OPERATION)_[0-9]{2}"
+SERIES_PATTERN: Final = re.compile(_ID)
+OPERATION_PATTERN: Final = re.compile(r"RH_WALLET_OPERATION_[0-9]{2}")
+APPROVAL_PREFIXES: Final = ("RH_WALLET_ENRICHMENT_SERIES_", "RH_WALLET_OPERATION_")
 # A continuous series' discovery day approval (it ends with its UTC day).
-DISCOVERY_DAY_PATTERN: Final = re.compile(r"(RH_WALLET_ENRICHMENT_SERIES_[0-9]{2})_D([0-9]{8})")
-WINDOW_PATTERN: Final = re.compile(r"(RH_WALLET_ENRICHMENT_SERIES_[0-9]{2})_W([0-9]{3})")
+DISCOVERY_DAY_PATTERN: Final = re.compile(rf"({_ID})_D([0-9]{{8}})")
+# A series numbers its windows (W001..W999); the operation names them by UTC
+# day and number (W<YYYYMMDD><NN>), so its ids never run out and a month's
+# windows are one prefix.
+WINDOW_PATTERN: Final = re.compile(rf"({_ID})_W([0-9]{{3}}|[0-9]{{10}})")
 OPT_ORDER: Final = "RH-WALLET-INTELLIGENCE-OPTIMIZATION-01"
 CWD_ORDER: Final = "RH-CONTINUOUS-WALLET-DISCOVERY-01"
+PWI_ORDER: Final = "RH-PERMANENT-WALLET-INTELLIGENCE-01"
+# The operation has no calendar end: its ledger record carries this sentinel
+# (the column needs a time) and its terms say NEVER; only a revocation ends it.
+NO_EXPIRY: Final = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
+OPERATION_WINDOW_WALLETS: Final = 1_000  # distinct wallets one window may touch
 # The send pace a multi-batch series binds (`pacing.ENRICHMENT_PACE`).
 ENRICHMENT_PACE_TERMS: Final = {"per_second": 2, "per_minute": 60, "min_interval": 0.5}
 CONSUMER: Final = Consumer.WALLET_INTEL
@@ -120,6 +145,10 @@ class SeriesProfile:
     continuous: bool = False
     max_day_wallets: int = 0
     max_discovery_day_credits: int = 0
+    # Permanent (the wallet operation): no calendar end, no cumulative cap that
+    # ends it; `max_wallets` and `max_total_credits` are then month ceilings.
+    permanent: bool = False
+    max_discovery_month_credits: int = 0
 
 
 # A series id must be opened here (in code, reviewed) before it can be issued.
@@ -146,6 +175,26 @@ SERIES_PROFILES: Final = {
         continuous=True,
         max_day_wallets=200,
         max_discovery_day_credits=2_000,
+    ),
+    # The permanent wallet operation (RH-PERMANENT-WALLET-INTELLIGENCE-01):
+    # issued once, revocable at any time, no end date. Its ceilings are the
+    # operating limits of the order, per UTC day and per calendar month (the
+    # month ones only bound a month, they never end the operation): the
+    # enrichment at most 8,000 reserved credits a day (31 x 8,000 a month), the
+    # discovery 2,000 a day (31 x 2,000 a month), at most 200 wallets taken in a
+    # day and 6,000 a month. The ledger's day, month and billing caps bind too.
+    "RH_WALLET_OPERATION_01": SeriesProfile(
+        PWI_ORDER,
+        0,
+        6_000,
+        8_000,
+        248_000,
+        True,
+        continuous=True,
+        max_day_wallets=200,
+        max_discovery_day_credits=2_000,
+        permanent=True,
+        max_discovery_month_credits=62_000,
     ),
 }
 OPEN_SERIES: Final = frozenset(SERIES_PROFILES)
@@ -243,7 +292,19 @@ async def approval_record(budget: SharedBudget, approval_id: str) -> dict[str, A
                 select(approvals.c.provenance).where(approvals.c.approval_id == approval_id)
             )
         ).scalar_one()
-    return {**info, "provenance": dict(provenance or {})}
+    record = {**info, "provenance": dict(provenance or {})}
+    if OPERATION_PATTERN.fullmatch(approval_id):
+        # The operation's code moves only by an operator's CODE_BOUND event on
+        # its record (audited, append-only); the latest one is the bound code.
+        events = await budget.approval_events_of(approval_id)
+        bound = [e for e in events if e["event"] == "CODE_BOUND"]
+        record["code_history"] = [
+            {"code_sha": e["detail"], "at": e["at"], "actor": e["actor"]} for e in bound
+        ]
+        record["bound_code"] = (
+            str(bound[-1]["detail"]) if bound else str(record["provenance"].get("code_sha", ""))
+        )
+    return record
 
 
 def profile_of(series_id: str) -> SeriesProfile:
@@ -385,6 +446,164 @@ def continuous_terms(day_wallets: int, discovery_day_credits: int, days: int) ->
     }
 
 
+def operation_terms(
+    code_sha: str,
+    *,
+    series_id: str,
+    batch_ids: Sequence[UUID],
+    day_credits: int,
+    month_credits: int,
+    day_wallets: int,
+    month_wallets: int,
+    discovery_day_credits: int,
+    discovery_month_credits: int,
+) -> dict[str, Any]:
+    """What the permanent operation binds: its policy (rules, consumers,
+    provider, methods, pace, intake and discovery) and its periodic caps. No
+    end date and no cumulative cap: a day and a month bound it, the ledger's
+    own caps bind as well, a revocation ends it. `code_sha` is the code it was
+    issued for; a later code is bound only by an audited CODE_BOUND event."""
+    profile = profile_of(series_id)
+    if not profile.permanent:
+        raise SeriesRefused("NOT_AN_OPERATION")
+    batches = list(batch_ids)
+    if len(set(batches)) != len(batches):
+        raise SeriesRefused("SERIES_BATCHES_INVALID")
+    if not MIN_WINDOW_CREDITS <= day_credits <= profile.max_day_credits:
+        raise SeriesRefused("SERIES_DAY_CREDITS_OUT_OF_RANGE")
+    if not day_credits <= month_credits <= min(profile.max_total_credits, day_credits * 31):
+        raise SeriesRefused("OPERATION_MONTH_CREDITS_OUT_OF_RANGE")
+    if not 1 <= day_wallets <= profile.max_day_wallets:
+        raise SeriesRefused("SERIES_DAY_WALLETS_OUT_OF_RANGE")
+    if not day_wallets <= month_wallets <= min(profile.max_wallets, day_wallets * 31):
+        raise SeriesRefused("OPERATION_MONTH_WALLETS_OUT_OF_RANGE")
+    if not 0 <= discovery_day_credits <= profile.max_discovery_day_credits:
+        raise SeriesRefused("SERIES_DISCOVERY_CREDITS_OUT_OF_RANGE")
+    if (
+        not discovery_day_credits
+        <= discovery_month_credits
+        <= min(profile.max_discovery_month_credits, discovery_day_credits * 31)
+    ):
+        raise SeriesRefused("OPERATION_DISCOVERY_MONTH_OUT_OF_RANGE")
+    if not re.fullmatch(r"[0-9a-f]{40}", code_sha):
+        raise SeriesRefused("CODE_SHA_INVALID")
+    continuous = continuous_terms(day_wallets, discovery_day_credits, 1)
+    discovery = dict(continuous["discovery"])
+    discovery.pop("total_credit_limit")
+    discovery["month_credit_limit"] = discovery_month_credits
+    return dict(
+        _json(
+            {
+                "kind": SERIES_SCOPE,
+                "mode": "PERMANENT",
+                "order": profile.order,
+                "rules": en.RULES,
+                "code_sha": code_sha,
+                "code_changes": "only by an operator's CODE_BOUND event on this record, "
+                "audited; the policy below must stay exactly the same under the new code",
+                "expires": "NEVER (revocable at any time; a STOP file pauses it for good "
+                "until removed)",
+                "batch_ids": [str(b) for b in batches],
+                "pass_rules": en.PASS_RULES,
+                "pace": dict(ENRICHMENT_PACE_TERMS),
+                "continuous": {**continuous["continuous"], "month_wallets": month_wallets},
+                "discovery": discovery,
+                "consumer": CONSUMER.value,
+                "provider": HELIUS_FREE,
+                "methods": sorted(ALLOWED_METHODS),
+                "day_credit_limit": day_credits,
+                "month_credit_limit": month_credits,
+                "window_wallets": OPERATION_WINDOW_WALLETS,
+                "reserved_per_request": RESERVED_PER_REQUEST,
+                "window_seconds": WINDOW_SECONDS,
+                "max_windows_per_day": MAX_WINDOWS_PER_DAY_CONTINUOUS,
+                "cooldown_seconds": list(COOLDOWN_SECONDS),
+                "recovery_backoff_seconds": list(RECOVERY_BACKOFF_SECONDS),
+                "clock": "SNTP before every window: offset <= 1 s, attests the window, confirms "
+                "a stale ledger watermark",
+                "budget_exhausted": "pause, resume at the next allowed budget (day, month, "
+                "billing period); never stop",
+                "restart": "after a crash: resumes by itself (an unfinished window is waited "
+                "out, never reused); never after STOP, revocation, ERROR or a ledger refusal",
+                "lower_ledger_limits_bind": True,
+                "trade_release": "NOT_GRANTED",
+            }
+        )
+    )
+
+
+def operation_spec(
+    series_id: str,
+    *,
+    code_sha: str,
+    batch_ids: Sequence[UUID],
+    starts_at: datetime,
+    issued_by: str,
+    day_credits: int,
+    month_credits: int,
+    day_wallets: int,
+    month_wallets: int,
+    discovery_day_credits: int,
+    discovery_month_credits: int,
+) -> ApprovalSpec:
+    if not OPERATION_PATTERN.fullmatch(series_id) or series_id not in OPEN_SERIES:
+        raise SeriesRefused("SERIES_NOT_OPEN_IN_CODE")
+    terms = operation_terms(
+        code_sha,
+        series_id=series_id,
+        batch_ids=batch_ids,
+        day_credits=day_credits,
+        month_credits=month_credits,
+        day_wallets=day_wallets,
+        month_wallets=month_wallets,
+        discovery_day_credits=discovery_day_credits,
+        discovery_month_credits=discovery_month_credits,
+    )
+    return ApprovalSpec(
+        approval_id=series_id,
+        scope=SERIES_SCOPE,
+        provider=HELIUS_FREE,
+        methods=(SERIES_METHOD,),
+        max_duration_seconds=WINDOW_VALID_SECONDS,
+        wallet_limit=0,
+        request_limit=0,
+        credit_limit=0,
+        starts_at=starts_at,
+        ends_at=NO_EXPIRY,
+        issued_by=issued_by,
+        provenance=terms,
+    )
+
+
+def expected_terms(series_id: str, terms: Mapping[str, Any], code_sha: str) -> dict[str, Any]:
+    """The terms this code would bind for the stored ones (the binding check)."""
+    if profile_of(series_id).permanent:
+        continuous = terms.get("continuous") or {}
+        discovery = terms.get("discovery") or {}
+        return operation_terms(
+            code_sha,
+            series_id=series_id,
+            batch_ids=batch_ids_of(terms),
+            day_credits=int(terms.get("day_credit_limit", 0)),
+            month_credits=int(terms.get("month_credit_limit", 0)),
+            day_wallets=int(continuous.get("day_wallets", 0)),
+            month_wallets=int(continuous.get("month_wallets", 0)),
+            discovery_day_credits=int(discovery.get("day_credit_limit", -1)),
+            discovery_month_credits=int(discovery.get("month_credit_limit", -1)),
+        )
+    return series_terms(
+        code_sha,
+        batch_ids=batch_ids_of(terms),
+        days=int(terms.get("days", 0)),
+        wallets=int(terms.get("wallets", 0)),
+        day_credits=int(terms.get("day_credit_limit", 0)),
+        total_credits=int(terms.get("total_credit_limit", 0)),
+        series_id=series_id,
+        day_wallets=(terms.get("continuous") or {}).get("day_wallets"),
+        discovery_day_credits=(terms.get("discovery") or {}).get("day_credit_limit"),
+    )
+
+
 def series_spec(
     series_id: str,
     *,
@@ -404,6 +623,8 @@ def series_spec(
         raise SeriesRefused("SERIES_ID_INVALID")
     if series_id not in OPEN_SERIES:
         raise SeriesRefused("SERIES_NOT_OPEN_IN_CODE")
+    if profile_of(series_id).permanent:
+        raise SeriesRefused("OPERATION_HAS_NO_DAYS")
     terms = series_terms(
         code_sha,
         batch_id=batch_id,
@@ -450,22 +671,20 @@ def check_series(info: Mapping[str, Any] | None, *, code_sha: str, now: datetime
     if list(info["methods"]) != [SERIES_METHOD]:
         raise SeriesRefused("SERIES_METHODS")
     terms = dict(info.get("provenance") or {})
+    series_id = str(info["approval_id"])
+    permanent = profile_of(series_id).permanent
+    # A series binds exactly this code; the operation binds the code it was
+    # issued for or the one an audited CODE_BOUND event named last, and its
+    # policy must read the same under the running code.
+    issued_code = str(terms.get("code_sha", "")) if permanent else code_sha
     try:
-        expected = series_terms(
-            code_sha,
-            batch_ids=batch_ids_of(terms),
-            days=int(terms.get("days", 0)),
-            wallets=int(terms.get("wallets", 0)),
-            day_credits=int(terms.get("day_credit_limit", 0)),
-            total_credits=int(terms.get("total_credit_limit", 0)),
-            series_id=str(info["approval_id"]),
-            day_wallets=(terms.get("continuous") or {}).get("day_wallets"),
-            discovery_day_credits=(terms.get("discovery") or {}).get("day_credit_limit"),
-        )
-    except (ValueError, TypeError):
+        expected = expected_terms(series_id, terms, issued_code)
+    except (ValueError, TypeError, SeriesRefused):
         raise SeriesRefused("SERIES_BINDING_MISMATCH") from None
     if terms != expected:
         raise SeriesRefused("SERIES_BINDING_MISMATCH")
+    if permanent and code_sha != str(info.get("bound_code") or issued_code):
+        raise SeriesRefused("CODE_NOT_BOUND")
     if now < _aware(info["starts_at"]):
         raise SeriesRefused("SERIES_NOT_STARTED")
     if now >= _aware(info["ends_at"]):
@@ -477,13 +696,17 @@ def batch_ids_of(terms: Mapping[str, Any]) -> list[UUID]:
     """The batches a series binds, in order (a single `batch_id` or `batch_ids`)."""
     if "batch_ids" in terms:
         return [UUID(str(item)) for item in terms["batch_ids"]]
+    if "batch_id" not in terms:
+        return []
     return [UUID(str(terms.get("batch_id")))]
 
 
 async def series_in_force(budget: SharedBudget, *, other_than: str) -> list[str]:
     """Other enrichment series (or windows of them) not yet finished: a new
     series is issued and started only when none is (no parallel series)."""
-    rows = await budget.approvals_with_prefix("RH_WALLET_ENRICHMENT_SERIES_")
+    rows = [
+        row for prefix in APPROVAL_PREFIXES for row in await budget.approvals_with_prefix(prefix)
+    ]
     return [
         str(row["approval_id"])
         for row in rows
@@ -526,8 +749,30 @@ def series_of(window_id: str) -> str:
     return match.group(1)
 
 
-def window_id_for(series_id: str, number: int) -> str:
+def window_id_for(series_id: str, number: int, day: date | None = None) -> str:
+    """W001.. for a series; W<YYYYMMDD><NN> (the number within the UTC day) for
+    the operation."""
+    if OPERATION_PATTERN.fullmatch(series_id):
+        if day is None or not 1 <= number <= 99:
+            raise SeriesRefused("WINDOW_ID_INVALID")
+        return f"{series_id}_W{day:%Y%m%d}{number:02d}"
     return f"{series_id}_W{number:03d}"
+
+
+def window_prefixes(series_id: str, now: datetime) -> tuple[str, ...]:
+    """The approval prefixes a round reads: every window of a series; this and
+    the previous month's windows of the operation (a window left open across
+    a month's end is still seen)."""
+    if not OPERATION_PATTERN.fullmatch(series_id):
+        return (f"{series_id}_W",)
+    first = now.date().replace(day=1)
+    previous = first - timedelta(days=1)
+    return (f"{series_id}_W{previous:%Y%m}", f"{series_id}_W{now:%Y%m}")
+
+
+def next_month(now: datetime) -> datetime:
+    first = now.date().replace(day=1) + timedelta(days=32)
+    return datetime(first.year, first.month, 1, tzinfo=UTC)
 
 
 def window_spec(
@@ -536,7 +781,7 @@ def window_spec(
     if credits < MIN_WINDOW_CREDITS:
         raise SeriesRefused("WINDOW_TOO_SMALL")
     return ApprovalSpec(
-        approval_id=window_id_for(series_id, number),
+        approval_id=window_id_for(series_id, number, now.date()),
         scope=WINDOW_SCOPE,
         provider=HELIUS_FREE,
         methods=tuple(sorted(ALLOWED_METHODS)),
@@ -573,10 +818,22 @@ def allowance(
     today = [w for w in windows if _aware(w["issued_at"]).date() == now.date()]
     running = [p for p in status["billing_periods"] if p.get("running")]
     share = plan["consumer_day_limits"].get(CONSUMER.value)
+    month_windows = [
+        w for w in windows if _aware(w["issued_at"]).strftime("%Y-%m") == now.strftime("%Y-%m")
+    ]
+    # The operation: a month cap that pauses it; a series: a total that ends it.
+    total = (
+        {
+            "OPERATION_MONTH": int(terms["month_credit_limit"])
+            - sum(window_used[str(w["approval_id"])] for w in month_windows)
+        }
+        if "month_credit_limit" in terms
+        else {"SERIES_TOTAL": int(terms["total_credit_limit"]) - sum(window_used.values())}
+    )
     caps = {
         "SERIES_DAY": int(terms["day_credit_limit"])
         - sum(window_used[str(w["approval_id"])] for w in today),
-        "SERIES_TOTAL": int(terms["total_credit_limit"]) - sum(window_used.values()),
+        **total,
         "LEDGER_DAY": int(plan["day_reserved_limit"]) - used.get(("DAY", day), 0),
         "CONSUMER_DAY": (0 if share is None else int(share))
         - used.get(("CONSUMER_DAY", f"{day}:{CONSUMER.value}"), 0),
@@ -601,6 +858,7 @@ def allowance(
         "windows": len(windows),
         "series_used": sum(window_used.values()),
         "series_used_today": sum(window_used[str(w["approval_id"])] for w in today),
+        "used_this_month": sum(window_used[str(w["approval_id"])] for w in month_windows),
     }
 
 
@@ -723,16 +981,176 @@ def unfinished_window(journal: Sequence[Mapping[str, Any]]) -> str | None:
     return next(iter(started), None)
 
 
-def start_check(directory: Path, *, acknowledge_error: bool) -> str | None:
-    """What a start must not pass over: an ERROR or a window that never ended."""
+def start_check(
+    directory: Path, *, acknowledge_error: bool, resume_crashed: bool = False
+) -> str | None:
+    """What a start must not pass over: an ERROR, or a window that never ended.
+    The permanent operation (`resume_crashed`) passes over a window a crash
+    left unfinished by itself: the window's approval is waited out and never
+    reused, its credits stay counted, its items stay open. An ERROR always
+    needs the operator."""
     status_path = directory / STATUS_FILE
     previous = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
     open_window = unfinished_window(read_journal(directory / JOURNAL_FILE))
+    if previous.get("state") != "ERROR" and open_window and resume_crashed:
+        return open_window
     if (previous.get("state") == "ERROR" or open_window) and not acknowledge_error:
         raise SeriesRefused(
             "UNFINISHED_WINDOW" if open_window else f"PREVIOUS_ERROR:{previous.get('reason')}"
         )
     return open_window
+
+
+# -- the operation's helpers ----------------------------------------------------------
+
+
+def transient_fault(error: BaseException) -> bool:
+    """A database or ledger that is not reachable now (connection refused or
+    lost, a timeout): transient. A ledger that answers but does not match (no
+    identity, another ledger, a plan off its digest), a schema fault or any
+    other error is not: those stay hard stops."""
+    from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError, ProgrammingError
+
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ProgrammingError):
+            return False
+        if isinstance(current, (OperationalError, InterfaceError)):
+            return True
+        if isinstance(current, DBAPIError) and current.connection_invalidated:
+            return True
+        if isinstance(current, (ConnectionError, TimeoutError)):
+            return True
+        name = type(current).__name__
+        if name in (
+            "CannotConnectNowError",
+            "ConnectionDoesNotExistError",
+            "ConnectionFailureError",
+            "TooManyConnectionsError",
+            "AdminShutdownError",
+        ):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def fair_pick(
+    open_batches: Sequence[UUID], served: Mapping[UUID, datetime], intake: set[UUID]
+) -> UUID:
+    """The open batch whose turn it is: never served first (the intake's own
+    before handed-over ones, older before newer), then the one served longest
+    ago. Turns alternate, so a long backlog never shuts new wallets out and new
+    wallets never push the backlog back for good."""
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    order = {batch: index for index, batch in enumerate(open_batches)}
+    return min(
+        open_batches,
+        key=lambda b: (served.get(b, epoch), 0 if b in intake else 1, order[b]),
+    )
+
+
+async def open_batches_of(
+    sessions: async_sessionmaker[AsyncSession], batch_ids: Sequence[UUID]
+) -> list[UUID]:
+    """The batches (of `batch_ids`, in that order) with an open item: one query."""
+    if not batch_ids:
+        return []
+    from src.solana.wallets.sql import enrichment_items
+
+    async with sessions() as session:
+        found = {
+            UUID(str(row))
+            for row in (
+                await session.execute(
+                    select(enrichment_items.c.batch_id)
+                    .where(
+                        enrichment_items.c.batch_id.in_(list(batch_ids)),
+                        enrichment_items.c.state.in_(en.OPEN_STATES),
+                    )
+                    .distinct()
+                )
+            ).scalars()
+        }
+    return [batch for batch in batch_ids if batch in found]
+
+
+# What one window's summary adds to the day's analysis figures (wi_operation_days).
+WINDOW_FIGURES: Final = {
+    "trades_added": "trades_added",
+    "transactions_fetched": "transactions_fetched",
+    "transactions_known": "transactions_known",
+    "cache_hits": "cache_hits",
+    "ata_listings_skipped": "listings_skipped",
+    "listing_requests": "listing_requests",
+    "items_done": "items_done",
+    "tx_unsupported": "tx_unsupported",
+}
+
+
+async def record_window(
+    sessions: async_sessionmaker[AsyncSession],
+    now: datetime,
+    *,
+    reserved: int,
+    summary: Mapping[str, Any],
+    stop_reason: str | None,
+    fixture: bool,
+) -> None:
+    """Add one window to its UTC day's analysis figures (append-only counts;
+    billed credits are never written here: the provider states those)."""
+    from src.solana.wallets.sql import operation_days
+
+    values: dict[str, Any] = {target: 0 for target in WINDOW_FIGURES.values()}
+    for key, target in WINDOW_FIGURES.items():
+        value = summary.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            values[target] = int(value)
+    # Every provider request reserves RESERVED_PER_REQUEST: the reserved credits
+    # count the requests sent (answered or not) without guessing.
+    requests = reserved // RESERVED_PER_REQUEST
+    day = now.date()
+    async with sessions.begin() as session:
+        row = (
+            await session.execute(
+                select(operation_days).where(
+                    operation_days.c.day == day, operation_days.c.kind == "ENRICHMENT"
+                )
+            )
+        ).first()
+        stops = dict(row.stop_reasons or {}) if row is not None else {}
+        if stop_reason:
+            stops[stop_reason[:40]] = int(stops.get(stop_reason[:40], 0)) + 1
+        if row is None:
+            await session.execute(
+                operation_days.insert().values(
+                    day=day,
+                    kind="ENRICHMENT",
+                    windows=1,
+                    credits_reserved=reserved,
+                    requests=requests,
+                    stop_reasons=stops,
+                    updated_at=now,
+                    is_fixture=fixture,
+                    **values,
+                )
+            )
+            return
+        from sqlalchemy import update as _update
+
+        await session.execute(
+            _update(operation_days)
+            .where(operation_days.c.day == day, operation_days.c.kind == "ENRICHMENT")
+            .values(
+                windows=operation_days.c.windows + 1,
+                credits_reserved=operation_days.c.credits_reserved + reserved,
+                requests=operation_days.c.requests + requests,
+                stop_reasons=stops,
+                updated_at=now,
+                **{key: getattr(operation_days.c, key) + value for key, value in values.items()},
+            )
+        )
 
 
 # -- the controller -------------------------------------------------------------------
@@ -785,6 +1203,17 @@ class Controller:
         self.series_id, self.code_sha = series_id, code_sha
         profile = SERIES_PROFILES.get(series_id)
         self.continuous = bool(profile is not None and profile.continuous)
+        self.permanent = bool(profile is not None and profile.permanent)
+        # Fair turns over open batches: the one served longest ago goes next
+        # (never-served first, the intake's own before handed-over ones), so new
+        # wallets get in at once and no older batch is pushed back for good.
+        self.served: dict[UUID, datetime] = {}
+        self.intake_batches: set[UUID] = set()
+        self.last_intake: dict[str, Any] | None = None
+        self.last_intake_at: datetime | None = None
+        self._intake_reason: str | None = None
+        self.recoveries = 0
+        self.db_fault: str | None = None
         # The discovery task (continuous series only): its status is published
         # with the controller's; a fatal discovery end makes the controller ERROR.
         self.discovery = discovery
@@ -833,6 +1262,12 @@ class Controller:
                 self.faults_in_row = max(self.faults_in_row, int(row.get("attempt") or 0))
             elif event == "WINDOW_ENDED" and row.get("stop_reason") in (None, *WINDOW_DONE):
                 self.faults_in_row = 0
+            elif event == "WINDOW_STARTED" and row.get("batch_id"):
+                try:
+                    at = _aware(datetime.fromisoformat(str(row["at"])))
+                    self.served[UUID(str(row["batch_id"]))] = at
+                except ValueError:
+                    continue
 
     @property
     def stop_event(self) -> asyncio.Event:
@@ -859,9 +1294,16 @@ class Controller:
         )
 
     def _detail(self) -> dict[str, Any]:
+        detail = {
+            **self.detail,
+            "mode": "PERMANENT" if self.permanent else "SERIES",
+            "recoveries": self.recoveries,
+            "database_fault": self.db_fault,
+            "last_intake_at": self.last_intake_at,
+        }
         if self.discovery_status is None:
-            return dict(self.detail)
-        return {**self.detail, "discovery": self.discovery_status.document()}
+            return detail
+        return {**detail, "discovery": self.discovery_status.document()}
 
     async def publish(self) -> None:
         now = self.clock()
@@ -878,6 +1320,7 @@ class Controller:
             "heartbeat_at": now,
             "pid": self.pid,
             "code_sha": self.code_sha,
+            "mode": "PERMANENT" if self.permanent else "SERIES",
             "detail": self._detail(),
         }
         write_status(self.directory / STATUS_FILE, document)
@@ -895,12 +1338,25 @@ class Controller:
             "updated_at": now,
             "is_fixture": self.is_fixture,
         }
-        async with self.wallet_sessions.begin() as session:
-            await session.execute(
-                _insert(session, enrichment_state)
-                .values(series_id=self.series_id, **values)
-                .on_conflict_do_update(index_elements=["series_id"], set_=values)
-            )
+        try:
+            async with self.wallet_sessions.begin() as session:
+                await session.execute(
+                    _insert(session, enrichment_state)
+                    .values(series_id=self.series_id, **values)
+                    .on_conflict_do_update(index_elements=["series_id"], set_=values)
+                )
+        except Exception as error:  # noqa: BLE001 - classified: only an outage passes
+            if not transient_fault(error):
+                raise
+            # The wallet memory is away: status.json above is still written; the
+            # dashboard row catches up with the next heartbeat after it is back.
+            if self.db_fault is None:
+                self.journal("DATABASE_UNAVAILABLE", error=type(error).__name__)
+            self.db_fault = type(error).__name__
+        else:
+            if self.db_fault is not None:
+                self.journal("DATABASE_BACK", error=self.db_fault)
+            self.db_fault = None
 
     async def set_state(self, state: str, reason: str | None = None, **detail: Any) -> None:
         self.state, self.reason = state, reason
@@ -914,13 +1370,28 @@ class Controller:
         await self.publish()
 
     async def pause(self, until: datetime, state: str, reason: str, **detail: Any) -> bool:
-        """Wait until `until` in chunks; False if a stop came meanwhile."""
+        """Wait until `until` in chunks; False if a stop came meanwhile. A
+        continuous operation keeps taking new wallets in while it waits (no
+        provider call); waiting for work ends as soon as there is some."""
         await self.set_state(state, reason, resume_at=until, **detail)
         while self.clock() < until:
             if self.halt_reason():
                 return False
             await self._sleep(min(HEARTBEAT_SECONDS, (until - self.clock()).total_seconds()))
             await self.publish()
+            if self.continuous and self.terms and state != "RECOVERING":
+                due = self.last_intake_at is None or (
+                    (self.clock() - self.last_intake_at).total_seconds() >= WORK_RECHECK_SECONDS
+                )
+                if due:
+                    try:
+                        report = await self._intake(self.clock())
+                    except Exception as error:  # noqa: BLE001 - the next round retries
+                        self.journal("INTAKE_FAILED", error=type(error).__name__)
+                        self.last_intake_at = self.clock()
+                    else:
+                        if state == "WAITING_FOR_WORK" and report.get("admitted"):
+                            break
         return self.halt_reason() is None
 
     def finish(self, state: str, reason: str) -> int:
@@ -1002,11 +1473,7 @@ class Controller:
     async def _run(self) -> int:
         self.journal("CONTROLLER_STARTED", pid=self.pid, code_sha=self.code_sha)
         await self.set_state("STARTING")
-        if self.continuous:
-            from src.solana.wallets import register
-
-            report = await register.sync_register(self.wallet_sessions, self.clock())
-            self.journal("REGISTER_SYNCED", **report)
+        synced = not self.continuous
         while True:
             if self.discovery_error is not None:
                 return await self._stopped()
@@ -1014,6 +1481,12 @@ class Controller:
                 await self.set_state("STOPPED", "STOP_REQUESTED")
                 return self.finish("STOPPED", "STOP_REQUESTED")
             try:
+                if not synced:
+                    from src.solana.wallets import register
+
+                    report = await register.sync_register(self.wallet_sessions, self.clock())
+                    self.journal("REGISTER_SYNCED", **report)
+                    synced = True
                 code = await self._round()
             except SeriesRefused as refused:
                 stopped = refused.code in ("SERIES_REVOKED", "SERIES_EXPIRED")
@@ -1025,6 +1498,16 @@ class Controller:
                     return await self._stopped()
                 continue
             except Exception as error:  # noqa: BLE001 - every unexpected fault ends it
+                if transient_fault(error):
+                    # A database or ledger that is away (a restart, a Mac waking
+                    # up): back off and check everything again, never ERROR.
+                    reason = f"DATABASE_UNAVAILABLE:{type(error).__name__}"[:60]
+                    self.journal(
+                        "TRANSIENT_FAULT", error=type(error).__name__, text=str(error)[:200]
+                    )
+                    if not await self._recover(reason):
+                        return await self._stopped()
+                    continue
                 reason = f"UNEXPECTED:{type(error).__name__}"
                 self.journal("UNEXPECTED", error=type(error).__name__, text=str(error)[:200])
                 await self.set_state("ERROR", reason)
@@ -1036,6 +1519,7 @@ class Controller:
         """A transient fault: back off and check again; after the last backoff,
         the next UTC day. False when a stop came while waiting."""
         self.faults_in_row += 1
+        self.recoveries += 1
         if self.faults_in_row > len(RECOVERY_BACKOFF_SECONDS):
             self.faults_in_row = 0
             return await self.pause(
@@ -1056,26 +1540,40 @@ class Controller:
         if self.continuous:
             from src.solana.wallets import register
 
+            # New wallets first: the intake runs every round, whatever is still
+            # open (bounded per day and per month or series, idempotent).
+            await self._intake(self.clock())
             async with self.wallet_sessions() as session:
                 intake = await register.series_batches(session, self.series_id)
+            self.intake_batches = set(intake)
             self.batch_ids = [*self.batch_ids, *[b for b in intake if b not in self.batch_ids]]
         progress = None
         self.batch_id = None
-        for batch in self.batch_ids:  # in order: the first with open items
-            progress = await en.batch_progress(self.wallet_sessions, batch)
-            if progress is not None and any(
-                progress["items"].get(state) for state in en.OPEN_STATES
-            ):
-                self.batch_id = batch
-                break
+        if self.continuous:
+            open_batches = await open_batches_of(self.wallet_sessions, self.batch_ids)
+            if open_batches:
+                self.batch_id = fair_pick(open_batches, self.served, self.intake_batches)
+        else:
+            for batch in self.batch_ids:  # in order: the first with open items
+                progress = await en.batch_progress(self.wallet_sessions, batch)
+                if progress is not None and any(
+                    progress["items"].get(state) for state in en.OPEN_STATES
+                ):
+                    self.batch_id = batch
+                    break
         if self.batch_id is None and self.continuous:
-            return await self._intake_or_wait()
+            return await self._wait_for_work()
         if self.batch_id is None:
             self.batch_id = self.batch_ids[-1] if self.batch_ids else None
             await self.set_state("STOPPED", "BATCH_COMPLETE", batch=progress)
             return self.finish("STOPPED", "BATCH_COMPLETE")
         status = await self.budget.status()
-        windows = await self.budget.approvals_with_prefix(f"{self.series_id}_W")
+        now = self.clock()
+        windows = [
+            row
+            for prefix in window_prefixes(self.series_id, now)
+            for row in await self.budget.approvals_with_prefix(prefix)
+        ]
         for window in windows:
             if window["state"] not in (ApprovalState.ISSUED, ApprovalState.ACTIVE):
                 continue
@@ -1091,16 +1589,27 @@ class Controller:
             self.journal("WINDOW_LEFT_OPEN_EXPIRED", window_id=window["approval_id"])
         now = self.clock()
         room = allowance(status, windows, self.terms, now)
-        if room["caps"]["SERIES_TOTAL"] < MIN_WINDOW_CREDITS:
+        if "SERIES_TOTAL" in room["caps"] and room["caps"]["SERIES_TOTAL"] < MIN_WINDOW_CREDITS:
             await self.set_state("STOPPED", "SERIES_CREDITS_SPENT", budget=room)
             return self.finish("STOPPED", "SERIES_CREDITS_SPENT")
         if room["caps"]["BILLING"] < MIN_WINDOW_CREDITS:
+            if self.permanent:
+                # No running period (or it is spent): wait for the next one the
+                # ledger registers, look again every hour; never stop.
+                ok = await self.pause(
+                    min(next_midnight(now), now + timedelta(hours=1)),
+                    "WAITING_FOR_BUDGET",
+                    "BUDGET:BILLING",
+                    budget=room,
+                )
+                return None if ok else await self._stopped()
             await self.set_state("STOPPED", "BILLING_PERIOD_END", budget=room)
             return self.finish("STOPPED", "BILLING_PERIOD_END")
         windows_cap = int(self.terms.get("max_windows_per_day", MAX_WINDOWS_PER_DAY))
         if room["available"] < MIN_WINDOW_CREDITS or room["windows_today"] >= windows_cap:
+            until = next_month(now) if room["binding"] == "OPERATION_MONTH" else next_midnight(now)
             ok = await self.pause(
-                next_midnight(now), "WAITING_FOR_BUDGET", f"BUDGET:{room['binding']}", budget=room
+                until, "WAITING_FOR_BUDGET", f"BUDGET:{room['binding']}", budget=room
             )
             return None if ok else await self._stopped()
         if self.cooldowns[now.date()] >= MAX_COOLDOWNS_PER_DAY:
@@ -1128,19 +1637,34 @@ class Controller:
             await self.set_state("ERROR", reason)
             return self.finish("ERROR", reason)
         await self._confirm_clock(reading, status)
-        number = len(windows) + 1
+        issued_at = self.clock()
+        if self.permanent:
+            today = [
+                w
+                for w in windows
+                if str(w["approval_id"]).startswith(f"{self.series_id}_W{issued_at:%Y%m%d}")
+            ]
+            number = 1 + max((int(str(w["approval_id"])[-2:]) for w in today), default=0)
+        else:
+            number = len(windows) + 1
         spec = window_spec(
             self.series_id,
             number,
             credits=credits,
-            wallets=int(self.terms["wallets"]),
-            now=self.clock(),
+            wallets=int(self.terms.get("window_wallets") or self.terms["wallets"]),
+            now=issued_at,
             issued_by=OPERATOR,
         )
         await self.budget.issue(spec)
         await self.budget.activate(spec.approval_id, actor=OPERATOR)
         self.window_id = spec.approval_id
-        self.journal("WINDOW_STARTED", window_id=spec.approval_id, credits=spec.credit_limit)
+        self.served[self.batch_id] = issued_at
+        self.journal(
+            "WINDOW_STARTED",
+            window_id=spec.approval_id,
+            credits=spec.credit_limit,
+            batch_id=str(self.batch_id),
+        )
         await self.set_state("RUNNING", None, window_credits=spec.credit_limit, budget=room)
         try:
             outcome = await self.executor(
@@ -1162,13 +1686,38 @@ class Controller:
         )
         self.window_id = None
         if self.continuous:
-            from src.solana.wallets import register
-
-            try:
-                await register.refresh_states(self.wallet_sessions, self.clock())
-            except Exception as error:  # noqa: BLE001 - a stale state is not a fault
-                self.journal("REGISTER_REFRESH_FAILED", error=type(error).__name__)
+            await self._after_window(spec.approval_id, outcome)
         return await self._after(outcome)
+
+    async def _after_window(self, window_id: str, outcome: WindowOutcome) -> None:
+        """The register's states and the day's analysis figures after a window
+        (a stale figure is not a fault: the next window writes it again)."""
+        from src.solana.wallets import register
+
+        now = self.clock()
+        try:
+            await register.refresh_states(self.wallet_sessions, now)
+        except Exception as error:  # noqa: BLE001 - a stale state is not a fault
+            self.journal("REGISTER_REFRESH_FAILED", error=type(error).__name__)
+        try:
+            used = await self._window_used(window_id)
+            await record_window(
+                self.wallet_sessions,
+                now,
+                reserved=used,
+                summary=outcome.summary,
+                stop_reason=outcome.stop_reason,
+                fixture=self.is_fixture,
+            )
+        except Exception as error:  # noqa: BLE001 - see above
+            self.journal("ANALYSIS_FIGURES_FAILED", error=type(error).__name__)
+
+    async def _window_used(self, window_id: str) -> int:
+        status = await self.budget.status()
+        for counter in status["counters"]:
+            if counter["kind"] == "APPROVAL" and counter["key"] == window_id:
+                return int(counter["reserved_used"])
+        return 0
 
     async def _handover_wallets(self) -> int:
         bound = batch_ids_of(self.terms)
@@ -1185,26 +1734,38 @@ class Controller:
                 ).scalar_one()
             )
 
-    async def _intake_or_wait(self) -> int | None:
-        """No open item: take new wallets in (bounded, idempotent) or wait for
-        work. An empty queue never ends a continuous series."""
+    async def _intake(self, now: datetime) -> dict[str, Any]:
+        """Take new wallets in (bounded, idempotent, no provider call). The
+        operation counts its own intake per calendar month; a series over its
+        whole run, handed-over batches included."""
         from src.solana.wallets import register
         from src.solana.wallets.discovery import bump_day
 
         terms = dict(self.terms["continuous"])
-        now = self.clock()
         await register.refresh_states(self.wallet_sessions, now)
-        handover = await self._handover_wallets()
+        if self.permanent:
+            limit = int(terms["month_wallets"])
+            since: datetime | None = datetime(now.year, now.month, 1, tzinfo=UTC)
+            cap = "MONTH_WALLET_CAP"
+        else:
+            limit = max(0, int(self.terms["wallets"]) - await self._handover_wallets())
+            since, cap = None, "SERIES_WALLET_CAP"
         report = await register.admit(
             self.wallet_sessions,
             series_id=self.series_id,
             now=now,
             day_wallets=int(terms["day_wallets"]),
-            total_wallets=max(0, int(self.terms["wallets"]) - handover),
+            total_wallets=limit,
             comparison_share=float(terms["comparison_share"]),
             fixture=self.is_fixture,
+            since=since,
+            total_cap_reason=cap,
         )
-        self.journal("INTAKE", **report)
+        self.last_intake, self.last_intake_at = report, now
+        reason = None if report["admitted"] else str(report.get("reason") or "NO_NEW_WORK")
+        if report["admitted"] or reason != self._intake_reason:
+            self.journal("INTAKE", **report)
+        self._intake_reason = reason
         if report["admitted"]:
             async with self.wallet_sessions.begin() as session:
                 await bump_day(
@@ -1215,9 +1776,15 @@ class Controller:
                     tasks_created=int(report["items"]),
                     fixture=self.is_fixture,
                 )
-            return None
+        return report
+
+    async def _wait_for_work(self) -> int | None:
+        """No open item anywhere: wait for work (the intake keeps looking while
+        it waits). An empty queue never ends a continuous operation."""
+        report = self.last_intake or {}
         ok = await self.pause(
-            now + timedelta(seconds=float(terms["work_recheck_seconds"])),
+            self.clock()
+            + timedelta(seconds=float(self.terms["continuous"]["work_recheck_seconds"])),
             "WAITING_FOR_WORK",
             str(report.get("reason") or "NO_NEW_WORK"),
             intake=report,
@@ -1248,6 +1815,8 @@ class Controller:
             self.faults_in_row = 0
             return None  # the next round reads the budget again and waits if spent
         if reason.startswith("BUDGET:") and code in BUDGET_END:
+            if self.permanent:  # the next round waits for the next period
+                return None
             await self.set_state("STOPPED", "BILLING_PERIOD_END")
             return self.finish("STOPPED", "BILLING_PERIOD_END")
         if reason in RATE_LIMITED:
@@ -1507,6 +2076,17 @@ def _parser() -> Any:
     issue.add_argument(
         "--discovery-day-credits", type=int, help="continuous series: DISCOVERY credits a day"
     )
+    issue.add_argument("--month-credits", type=int, help="operation: WALLET_INTEL a month")
+    issue.add_argument("--month-wallets", type=int, help="operation: intake a month")
+    issue.add_argument(
+        "--discovery-month-credits", type=int, help="operation: DISCOVERY credits a month"
+    )
+    bind = commands.add_parser(
+        "bind-code", help="operation: bind the running checkout's commit (audited event)"
+    )
+    bind.add_argument("--series-id", required=True)
+    bind.add_argument("--confirm-series-id", required=True)
+    bind.add_argument("--operator", required=True)
     revoke = commands.add_parser("revoke", help="end the series for good")
     revoke.add_argument("--series-id", required=True)
     revoke.add_argument("--confirm-series-id", required=True)
@@ -1597,7 +2177,10 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             windows = await ledger.approvals_with_prefix(f"{args.series_id}_W")
             _print(allowance(await ledger.status(), windows, info["provenance"], datetime.now(UTC)))
             return 0
-        if args.command in ("issue", "revoke") and args.confirm_series_id != args.series_id:
+        if (
+            args.command in ("issue", "revoke", "bind-code")
+            and args.confirm_series_id != args.series_id
+        ):
             raise SeriesRefused("SERIES_ID_NOT_CONFIRMED")
         if args.command == "revoke":
             await ledger.finish(
@@ -1606,10 +2189,64 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             _print(await approval_record(ledger, args.series_id))
             return 0
         code_sha = code_version(environ)
+        if args.command == "bind-code":
+            record = await approval_record(ledger, args.series_id)
+            if record is None or not profile_of(args.series_id).permanent:
+                raise SeriesRefused("NOT_AN_OPERATION")
+            terms = dict(record["provenance"])
+            # The new code must read the same policy, or it needs a new approval.
+            try:
+                same = expected_terms(args.series_id, terms, str(terms.get("code_sha"))) == terms
+            except (ValueError, TypeError, SeriesRefused):
+                same = False
+            if not same:
+                raise SeriesRefused("POLICY_CHANGED_NEEDS_NEW_APPROVAL")
+            if record.get("bound_code") == code_sha:
+                raise SeriesRefused("CODE_ALREADY_BOUND")
+            await ledger.record_event(
+                args.series_id, event="CODE_BOUND", actor=args.operator[:80], detail=code_sha
+            )
+            _print(await approval_record(ledger, args.series_id))
+            return 0
         if args.command == "issue":
             if await series_in_force(ledger, other_than=args.series_id):
                 raise SeriesRefused("ANOTHER_SERIES_IN_FORCE")
             batches = [UUID(item) for item in args.batch_ids]
+            if profile_of(args.series_id).permanent:
+                for batch in batches:
+                    progress = await en.batch_progress(context.wallet_sessions, batch)
+                    if progress is None or not progress["items_total"]:
+                        raise SeriesRefused("BATCH_UNKNOWN")
+                missing = [
+                    name
+                    for name in (
+                        "month_credits",
+                        "month_wallets",
+                        "day_wallets",
+                        "discovery_day_credits",
+                        "discovery_month_credits",
+                    )
+                    if getattr(args, name) is None
+                ]
+                if missing:
+                    raise SeriesRefused(f"OPERATION_NEEDS:{','.join(missing)}"[:60])
+                await ledger.issue(
+                    operation_spec(
+                        args.series_id,
+                        code_sha=code_sha,
+                        batch_ids=batches,
+                        starts_at=datetime.now(UTC),
+                        issued_by=args.operator[:80],
+                        day_credits=args.day_credits,
+                        month_credits=args.month_credits,
+                        day_wallets=args.day_wallets,
+                        month_wallets=args.month_wallets,
+                        discovery_day_credits=args.discovery_day_credits,
+                        discovery_month_credits=args.discovery_month_credits,
+                    )
+                )
+                _print(await approval_record(ledger, args.series_id))
+                return 0
             if not batches and not profile_of(args.series_id).continuous:
                 raise SeriesRefused("SERIES_BATCHES_INVALID")
             wallets_total = 0
@@ -1644,8 +2281,11 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             raise SeriesRefused("ANOTHER_CONTROLLER_RUNNING")
         if await series_in_force(ledger, other_than=args.series_id):
             raise SeriesRefused("ANOTHER_SERIES_IN_FORCE")
+        permanent = profile_of(args.series_id).permanent
         with single_controller(directory):
-            abandoned = start_check(directory, acknowledge_error=args.acknowledge_error)
+            abandoned = start_check(
+                directory, acknowledge_error=args.acknowledge_error, resume_crashed=permanent
+            )
             if abandoned is not None:
                 append_journal(
                     directory / JOURNAL_FILE,
@@ -1653,7 +2293,9 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
                         "event": "WINDOW_ENDED",
                         "at": datetime.now(UTC),
                         "window_id": abandoned,
-                        "stop_reason": "CONTROLLER_RESTARTED_ACKNOWLEDGED",
+                        "stop_reason": "CONTROLLER_RESTARTED_ACKNOWLEDGED"
+                        if args.acknowledge_error
+                        else "CONTROLLER_RESTARTED_AFTER_CRASH",
                     },
                 )
             sessions = ledger.sessions
@@ -1727,6 +2369,10 @@ __all__ = [
     "WindowOutcome",
     "allowance",
     "check_series",
+    "fair_pick",
+    "operation_spec",
+    "operation_terms",
+    "transient_fault",
     "main",
     "real_window",
     "run",

@@ -1090,6 +1090,58 @@ class SharedBudget:
             for row in rows
         ]
 
+    # An approval that stays in force (an unbounded, revocable operation) records
+    # its later operator decisions as events on itself: append-only, with actor
+    # and time, never a change of its stored terms (so its digest never moves).
+    RECORDABLE_EVENTS: Final = frozenset({"CODE_BOUND"})
+
+    async def record_event(self, approval_id: str, *, event: str, actor: str, detail: str) -> None:
+        """Append an operator decision to an ISSUED or ACTIVE approval's history."""
+        if event not in self.RECORDABLE_EVENTS:
+            raise ValueError("Not a recordable approval event")
+        if not actor.strip() or len(detail) > 300:
+            raise ValueError("An event names its actor; its detail is at most 300 characters")
+        now = self._now()
+        async with self.sessions.begin() as session:
+            await self._plan(session)
+            row = (
+                await session.execute(
+                    select(approvals.c.state)
+                    .where(approvals.c.approval_id == approval_id)
+                    .with_for_update()
+                )
+            ).one_or_none()
+            if row is None:
+                raise BudgetRefused("APPROVAL_UNKNOWN")
+            if row.state not in (ApprovalState.ISSUED, ApprovalState.ACTIVE):
+                raise BudgetRefused(f"APPROVAL_{row.state}")
+            await session.execute(
+                approval_events.insert().values(
+                    id=uuid4(),
+                    approval_id=approval_id,
+                    event=event,
+                    at=now,
+                    actor=actor[:80],
+                    detail=detail,
+                )
+            )
+
+    async def approval_events_of(self, approval_id: str) -> list[dict[str, Any]]:
+        """An approval's recorded history, oldest first (read only)."""
+        async with self.sessions() as session:
+            await self._plan(session)
+            rows = (
+                await session.execute(
+                    select(approval_events)
+                    .where(approval_events.c.approval_id == approval_id)
+                    .order_by(approval_events.c.at, approval_events.c.id)
+                )
+            ).all()
+        return [
+            {"event": row.event, "at": _stored(row.at), "actor": row.actor, "detail": row.detail}
+            for row in rows
+        ]
+
     async def confirm_clock(self, *, actor: str, stated: datetime) -> datetime:
         """An operator confirms the current time after a long, unvouched gap.
 

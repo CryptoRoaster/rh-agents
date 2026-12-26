@@ -1086,7 +1086,7 @@ const QUERY: Record<string, RegExp> = {
     /^(ALL|SUFFICIENT|EVALUABLE|INSUFFICIENT|HISTORY_COMPLETE|SELLS_WITHOUT_BUY|OPEN_POSITIONS|ENRICHED)$/,
   trader_role: /^(ALL|REGISTERED|NOT_REGISTERED|BOT_LIKE|SELECTED)$/,
   trader_status:
-    /^(ALL|NEW|RECURRING|IN_ANALYSIS|PENDING|SUFFICIENT|INCOMPLETE|BOT_LIKE)$/,
+    /^(ALL|NEW|RECURRING|IN_ANALYSIS|PENDING|SUFFICIENT|INCOMPLETE|BOT_LIKE|ACTIVE|ANALYSED|REFRESH_DUE)$/,
   order: /^(asc|desc)$/,
 };
 
@@ -1594,7 +1594,10 @@ export type TraderStatus =
   | "PENDING"
   | "SUFFICIENT"
   | "INCOMPLETE"
-  | "BOT_LIKE";
+  | "BOT_LIKE"
+  | "ACTIVE"
+  | "ANALYSED"
+  | "REFRESH_DUE";
 export type TraderQuality =
   | "ALL"
   | "SUFFICIENT"
@@ -1768,6 +1771,7 @@ export interface OperationDiscovery {
   reconnects: number;
   trades_new: number;
   traders_new: number;
+  late_notifications?: number;
   errors: Record<string, number>;
   reporting?: boolean;
 }
@@ -1784,6 +1788,10 @@ export interface OperationController {
   current_wallet?: string | null;
   current_mint?: string | null;
   resume_at?: string | null;
+  mode?: "PERMANENT" | "SERIES" | string;
+  recoveries?: number;
+  database_fault?: string | null;
+  last_intake_at?: string | null;
 }
 
 export interface OperationGrowth {
@@ -1846,5 +1854,64 @@ export interface WalletOperation {
   growth?: OperationGrowth;
   history?: OperationDay[];
   discovery_budget?: OperationBudget;
+  operation?: PermanentOperation | null;
   markets?: Record<string, number>;
+}
+
+// Wallet schema 8 (RH-PERMANENT-WALLET-INTELLIGENCE-01): lifecycle,
+// populations, queue, analysis, growth origin, budget, efficiency, quality.
+export interface PermanentOperation {
+  lifecycle: Record<string, number>;
+  populations: {
+    register: number;
+    traders: number;
+    wallets: number;
+    not_wallets: number;
+    by_kind: Record<string, number>;
+    roles: Record<string, number>;
+  };
+  new_traders_24h: number;
+  origin: {
+    total: Record<string, number>;
+    by_day: Array<{ day: string } & Record<string, number | string>>;
+  };
+  queue: {
+    items: Record<string, number>;
+    open_items: number;
+    open_wallets: number;
+    in_analysis: string[];
+  };
+  analysis: {
+    last_success_at: string | null;
+    windows_today: number;
+    trades_added_today: number;
+  };
+  budget: {
+    enrichment_reserved_today: number;
+    enrichment_requests_today: number;
+    billed_today: number | null;
+  };
+  efficiency: {
+    days: number;
+    reserved_per_new_wallet: number | null;
+    reserved_per_added_trade: number | null;
+    reserved_per_newly_sufficient_wallet: number | null;
+    avoided_requests: number;
+    cache_hit_rate: number | null;
+    enrichment_reserved: number;
+    enrichment_requests: number;
+    discovery_reserved: number;
+    basis: string;
+  };
+  quality: {
+    sufficient: number;
+    partial: number;
+    missing_cost_basis: number;
+    items_failed_or_skipped: number;
+    transactions: Record<string, number>;
+    unsupported_7d: number;
+    became_sufficient_by_day: Array<{ day: string; wallets: number }>;
+    selection_bias: string;
+  };
+  pumpswap_program: string;
 }

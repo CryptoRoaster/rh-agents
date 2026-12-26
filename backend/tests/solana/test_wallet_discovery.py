@@ -351,9 +351,9 @@ async def test_a_trader_that_cannot_sign_is_kept_and_never_taken_in(wallet_sessi
 async def test_the_register_sync_unifies_both_stocks_and_counts_each_address_once(wallet_sessions):
     await seed_default(wallet_sessions)  # WALLET's journal sell
     first = await rg.sync_register(wallet_sessions, T0)
-    assert first == {"addresses": 1, "new": 1, "roles_added": 1}
+    assert first == {"addresses": 1, "new": 1, "roles_added": 1, "became_sufficient": 0}
     second = await rg.sync_register(wallet_sessions, T0 + timedelta(minutes=5))
-    assert second == {"addresses": 1, "new": 0, "roles_added": 0}
+    assert second == {"addresses": 1, "new": 0, "roles_added": 0, "became_sufficient": 0}
     view = await operation_status(wallet_sessions, now=lambda: T0 + timedelta(minutes=5))
     assert view["growth"]["unique_addresses"] == 1 and view["growth"]["traders"] == 1
 
@@ -809,7 +809,10 @@ async def test_the_discovery_reserves_per_connection_under_its_day_approval_and_
     used = {(c["kind"], c["key"]): c["reserved_used"] for c in status["counters"]}
     assert used[("CONSUMER_DAY", f"{rig.clock().date()}:{Consumer.DISCOVERY.value}")] == 205
     (day,) = await rows(wallet_sessions, discovery_days)
-    assert (day.credits_reserved, str(day.credits_estimated)) == (41, "5.000")
+    # Reserved credits count when reserved (the running sessions included), so
+    # the day row equals the ledger's DISCOVERY share use; the estimate comes
+    # with the settled session only.
+    assert (day.credits_reserved, str(day.credits_estimated)) == (205, "5.000")
     assert await es.series_in_force(rig.budget, other_than="RH_WALLET_ENRICHMENT_SERIES_04") == [
         SERIES
     ]  # the day approval is not a series of its own
@@ -882,8 +885,11 @@ class FakeLedger:
         self.allow -= 1
         return object()
 
-    async def settle_session(self, reservation: Any, *, received_bytes: int, outcome: str) -> None:
+    async def settle_session(
+        self, reservation: Any, *, received_bytes: int, outcome: str, messages: int = 0
+    ) -> None:
         self.settled.append((received_bytes, outcome))
+        self.messages = getattr(self, "messages", 0) + messages
 
 
 def notification(subscription: int, label: str, slot: int, payloads: list[bytes]) -> dict[str, Any]:

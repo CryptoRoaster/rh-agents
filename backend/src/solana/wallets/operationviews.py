@@ -27,14 +27,21 @@ from src.solana.wallets.sql import (
     analysis_queue,
     discovery_days,
     discovery_markets,
+    enrichment_items,
     enrichment_state,
+    operation_days,
+    trade_tx,
     trades,
     wallet_activity,
+    wallet_lifecycle,
     wallet_roles,
     wallets,
 )
 
 DISCOVERY_SCHEMA: Final = 7
+LIFECYCLE_SCHEMA: Final = 8
+EFFICIENCY_DAYS: Final = 7
+PUMPSWAP_PROGRAM: Final = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
 NOT_REPORTING_SECONDS: Final = 300
 HISTORY_DAYS: Final = 30
 CREATOR_ROLES: Final = ("CURVE_CREATOR", "EVENT_CREATOR", "CREATE_SIGNER_CLAIMED")
@@ -95,6 +102,9 @@ async def operation_status(
         growth = await _growth(session, current)
         history = await _history(session, today)
         budget = await _discovery_budget(session, today)
+        permanent = (
+            await _permanent(session, current, today) if version >= LIFECYCLE_SCHEMA else None
+        )
         markets = dict(
             (
                 await session.execute(
@@ -117,6 +127,7 @@ async def operation_status(
         "growth": growth,
         "history": history,
         "discovery_budget": budget,
+        "operation": permanent,
         "markets": {str(key): int(value) for key, value in markets.items()},
         "basis": {
             "new": "first received by this system (first_known_at); the database import "
@@ -125,6 +136,14 @@ async def operation_status(
             "credits": "reserved (ledger), estimated (1 + 2 per started 0.1 MB) and billed "
             "(unknown until the provider states it) are kept apart",
             "history": "only days with real records; nothing is back-filled",
+            "populations": "register = every distinct address with any role (traders, "
+            "creators, funders, ...); traders = addresses with a decoded trade; wallets = "
+            "traders that can sign (PDAs and token accounts are kept apart)",
+            "origin": "a trader's growth origin is the source of its first received trade: "
+            "the live market observation (stream:), the history enrichment (provider:) or "
+            "a historical import (recorded journals and pilots)",
+            "billed": "never estimated into a figure: the provider states it; the request "
+            "count (one reservation each) is shown as the basis",
         },
     }
 
@@ -162,6 +181,11 @@ def _controller(state: Any, current: datetime) -> dict[str, Any]:
         "current_mint": state.current_mint,
         "resume_at": detail.get("resume_at"),
         "intake": detail.get("intake"),
+        "mode": detail.get("mode") or "SERIES",
+        "recoveries": int(detail.get("recoveries") or 0),
+        "database_fault": detail.get("database_fault"),
+        "last_intake_at": detail.get("last_intake_at"),
+        "budget": detail.get("budget"),
         "discovery": discovery,
     }
 
@@ -364,4 +388,213 @@ async def _discovery_budget(session: AsyncSession, today: date) -> dict[str, Any
     }
 
 
-__all__ = ["DISCOVERY_SCHEMA", "next_step", "operation_status"]
+def origin_of(source_key: str) -> str:
+    if source_key.startswith(LIVE_PREFIX):
+        return "MARKET_OBSERVATION"
+    if source_key.startswith("provider:"):
+        return "HISTORY_ENRICHMENT"
+    return "HISTORICAL_IMPORT"
+
+
+def _ratio(numerator: int, denominator: int, digits: int = 1) -> float | None:
+    return round(numerator / denominator, digits) if denominator else None
+
+
+async def _permanent(session: AsyncSession, current: datetime, today: date) -> dict[str, Any]:
+    """The permanent operation's figures (schema 8): lifecycle, populations,
+    queue, analysis, origin of growth, quality, budget and efficiency."""
+    lifecycle = {
+        str(key): int(value)
+        for key, value in (
+            await session.execute(
+                select(wallet_lifecycle.c.lifecycle, func.count()).group_by(
+                    wallet_lifecycle.c.lifecycle
+                )
+            )
+        )
+        .tuples()
+        .all()
+    }
+    roles = {
+        str(key): int(value)
+        for key, value in (
+            await session.execute(
+                select(
+                    wallet_roles.c.role, func.count(func.distinct(wallet_roles.c.address))
+                ).group_by(wallet_roles.c.role)
+            )
+        )
+        .tuples()
+        .all()
+    }
+    kinds = {
+        str(key): int(value)
+        for key, value in (
+            await session.execute(
+                select(wallet_activity.c.address_kind, func.count()).group_by(
+                    wallet_activity.c.address_kind
+                )
+            )
+        )
+        .tuples()
+        .all()
+    }
+    items = {
+        str(key): int(value)
+        for key, value in (
+            await session.execute(
+                select(enrichment_items.c.state, func.count()).group_by(enrichment_items.c.state)
+            )
+        )
+        .tuples()
+        .all()
+    }
+    open_wallets = await _scalar(
+        session,
+        select(func.count(func.distinct(enrichment_items.c.wallet))).where(
+            enrichment_items.c.state.in_(("PENDING", "LISTED"))
+        ),
+    )
+    in_analysis = [
+        str(row)
+        for row in (
+            await session.execute(
+                select(enrichment_items.c.wallet)
+                .where(enrichment_items.c.state == "LISTED")
+                .distinct()
+                .limit(10)
+            )
+        ).scalars()
+    ]
+    last_analysis = (
+        await session.execute(
+            select(func.max(enrichment_items.c.updated_at)).where(
+                enrichment_items.c.state == "DONE"
+            )
+        )
+    ).scalar()
+    firsts = (
+        await session.execute(
+            select(wallet_activity.c.first_known_at, wallet_activity.c.first_source_key)
+        )
+    ).all()
+    origin_total: dict[str, int] = defaultdict(int)
+    origin_by_day: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    start = today - timedelta(days=HISTORY_DAYS - 1)
+    for row in firsts:
+        origin = origin_of(str(row.first_source_key))
+        origin_total[origin] += 1
+        day = _day(row.first_known_at)
+        if day >= start:
+            origin_by_day[day.isoformat()][origin] += 1
+    since_24h = sum(
+        1
+        for row in firsts
+        if (current - (_aware(row.first_known_at) or current)).total_seconds() <= 24 * 3600
+    )
+    week = today - timedelta(days=EFFICIENCY_DAYS - 1)
+    days = (
+        await session.execute(select(operation_days).where(operation_days.c.day >= start))
+    ).all()
+    enrich = [r for r in days if r.kind == "ENRICHMENT"]
+    quality_by_day = {
+        r.day.isoformat(): int(r.wallets_sufficient) for r in days if r.kind == "LIFECYCLE"
+    }
+
+    def total(rows: Any, name: str, since: date | None = None) -> int:
+        return sum(int(getattr(r, name)) for r in rows if since is None or r.day >= since)
+
+    enrich_today = [r for r in enrich if r.day == today]
+    disc = (
+        await session.execute(
+            select(discovery_days).where(
+                discovery_days.c.day >= week, discovery_days.c.source == "HELIUS_LOGS"
+            )
+        )
+    ).all()
+    disc_reserved = sum(int(r.credits_reserved) for r in disc)
+    disc_new = sum(int(r.traders_new) for r in disc)
+    reserved = total(enrich, "credits_reserved", week)
+    known = total(enrich, "transactions_known", week) + total(enrich, "cache_hits", week)
+    fetched = total(enrich, "transactions_fetched", week)
+    skipped = total(enrich, "listings_skipped", week)
+    sufficient_week = sum(v for k, v in quality_by_day.items() if k >= week.isoformat())
+    classification = {
+        str(key): int(value)
+        for key, value in (
+            await session.execute(
+                select(trade_tx.c.classification, func.count()).group_by(trade_tx.c.classification)
+            )
+        )
+        .tuples()
+        .all()
+    }
+    quality = {
+        "sufficient": lifecycle.get("SUFFICIENT", 0),
+        "partial": lifecycle.get("PARTIAL", 0),
+        "missing_cost_basis": await _scalar(
+            session,
+            select(func.count())
+            .select_from(wallet_lifecycle)
+            .where(wallet_lifecycle.c.sells_without_buy > 0),
+        ),
+        "items_failed_or_skipped": items.get("FAILED", 0) + items.get("SKIPPED", 0),
+        "transactions": classification,
+        "unsupported_7d": total(enrich, "tx_unsupported", week),
+        "became_sufficient_by_day": [
+            {"day": key, "wallets": value} for key, value in sorted(quality_by_day.items())
+        ],
+        "selection_bias": "the live discovery watches the markets it picks (rewatch, fresh "
+        "launches and a seeded comparison sample): wallets of unwatched markets are "
+        "under-represented",
+    }
+    return {
+        "lifecycle": lifecycle,
+        "populations": {
+            "register": await _scalar(session, select(func.count()).select_from(wallets)),
+            "traders": sum(kinds.values()),
+            "wallets": kinds.get("SIGNING_KEY", 0),
+            "not_wallets": sum(v for k, v in kinds.items() if k != "SIGNING_KEY"),
+            "by_kind": kinds,
+            "roles": roles,
+        },
+        "new_traders_24h": since_24h,
+        "origin": {
+            "total": dict(origin_total),
+            "by_day": [{"day": key, **value} for key, value in sorted(origin_by_day.items())],
+        },
+        "queue": {
+            "items": items,
+            "open_items": items.get("PENDING", 0) + items.get("LISTED", 0),
+            "open_wallets": open_wallets,
+            "in_analysis": in_analysis,
+        },
+        "analysis": {
+            "last_success_at": _iso(last_analysis),
+            "windows_today": total(enrich_today, "windows"),
+            "trades_added_today": total(enrich_today, "trades_added"),
+        },
+        "budget": {
+            "enrichment_reserved_today": total(enrich_today, "credits_reserved"),
+            "enrichment_requests_today": total(enrich_today, "requests"),
+            "billed_today": None,
+        },
+        "efficiency": {
+            "days": EFFICIENCY_DAYS,
+            "reserved_per_new_wallet": _ratio(disc_reserved, disc_new),
+            "reserved_per_added_trade": _ratio(reserved, total(enrich, "trades_added", week)),
+            "reserved_per_newly_sufficient_wallet": _ratio(reserved, sufficient_week),
+            "avoided_requests": known + skipped,
+            "cache_hit_rate": _ratio(known, known + fetched, 3),
+            "enrichment_reserved": reserved,
+            "enrichment_requests": total(enrich, "requests", week),
+            "discovery_reserved": disc_reserved,
+            "basis": "reserved credits (ledger), 7 UTC days; avoided = transactions already "
+            "stored or cached plus token-account listings skipped; billed credits unknown",
+        },
+        "quality": quality,
+        "pumpswap_program": PUMPSWAP_PROGRAM,
+    }
+
+
+__all__ = ["DISCOVERY_SCHEMA", "LIFECYCLE_SCHEMA", "next_step", "operation_status", "origin_of"]
