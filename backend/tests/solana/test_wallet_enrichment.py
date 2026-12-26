@@ -905,7 +905,7 @@ def test_series_terms_refuse_caps_above_the_order():
         )
     with pytest.raises(es.SeriesRefused, match="SERIES_NOT_OPEN_IN_CODE"):
         es.series_spec(
-            "RH_WALLET_ENRICHMENT_SERIES_03",
+            "RH_WALLET_ENRICHMENT_SERIES_04",
             code_sha=SHA,
             batch_id=batch,
             starts_at=T0,

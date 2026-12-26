@@ -75,6 +75,7 @@ from src.solana.wallets.sql import (
     service_labels,
     service_roles,
     sources,
+    wallet_activity,
     wallet_roles,
     wallets,
 )
@@ -556,11 +557,31 @@ async def refresh_wallets(session: AsyncSession, addresses: Iterable[str], now: 
                 .scalars()
                 .all()
             )
+        # A trader's sightings are its trades (`wi_wallet_activity`), not only
+        # the first trade per source its role rests on.
+        traded = {
+            str(row.address): row
+            for row in (
+                await session.execute(
+                    select(
+                        wallet_activity.c.address,
+                        wallet_activity.c.first_trade_at,
+                        wallet_activity.c.last_trade_at,
+                    ).where(wallet_activity.c.chain == CHAIN, wallet_activity.c.address.in_(chunk))
+                )
+            ).all()
+        }
         for address, items in grouped.items():
             known = [_utc(item.known_at) for item in items]
+            seen = summarise_roles(items, withdrawn)
+            if address in traded:
+                activity = traded[address]
+                firsts = [v for v in (seen["first_seen_at"], _utc(activity.first_trade_at)) if v]
+                lasts = [v for v in (seen["last_seen_at"], _utc(activity.last_trade_at)) if v]
+                seen["first_seen_at"], seen["last_seen_at"] = min(firsts), max(lasts)
             values = {
                 "address_kind": address_kind(address, mints=mints, curves=curves),
-                **summarise_roles(items, withdrawn),
+                **seen,
                 "first_known_at": min(known),  # type: ignore[type-var]
                 "last_known_at": max(known),  # type: ignore[type-var]
                 "roles": sorted({item.role for item in items}),

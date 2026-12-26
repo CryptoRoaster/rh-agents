@@ -1,0 +1,280 @@
+"""The continuous wallet operation's discovery side inside the controller
+(RH-CONTINUOUS-WALLET-DISCOVERY-01).
+
+`DiscoveryLedger` is the discovery's only way to the provider budget: one
+approval per UTC day (`<series>_D<YYYYMMDD>`, scope `WALLET_DISCOVERY_DAY`,
+method `websocket`, consumer DISCOVERY, at most the series' discovery day cap,
+ending with its day), one reservation per connection. Before each reservation
+it checks the series record again (revoked or expired: nothing more), and the
+smallest of: the paced day allowance, the series' discovery total, the
+ledger's DISCOVERY share, day, month and billing remainders. A refusal is a
+pause, never a fault. `run_discovery` wires the real sockets: the free
+PumpPortal feed and the Helius log stream, each failing alone.
+"""
+
+import asyncio
+import contextlib
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final
+
+from src.solana.providerbudget.ledger import (
+    HELIUS_FREE,
+    ApprovalSpec,
+    ApprovalState,
+    BudgetRefused,
+    Consumer,
+    SharedBudget,
+)
+from src.solana.wallets import discovery as dc
+
+if TYPE_CHECKING:
+    from src.solana.wallets.enrichseries import Controller
+
+OPERATOR: Final = "wallet-enrichment"
+
+
+def day_approval_id(series_id: str, now: datetime) -> str:
+    return f"{series_id}_D{now:%Y%m%d}"
+
+
+def next_midnight(now: datetime) -> datetime:
+    tomorrow = now.date() + timedelta(days=1)
+    return datetime(tomorrow.year, tomorrow.month, tomorrow.day, tzinfo=UTC)
+
+
+def discovery_caps(
+    status: Mapping[str, Any],
+    terms: Mapping[str, Any],
+    *,
+    approval_used: int,
+    series_used: int,
+    now: datetime,
+) -> dict[str, int]:
+    """What the discovery may still reserve now, by cap (the smallest binds)."""
+    plan = status["plan"]
+    day, month = now.strftime("%Y-%m-%d"), now.strftime("%Y-%m")
+    used = {(str(c["kind"]), str(c["key"])): int(c["reserved_used"]) for c in status["counters"]}
+    running = [p for p in status["billing_periods"] if p.get("running")]
+    share = plan["consumer_day_limits"].get(Consumer.DISCOVERY.value)
+    day_cap = int(terms["day_credit_limit"])
+    caps = {
+        "PACED": dc.paced_allowance(day_cap, now) - approval_used,
+        "SERIES_DISCOVERY_DAY": day_cap - approval_used,
+        "SERIES_DISCOVERY_TOTAL": int(terms["total_credit_limit"]) - series_used,
+        "CONSUMER_DAY": (0 if share is None else int(share))
+        - used.get(("CONSUMER_DAY", f"{day}:{Consumer.DISCOVERY.value}"), 0),
+        "LEDGER_DAY": int(plan["day_reserved_limit"]) - used.get(("DAY", day), 0),
+        "MONTH": int(plan["month_reserved_limit"]) - used.get(("MONTH", month), 0),
+        "BILLING": (
+            int(running[0]["reserved_limit"])
+            - used.get(("BILLING", str(running[0]["period_id"])), 0)
+            if len(running) == 1
+            else 0
+        ),
+    }
+    return {key: max(0, value) for key, value in caps.items()}
+
+
+class DiscoveryLedger:
+    """The discovery's reservations under the controller's series."""
+
+    def __init__(self, controller: "Controller") -> None:
+        self.controller = controller
+        self.last_refusal: str | None = None
+        self.binding: str | None = None
+        self._opened_at: dict[str, datetime] = {}
+
+    def _terms(self) -> dict[str, Any]:
+        return dict(self.controller.terms.get("discovery") or {})
+
+    async def _approval(self, budget: SharedBudget, now: datetime) -> str | None:
+        from src.solana.wallets.enrichseries import DISCOVERY_SCOPE, ORDER
+
+        approval_id = day_approval_id(self.controller.series_id, now)
+        info = await budget.approval(approval_id)
+        terms = self._terms()
+        if info is None:
+            ends = next_midnight(now)
+            await budget.issue(
+                ApprovalSpec(
+                    approval_id=approval_id,
+                    scope=DISCOVERY_SCOPE,
+                    provider=HELIUS_FREE,
+                    methods=(dc.WS_METHOD,),
+                    max_duration_seconds=max(1, int((ends - now).total_seconds())),
+                    wallet_limit=0,
+                    request_limit=int(terms["day_credit_limit"]) // dc.SESSION_RESERVED + 1,
+                    credit_limit=int(terms["day_credit_limit"]),
+                    starts_at=now,
+                    ends_at=ends,
+                    issued_by=OPERATOR,
+                    provenance={
+                        "series": self.controller.series_id,
+                        "day": now.date().isoformat(),
+                        "order": ORDER,
+                        "rules": dc.RULES,
+                    },
+                )
+            )
+            info = await budget.approval(approval_id)
+        if info is None:
+            return None
+        if info["state"] == ApprovalState.ISSUED:
+            await budget.activate(approval_id, actor=OPERATOR)
+        elif info["state"] != ApprovalState.ACTIVE:
+            return None
+        return approval_id
+
+    async def reserve_session(self, credits: int) -> Any | None:
+        from src.solana.wallets.enrichseries import (
+            DISCOVERY_DAY_PATTERN,
+            SeriesRefused,
+            approval_record,
+            check_series,
+        )
+
+        controller = self.controller
+        if not self._terms() or int(self._terms().get("day_credit_limit") or 0) <= 0:
+            self.last_refusal = "DISCOVERY_NOT_GRANTED"
+            return None
+        budget = controller.budget_factory()
+        now = controller.clock()
+        try:
+            check_series(
+                await approval_record(budget, controller.series_id),
+                code_sha=controller.code_sha,
+                now=now,
+            )
+        except SeriesRefused as refused:
+            self.last_refusal = refused.code
+            return None
+        try:
+            status = await budget.status()
+            days = [
+                row
+                for row in await budget.approvals_with_prefix(f"{controller.series_id}_D")
+                if DISCOVERY_DAY_PATTERN.fullmatch(str(row["approval_id"]))
+            ]
+            used = {
+                (str(c["kind"]), str(c["key"])): int(c["reserved_used"]) for c in status["counters"]
+            }
+            approval_id = day_approval_id(controller.series_id, now)
+            caps = discovery_caps(
+                status,
+                self._terms(),
+                approval_used=used.get(("APPROVAL", approval_id), 0),
+                series_used=sum(used.get(("APPROVAL", str(r["approval_id"])), 0) for r in days),
+                now=now,
+            )
+            self.binding = min(caps, key=lambda key: caps[key])
+            if caps[self.binding] < credits:
+                self.last_refusal = f"CAP:{self.binding}"
+                return None
+            opened = await self._approval(budget, now)
+            if opened is None:
+                self.last_refusal = "DAY_APPROVAL_NOT_ACTIVE"
+                return None
+            reservation = await budget.reserve(
+                consumer=Consumer.DISCOVERY,
+                approval_id=opened,
+                method=dc.WS_METHOD,
+                reserved=credits,
+                expected=credits,
+            )
+        except BudgetRefused as refused:
+            self.last_refusal = refused.code
+            return None
+        self.last_refusal = None
+        self._opened_at[str(reservation.id)] = now
+        return (budget, reservation)
+
+    async def settle_session(self, handle: Any, *, received_bytes: int, outcome: str) -> None:
+        budget, reservation = handle
+        now = self.controller.clock()
+        opened = self._opened_at.pop(str(reservation.id), now)
+        with contextlib.suppress(BudgetRefused, ValueError):
+            await budget.settle(reservation.id, sent=True, outcome=outcome[:60])
+        async with self.controller.wallet_sessions.begin() as session:
+            await dc.bump_day(
+                session,
+                now.date(),
+                dc.HELIUS_SOURCE,
+                now,
+                credits_reserved=int(reservation.reserved),
+                estimated=Decimal(dc.estimated_credits(received_bytes)),
+                connected_seconds=int((now - opened).total_seconds()),
+                fixture=self.controller.is_fixture,
+            )
+
+    async def close_day(self) -> None:
+        """At the controller's end: today's discovery approval is consumed (no
+        approval of a stopped series stays open)."""
+        budget = self.controller.budget_factory()
+        approval_id = day_approval_id(self.controller.series_id, self.controller.clock())
+        with contextlib.suppress(BudgetRefused, ValueError):
+            info = await budget.approval(approval_id)
+            if info is not None and info["state"] == ApprovalState.ACTIVE:
+                await budget.finish(approval_id, actor=OPERATOR)
+
+
+async def run_discovery(controller: "Controller", *, key_file: Path) -> None:
+    """The real discovery until the controller stops (the controller restarts
+    it after a fault; `DiscoveryFatal` ends the controller)."""
+    from src.solana.wallets.helius import load_key
+
+    status = controller.discovery_status or dc.DiscoveryStatus()
+    controller.discovery_status = status
+    ledger = DiscoveryLedger(controller)
+    endpoint = load_key(key_file)
+    # The network module only past the key file, inside the running series'
+    # controller (it checked its approval before starting this task).
+    from src.solana.live import net
+
+    stop = controller.stop_event
+    now = controller.clock()
+    await dc.seed_known_markets(controller.wallet_sessions, now, fixture=controller.is_fixture)
+    watcher = dc.TradeWatcher(
+        controller.wallet_sessions,
+        port=net.WebsocketsPort(),
+        url=lambda: endpoint.ws_url,
+        ledger=ledger,
+        source=dc.live_source(controller.series_id, fixture=controller.is_fixture),
+        status=status,
+        stop=stop,
+        fixture=controller.is_fixture,
+        clock=controller.clock,
+    )
+    feed = dc.LaunchFeed(
+        controller.wallet_sessions,
+        port=net.WebsocketsPort(),
+        status=status,
+        stop=stop,
+        fixture=controller.is_fixture,
+        clock=controller.clock,
+    )
+    tasks = [asyncio.create_task(watcher.run()), asyncio.create_task(feed.run())]
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+        for task in done:
+            error = task.exception()
+            if error is not None:
+                raise error
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        for task in tasks:
+            with contextlib.suppress(BaseException):
+                await task
+        await ledger.close_day()
+
+
+__all__ = [
+    "DiscoveryLedger",
+    "day_approval_id",
+    "discovery_caps",
+    "run_discovery",
+]

@@ -184,6 +184,11 @@ class WalletViews:
 
         return await tradeviews.measurement(self.sessions)
 
+    async def operation(self) -> dict[str, Any]:
+        from src.solana.wallets import operationviews
+
+        return await operationviews.operation_status(self.sessions)
+
     async def trader_wallets(self, **query: Any) -> dict[str, Any]:
         from src.solana.wallets import tradeviews
 

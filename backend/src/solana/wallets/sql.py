@@ -30,6 +30,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     Column,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -810,6 +811,101 @@ account_discovery = Table(
     Column("is_fixture", Boolean, nullable=False),
 )
 
+# --- v7: continuous wallet discovery (RH-CONTINUOUS-WALLET-DISCOVERY-01) -------------
+
+# One row per address that ever traded in `wi_trades`: an aggregate, rebuilt
+# from the trades for the addresses a step touched (never hand-edited). The
+# three moments stay apart: `first_trade_at` (the program clock of the first
+# trade), `first_known_at` (when this system first received it, the journal's
+# or the stream's receipt) and `first_imported_at` (when it entered this
+# database). `analysis_state` and `next_need` are what the automatic intake
+# decided last; `bot_flags` name behaviour, they never remove a wallet.
+wallet_activity = Table(
+    "wi_wallet_activity",
+    metadata,
+    Column("chain", String(20), primary_key=True),
+    Column("address", Address, primary_key=True),
+    Column("address_kind", String(20), nullable=False),
+    Column("first_trade_at", DateTime(timezone=True), nullable=False),
+    Column("last_trade_at", DateTime(timezone=True), nullable=False),
+    Column("first_known_at", DateTime(timezone=True), nullable=False),
+    Column("last_known_at", DateTime(timezone=True), nullable=False),
+    Column("first_imported_at", DateTime(timezone=True), nullable=False),
+    Column("first_source_key", String(80), nullable=False),
+    Column("sources", Json, nullable=False),  # sorted distinct source keys (bounded)
+    Column("trades", Integer, nullable=False),
+    Column("buys", Integer, nullable=False),
+    Column("sells", Integer, nullable=False),
+    Column("mints", Integer, nullable=False),
+    Column("active_days", Integer, nullable=False),  # distinct UTC days with a trade
+    Column("bot_flags", Json, nullable=False),
+    Column("analysis_state", String(20), nullable=False),  # NONE QUEUED IN_ANALYSIS DONE
+    Column("next_need", String(40), nullable=False),
+    Column("priority", Integer, nullable=False),
+    Column("trades_at_admission", Integer),  # trades when last taken into the queue
+    Column("admitted_at", DateTime(timezone=True)),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_activity_first_known", "first_known_at"),
+    Index("ix_wi_activity_last_trade", "last_trade_at"),
+    Index("ix_wi_activity_need", "analysis_state", "priority"),
+)
+
+# The markets the discovery watched or may watch: one row per mint, the
+# checkpoint of the market selection. `state`: CANDIDATE (known, not yet
+# watched), WATCHING, RESTING (watched, may come back), DONE (quiet or
+# graduated), REJECTED (`reason`). `comparison_sample`: chosen by a seeded hash,
+# not by activity.
+discovery_markets = Table(
+    "wi_discovery_markets",
+    metadata,
+    Column("chain", String(20), primary_key=True),
+    Column("mint", Address, primary_key=True),
+    Column("curve", Address),
+    Column("creator", Address),
+    Column("source", String(40), nullable=False),  # PUMPPORTAL_NEW_TOKEN, TRADES, JOURNAL
+    Column("curve_kind", String(20), nullable=False),  # STANDARD / MAYHEM / UNKNOWN
+    Column("state", String(20), nullable=False),
+    Column("reason", String(60)),
+    Column("comparison_sample", Boolean, nullable=False),
+    Column("first_seen_at", DateTime(timezone=True), nullable=False),
+    Column("last_trade_at", DateTime(timezone=True)),
+    Column("watched_seconds", Integer, nullable=False),
+    Column("watches", Integer, nullable=False),
+    Column("trades_seen", Integer, nullable=False),
+    Column("traders_seen", Integer, nullable=False),
+    Column("new_traders", Integer, nullable=False),
+    Column("credits_reserved", Integer, nullable=False),
+    Column("next_watch_at", DateTime(timezone=True)),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_discovery_markets_state", "state", "next_watch_at"),
+)
+
+# One row per UTC day and stream source: what the discovery received and what
+# it cost (real counts only, written as it runs; never back-filled).
+discovery_days = Table(
+    "wi_discovery_days",
+    metadata,
+    Column("day", Date, primary_key=True),
+    Column("source", String(40), primary_key=True),
+    Column("messages", Integer, nullable=False),
+    Column("trades", Integer, nullable=False),
+    Column("trades_new", Integer, nullable=False),
+    Column("traders_new", Integer, nullable=False),
+    Column("traders_known", Integer, nullable=False),
+    Column("launches", Integer, nullable=False),
+    Column("tasks_created", Integer, nullable=False),
+    Column("credits_reserved", Integer, nullable=False),
+    Column("credits_estimated", Numeric(14, 3), nullable=False),
+    Column("connected_seconds", Integer, nullable=False),
+    Column("outage_seconds", Integer, nullable=False),
+    Column("reconnects", Integer, nullable=False),
+    Column("errors", Json, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+)
+
 V2_TABLES: Final = (
     tx_cache,
     wallet_signatures,
@@ -827,6 +923,8 @@ V4_TABLES: Final = (trades, trade_import_progress, trade_rejects)
 V5_TABLES: Final = (enrichment_items, trade_tx, enrichment_state)
 
 V6_TABLES: Final = (tx_raw, token_accounts, account_discovery)
+
+V7_TABLES: Final = (wallet_activity, discovery_markets, discovery_days)
 
 V1_TABLES: Final = (
     sources,
@@ -856,7 +954,10 @@ __all__ = [
     "V4_TABLES",
     "V5_TABLES",
     "V6_TABLES",
+    "V7_TABLES",
     "account_discovery",
+    "discovery_days",
+    "discovery_markets",
     "analysis_checkpoints",
     "analysis_queue",
     "analysis_runs",
@@ -889,6 +990,7 @@ __all__ = [
     "token_accounts",
     "tx_cache",
     "tx_raw",
+    "wallet_activity",
     "wallet_roles",
     "wallet_signatures",
     "wallets",

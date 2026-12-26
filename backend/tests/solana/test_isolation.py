@@ -66,6 +66,7 @@ STREAM_PILOT_LAUNCHER = SOLANA / "live" / "stream_pilot.py"
 EVENT_WATCH = SOLANA / "live" / "eventwatch.py"
 # The continuous trade history enrichment window (RH-WALLET-CONTINUOUS-ENRICHMENT-01).
 ENRICHMENT_LAUNCHER = SOLANA / "wallets" / "enrichseries.py"
+DISCOVERY_RUNNER = SOLANA / "wallets" / "operation.py"
 # The PumpPortal connection probe: imports the network module once, inside its
 # one authorised series, after every check.
 PROBE = SOLANA / "live" / "probe.py"
@@ -133,6 +134,7 @@ def test_only_the_approved_live_command_imports_the_network_module():
         PROBE,
         EVENT_WATCH,
         ENRICHMENT_LAUNCHER,
+        DISCOVERY_RUNNER,
     }
     assert sum(1 for path, _ in importers if path == PILOT_LAUNCHER) == 1
     assert sum(1 for path, _ in importers if path == CALIBRATION_LAUNCHER) == 1
@@ -142,7 +144,20 @@ def test_only_the_approved_live_command_imports_the_network_module():
     assert sum(1 for path, _ in importers if path == STREAM_PILOT_LAUNCHER) == 1
     assert sum(1 for path, _ in importers if path == EVENT_WATCH) == 1
     assert sum(1 for path, _ in importers if path == ENRICHMENT_LAUNCHER) == 1
-    assert len(importers) == 10
+    assert sum(1 for path, _ in importers if path == DISCOVERY_RUNNER) == 1
+    assert len(importers) == 11
+    # The continuous discovery imports it lazily inside `run_discovery`, past
+    # the key file, never at module level.
+    runner = DISCOVERY_RUNNER.read_text()
+    runner_tree = ast.parse(runner)
+    for path, node in importers:
+        if path == DISCOVERY_RUNNER:
+            assert ast.dump(node) not in {ast.dump(item) for item in runner_tree.body}
+    discovery = runner[runner.index("async def run_discovery(") :]
+    assert discovery.index("endpoint = load_key(") < discovery.index(
+        "from src.solana.live import net"
+    )
+    importers = [item for item in importers if item[0] != DISCOVERY_RUNNER]
     # The enrichment window imports it lazily, past the window's activation,
     # the host clock attestation and the key file, never at module level.
     enrichment = ENRICHMENT_LAUNCHER.read_text()
