@@ -1039,6 +1039,7 @@ const ALLOWED = [
   // The optimisation (wallet schema v6): every trader, paged; live measurement.
   /^wallets\/enrichment\/measurement$/,
   /^wallets\/trades\/wallets$/,
+  /^wallets\/operation$/,
   /^wallet-incidents$/,
   // Per-run intelligence views (read-only).
   /^runs$/,
@@ -1079,10 +1080,13 @@ const QUERY: Record<string, RegExp> = {
   level: /^(REVIEW|WATCH|CONTEXT)$/,
   // The trader table (own names: the values differ from the launch filters).
   q: /^[1-9A-HJ-NP-Za-km-z]{1,44}$/,
-  trader_sort: /^(trades|activity|pnl|hit_rate|coverage|mints|closed)$/,
+  trader_sort:
+    /^(trades|activity|pnl|hit_rate|coverage|mints|closed|discovered)$/,
   trader_quality:
     /^(ALL|SUFFICIENT|EVALUABLE|INSUFFICIENT|HISTORY_COMPLETE|SELLS_WITHOUT_BUY|OPEN_POSITIONS|ENRICHED)$/,
   trader_role: /^(ALL|REGISTERED|NOT_REGISTERED|BOT_LIKE|SELECTED)$/,
+  trader_status:
+    /^(ALL|NEW|RECURRING|IN_ANALYSIS|PENDING|SUFFICIENT|INCOMPLETE|BOT_LIKE)$/,
   order: /^(asc|desc)$/,
 };
 
@@ -1482,6 +1486,7 @@ export interface WalletTrades {
 export type EnrichmentState =
   | "STARTING"
   | "RUNNING"
+  | "WAITING_FOR_WORK"
   | "WAITING_FOR_BUDGET"
   | "COOLDOWN"
   | "RECOVERING"
@@ -1573,7 +1578,23 @@ export interface WalletEnrichment {
 }
 
 export type TraderSort =
-  "trades" | "activity" | "pnl" | "hit_rate" | "coverage" | "mints" | "closed";
+  | "trades"
+  | "activity"
+  | "pnl"
+  | "hit_rate"
+  | "coverage"
+  | "mints"
+  | "closed"
+  | "discovered";
+export type TraderStatus =
+  | "ALL"
+  | "NEW"
+  | "RECURRING"
+  | "IN_ANALYSIS"
+  | "PENDING"
+  | "SUFFICIENT"
+  | "INCOMPLETE"
+  | "BOT_LIKE";
 export type TraderQuality =
   | "ALL"
   | "SUFFICIENT"
@@ -1616,6 +1637,15 @@ export interface TraderRow {
   registered: boolean;
   roles: string[];
   enrichment: string | null;
+  // The continuous operation's view (wallet schema 7; null before).
+  first_known_at?: string | null;
+  first_imported_at?: string | null;
+  first_source_key?: string | null;
+  active_days?: number | null;
+  analysis_state?: string | null;
+  next_need?: string | null;
+  intake_priority?: number | null;
+  bot_flags?: string[];
 }
 
 export interface TraderPage {
@@ -1634,6 +1664,7 @@ export interface TraderQuery {
   descending: boolean;
   quality: TraderQuality;
   role: TraderRole;
+  status?: TraderStatus;
   offset: number;
   limit: number;
 }
@@ -1645,6 +1676,7 @@ export function tradersPath(query: TraderQuery): string {
     order: query.descending ? "desc" : "asc",
     trader_quality: query.quality,
     trader_role: query.role,
+    trader_status: query.status ?? "ALL",
     offset: String(Math.max(0, Math.floor(query.offset))),
     limit: String(Math.min(100, Math.max(1, Math.floor(query.limit)))),
   });
@@ -1719,4 +1751,100 @@ export function lamportsAsSol(
   const whole = abs / unit;
   const frac = (abs % unit).toString().padStart(9, "0").slice(0, 4);
   return `${negative ? "−" : ""}${whole.toString()},${frac} SOL`;
+}
+
+// --- the continuous wallet operation (wallet schema 7) ---------------------------
+
+export interface OperationDiscovery {
+  state: string;
+  reason: string | null;
+  launch_feed: string;
+  watching: string[];
+  last_trade_at: string | null;
+  last_new_trader_at: string | null;
+  last_launch_at: string | null;
+  session_bytes: number;
+  sessions: number;
+  reconnects: number;
+  trades_new: number;
+  traders_new: number;
+  errors: Record<string, number>;
+  reporting?: boolean;
+}
+
+export interface OperationController {
+  series_id: string | null;
+  state: string | null;
+  stored_state?: string;
+  reason: string | null;
+  reporting: boolean;
+  heartbeat_at: string | null;
+  progress_at?: string | null;
+  window_id?: string | null;
+  current_wallet?: string | null;
+  current_mint?: string | null;
+  resume_at?: string | null;
+}
+
+export interface OperationGrowth {
+  unique_addresses: number;
+  registered: number;
+  traders: number;
+  new_traders_today: number;
+  new_traders_7d: number;
+  new_traders_30d: number;
+  imported_today: number;
+  recurring_traders: number;
+  bot_like: number;
+  trades_today: number;
+  trades_live: number;
+  creators: number;
+  in_queue: number;
+  pending_intake: number;
+  analysed: number;
+  auto_admitted: number;
+  improved_history: number;
+  last_trade_received_at: string | null;
+  last_trade_imported_at: string | null;
+  last_live_trade_at: string | null;
+}
+
+export interface OperationDay {
+  day: string;
+  new_traders: number;
+  cumulative_traders: number;
+  new_trades: number;
+  history_trades_added: number;
+  live_new_traders: number;
+  discovery_credits_reserved: number;
+  discovery_credits_estimated: string;
+  reserved_per_new_trader: number | null;
+}
+
+export interface OperationBudget {
+  day: string;
+  reserved_today: number;
+  estimated_today: string;
+  billed_today: number | null;
+  connected_seconds_today: number;
+  outage_seconds_today: number;
+  reconnects_today: number;
+  trades_today: number;
+  traders_new_today: number;
+  launches_today: number;
+  tasks_created_today: number;
+  errors_today: Record<string, number>;
+}
+
+export interface WalletOperation {
+  available: boolean;
+  reason?: string;
+  schema?: number;
+  controller?: OperationController;
+  discovery?: OperationDiscovery | null;
+  next_step?: { code: string; at: string | null; reason?: string | null };
+  growth?: OperationGrowth;
+  history?: OperationDay[];
+  discovery_budget?: OperationBudget;
+  markets?: Record<string, number>;
 }

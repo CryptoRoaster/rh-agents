@@ -209,13 +209,16 @@ export function Table({
   caption,
   head,
   children,
+  stacked = false,
 }: {
   caption: string;
   head: { text: string; numeric?: boolean }[];
   children: ReactNode;
+  // Narrow screens: one card per row (cells carry `data-label`).
+  stacked?: boolean;
 }) {
   return (
-    <div className="ck-table-wrap">
+    <div className={stacked ? "ck-table-wrap ck-stacked" : "ck-table-wrap"}>
       <table>
         <caption className="ck-sr">{caption}</caption>
         <thead>

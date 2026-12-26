@@ -10,6 +10,7 @@ import {
   type TraderRole,
   type TraderRow,
   type TraderSort,
+  type TraderStatus,
   type WalletEnrichment,
   type WalletTradeSummary,
 } from "@/lib/solana";
@@ -32,7 +33,31 @@ const SORT: Record<TraderSort, string> = {
   coverage: "Kostenbasis-Zuordnung",
   mints: "Mints",
   closed: "Geschlossene Positionen",
+  discovered: "Zuerst empfangen",
 };
+
+const STATUS: Record<TraderStatus, string> = {
+  ALL: "Alle",
+  NEW: "Neu entdeckt (24 h)",
+  RECURRING: "Wiederkehrend",
+  IN_ANALYSIS: "In Analyse",
+  PENDING: "Analyse ausstehend",
+  SUFFICIENT: "Ausreichend auswertbar",
+  INCOMPLETE: "Unvollständige Historie",
+  BOT_LIKE: "Bot-ähnlich",
+};
+
+const ANALYSIS: Record<string, string> = {
+  QUEUED: "in Warteschlange",
+  IN_ANALYSIS: "in Analyse",
+  DONE: "analysiert",
+};
+
+function isNew(at: string | null | undefined): boolean {
+  if (!at) return false;
+  const seconds = (Date.now() - new Date(at).getTime()) / 1000;
+  return Number.isFinite(seconds) && seconds <= 24 * 3600;
+}
 
 const QUALITY: Record<TraderQuality, string> = {
   ALL: "Alle",
@@ -164,6 +189,7 @@ export function TraderTable({
   const [descending, setDescending] = useState(true);
   const [quality, setQuality] = useState<TraderQuality>("ALL");
   const [role, setRole] = useState<TraderRole>("ALL");
+  const [status, setStatus] = useState<TraderStatus>("ALL");
   const [offset, setOffset] = useState(0);
   const page = useRead<TraderPage>(
     tradersPath({
@@ -172,6 +198,7 @@ export function TraderTable({
       descending,
       quality,
       role,
+      status,
       offset,
       limit: TRADER_PAGE,
     }),
@@ -212,6 +239,22 @@ export function TraderTable({
         <button type="button" className="ck-button" onClick={search}>
           Suchen
         </button>
+        <label>
+          Status
+          <select
+            value={status}
+            onChange={(event) => {
+              setStatus(event.target.value as TraderStatus);
+              setOffset(0);
+            }}
+          >
+            {(Object.keys(STATUS) as TraderStatus[]).map((key) => (
+              <option key={key} value={key}>
+                {STATUS[key]}
+              </option>
+            ))}
+          </select>
+        </label>
         <label>
           Rolle
           <select
@@ -345,6 +388,7 @@ function TraderRows({
   return (
     <Table
       caption="Trader-Wallets"
+      stacked
       head={[
         { text: "Wallet" },
         { text: "Trades (K/V)", numeric: true },
@@ -363,7 +407,7 @@ function TraderRows({
           key={row.address}
           aria-selected={row.address === selected ? true : undefined}
         >
-          <td>
+          <td data-label="Wallet">
             <button
               type="button"
               className="ck-row-button ck-mono"
@@ -384,34 +428,52 @@ function TraderRows({
                 <Tag evidence="context">angereichert</Tag>
               </>
             ) : null}
-            {row.bot_like ? (
+            {row.bot_like || row.bot_flags?.length ? (
               <>
                 {" "}
                 <Tag evidence="context">bot-ähnlich</Tag>
               </>
             ) : null}
+            {isNew(row.first_known_at) ? (
+              <>
+                {" "}
+                <Tag evidence="measured">neu</Tag>
+              </>
+            ) : null}
+            {row.analysis_state && ANALYSIS[row.analysis_state] ? (
+              <>
+                {" "}
+                <Tag evidence="context">{ANALYSIS[row.analysis_state]}</Tag>
+              </>
+            ) : null}
           </td>
-          <td className="ck-num">
+          <td className="ck-num" data-label="Trades (K/V)">
             {num(row.trades)} ({num(row.buys)}/{num(row.sells)})
           </td>
-          <td className="ck-num">{num(row.mints)}</td>
-          <td className="ck-num">
+          <td className="ck-num" data-label="Mints">
+            {num(row.mints)}
+          </td>
+          <td className="ck-num" data-label="Positionen (geschl./offen)">
             {num(row.positions_closed)}/{num(row.positions_open)}
           </td>
-          <td className="ck-num">
+          <td className="ck-num" data-label="Beobachtete PnL">
             {row.realized_observed_lamports === null
               ? "unbekannt"
               : lamportsAsSol(row.realized_observed_lamports)}
           </td>
-          <td>
+          <td data-label="Trefferquote">
             {row.hit_rate === null
               ? "unbekannt"
               : `${share(row.hit_rate)} (n = ${num(row.closed_sample)})`}
           </td>
-          <td>{share(row.matched_sell_share)}</td>
-          <td className="ck-num">{num(row.sells_without_buy)}</td>
-          <td>{when(row.last_trade_at)}</td>
-          <td>
+          <td data-label="Kostenbasis zugeordnet">
+            {share(row.matched_sell_share)}
+          </td>
+          <td className="ck-num" data-label="Verkäufe ohne Kauf">
+            {num(row.sells_without_buy)}
+          </td>
+          <td data-label="Letzter Trade">{when(row.last_trade_at)}</td>
+          <td data-label="Datenbasis">
             <Tag
               evidence={row.verdict === "OBSERVED_ONLY" ? "derived" : "missing"}
             >

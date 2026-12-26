@@ -34,6 +34,7 @@ from src.solana.wallets.sql import (
     trade_rejects,
     trade_tx,
     trades,
+    wallet_activity,
     wallet_roles,
     wallet_signatures,
     wallets,
@@ -43,7 +44,29 @@ TRADE_SCHEMA: Final = 4
 ENRICH_SCHEMA: Final = 5
 OPTIMIZATION_SCHEMA: Final = 6  # token accounts, discoveries, raw cache
 MAX_PAGE: Final = 100
-SORTS: Final = ("trades", "activity", "pnl", "hit_rate", "coverage", "mints", "closed")
+SORTS: Final = (
+    "trades",
+    "activity",
+    "pnl",
+    "hit_rate",
+    "coverage",
+    "mints",
+    "closed",
+    "discovered",
+)
+DISCOVERY_SCHEMA: Final = 7  # wi_wallet_activity, discovery markets and days
+# The operation's view of a trader (wi_wallet_activity, schema 7).
+STATUS_FILTERS: Final = (
+    "ALL",
+    "NEW",  # first received within NEW_SECONDS
+    "RECURRING",  # trades on two or more UTC days
+    "IN_ANALYSIS",
+    "PENDING",  # queued, or a need the intake may take
+    "SUFFICIENT",
+    "INCOMPLETE",  # history not complete within the observation
+    "BOT_LIKE",
+)
+NEW_SECONDS: Final = 24 * 3600
 QUALITY_FILTERS: Final = (
     "ALL",
     "SUFFICIENT",
@@ -538,6 +561,54 @@ def _share(value: Any) -> float | None:
     return None if value is None else float(value)
 
 
+def _activity_fields(item: Any) -> dict[str, Any]:
+    if item is None:
+        return {
+            "first_known_at": None,
+            "first_imported_at": None,
+            "first_source_key": None,
+            "active_days": None,
+            "analysis_state": None,
+            "next_need": None,
+            "intake_priority": None,
+            "bot_flags": [],
+        }
+    return {
+        "first_known_at": _iso(_aware(item.first_known_at)),
+        "first_imported_at": _iso(_aware(item.first_imported_at)),
+        "first_source_key": item.first_source_key,
+        "active_days": int(item.active_days),
+        "analysis_state": item.analysis_state,
+        "next_need": item.next_need,
+        "intake_priority": int(item.priority),
+        "bot_flags": list(item.bot_flags or []),
+    }
+
+
+def _status_matches(status: str, row: Mapping[str, Any], item: Any, now: datetime) -> bool:
+    if status == "ALL":
+        return True
+    if status == "SUFFICIENT":
+        return bool(row["verdict"] == "OBSERVED_ONLY")
+    if status == "INCOMPLETE":
+        return bool(row["history"] != "COMPLETE_IN_OBSERVATION")
+    if status == "BOT_LIKE":
+        return bool(row["bot_like"]) or bool(item is not None and item.bot_flags)
+    if item is None:
+        return False
+    if status == "NEW":
+        return (now - _aware(item.first_known_at)).total_seconds() <= NEW_SECONDS
+    if status == "RECURRING":
+        return int(item.active_days) >= 2
+    if status == "IN_ANALYSIS":
+        return str(item.analysis_state) == "IN_ANALYSIS"
+    return str(item.analysis_state) == "QUEUED" or str(item.next_need) in (
+        "FIRST_ANALYSIS",
+        "HISTORY_GAP",
+        "NEW_ACTIVITY",
+    )
+
+
 async def trader_wallets(
     sessions: async_sessionmaker[AsyncSession],
     *,
@@ -548,11 +619,18 @@ async def trader_wallets(
     descending: bool = True,
     offset: int = 0,
     limit: int = 25,
+    status: str = "ALL",
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> dict[str, Any]:
     """Every observed trader address, searchable, filterable, sortable and
     paged (never only the most active). Sorting by result is offered as a
     column order only; no wallet is called profitable from it."""
-    if quality not in QUALITY_FILTERS or role not in ROLE_FILTERS or sort not in SORTS:
+    if (
+        quality not in QUALITY_FILTERS
+        or role not in ROLE_FILTERS
+        or sort not in SORTS
+        or status not in STATUS_FILTERS
+    ):
         raise ValueError("unknown filter or sort")
     limit = max(1, min(int(limit), MAX_PAGE))
     offset = max(0, int(offset))
@@ -603,7 +681,12 @@ async def trader_wallets(
                 )
             ).tuples():
                 fetched_at[str(address)] = at
+        activity: dict[str, Any] = {}
+        if version >= DISCOVERY_SCHEMA:
+            for item in (await session.execute(select(wallet_activity))).all():
+                activity[str(item.address)] = item
     needle = query.strip()
+    current = now()
     rows: list[dict[str, Any]] = []
     for address, p in performances.items():
         if needle and needle.lower() not in address.lower():
@@ -650,7 +733,10 @@ async def trader_wallets(
             "registered": address in registered,
             "roles": sorted(roles.get(address, ())),
             "enrichment": selected.get(address),
+            **_activity_fields(activity.get(address)),
         }
+        if not _status_matches(status, row, activity.get(address), current):
+            continue
         if quality == "SUFFICIENT" and row["verdict"] != "OBSERVED_ONLY":
             continue
         if quality == "EVALUABLE" and not row["evaluable"]:
@@ -681,6 +767,8 @@ async def trader_wallets(
             value = row["mints"]
         elif sort == "closed":
             value = row["positions_closed"]
+        elif sort == "discovered":
+            value = row["first_known_at"]
         else:
             value = row["trades"]
         # Unknown values last in either direction; ties by address.
@@ -701,6 +789,7 @@ async def trader_wallets(
         "descending": descending,
         "quality": quality,
         "role": role,
+        "status": status,
         "query": needle,
         "rule": "every observed trader address; sorting by result orders a column, it "
         "rates no wallet",

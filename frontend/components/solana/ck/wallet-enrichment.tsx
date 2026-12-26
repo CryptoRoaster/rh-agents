@@ -28,6 +28,7 @@ import {
 const STATE: Record<EnrichmentState, string> = {
   STARTING: "Startet",
   RUNNING: "Läuft",
+  WAITING_FOR_WORK: "Wartet auf neue Arbeit (Warteschlange leer)",
   WAITING_FOR_BUDGET: "Pausiert: Tagesbudget aufgebraucht",
   COOLDOWN: "Pausiert: Provider-Rate-Limit (Abkühlphase)",
   RECOVERING: "Pausiert: Provider oder Prüfung nicht verfügbar",
@@ -50,6 +51,10 @@ const REASON: Record<string, string> = {
   PROVIDER_UNAVAILABLE: "Provider nicht erreichbar",
   STOP_REQUESTED: "Stopp angefordert",
   SERIES_REVOKED: "Serie widerrufen",
+  "BUDGET:DAY_PACING": "Tagesverteilung: nicht alles direkt nach Mitternacht",
+  NO_CANDIDATES: "Keine neuen Kandidaten",
+  DAY_WALLET_CAP: "Tageshöchstzahl neuer Wallets erreicht",
+  SERIES_WALLET_CAP: "Wallet-Grenze der Serie erreicht",
 };
 
 const BINDING: Record<string, string> = {

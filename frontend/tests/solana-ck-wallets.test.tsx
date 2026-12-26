@@ -587,6 +587,105 @@ const ENRICHMENT = {
   last_progress_at: "2026-12-23T10:20:00+00:00",
 };
 
+// Labelled UI fixture: a continuous operation with real-looking but synthetic
+// counts; two recorded days only (a day without records is not drawn).
+const OPERATION = {
+  available: true,
+  schema: 7,
+  controller: {
+    series_id: "RH_WALLET_ENRICHMENT_SERIES_03",
+    state: "WAITING_FOR_WORK",
+    stored_state: "WAITING_FOR_WORK",
+    reason: "NO_CANDIDATES",
+    reporting: true,
+    heartbeat_at: new Date(Date.now() - 20_000).toISOString(),
+    current_wallet: null,
+    resume_at: "2026-12-27T10:10:00+00:00",
+  },
+  discovery: {
+    state: "WATCHING",
+    reason: null,
+    launch_feed: "CONNECTED",
+    watching: [MINT],
+    last_trade_at: "2026-12-27T10:00:00+00:00",
+    last_new_trader_at: "2026-12-27T10:00:00+00:00",
+    last_launch_at: null,
+    session_bytes: 1200,
+    sessions: 3,
+    reconnects: 1,
+    trades_new: 40,
+    traders_new: 12,
+    errors: {},
+    reporting: true,
+  },
+  next_step: {
+    code: "RESUME_WAITING_FOR_WORK",
+    at: "2026-12-27T10:10:00+00:00",
+    reason: "NO_CANDIDATES",
+  },
+  growth: {
+    unique_addresses: 2310,
+    registered: 2310,
+    traders: 1849,
+    new_traders_today: 14,
+    new_traders_7d: 1849,
+    new_traders_30d: 1849,
+    imported_today: 14,
+    recurring_traders: 3,
+    bot_like: 4,
+    trades_today: 52,
+    trades_live: 40,
+    creators: 221,
+    in_queue: 48,
+    pending_intake: 1757,
+    analysed: 12,
+    auto_admitted: 5,
+    improved_history: 19,
+    last_trade_received_at: "2026-12-27T10:00:00+00:00",
+    last_trade_imported_at: "2026-12-27T10:00:02+00:00",
+    last_live_trade_at: "2026-12-27T10:00:00+00:00",
+  },
+  history: [
+    {
+      day: "2026-12-25",
+      new_traders: 0,
+      cumulative_traders: 1835,
+      new_trades: 45,
+      history_trades_added: 45,
+      live_new_traders: 0,
+      discovery_credits_reserved: 0,
+      discovery_credits_estimated: "0",
+      reserved_per_new_trader: null,
+    },
+    {
+      day: "2026-12-27",
+      new_traders: 14,
+      cumulative_traders: 1849,
+      new_trades: 52,
+      history_trades_added: 12,
+      live_new_traders: 12,
+      discovery_credits_reserved: 123,
+      discovery_credits_estimated: "9",
+      reserved_per_new_trader: 10.3,
+    },
+  ],
+  discovery_budget: {
+    day: "2026-12-27",
+    reserved_today: 123,
+    estimated_today: "9",
+    billed_today: null,
+    connected_seconds_today: 600,
+    outage_seconds_today: 5,
+    reconnects_today: 1,
+    trades_today: 40,
+    traders_new_today: 12,
+    launches_today: 30,
+    tasks_created_today: 9,
+    errors_today: {},
+  },
+  markets: { CANDIDATE: 20, RESTING: 4, WATCHING: 1 },
+};
+
 function routes(
   options: {
     graph?: unknown;
@@ -598,9 +697,11 @@ function routes(
     enrichment?: unknown;
     traders?: unknown;
     measurement?: unknown;
+    operation?: unknown;
   } = {},
 ): Routes {
   return [
+    ["solana/wallets/operation", options.operation ?? OPERATION],
     [
       "solana/wallets/enrichment/measurement",
       options.measurement ?? MEASUREMENT,
@@ -1589,12 +1690,13 @@ describe("Wallet Intelligence (Cockpit)", () => {
       order: "asc",
       trader_quality: "EVALUABLE",
       trader_role: "BOT_LIKE",
+      trader_status: "ALL",
       offset: "50",
       limit: "25",
     });
     // Values outside the trader table's own sets are dropped, never passed on.
     const dropped = toTarget(
-      "wallets/trades/wallets?trader_sort=profit&trader_quality=BEST&trader_role=ADMIN&order=up&q=0OIl",
+      "wallets/trades/wallets?trader_sort=profit&trader_quality=BEST&trader_role=ADMIN&trader_status=RICH&order=up&q=0OIl",
     );
     expect([...(dropped?.searchParams.keys() ?? [])]).toEqual([]);
     // The launch filters keep their own value sets.
@@ -1612,9 +1714,92 @@ describe("Wallet Intelligence (Cockpit)", () => {
         limit: 500,
       }),
     ).toBe(
-      "wallets/trades/wallets?trader_sort=trades&order=desc&trader_quality=ALL&trader_role=ALL&offset=0&limit=100",
+      "wallets/trades/wallets?trader_sort=trades&order=desc&trader_quality=ALL&trader_role=ALL&trader_status=ALL&offset=0&limit=100",
     );
     expect(toTarget(`wallets/${WALLET}/trades/x`)).toBeNull();
     expect(toTarget("wallets/not-an-address!/trades")).toBeNull();
   });
+
+  it("zeigt den Wallet-Betrieb: Discovery, Analyse, Herzschlag, Wachstum und nur echte Verlaufstage", async () => {
+    const { fetch } = setup();
+    const panel = await screen.findByRole("region", { name: "Wallet-Betrieb" });
+    expect(
+      await within(panel).findByText("Aktiv: beobachtet Märkte"),
+    ).toBeTruthy();
+    expect(
+      within(panel).getByText(
+        /Wartet auf neue Arbeit · keine neuen Kandidaten/,
+      ),
+    ).toBeTruthy();
+    expect(within(panel).getByText(/vor 2\d s/)).toBeTruthy();
+    expect(within(panel).getByText(/· Live-Stream$/)).toBeTruthy();
+    expect(
+      within(panel).getByText(
+        /123 reserviert · 9 geschätzt · abgerechnet unbekannt/,
+      ),
+    ).toBeTruthy();
+    expect(within(panel).getByText("14 / 1.849 / 1.849")).toBeTruthy();
+    const history = within(panel).getByRole("table", {
+      name: "Verlauf je UTC-Tag",
+    });
+    const days = within(history)
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => row.querySelector("td")?.textContent);
+    expect(days).toEqual(["2026-12-25", "2026-12-27"]); // no 26th invented
+    expect(panel.textContent).not.toMatch(/Keine Live-Verbindung/);
+    readOnly(fetch);
+  });
+
+  it("nennt eine Serie ohne Discovery-Freigabe als nicht aktiv und einen stummen Controller als veraltet", async () => {
+    setup(
+      routes({
+        operation: {
+          ...OPERATION,
+          controller: {
+            ...OPERATION.controller,
+            state: "NOT_REPORTING",
+            reporting: false,
+          },
+          discovery: null,
+        },
+      }),
+    );
+    const panel = await screen.findByRole("region", { name: "Wallet-Betrieb" });
+    expect(
+      await within(panel).findByText(
+        /Nicht aktiv \(laufende Serie ohne Discovery-Freigabe\)/,
+      ),
+    ).toBeTruthy();
+    expect(
+      within(panel).getByText(/Meldet sich nicht \(Status veraltet\)/),
+    ).toBeTruthy();
+  });
+
+  it("filtert Trader nach Status per GET und zeigt neue Wallets sofort an", async () => {
+    const fresh = {
+      ...TRADER,
+      first_known_at: new Date().toISOString(),
+      analysis_state: "QUEUED",
+      bot_flags: [],
+    };
+    const { fetch, urls } = setup(
+      routes({ traders: { ...TRADERS, total: 1, rows: [fresh] } }),
+    );
+    const table = await screen.findByRole("table", { name: "Trader-Wallets" });
+    expect(within(table).getByText("neu")).toBeTruthy();
+    expect(within(table).getByText("in Warteschlange")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Status"), {
+      target: { value: "PENDING" },
+    });
+    await screen.findByRole("table", { name: "Trader-Wallets" });
+    const sent = urls().filter((url) => url.includes("trades/wallets"));
+    expect(sent.at(-1)).toContain("trader_status=PENDING");
+    expect(toTargetOperation()?.pathname).toBe("/api/solana/wallets/operation");
+    readOnly(fetch);
+  });
 });
+
+function toTargetOperation() {
+  return solanaTarget(["wallets", "operation"], new URLSearchParams());
+}

@@ -619,6 +619,15 @@ def create_app(
             }
         return await wallets(request).enrichment_measurement()
 
+    @app.get("/api/solana/wallets/operation")
+    async def wallet_operation(request: Request) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return {
+                "available": False,
+                "reason": f"WALLET_DATABASE_NOT_CONFIGURED ({WALLET_URL_ENV} is not set)",
+            }
+        return await wallets(request).operation()
+
     @app.get("/api/solana/wallets/trades/wallets")
     async def wallet_trader_list(
         request: Request,
@@ -626,6 +635,7 @@ def create_app(
         trader_quality: Annotated[str, Query(pattern=r"^[A-Z_]{2,24}$")] = "ALL",
         trader_role: Annotated[str, Query(pattern=r"^[A-Z_]{2,24}$")] = "ALL",
         trader_sort: Annotated[str, Query(pattern=r"^[a-z_]{2,16}$")] = "trades",
+        trader_status: Annotated[str, Query(pattern=r"^[A-Z_]{2,24}$")] = "ALL",
         order: Annotated[str, Query(pattern=r"^(asc|desc)$")] = "desc",
         offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
         limit: Annotated[int, Query(ge=1, le=100)] = 25,
@@ -641,6 +651,7 @@ def create_app(
                 quality=trader_quality,
                 role=trader_role,
                 sort=trader_sort,
+                status=trader_status,
                 descending=order == "desc",
                 offset=offset,
                 limit=limit,

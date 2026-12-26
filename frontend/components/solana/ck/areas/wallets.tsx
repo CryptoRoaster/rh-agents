@@ -42,6 +42,7 @@ import {
 } from "../ui";
 import { edgeProof, relationLabel, WalletGraphView } from "../wallet-graph";
 import { EnrichmentPanel } from "../wallet-enrichment";
+import { OperationPanel } from "../wallet-operation";
 import { TradeDataPanel, WalletTradesView } from "../wallet-trades";
 import { TraderTable, WalletKeyFigures } from "../wallet-traders";
 
@@ -252,6 +253,7 @@ function Workspace({ summary }: { summary: WalletSummary }) {
   const [selected, setSelected] = useState<string | null>(null);
   return (
     <>
+      <OperationPanel />
       <EnrichmentPanel />
       <WalletKeyFigures />
       <TraderTable selected={selected} onSelect={setSelected} />

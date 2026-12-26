@@ -1797,6 +1797,7 @@ def test_every_wallet_route_is_a_get():
         "/api/solana/wallets/trades/summary",
         "/api/solana/wallets/enrichment",
         "/api/solana/wallets/enrichment/measurement",
+        "/api/solana/wallets/operation",
         "/api/solana/wallets/trades/wallets",
         "/api/solana/wallets/{address}/trades",
         "/api/solana/wallets/{address}/funding",
@@ -1893,9 +1894,14 @@ def test_the_wallet_package_imports_no_network_or_trading_module():
     # The live pilot's port and its simulated transport build on the existing
     # JSON-RPC client (no socket in it); nothing else in the package may.
     rpc_users = {"helius.py", "simulated.py"}
+    # The continuous discovery (RH-CONTINUOUS-WALLET-DISCOVERY-01) reads the
+    # free PumpPortal launch feed and names the socket's errors; its sockets
+    # come from `live.net` inside `operation.run_discovery` (test_isolation).
+    stream_users = {"discovery.py": ("src.solana.live.ws", "src.solana.live.pumpportal")}
     for path in PACKAGE.glob("*.py"):
         tree = ast.parse(path.read_text())
         allowed = ("src.solana.live.rpc",) if path.name in rpc_users else ()
+        allowed += stream_users.get(path.name, ())
         for node in ast.walk(tree):
             names = []
             if isinstance(node, ast.Import):

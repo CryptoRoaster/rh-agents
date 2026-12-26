@@ -1,0 +1,1362 @@
+"""The continuous wallet discovery (RH-CONTINUOUS-WALLET-DISCOVERY-01).
+
+Markets are observed to find wallets, not to trade: nothing here quotes,
+prices, values or orders anything.
+
+    launch feed (PumpPortal subscribeNewToken, free, no key)
+    → market recorded (`wi_discovery_markets`, CANDIDATE)
+    → market selection (`pick`): rewatch productive known markets, fresh
+      launches, a seeded comparison sample; Mayhem curves at most
+      `MAYHEM_SLOTS` of the slots
+    → Helius `logsSubscribe` mentioning the selected curves (one connection,
+      several subscriptions; consumer DISCOVERY, one ledger reservation per
+      connection of at most `SESSION_BYTES`)
+    → pump.fun TradeEvents decoded from the program's own log
+      (`trades.decode_notification`, the journal import's decoder)
+    → `ingest`: `wi_trades` (idempotent), trader registered, activity rebuilt
+      (`register.refresh_activity`), market and day counters updated
+    → the controller's intake (`register.admit`) takes ranked wallets into the
+      queue; the enrichment works them.
+
+A trader is the TradeEvent's `user`: the program writes it into its own log,
+which the decoder reads after checking the program id, the discriminator and
+the exact layout. Mayhem curves carry the same event layout (only their
+virtual reserves restart), so the attribution is the same; they are still
+bounded to a share of the slots.
+
+Robustness (the paper series' lessons): every connection failure, a socket
+closed before its first message, a silent socket or a refused subscription is
+retried with a bounded backoff (`BACKOFF_SECONDS`), never in a fast loop; a
+rejected key (HTTP 401/403) or a redirect is fatal and ends the controller;
+the ledger refusing a reservation pauses the watch until it allows one again;
+the free launch feed keeps running meanwhile. Each market and each source
+fails alone. Every received trade is committed before it is counted.
+
+Spending: the ledger's DISCOVERY day share and the series' discovery day cap
+bind, and it is spread over the day: by any moment of the UTC day at most the
+share of the cap the elapsed hours (+1) allow is reserved
+(`paced_allowance`), so the day's credits are never gone right after
+midnight. Reserved, estimated (1 + 2 per started 0.1 MB, the provider's
+WebSocket rate) and billed credits stay apart; billed is unknown until the
+provider states it.
+"""
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import math
+import time
+from collections import Counter
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from typing import Any, Final, Protocol
+
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from src.solana.address import b58decode, b58encode, decode_fixed
+from src.solana.live.tradestream import StreamTrade
+from src.solana.programs import PUMP_FUN_PROGRAM
+from src.solana.wallets import register
+from src.solana.wallets.address import (
+    PDA_MARKER,
+    AddressError,
+    CurvePoint,
+    canonical,
+    curve_point,
+)
+from src.solana.wallets.rules import CHAIN, EvidenceType, Verification, WalletRole
+from src.solana.wallets.sql import discovery_days, discovery_markets, trades
+from src.solana.wallets.store import (
+    EvidenceSpec,
+    RoleSpec,
+    SourceSpec,
+    add_evidence,
+    add_role,
+    ensure_source,
+    insert_ignore,
+    refresh_wallets,
+)
+from src.solana.wallets.trades import decode_notification, trade_row
+
+RULES: Final = "wi-discovery-v1"
+SOURCE_KIND: Final = "STREAM_LIVE"
+HELIUS_SOURCE: Final = "HELIUS_LOGS"
+LAUNCH_SOURCE: Final = "PUMPPORTAL_NEW_TOKEN"
+REPLAY_SOURCE: Final = "JOURNAL_REPLAY"
+SELECTION_SEED: Final = "cwd01-market-comparison"
+WS_METHOD: Final = "websocket"
+COMMITMENT: Final = "confirmed"
+BONDING_CURVE_SEED: Final = b"bonding-curve"
+
+# One Helius connection: at most SESSION_BYTES received, then closed and, if the
+# ledger allows, a new one with a new reservation (1 + 2 per started 0.1 MB).
+SESSION_BYTES: Final = 2_000_000
+WS_BASE_CREDITS: Final = 1
+WS_CREDITS_PER_STEP: Final = 2
+WS_STEP_BYTES: Final = 100_000
+
+WATCH_SLOTS: Final = 4  # curves watched at once
+MAYHEM_SLOTS: Final = 1  # of WATCH_SLOTS
+FIRST_WATCH_SECONDS: Final = 300  # a first look
+MAX_WATCH_SECONDS: Final = 1_800  # one watch, however productive
+QUIET_SECONDS: Final = 150  # no trade for this long ends a watch
+EXTEND_NEW_TRADERS: Final = 3  # new traders in the first look that earn the full watch
+STORM_MESSAGES: Final = 1_200  # notifications of one market in one watch: a storm
+MAX_WATCHES: Final = 4  # watches of one market in all
+REWATCH_SECONDS: Final = 3_600
+STORM_REST_SECONDS: Final = 4 * 3_600
+FRESH_MIN_AGE_SECONDS: Final = 60
+FRESH_MAX_AGE_SECONDS: Final = 6 * 3_600
+# The order slots are filled in (deterministic; a slot type without candidates
+# passes to the next): productive known markets, fresh launches, a seeded
+# comparison draw, fresh launches again.
+ROTATION: Final = ("REWATCH", "FRESH", "COMPARISON", "FRESH")
+
+BACKOFF_SECONDS: Final = (5.0, 15.0, 30.0, 60.0, 120.0, 300.0)
+LAUNCH_MIN_RECONNECT_SECONDS: Final = 30.0  # PumpPortal bans fast reconnects
+SUBSCRIBE_TIMEOUT_SECONDS: Final = 15.0
+IDLE_SECONDS: Final = 120.0  # a subscribed socket silent this long is replaced
+FLUSH_SECONDS: Final = 2.0
+FLUSH_TRADES: Final = 200
+TICK_SECONDS: Final = 1.0
+BUDGET_RECHECK_SECONDS: Final = 300.0  # the ledger refused a connection: look again
+IDLE_RECHECK_SECONDS: Final = 60.0  # no market ready to watch
+
+
+class DiscoveryFatal(RuntimeError):
+    """A safety-critical end (rejected key, redirect): the controller stops."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+# -- pure rules -----------------------------------------------------------------------------
+
+
+def bonding_curve_address(mint: str) -> str:
+    """The pump.fun bonding-curve account of `mint` (canonical bump)."""
+    seeds = BONDING_CURVE_SEED + decode_fixed(canonical(mint), 32)
+    suffix = b58decode(PUMP_FUN_PROGRAM) + PDA_MARKER
+    for bump in range(255, -1, -1):
+        candidate = b58encode(hashlib.sha256(seeds + bytes([bump]) + suffix).digest())
+        if curve_point(candidate) is CurvePoint.OFF_CURVE:
+            return candidate
+    raise AddressError("No program address for these seeds")  # never for real seeds
+
+
+def estimated_credits(received_bytes: int) -> int:
+    """The provider's stated WebSocket rate: 1 per connection, 2 per started 0.1 MB."""
+    return WS_BASE_CREDITS + WS_CREDITS_PER_STEP * math.ceil(max(0, received_bytes) / WS_STEP_BYTES)
+
+
+SESSION_RESERVED: Final = estimated_credits(SESSION_BYTES)
+
+
+def paced_allowance(day_credits: int, now: datetime) -> int:
+    """What may be reserved by `now` on its UTC day: the elapsed hours (+1) of 24."""
+    start = datetime(now.year, now.month, now.day, tzinfo=UTC)
+    hours = int((now - start).total_seconds() // 3_600) + 1
+    return day_credits * min(24, hours) // 24
+
+
+@dataclass(frozen=True)
+class Market:
+    mint: str
+    curve: str | None
+    state: str
+    source: str
+    curve_kind: str
+    comparison_sample: bool
+    first_seen_at: datetime
+    watches: int
+    new_traders: int
+    next_watch_at: datetime | None
+
+
+def market_key(mint: str, seed: str = SELECTION_SEED) -> str:
+    return hashlib.sha256(f"{seed}:{mint}".encode()).hexdigest()
+
+
+def pick(
+    markets: Sequence[Market],
+    *,
+    watching: Mapping[str, str],
+    slots: int,
+    now: datetime,
+    started: int,
+) -> list[tuple[Market, str]]:
+    """Which markets to start watching now (with why), filling free slots in
+    `ROTATION` order from the `started`-th position. Deterministic."""
+    free = slots - len(watching)
+    if free <= 0:
+        return []
+    mayhem_in_use = sum(1 for kind in watching.values() if kind == "MAYHEM")
+    taken = set(watching)
+
+    def ready(market: Market) -> bool:
+        if market.mint in taken or market.curve is None:
+            return False
+        return market.curve_kind != "MAYHEM" or mayhem_in_use < MAYHEM_SLOTS
+
+    def fresh(market: Market) -> bool:
+        age = (now - market.first_seen_at).total_seconds()
+        return (
+            market.state == "CANDIDATE"
+            and FRESH_MIN_AGE_SECONDS <= age <= FRESH_MAX_AGE_SECONDS
+            and ready(market)
+        )
+
+    pools: dict[str, list[Market]] = {
+        "REWATCH": sorted(
+            (
+                m
+                for m in markets
+                if m.state == "RESTING"
+                and m.next_watch_at is not None
+                and m.next_watch_at <= now
+                and ready(m)
+            ),
+            key=lambda m: (-m.new_traders, m.next_watch_at or now, m.mint),
+        ),
+        "FRESH": sorted(
+            (m for m in markets if fresh(m)), key=lambda m: (-m.first_seen_at.timestamp(), m.mint)
+        ),
+        # A resting market only once its rest is over (a storm rests 4 h).
+        "COMPARISON": sorted(
+            (
+                m
+                for m in markets
+                if m.state in ("CANDIDATE", "RESTING")
+                and (m.next_watch_at is None or m.next_watch_at <= now)
+                and ready(m)
+            ),
+            key=lambda m: market_key(m.mint),
+        ),
+    }
+    chosen: list[tuple[Market, str]] = []
+    position = started
+    attempts = 0
+    while len(chosen) < free and attempts < len(ROTATION) * (free + 1):
+        kind = ROTATION[position % len(ROTATION)]
+        position += 1
+        attempts += 1
+        pool = pools[kind]
+        while pool and (pool[0].mint in taken or not ready(pool[0])):
+            pool.pop(0)
+        if not pool:
+            continue
+        market = pool.pop(0)
+        taken.add(market.mint)
+        if market.curve_kind == "MAYHEM":
+            mayhem_in_use += 1
+        chosen.append((market, kind))
+    return chosen
+
+
+@dataclass
+class Watch:
+    """One market under observation (in memory; its checkpoint is the row)."""
+
+    mint: str
+    curve: str
+    kind: str  # STANDARD / MAYHEM / UNKNOWN
+    reason: str
+    started_at: datetime
+    last_trade_at: datetime | None = None
+    messages: int = 0
+    trades: int = 0
+    new_traders: int = 0
+    graduated: bool = False
+    subscription: int | None = None
+
+
+def watch_due_end(watch: Watch, now: datetime, *, watches_before: int) -> str | None:
+    """Why a watch ends now, or None."""
+    age = (now - watch.started_at).total_seconds()
+    if watch.graduated:
+        return "GRADUATED"
+    if watch.messages >= STORM_MESSAGES:
+        return "STORM_CAP"
+    if age >= MAX_WATCH_SECONDS:
+        return "WATCH_TIME"
+    last = watch.last_trade_at or watch.started_at
+    if (now - last).total_seconds() >= QUIET_SECONDS:
+        return "QUIET"
+    if (
+        age >= FIRST_WATCH_SECONDS
+        and watches_before == 0
+        and watch.new_traders < EXTEND_NEW_TRADERS
+    ):
+        return "FIRST_LOOK_DONE"
+    return None
+
+
+def after_watch(
+    end: str, *, watches: int, new_traders: int, trades: int, now: datetime
+) -> tuple[str, str, datetime | None]:
+    """(state, reason, next watch) of a market after a watch ended for `end`."""
+    if end == "GRADUATED":
+        return "DONE", "GRADUATED", None
+    if watches >= MAX_WATCHES:
+        return "DONE", "WATCH_LIMIT", None
+    if end == "STORM_CAP":
+        return "RESTING", "STORM_CAP", now + timedelta(seconds=STORM_REST_SECONDS)
+    if trades == 0:
+        if watches >= 2:
+            return "DONE", "QUIET", None
+        return "RESTING", "QUIET", now + timedelta(seconds=REWATCH_SECONDS)
+    wait = REWATCH_SECONDS if new_traders else 2 * REWATCH_SECONDS
+    return "RESTING", end, now + timedelta(seconds=wait)
+
+
+# -- the store -------------------------------------------------------------------------------
+
+
+def live_source(series_id: str, *, fixture: bool = False) -> SourceSpec:
+    key = f"stream:helius-logs:{series_id}"[:80]
+    return SourceSpec(
+        source_key=key,
+        kind=SOURCE_KIND,
+        label=f"Helius logs, continuous wallet discovery {series_id}"[:80],
+        fingerprint=hashlib.sha256(key.encode()).hexdigest(),
+        provenance={"rules": RULES, "commitment": COMMITMENT, "decoder": "pump-trade-v1"},
+        is_fixture=fixture,
+    )
+
+
+def launch_source(*, fixture: bool = False) -> SourceSpec:
+    key = "stream:pumpportal:new-token"
+    return SourceSpec(
+        source_key=key,
+        kind=SOURCE_KIND,
+        label="PumpPortal subscribeNewToken (provider claims)",
+        fingerprint=hashlib.sha256(key.encode()).hexdigest(),
+        provenance={"rules": RULES, "verification": Verification.PROVIDER_STATED.value},
+        is_fixture=fixture,
+    )
+
+
+_DAY_COUNTERS: Final = (
+    "messages",
+    "trades",
+    "trades_new",
+    "traders_new",
+    "traders_known",
+    "launches",
+    "tasks_created",
+    "credits_reserved",
+    "connected_seconds",
+    "outage_seconds",
+    "reconnects",
+)
+
+
+async def bump_day(
+    session: AsyncSession,
+    day: date,
+    source: str,
+    now: datetime,
+    *,
+    estimated: Decimal = Decimal(0),
+    error: str | None = None,
+    fixture: bool = False,
+    **counts: int,
+) -> None:
+    row = (
+        await session.execute(
+            select(discovery_days).where(
+                discovery_days.c.day == day, discovery_days.c.source == source
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        await insert_ignore(
+            session,
+            discovery_days,
+            {
+                "day": day,
+                "source": source,
+                **{name: 0 for name in _DAY_COUNTERS},
+                "credits_estimated": Decimal(0),
+                "errors": {},
+                "updated_at": now,
+                "is_fixture": fixture,
+            },
+            ["day", "source"],
+        )
+        row = (
+            await session.execute(
+                select(discovery_days).where(
+                    discovery_days.c.day == day, discovery_days.c.source == source
+                )
+            )
+        ).one()
+    values: dict[str, Any] = {
+        name: int(getattr(row, name)) + int(counts.get(name, 0)) for name in _DAY_COUNTERS
+    }
+    values["credits_estimated"] = Decimal(row.credits_estimated) + estimated
+    errors = dict(row.errors or {})
+    if error is not None:
+        errors[error[:60]] = int(errors.get(error[:60], 0)) + 1
+    values["errors"] = dict(sorted(errors.items())[:40])
+    values["updated_at"] = now
+    await session.execute(
+        update(discovery_days)
+        .where(discovery_days.c.day == day, discovery_days.c.source == source)
+        .values(**values)
+    )
+
+
+async def upsert_market(
+    session: AsyncSession,
+    *,
+    mint: str,
+    source: str,
+    now: datetime,
+    curve: str | None = None,
+    creator: str | None = None,
+    fixture: bool = False,
+) -> bool:
+    """A market the discovery knows of (CANDIDATE); True if it is new."""
+    return await insert_ignore(
+        session,
+        discovery_markets,
+        {
+            "chain": CHAIN,
+            "mint": mint,
+            "curve": curve or bonding_curve_address(mint),
+            "creator": creator,
+            "source": source,
+            "curve_kind": "UNKNOWN",
+            "state": "CANDIDATE",
+            "reason": None,
+            "comparison_sample": False,
+            "first_seen_at": now,
+            "last_trade_at": None,
+            "watched_seconds": 0,
+            "watches": 0,
+            "trades_seen": 0,
+            "traders_seen": 0,
+            "new_traders": 0,
+            "credits_reserved": 0,
+            "next_watch_at": None,
+            "updated_at": now,
+            "is_fixture": fixture,
+        },
+        ["chain", "mint"],
+    )
+
+
+async def record_launch(
+    sessions: async_sessionmaker[AsyncSession],
+    *,
+    mint: str,
+    curve: str | None,
+    creator: str | None,
+    signature: str,
+    received_at: datetime,
+    payload_sha256: str,
+    fixture: bool = False,
+) -> bool:
+    """A PumpPortal launch claim: a candidate market and its provider-stated
+    creator (role CREATE_SIGNER_CLAIMED, PROVIDER_STATED; never verified here)."""
+    source = launch_source(fixture=fixture)
+    async with sessions.begin() as session:
+        await ensure_source(session, source, received_at)
+        new = await upsert_market(
+            session,
+            mint=mint,
+            source=LAUNCH_SOURCE,
+            now=received_at,
+            curve=curve,
+            creator=creator,
+            fixture=fixture,
+        )
+        if creator is not None:
+            evidence_id, _ = await add_evidence(
+                session,
+                EvidenceSpec(
+                    evidence_type=EvidenceType.PROVIDER_CLAIM,
+                    source_key=source.source_key,
+                    subject_kind="WALLET",
+                    subject=creator,
+                    launch_mint=mint,
+                    known_at=received_at,
+                    observed_at=received_at,
+                    observed_at_basis="RECEIVED",
+                    signature=signature,
+                    provider="pumpportal",
+                    content={"claim": "create", "payload_sha256": payload_sha256},
+                    is_fixture=fixture,
+                ),
+                received_at,
+            )
+            await add_role(
+                session,
+                RoleSpec(
+                    address=creator,
+                    role=WalletRole.CREATE_SIGNER_CLAIMED,
+                    evidence_id=evidence_id,
+                    known_at=received_at,
+                    verification=Verification.PROVIDER_STATED,
+                    observed_at=received_at,
+                    launch_mint=mint,
+                ),
+            )
+            await refresh_wallets(session, [creator], received_at)
+        await bump_day(
+            session,
+            received_at.date(),
+            LAUNCH_SOURCE,
+            received_at,
+            messages=1,
+            launches=int(new),
+            fixture=fixture,
+        )
+    return new
+
+
+@dataclass
+class IngestReport:
+    trades: int = 0
+    trades_new: int = 0
+    traders_new: int = 0
+    traders_known: int = 0
+    new_addresses: list[str] = field(default_factory=list)
+
+
+async def ingest(
+    sessions: async_sessionmaker[AsyncSession],
+    found: Sequence[StreamTrade],
+    *,
+    source: SourceSpec,
+    now: datetime,
+    fixture: bool = False,
+    day_source: str = HELIUS_SOURCE,
+    markets: bool = True,
+) -> IngestReport:
+    """Store decoded trades (idempotent), register their traders, rebuild their
+    activity and (live only, `markets`) the markets' counters: one transaction.
+    A replay counts under its own `day_source`, never as the live stream."""
+    report = IngestReport(trades=len(found))
+    if not found:
+        return report
+    async with sessions.begin() as session:
+        await ensure_source(session, source, now)
+        new_by_mint: Counter[str] = Counter()
+        traders_by_mint: dict[str, set[str]] = {}
+        last_by_mint: dict[str, datetime] = {}
+        kind_by_mint: dict[str, str] = {}
+        for trade in found:
+            inserted = await insert_ignore(
+                session,
+                trades,
+                trade_row(trade, source_key=source.source_key, imported_at=now, is_fixture=fixture),
+                ["chain", "signature", "event_index"],
+            )
+            report.trades_new += int(inserted)
+            new_by_mint[trade.mint] += int(inserted)
+            traders_by_mint.setdefault(trade.mint, set()).add(trade.trader)
+            event_time = trade.event_time
+            if trade.mint not in last_by_mint or event_time > last_by_mint[trade.mint]:
+                last_by_mint[trade.mint] = event_time
+            kind_by_mint[trade.mint] = "MAYHEM" if trade.mayhem else "STANDARD"
+        addresses = sorted({trade.trader for trade in found})
+        refreshed = await register.refresh_activity(session, addresses, now)
+        report.new_addresses = list(refreshed["new"])
+        report.traders_new = len(report.new_addresses)
+        report.traders_known = len(addresses) - report.traders_new
+        new_set = set(report.new_addresses)
+        for mint, traders_seen in traders_by_mint.items() if markets else ():
+            await upsert_market(session, mint=mint, source="TRADES", now=now, fixture=fixture)
+            row = (
+                await session.execute(
+                    select(discovery_markets).where(
+                        discovery_markets.c.chain == CHAIN, discovery_markets.c.mint == mint
+                    )
+                )
+            ).one()
+            previous_last = row.last_trade_at
+            last = last_by_mint[mint]
+            if previous_last is not None:
+                previous = (
+                    previous_last if previous_last.tzinfo else previous_last.replace(tzinfo=UTC)
+                )
+                last = max(previous, last)
+            await session.execute(
+                update(discovery_markets)
+                .where(discovery_markets.c.chain == CHAIN, discovery_markets.c.mint == mint)
+                .values(
+                    trades_seen=int(row.trades_seen) + new_by_mint[mint],
+                    traders_seen=int(row.traders_seen) + len(traders_seen),
+                    new_traders=int(row.new_traders) + len(traders_seen & new_set),
+                    last_trade_at=last,
+                    curve_kind=kind_by_mint[mint],
+                    updated_at=now,
+                )
+            )
+        await bump_day(
+            session,
+            now.date(),
+            day_source,
+            now,
+            trades=report.trades,
+            trades_new=report.trades_new,
+            traders_new=report.traders_new,
+            traders_known=report.traders_known,
+            fixture=fixture,
+        )
+    return report
+
+
+async def load_markets(
+    sessions: async_sessionmaker[AsyncSession], *, fixture: bool = False
+) -> list[Market]:
+    async with sessions() as session:
+        rows = (
+            await session.execute(
+                select(discovery_markets).where(
+                    discovery_markets.c.chain == CHAIN,
+                    discovery_markets.c.state.in_(("CANDIDATE", "RESTING")),
+                    discovery_markets.c.is_fixture.is_(fixture),
+                )
+            )
+        ).all()
+
+    def aware(value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+    return [
+        Market(
+            mint=str(row.mint),
+            curve=row.curve,
+            state=str(row.state),
+            source=str(row.source),
+            curve_kind=str(row.curve_kind),
+            comparison_sample=bool(row.comparison_sample),
+            first_seen_at=aware(row.first_seen_at) or datetime.now(UTC),
+            watches=int(row.watches),
+            new_traders=int(row.new_traders),
+            next_watch_at=aware(row.next_watch_at),
+        )
+        for row in rows
+    ]
+
+
+async def seed_known_markets(
+    sessions: async_sessionmaker[AsyncSession],
+    now: datetime,
+    *,
+    since: timedelta = timedelta(days=7),
+    limit: int = 200,
+    fixture: bool = False,
+) -> int:
+    """Known markets with recent recorded trades become RESTING candidates (to
+    be looked at again), most active first. Idempotent."""
+    from sqlalchemy import func
+
+    async with sessions.begin() as session:
+        rows = (
+            await session.execute(
+                select(trades.c.mint, func.count(), func.max(trades.c.event_time))
+                .where(
+                    trades.c.chain == CHAIN,
+                    trades.c.event_time >= now - since,
+                    trades.c.is_fixture.is_(fixture),
+                )
+                .group_by(trades.c.mint)
+                .order_by(func.count().desc(), trades.c.mint)
+                .limit(limit)
+            )
+        ).all()
+        added = 0
+        for row in rows:
+            created = await upsert_market(
+                session, mint=str(row[0]), source="TRADES", now=now, fixture=fixture
+            )
+            if created:
+                await session.execute(
+                    update(discovery_markets)
+                    .where(discovery_markets.c.chain == CHAIN, discovery_markets.c.mint == row[0])
+                    .values(state="RESTING", reason="KNOWN_ACTIVE", next_watch_at=now)
+                )
+                added += 1
+    return added
+
+
+async def mark_watch(
+    sessions: async_sessionmaker[AsyncSession],
+    market: Market,
+    reason: str,
+    now: datetime,
+) -> None:
+    async with sessions.begin() as session:
+        await session.execute(
+            update(discovery_markets)
+            .where(discovery_markets.c.chain == CHAIN, discovery_markets.c.mint == market.mint)
+            .values(
+                state="WATCHING",
+                reason=reason,
+                comparison_sample=market.comparison_sample or reason == "COMPARISON",
+                updated_at=now,
+            )
+        )
+
+
+async def end_watch(
+    sessions: async_sessionmaker[AsyncSession],
+    watch: Watch,
+    end: str,
+    now: datetime,
+    *,
+    credits: int = 0,
+) -> tuple[str, str]:
+    async with sessions.begin() as session:
+        row = (
+            await session.execute(
+                select(discovery_markets).where(
+                    discovery_markets.c.chain == CHAIN, discovery_markets.c.mint == watch.mint
+                )
+            )
+        ).one()
+        watches = int(row.watches) + 1
+        state, reason, next_at = after_watch(
+            end, watches=watches, new_traders=watch.new_traders, trades=watch.trades, now=now
+        )
+        await session.execute(
+            update(discovery_markets)
+            .where(discovery_markets.c.chain == CHAIN, discovery_markets.c.mint == watch.mint)
+            .values(
+                state=state,
+                reason=reason,
+                watches=watches,
+                watched_seconds=int(row.watched_seconds)
+                + int((now - watch.started_at).total_seconds()),
+                credits_reserved=int(row.credits_reserved) + credits,
+                next_watch_at=next_at,
+                updated_at=now,
+            )
+        )
+    return state, reason
+
+
+async def release_watching(sessions: async_sessionmaker[AsyncSession], now: datetime) -> int:
+    """At start: markets a crashed run left WATCHING rest (looked at again)."""
+    async with sessions.begin() as session:
+        result = await session.execute(
+            update(discovery_markets)
+            .where(discovery_markets.c.chain == CHAIN, discovery_markets.c.state == "WATCHING")
+            .values(state="RESTING", reason="RUN_ENDED", next_watch_at=now, updated_at=now)
+        )
+    return int(getattr(result, "rowcount", 0) or 0)
+
+
+# -- the runner ------------------------------------------------------------------------------
+
+
+class WsConnectionLike(Protocol):
+    async def send(self, text: str) -> None: ...
+
+    async def recv(self) -> str | bytes: ...
+
+    async def close(self) -> None: ...
+
+
+class WsPortLike(Protocol):
+    async def connect(self, url: str, *, timeout_seconds: float) -> Any: ...
+
+
+class LedgerGate(Protocol):
+    """What the discovery needs from the controller's ledger side."""
+
+    async def reserve_session(self, credits: int) -> Any | None:
+        """A reservation for one connection, or None (not allowed now)."""
+
+    async def settle_session(
+        self, reservation: Any, *, received_bytes: int, outcome: str
+    ) -> None: ...
+
+
+@dataclass
+class DiscoveryStatus:
+    state: str = "STARTING"  # WATCHING WAITING_FOR_BUDGET RECONNECTING IDLE STOPPED ERROR
+    reason: str | None = None
+    launch_feed: str = "DISCONNECTED"
+    watching: list[str] = field(default_factory=list)
+    last_trade_at: datetime | None = None
+    last_new_trader_at: datetime | None = None
+    last_launch_at: datetime | None = None
+    session_bytes: int = 0
+    sessions: int = 0
+    reconnects: int = 0
+    trades_new: int = 0
+    traders_new: int = 0
+    errors: Counter[str] = field(default_factory=Counter)
+
+    def document(self) -> dict[str, Any]:
+        return {
+            "state": self.state,
+            "reason": self.reason,
+            "launch_feed": self.launch_feed,
+            "watching": list(self.watching),
+            "last_trade_at": None if self.last_trade_at is None else self.last_trade_at.isoformat(),
+            "last_new_trader_at": (
+                None if self.last_new_trader_at is None else self.last_new_trader_at.isoformat()
+            ),
+            "last_launch_at": None
+            if self.last_launch_at is None
+            else self.last_launch_at.isoformat(),
+            "session_bytes": self.session_bytes,
+            "sessions": self.sessions,
+            "reconnects": self.reconnects,
+            "trades_new": self.trades_new,
+            "traders_new": self.traders_new,
+            "errors": dict(sorted(self.errors.items())[:20]),
+        }
+
+
+class TradeWatcher:
+    """The Helius side: one connection at a time, several curve subscriptions."""
+
+    def __init__(
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        *,
+        port: WsPortLike,
+        url: Callable[[], str],
+        ledger: LedgerGate,
+        source: SourceSpec,
+        status: DiscoveryStatus,
+        stop: asyncio.Event,
+        fixture: bool = False,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
+        on_ingest: Callable[[IngestReport], Awaitable[None]] | None = None,
+        slots: int = WATCH_SLOTS,
+        session_bytes: int = SESSION_BYTES,
+    ) -> None:
+        self.sessions, self.port, self.url, self.ledger = sessions, port, url, ledger
+        self.source, self.status, self.stop, self.fixture = source, status, stop, fixture
+        self.clock, self.sleep, self.monotonic = clock, sleep, monotonic
+        self.on_ingest = on_ingest
+        self.slots, self.session_bytes = slots, session_bytes
+        self.watches: dict[str, Watch] = {}
+        self.by_subscription: dict[int, str] = {}
+        self.pending: dict[int, tuple[str, str]] = {}  # request id -> (action, mint)
+        self.buffer: list[StreamTrade] = []
+        self.started = 0
+        self.failures = 0
+        self.request_id = 100
+        self.watches_before: dict[str, int] = {}
+
+    # one connection --------------------------------------------------------------
+
+    async def _send_subscribe(self, connection: WsConnectionLike, watch: Watch) -> None:
+        self.request_id += 1
+        self.pending[self.request_id] = ("subscribe", watch.mint)
+        await connection.send(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": self.request_id,
+                    "method": "logsSubscribe",
+                    "params": [{"mentions": [watch.curve]}, {"commitment": COMMITMENT}],
+                },
+                separators=(",", ":"),
+            )
+        )
+
+    async def _send_unsubscribe(self, connection: WsConnectionLike, watch: Watch) -> None:
+        if watch.subscription is None:
+            return
+        self.request_id += 1
+        self.pending[self.request_id] = ("unsubscribe", watch.mint)
+        self.by_subscription.pop(watch.subscription, None)
+        await connection.send(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": self.request_id,
+                    "method": "logsUnsubscribe",
+                    "params": [watch.subscription],
+                },
+                separators=(",", ":"),
+            )
+        )
+
+    async def _flush(self) -> None:
+        if not self.buffer:
+            return
+        found, self.buffer = self.buffer, []
+        now = self.clock()
+        report = await ingest(
+            self.sessions, found, source=self.source, now=now, fixture=self.fixture
+        )
+        new = set(report.new_addresses)
+        for trade in found:
+            watch = self.watches.get(trade.mint)
+            if watch is not None and trade.trader in new:
+                watch.new_traders += 1
+                new.discard(trade.trader)
+        self.status.trades_new += report.trades_new
+        self.status.traders_new += report.traders_new
+        if report.traders_new:
+            self.status.last_new_trader_at = now
+        if self.on_ingest is not None:
+            await self.on_ingest(report)
+
+    def _on_notification(self, message: Mapping[str, Any], received: datetime) -> None:
+        params = message.get("params")
+        if not isinstance(params, dict):
+            self.status.errors["MALFORMED_NOTIFICATION"] += 1
+            return
+        mint = self.by_subscription.get(params.get("subscription"))  # type: ignore[arg-type]
+        result = params.get("result")
+        if mint is None or not isinstance(result, dict):
+            self.status.errors["FOREIGN_SUBSCRIPTION"] += 1
+            return
+        watch = self.watches.get(mint)
+        if watch is None:
+            return
+        watch.messages += 1
+        decoded = decode_notification(result, received)
+        if decoded.rejects:
+            self.status.errors["TRADE_DECODE_FAILED"] += len(decoded.rejects)
+        for trade in decoded.trades:
+            if trade.mint != mint:
+                continue  # an event of another market in the same transaction
+            watch.trades += 1
+            watch.last_trade_at = received
+            watch.kind = "MAYHEM" if trade.mayhem else "STANDARD"
+            if trade.real_token_reserves == 0:
+                watch.graduated = True
+            self.buffer.append(trade)
+            self.status.last_trade_at = received
+
+    async def _start_watches(self, connection: WsConnectionLike, now: datetime) -> None:
+        markets = await load_markets(self.sessions, fixture=self.fixture)
+        chosen = pick(
+            markets,
+            watching={mint: watch.kind for mint, watch in self.watches.items()},
+            slots=self.slots,
+            now=now,
+            started=self.started,
+        )
+        for market, reason in chosen:
+            assert market.curve is not None
+            watch = Watch(market.mint, market.curve, market.curve_kind, reason, now)
+            self.watches[market.mint] = watch
+            self.started += 1
+            await mark_watch(self.sessions, market, reason, now)
+            await self._send_subscribe(connection, watch)
+
+    async def _end_due(self, connection: WsConnectionLike | None, now: datetime) -> None:
+        for mint, watch in list(self.watches.items()):
+            if mint not in self.watches_before:
+                self.watches_before[mint] = await self._watches_before(mint)
+            end = watch_due_end(watch, now, watches_before=self.watches_before[mint])
+            if end is not None:
+                self.watches_before.pop(mint, None)
+                await self._end(connection, watch, end, now)
+
+    async def _watches_before(self, mint: str) -> int:
+        async with self.sessions() as session:
+            value = (
+                await session.execute(
+                    select(discovery_markets.c.watches).where(
+                        discovery_markets.c.chain == CHAIN, discovery_markets.c.mint == mint
+                    )
+                )
+            ).scalar_one_or_none()
+        return int(value or 0)
+
+    async def _end(
+        self, connection: WsConnectionLike | None, watch: Watch, end: str, now: datetime
+    ) -> None:
+        if connection is not None:
+            with contextlib.suppress(Exception):
+                await self._send_unsubscribe(connection, watch)
+        await self._flush()
+        self.watches.pop(watch.mint, None)
+        await end_watch(self.sessions, watch, end, now)
+
+    async def _end_all(self, end: str) -> None:
+        now = self.clock()
+        for watch in list(self.watches.values()):
+            await self._end(None, watch, end, now)
+        self.by_subscription.clear()
+        self.pending.clear()
+
+    async def session(self) -> str:
+        """One connection under one reservation; returns why it ended."""
+        reservation = await self.ledger.reserve_session(estimated_credits(self.session_bytes))
+        if reservation is None:
+            return "BUDGET"
+        received = 0
+        outcome = "ENDED"
+        connection: WsConnectionLike | None = None
+        try:
+            try:
+                connection = await self.port.connect(
+                    self.url(), timeout_seconds=SUBSCRIBE_TIMEOUT_SECONDS
+                )
+            except Exception as error:  # noqa: BLE001 - classified below
+                outcome = _connect_failure(error)
+                return outcome
+            self.status.sessions += 1
+            self.status.state = "WATCHING"
+            self.status.reason = None
+            last_frame = self.monotonic()
+            last_flush = self.monotonic()
+            first_message = False
+            await self._start_watches(connection, self.clock())
+            while not self.stop.is_set():
+                try:
+                    frame = await asyncio.wait_for(connection.recv(), TICK_SECONDS)
+                except TimeoutError:
+                    frame = None
+                now = self.clock()
+                if frame is not None:
+                    last_frame = self.monotonic()
+                    size = len(frame.encode() if isinstance(frame, str) else frame)
+                    received += size
+                    self.status.session_bytes = received
+                    first_message = True
+                    message = _json_object(frame)
+                    if message is None:
+                        self.status.errors["FRAME_NOT_JSON"] += 1
+                    elif message.get("method") == "logsNotification":
+                        self._on_notification(message, now)
+                    elif "id" in message:
+                        self._on_answer(message)
+                elif self.monotonic() - last_frame > IDLE_SECONDS:
+                    outcome = "IDLE" if first_message else "NO_FIRST_MESSAGE"
+                    break
+                if (
+                    len(self.buffer) >= FLUSH_TRADES
+                    or self.monotonic() - last_flush >= FLUSH_SECONDS
+                ):
+                    await self._flush()
+                    last_flush = self.monotonic()
+                await self._end_due(connection, now)
+                if received >= self.session_bytes:
+                    outcome = "SESSION_BYTES"
+                    break
+                if len(self.watches) < self.slots:
+                    await self._start_watches(connection, now)
+                if not self.watches and frame is None:
+                    # nothing to watch: keep the connection only while markets may come
+                    if self.monotonic() - last_frame > QUIET_SECONDS:
+                        outcome = "NOTHING_TO_WATCH"
+                        break
+            else:
+                outcome = "STOPPED"
+            self.failures = 0 if first_message else self.failures
+        except DiscoveryFatal:
+            raise
+        except Exception as error:  # noqa: BLE001 - one connection fails alone
+            outcome = f"DISCONNECTED:{type(error).__name__}"[:40]
+        finally:
+            with contextlib.suppress(Exception):
+                await self._flush()
+            await self._end_all("RUN_ENDED" if self.stop.is_set() else "CONNECTION_ENDED")
+            if connection is not None:
+                with contextlib.suppress(Exception):
+                    await connection.close()
+            await self.ledger.settle_session(reservation, received_bytes=received, outcome=outcome)
+            self.status.session_bytes = 0
+        return outcome
+
+    def _on_answer(self, message: Mapping[str, Any]) -> None:
+        request = message.get("id")
+        if not isinstance(request, int) or request not in self.pending:
+            return
+        action, mint = self.pending.pop(request)
+        if action != "subscribe":
+            return
+        result = message.get("result")
+        watch = self.watches.get(mint)
+        if "error" in message or not isinstance(result, int) or isinstance(result, bool):
+            self.status.errors["SUBSCRIBE_REFUSED"] += 1
+            if watch is not None:
+                watch.graduated = False
+                watch.messages = STORM_MESSAGES  # ends it now; the market rests
+            return
+        if watch is not None:
+            watch.subscription = result
+            self.by_subscription[result] = mint
+
+    async def run(self) -> None:
+        """Sessions until stopped; bounded backoff between failed ones."""
+        await release_watching(self.sessions, self.clock())
+        while not self.stop.is_set():
+            outcome = await self.session()
+            if self.stop.is_set():
+                break
+            if outcome in ("SESSION_BYTES", "NOTHING_TO_WATCH", "ENDED", "IDLE"):
+                self.failures = 0
+                if outcome == "NOTHING_TO_WATCH":
+                    self.status.state, self.status.reason = "IDLE", "NO_MARKET_READY"
+                    await self._wait(IDLE_RECHECK_SECONDS)
+                continue
+            if outcome == "BUDGET":
+                refusal = getattr(self.ledger, "last_refusal", None) or "DISCOVERY_ALLOWANCE"
+                self.status.state, self.status.reason = "WAITING_FOR_BUDGET", str(refusal)[:60]
+                await self._wait(BUDGET_RECHECK_SECONDS)
+                continue
+            if outcome.startswith("FATAL:"):
+                raise DiscoveryFatal(outcome)
+            self.failures += 1
+            self.status.reconnects += 1
+            self.status.errors[outcome[:40]] += 1
+            wait = BACKOFF_SECONDS[min(self.failures, len(BACKOFF_SECONDS)) - 1]
+            self.status.state, self.status.reason = "RECONNECTING", outcome
+            async with self.sessions.begin() as session:
+                await bump_day(
+                    session,
+                    self.clock().date(),
+                    HELIUS_SOURCE,
+                    self.clock(),
+                    reconnects=1,
+                    outage_seconds=int(wait),
+                    error=outcome,
+                    fixture=self.fixture,
+                )
+            await self._wait(wait)
+        self.status.state = "STOPPED"
+
+    async def _wait(self, seconds: float) -> None:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self.stop.wait(), seconds)
+
+
+def _connect_failure(error: Exception) -> str:
+    from src.solana.live.ws import WsHandshakeRefused
+
+    if isinstance(error, WsHandshakeRefused):
+        if error.redirect or error.status in (401, 403):
+            return f"FATAL:HELIUS_HANDSHAKE_{error.status}"
+        return f"HANDSHAKE_{error.status}"
+    return f"CONNECT_FAILED:{type(error).__name__}"[:40]
+
+
+def _json_object(frame: str | bytes) -> dict[str, Any] | None:
+    try:
+        value = json.loads(frame)
+    except (ValueError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+class LaunchFeed:
+    """The free side: PumpPortal's new-token claims become candidate markets."""
+
+    def __init__(
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        *,
+        port: WsPortLike,
+        status: DiscoveryStatus,
+        stop: asyncio.Event,
+        fixture: bool = False,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        url: str = "wss://pumpportal.fun/api/data",
+    ) -> None:
+        self.sessions, self.port, self.status, self.stop = sessions, port, status, stop
+        self.fixture, self.clock, self.url = fixture, clock, url
+        self.failures = 0
+
+    async def run(self) -> None:
+        from src.solana.live.budget import Budget, BudgetExhausted, BudgetLimits
+        from src.solana.live.pumpportal import (
+            ClaimKind,
+            PumpPortalStop,
+            PumpPortalSubscriber,
+        )
+
+        while not self.stop.is_set():
+            limits = BudgetLimits(
+                max_reconnects=20,
+                max_ws_messages=400_000,
+                max_ws_bytes=1_500_000_000,
+                max_duration_seconds=86_400,
+                backoff_base_ms=int(LAUNCH_MIN_RECONNECT_SECONDS * 1000),
+                backoff_max_ms=300_000,
+            )
+            meter = Budget(limits)
+
+            async def on_frame(size: int, _meter: Budget = meter) -> None:
+                _meter.ws_message(size, time.monotonic())
+
+            async def on_connect(reconnected: bool) -> None:
+                self.status.launch_feed = "CONNECTING"
+
+            async def on_claim(claim: Any) -> None:
+                self.status.launch_feed = "CONNECTED"
+                if claim.kind is not ClaimKind.NEW_TOKEN:
+                    return
+                creator = claim.facts.get("creator")
+                try:
+                    await record_launch(
+                        self.sessions,
+                        mint=claim.mint,
+                        curve=claim.curve_account,
+                        creator=creator if isinstance(creator, str) else None,
+                        signature=claim.signature,
+                        received_at=claim.received_at,
+                        payload_sha256=claim.payload_sha256,
+                        fixture=self.fixture,
+                    )
+                except Exception:  # noqa: BLE001 - one claim fails alone
+                    self.status.errors["LAUNCH_RECORD_FAILED"] += 1
+                    return
+                self.status.last_launch_at = claim.received_at
+
+            async def on_gap(start: datetime, end: datetime, reason: str) -> None:
+                self.status.launch_feed = "RECONNECTING"
+
+            subscriber = PumpPortalSubscriber(
+                self.port,
+                self.url,
+                meter,
+                on_frame=on_frame,
+                on_connect=on_connect,
+                min_reconnect_seconds=LAUNCH_MIN_RECONNECT_SECONDS,
+            )
+            try:
+                await subscriber.run(self.stop, on_claim, on_gap)
+                self.failures = 0
+            except PumpPortalStop as stopped:
+                if stopped.reason.startswith("PROVIDER_FATAL"):
+                    self.status.launch_feed = "ERROR"
+                    self.status.errors[stopped.reason[:40]] += 1
+                    # The free feed is not safety-critical: it rests a long time.
+                    await self._wait(3_600.0)
+                    continue
+                self.failures += 1
+            except BudgetExhausted as exhausted:
+                self.status.errors[f"LAUNCH_{exhausted.code}"[:40]] += 1
+                self.failures += 1
+            except Exception as error:  # noqa: BLE001 - the free feed fails alone
+                self.status.errors[f"LAUNCH_{type(error).__name__}"[:40]] += 1
+                self.failures += 1
+            if self.stop.is_set():
+                break
+            self.status.launch_feed = "RECONNECTING"
+            step = min(max(self.failures, 1), len(BACKOFF_SECONDS)) - 1
+            await self._wait(BACKOFF_SECONDS[step] * 6)
+        self.status.launch_feed = "STOPPED"
+
+    async def _wait(self, seconds: float) -> None:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self.stop.wait(), max(seconds, LAUNCH_MIN_RECONNECT_SECONDS))
+
+
+async def replay(
+    sessions: async_sessionmaker[AsyncSession],
+    notifications: Iterable[tuple[Mapping[str, Any], datetime]],
+    *,
+    source: SourceSpec,
+    now: datetime,
+    fixture: bool = False,
+    batch: int = 500,
+) -> dict[str, Any]:
+    """Recorded `logsNotification` results through the live path (`ingest`):
+    the offline proof of the pipeline. Returns the summed counts."""
+    totals = Counter[str]()
+    pending: list[StreamTrade] = []
+
+    async def flush() -> None:
+        if not pending:
+            return
+        report = await ingest(
+            sessions,
+            list(pending),
+            source=source,
+            now=now,
+            fixture=fixture,
+            day_source=REPLAY_SOURCE,
+            markets=False,
+        )
+        pending.clear()
+        totals["trades"] += report.trades
+        totals["trades_new"] += report.trades_new
+        totals["traders_new"] += report.traders_new
+        totals["traders_known"] += report.traders_known
+
+    for notification, received in notifications:
+        totals["notifications"] += 1
+        decoded = decode_notification(notification, received)
+        totals["rejects"] += len(decoded.rejects)
+        pending.extend(decoded.trades)
+        if len(pending) >= batch:
+            await flush()
+    await flush()
+    return dict(totals)
+
+
+def journal_notifications(path: Any) -> Iterable[tuple[Mapping[str, Any], datetime]]:
+    """The `logs` entries of one stream journal (`trades.find_journals`)."""
+    with open(path, "rb") as handle:
+        for raw in handle:
+            try:
+                document = json.loads(raw)
+            except ValueError:
+                continue
+            entry = document.get("entry") if isinstance(document, dict) else None
+            if not isinstance(entry, dict) or entry.get("kind") != "logs":
+                continue
+            notification = entry.get("raw")
+            try:
+                received = datetime.fromisoformat(str(entry.get("received_at")))
+            except ValueError:
+                continue
+            if isinstance(notification, dict):
+                yield notification, received if received.tzinfo else received.replace(tzinfo=UTC)
+
+
+__all__ = [
+    "BACKOFF_SECONDS",
+    "HELIUS_SOURCE",
+    "LAUNCH_SOURCE",
+    "MAYHEM_SLOTS",
+    "ROTATION",
+    "RULES",
+    "SESSION_BYTES",
+    "SESSION_RESERVED",
+    "WATCH_SLOTS",
+    "DiscoveryFatal",
+    "DiscoveryStatus",
+    "IngestReport",
+    "LaunchFeed",
+    "LedgerGate",
+    "Market",
+    "TradeWatcher",
+    "Watch",
+    "after_watch",
+    "bonding_curve_address",
+    "end_watch",
+    "estimated_credits",
+    "ingest",
+    "journal_notifications",
+    "launch_source",
+    "live_source",
+    "load_markets",
+    "mark_watch",
+    "paced_allowance",
+    "pick",
+    "record_launch",
+    "release_watching",
+    "replay",
+    "seed_known_markets",
+    "upsert_market",
+    "watch_due_end",
+]

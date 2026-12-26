@@ -32,7 +32,7 @@ The import is built to be stopped at any moment:
 
 import hashlib
 import json
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -184,7 +184,20 @@ def decode_line(raw: bytes) -> LineResult:
         return LineResult(kind, rejects=((LINE, "ENVELOPE_INVALID"),))
     try:
         received = _utc(datetime.fromisoformat(str(entry.get("received_at"))))
-        envelope = tx.from_logs_notification(notification, received_at=received, is_fixture=False)
+    except (ValueError, TypeError):
+        return LineResult(kind, rejects=((LINE, "ENVELOPE_INVALID"),))
+    return decode_notification(notification, received, kind=kind)
+
+
+def decode_notification(
+    notification: Mapping[str, Any], received: datetime, *, kind: str = "logs"
+) -> LineResult:
+    """One `logsNotification` result: its successful pump.fun TradeEvents (the
+    journal import and the live discovery read them the same way)."""
+    try:
+        envelope = tx.from_logs_notification(
+            dict(notification), received_at=_utc(received), is_fixture=False
+        )
     except (tx.PayloadError, ValueError, TypeError, AttributeError):
         return LineResult(kind, rejects=((LINE, "ENVELOPE_INVALID"),))
     if envelope.failed:
@@ -643,6 +656,7 @@ __all__ = [
     "Side",
     "TradeImportRefused",
     "decode_line",
+    "decode_notification",
     "find_journals",
     "import_journal",
     "import_journals",

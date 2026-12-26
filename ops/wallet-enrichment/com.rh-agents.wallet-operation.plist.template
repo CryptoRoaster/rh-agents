@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Optional autostart of the continuous wallet operation controller (macOS,
+  RH-CONTINUOUS-WALLET-DISCOVERY-01, operating option E). NOT installed by any
+  script of this repository; an operator renders and loads it by hand:
+
+    sed -e "s#__REPO__#$PWD#g" -e "s#__SERIES__#RH_WALLET_ENRICHMENT_SERIES_03#g" \
+        -e "s#__ENV__#/path/to/pilot.env#g" -e "s#__LOG__#/path/to/controller.log#g" \
+        -e "s#__PATH__#$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin#g" \
+        ops/wallet-enrichment/com.rh-agents.wallet-operation.plist.template \
+        > ~/Library/LaunchAgents/com.rh-agents.wallet-operation.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.rh-agents.wallet-operation.plist
+
+  It starts the controller once at load (login, reboot). It never restarts a
+  controller that ended: no KeepAlive. A STOPPED, revoked or expired series ends
+  for good, and an ERROR stays a hard stop (the controller refuses to start after
+  an ERROR without the operator's acknowledgement). Removal:
+    launchctl bootout gui/$(id -u)/com.rh-agents.wallet-operation
+  No secrets here; the env file names the databases only.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.rh-agents.wallet-operation</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__REPO__/ops/wallet-enrichment/run.sh</string>
+    <string>__SERIES__</string>
+    <string>__ENV__</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__REPO__/backend</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>__PATH__</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Standard</string>
+  <key>StandardOutPath</key>
+  <string>__LOG__</string>
+  <key>StandardErrorPath</key>
+  <string>__LOG__</string>
+</dict>
+</plist>
