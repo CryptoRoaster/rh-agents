@@ -72,6 +72,12 @@ class Pace:
 
 # Helius Free documents 10 requests per second; the pilot keeps to 8.
 PILOT_PACE: Final = Pace(per_second=8, per_minute=120, min_interval=0.125)
+# The trade history enrichment (RH-WALLET-INTELLIGENCE-OPTIMIZATION-01): on
+# 2026-12-25 its first window sent about 6.5 requests a second at the pilot's
+# pace and was answered 429 after 117 requests in 18 seconds (2026-12-08: the
+# same pattern). Its windows keep to 2 a second, 60 a minute, 0.5 s apart: a
+# day's share of 16,000 reserved credits is 1,600 requests, about 14 minutes.
+ENRICHMENT_PACE: Final = Pace(per_second=2, per_minute=60, min_interval=0.5)
 
 
 class SendPacer:

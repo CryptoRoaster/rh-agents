@@ -981,7 +981,7 @@ const API_NOTES: [string, string][] = [
   ],
   [
     "TRADE_HISTORY:",
-    "Handelshistorie: nur die kurze Stichprobe aus LIVE01; LIVE02 hat keine Trades aufgezeichnet.",
+    "Handelshistorie: Das Ersteller-Register selbst enthält keine Trades; die beobachteten Trades stehen getrennt in den Trade-Aufzeichnungen (Trader-Wallets).",
   ],
   [
     "HOLDER_OWNERS:",

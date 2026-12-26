@@ -1036,6 +1036,9 @@ const ALLOWED = [
   new RegExp(`^wallets/${BASE58}/trades$`),
   // The continuous trade history enrichment (wallet schema v5, read-only status).
   /^wallets\/enrichment$/,
+  // The optimisation (wallet schema v6): every trader, paged; live measurement.
+  /^wallets\/enrichment\/measurement$/,
+  /^wallets\/trades\/wallets$/,
   /^wallet-incidents$/,
   // Per-run intelligence views (read-only).
   /^runs$/,
@@ -1074,6 +1077,13 @@ const QUERY: Record<string, RegExp> = {
   run: new RegExp(`^(all|${UUID})$`),
   search: /^[\p{L}\p{N} ._-]{1,64}$/u,
   level: /^(REVIEW|WATCH|CONTEXT)$/,
+  // The trader table (own names: the values differ from the launch filters).
+  q: /^[1-9A-HJ-NP-Za-km-z]{1,44}$/,
+  trader_sort: /^(trades|activity|pnl|hit_rate|coverage|mints|closed)$/,
+  trader_quality:
+    /^(ALL|SUFFICIENT|EVALUABLE|INSUFFICIENT|HISTORY_COMPLETE|SELLS_WITHOUT_BUY|OPEN_POSITIONS|ENRICHED)$/,
+  trader_role: /^(ALL|REGISTERED|NOT_REGISTERED|BOT_LIKE|SELECTED)$/,
+  order: /^(asc|desc)$/,
 };
 
 // Read-only boundary: GET only (the route exports nothing else), a fixed path
@@ -1388,6 +1398,13 @@ export interface WalletTradeSummary {
   };
   most_active?: ActiveTradeWallet[];
   most_active_rule?: string;
+  // Two address stores, never added up (wallet register vs. trade recordings).
+  addresses?: {
+    registered: number;
+    traders: number;
+    overlap: number;
+    unique: number;
+  };
 }
 
 export interface WalletTradePerformance {
@@ -1428,6 +1445,7 @@ export interface WalletTradePerformance {
   transfers_out?: number;
   sells_from_transfer?: number;
   unsupported_movements?: number;
+  token_account_history?: { complete: number; mints: number };
 }
 
 export interface WalletTradeRow {
@@ -1454,6 +1472,9 @@ export interface WalletTrades {
   performance?: WalletTradePerformance;
   trades?: WalletTradeRow[];
   trades_total?: number;
+  observed_from?: string | null;
+  observed_to?: string | null;
+  last_fetch_at?: string | null;
 }
 
 // --- the continuous trade history enrichment (wallet schema v5) ------------------
@@ -1493,14 +1514,29 @@ export interface WalletEnrichment {
     progress_at: string | null;
     heartbeat_at: string | null;
     resume_at: string | null;
+    budget?: {
+      available?: number;
+      binding?: string;
+      caps?: Record<string, number>;
+      series_used?: number;
+      series_used_today?: number;
+      windows_today?: number;
+    } | null;
     is_fixture: boolean;
   } | null;
   batch?: {
     batch_id: string;
+    batch_ids?: string[];
     wallets: EnrichmentWallet[];
     items: Record<string, number>;
     items_total: number;
   } | null;
+  batches?: {
+    batch_id: string;
+    wallets: number;
+    items: Record<string, number>;
+    items_total: number;
+  }[];
   wallets_selected?: number;
   wallets_done?: number;
   wallets_remaining?: number;
@@ -1513,6 +1549,9 @@ export interface WalletEnrichment {
     items_failed: number;
     items_skipped: number;
     unsupported: number;
+    items_fully_covered?: number;
+    items_done?: number;
+    items_total?: number;
   };
   credits?: {
     requests: number;
@@ -1531,6 +1570,131 @@ export interface WalletEnrichment {
     finished_at: string | null;
   } | null;
   last_progress_at?: string | null;
+}
+
+export type TraderSort =
+  "trades" | "activity" | "pnl" | "hit_rate" | "coverage" | "mints" | "closed";
+export type TraderQuality =
+  | "ALL"
+  | "SUFFICIENT"
+  | "EVALUABLE"
+  | "INSUFFICIENT"
+  | "HISTORY_COMPLETE"
+  | "SELLS_WITHOUT_BUY"
+  | "OPEN_POSITIONS"
+  | "ENRICHED";
+export type TraderRole =
+  "ALL" | "REGISTERED" | "NOT_REGISTERED" | "BOT_LIKE" | "SELECTED";
+
+export interface TraderRow {
+  address: string;
+  trades: number;
+  buys: number;
+  sells: number;
+  mints: number;
+  positions_closed: number;
+  positions_open: number;
+  realized_observed_lamports: number | null;
+  known_fees_lamports: number;
+  network_costs_known_lamports?: number;
+  trades_with_known_network_cost: number;
+  trades_without_known_network_cost: number;
+  wins: number;
+  closed_sample: number;
+  hit_rate: string | null;
+  hold_seconds_median: number | null;
+  sells_without_buy: number;
+  matched_sell_share: string | null;
+  history: TradeHistory;
+  verdict: TradeVerdict;
+  evaluable: boolean;
+  bot_like: boolean;
+  gaps: string[];
+  first_trade_at: string | null;
+  last_trade_at: string | null;
+  last_fetch_at: string | null;
+  registered: boolean;
+  roles: string[];
+  enrichment: string | null;
+}
+
+export interface TraderPage {
+  available: boolean;
+  reason?: string;
+  total?: number;
+  offset?: number;
+  limit?: number;
+  rule?: string;
+  rows?: TraderRow[];
+}
+
+export interface TraderQuery {
+  q: string;
+  sort: TraderSort;
+  descending: boolean;
+  quality: TraderQuality;
+  role: TraderRole;
+  offset: number;
+  limit: number;
+}
+
+/** The trader table's read path; invalid search text is left out, never sent. */
+export function tradersPath(query: TraderQuery): string {
+  const params = new URLSearchParams({
+    trader_sort: query.sort,
+    order: query.descending ? "desc" : "asc",
+    trader_quality: query.quality,
+    trader_role: query.role,
+    offset: String(Math.max(0, Math.floor(query.offset))),
+    limit: String(Math.min(100, Math.max(1, Math.floor(query.limit)))),
+  });
+  const q = query.q.trim();
+  if (/^[1-9A-HJ-NP-Za-km-z]{1,44}$/.test(q)) params.set("q", q);
+  return `wallets/trades/wallets?${params}`;
+}
+
+export interface EnrichmentRulesFigures {
+  passes: number;
+  requests: number;
+  reserved: number;
+  not_ok: number;
+  trades_added: number;
+  items_done: number;
+  items_fully_covered: number;
+  cache_hits: number;
+  discoveries_found: number;
+  wallets_touched: number;
+  billed_estimate: number;
+  reserved_per_added_trade: number | null;
+  requests_per_added_trade: number | null;
+  reserved_per_closed_gap: number | null;
+  requests_per_wallet: number | null;
+  not_ok_share: number | null;
+}
+
+export interface EnrichmentMeasurement {
+  available: boolean;
+  reason?: string;
+  kind?: "LIVE";
+  by_pass_rules?: Record<string, EnrichmentRulesFigures>;
+  comparison?: {
+    wallets_compared: number;
+    wallets_with_improved_cost_basis: number;
+    sells_without_buy_resolved: number;
+    sufficient_before: number;
+    sufficient_after: number;
+    evaluable_before: number;
+    evaluable_after: number;
+    basis: string;
+  };
+  unreadable?: Record<string, number>;
+  accounts?: {
+    available: boolean;
+    by_source_and_state?: Record<string, number>;
+    confirmed?: number;
+    discoveries?: Record<string, number>;
+    discoveries_from_cache?: number;
+  };
 }
 
 export function walletTradesPath(address: string): string {

@@ -263,9 +263,25 @@ class Exchange:
     header_names: list[str] = field(default_factory=list)
     header_names_dropped: int = 0
     host_clock_attested: bool = False
+    # A 429's Retry-After as whole seconds (0..MAX_RETRY_AFTER_SECONDS), when
+    # it holds an integer; an HTTP date or anything else is not read.
+    retry_after_seconds: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+MAX_RETRY_AFTER_SECONDS: Final = 3_600
+
+
+def retry_after_seconds(value: str | None) -> int | None:
+    """A Retry-After header as whole seconds, capped; None when absent or not an integer."""
+    if value is None:
+        return None
+    text = value.strip()
+    if not text.isdigit() or len(text) > 6:
+        return None
+    return min(int(text), MAX_RETRY_AFTER_SECONDS)
 
 
 def _status_category(status: int) -> str:
@@ -406,6 +422,7 @@ class GuardedTransport:
         self._describe(reply, items, exchange)
         headers = {k.lower(): v for k, v in reply.headers.items()}
         kept = {"retry-after": headers["retry-after"]} if "retry-after" in headers else {}
+        exchange.retry_after_seconds = retry_after_seconds(headers.get("retry-after"))
         if reply.status != 200:
             # The status decides: the client raises auth, rate limit, redirect,
             # server error or any other status as what it is. The provider
@@ -602,23 +619,33 @@ class HeliusProviderPort:
                 raise _fault(ProviderUnavailable, "LISTING_NOT_FINALIZED", "SENT_ANSWER_REFUSED")
         return result
 
-    async def transaction(self, signature: str, *, commitment: str) -> Mapping[str, Any] | None:
+    async def transaction(
+        self, signature: str, *, commitment: str, max_supported_version: int = 0
+    ) -> Mapping[str, Any] | None:
+        """`getTransaction` at `maxSupportedTransactionVersion` 0 (default) or 1
+        (asked only by a reader whose decoder verified version 1)."""
         signature = _signature(signature)
         if commitment not in COMMITMENTS:
             raise ValueError("Transactions are read at confirmed or finalized only")
+        if isinstance(max_supported_version, bool) or max_supported_version not in (0, 1):
+            raise ValueError("maxSupportedTransactionVersion is 0 or 1")
         try:
             result = await self._rpc(
-                lambda: self.client.get_transaction(signature, commitment=commitment)
+                lambda: self.client.get_transaction(
+                    signature, commitment=commitment, max_supported_version=max_supported_version
+                )
             )
         except ProviderUnavailable as error:
             if str(error) == RPC_UNSUPPORTED_TRANSACTION_VERSION:
-                # Newer than the declared version 0: this one transaction is a
+                # Newer than the declared version: this one transaction is a
                 # coverage gap. Not retried with another version parameter.
-                raise _fault(
+                fault = _fault(
                     UnsupportedTransactionVersion,
                     UNSUPPORTED_TRANSACTION_VERSION,
                     UNSUPPORTED_TRANSACTION_VERSION,
-                ) from None
+                )
+                fault.asked_version = max_supported_version  # type: ignore[attr-defined]
+                raise fault from None
             raise
         if result is None:
             return None
@@ -809,7 +836,14 @@ class HeliusProviderPort:
             if error.fatal:
                 raise _fault(ProviderHalt, "PROVIDER_AUTH_REFUSED", code) from None
             if code == "HTTP_429":
-                raise _fault(ProviderHalt, "PROVIDER_RATE_LIMITED", code) from None
+                halt = _fault(ProviderHalt, "PROVIDER_RATE_LIMITED", code)
+                # The provider's Retry-After (whole seconds), for the caller's
+                # cooldown only: nothing here retries.
+                exchange = self.transport.last_exchange
+                halt.retry_after_seconds = (  # type: ignore[attr-defined]
+                    None if exchange is None else exchange.retry_after_seconds
+                )
+                raise halt from None
             if code.startswith("HTTP_3"):
                 raise _fault(ProviderHalt, "PROVIDER_REDIRECT_REFUSED", code) from None
             if code == "RESPONSE_ID_MISMATCH":

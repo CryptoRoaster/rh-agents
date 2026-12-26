@@ -742,6 +742,74 @@ enrichment_state = Table(
     Column("is_fixture", Boolean, nullable=False),
 )
 
+# Schema v6 (RH-WALLET-INTELLIGENCE-OPTIMIZATION-01), additive.
+#
+# The raw `getTransaction` answer of every transaction the enrichment fetched
+# (keyed by signature and the highest version it was asked at). A later need
+# for the same transaction (another wallet or mint, a re-read with a newer
+# decoder) is answered from here, never from the provider again.
+tx_raw = Table(
+    "wi_tx_raw",
+    metadata,
+    Column("chain", String(20), primary_key=True),
+    Column("signature", Signature, primary_key=True),
+    Column("finality", String(20), nullable=False),
+    Column("max_version", Integer, nullable=False),  # maxSupportedTransactionVersion asked
+    Column("version", String(10), nullable=False),  # "legacy", "0", "1"
+    Column("slot", BigInteger, nullable=False),
+    Column("raw", Json, nullable=False),
+    Column("raw_sha256", String(64), nullable=False),
+    Column("source_key", String(80), ForeignKey(f"{SCHEMA}.wi_sources.source_key"), nullable=False),
+    Column("fetched_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+)
+
+# Every token account read for one work item, with how it was found:
+# ATA_DERIVED (the associated token account of the wallet for the mint) or
+# TRANSACTION_BALANCE (an account a fetched transaction's token balances name
+# with this wallet as owner and this mint: an attested owner, not a guess).
+# The item's own listing cursor is the account it reads now; a finished one is
+# kept here with its counts, so an item may read several accounts (a wallet
+# that trades through non-associated or recreated accounts).
+token_accounts = Table(
+    "wi_token_accounts",
+    metadata,
+    Column("batch_id", Uuid, primary_key=True),
+    Column("wallet", Address, primary_key=True),
+    Column("mint", Address, primary_key=True),
+    Column("account", Address, primary_key=True),
+    Column("token_program", Address, nullable=False),
+    Column("source", String(30), nullable=False),
+    Column("evidence_signature", Signature),  # the transaction that named it
+    # READING, READ (listed to its start), EMPTY (no signature at all), PENDING
+    # (found, not yet read), NOT_READ_WALLET_PATTERN (skipped: the wallet does not use it)
+    Column("state", String(32), nullable=False),
+    Column("listed", Integer, nullable=False),
+    Column("pages_read", Integer, nullable=False),
+    Column("known_covered", Integer, nullable=False),  # known trades its listing holds
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+)
+
+# One account discovery per (item, signature): a known trade's transaction
+# read to find the token account it moved tokens through. Never repeated for
+# the same signature; its outcome is kept.
+account_discovery = Table(
+    "wi_account_discovery",
+    metadata,
+    Column("batch_id", Uuid, primary_key=True),
+    Column("wallet", Address, primary_key=True),
+    Column("mint", Address, primary_key=True),
+    Column("signature", Signature, primary_key=True),
+    # FOUND, ALREADY_READ, NOT_ATTRIBUTABLE, NOT_FOUND, UNSUPPORTED_VERSION, UNDECODABLE
+    Column("outcome", String(30), nullable=False),
+    Column("account", Address),
+    Column("from_cache", Boolean, nullable=False),
+    Column("at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+)
+
 V2_TABLES: Final = (
     tx_cache,
     wallet_signatures,
@@ -757,6 +825,8 @@ V3_TABLES: Final = (transport_diagnostics,)
 V4_TABLES: Final = (trades, trade_import_progress, trade_rejects)
 
 V5_TABLES: Final = (enrichment_items, trade_tx, enrichment_state)
+
+V6_TABLES: Final = (tx_raw, token_accounts, account_discovery)
 
 V1_TABLES: Final = (
     sources,
@@ -785,6 +855,8 @@ __all__ = [
     "V3_TABLES",
     "V4_TABLES",
     "V5_TABLES",
+    "V6_TABLES",
+    "account_discovery",
     "analysis_checkpoints",
     "analysis_queue",
     "analysis_runs",
@@ -814,7 +886,9 @@ __all__ = [
     "trade_tx",
     "trades",
     "transport_diagnostics",
+    "token_accounts",
     "tx_cache",
+    "tx_raw",
     "wallet_roles",
     "wallet_signatures",
     "wallets",

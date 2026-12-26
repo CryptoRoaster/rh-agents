@@ -385,6 +385,20 @@ class SimulatedHelius:
             headers = {"date": self._date()}
         reply_id = request_id + 1 if fault == "wrong_id" else request_id
         payload: dict[str, Any] = {"jsonrpc": "2.0", "id": reply_id}
+        stored_version = (
+            self.scenario.transactions.get(params[0], {}).get("version")
+            if method == "getTransaction" and isinstance(params[0], str)
+            else None
+        )
+        asked = (
+            int(params[1].get("maxSupportedTransactionVersion", -1))
+            if method == "getTransaction" and len(params) > 1 and isinstance(params[1], dict)
+            else -1
+        )
+        if fault is None and type(stored_version) is int and stored_version > max(asked, 0):
+            # A stored transaction newer than the request declares: -32015, as a
+            # node answers (SYNTHETIC message text).
+            fault = "unsupported_version"
         if fault == "unsupported_version":
             payload["error"] = {
                 "code": -32015,

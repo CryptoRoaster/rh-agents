@@ -610,6 +610,44 @@ def create_app(
             }
         return await wallets(request).enrichment_status()
 
+    @app.get("/api/solana/wallets/enrichment/measurement")
+    async def wallet_enrichment_measurement(request: Request) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return {
+                "available": False,
+                "reason": f"WALLET_DATABASE_NOT_CONFIGURED ({WALLET_URL_ENV} is not set)",
+            }
+        return await wallets(request).enrichment_measurement()
+
+    @app.get("/api/solana/wallets/trades/wallets")
+    async def wallet_trader_list(
+        request: Request,
+        q: Annotated[str, Query(max_length=44, pattern=r"^[1-9A-HJ-NP-Za-km-z]*$")] = "",
+        trader_quality: Annotated[str, Query(pattern=r"^[A-Z_]{2,24}$")] = "ALL",
+        trader_role: Annotated[str, Query(pattern=r"^[A-Z_]{2,24}$")] = "ALL",
+        trader_sort: Annotated[str, Query(pattern=r"^[a-z_]{2,16}$")] = "trades",
+        order: Annotated[str, Query(pattern=r"^(asc|desc)$")] = "desc",
+        offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    ) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return {
+                "available": False,
+                "reason": f"WALLET_DATABASE_NOT_CONFIGURED ({WALLET_URL_ENV} is not set)",
+            }
+        try:
+            return await wallets(request).trader_wallets(
+                query=q,
+                quality=trader_quality,
+                role=trader_role,
+                sort=trader_sort,
+                descending=order == "desc",
+                offset=offset,
+                limit=limit,
+            )
+        except ValueError:
+            raise HTTPException(status_code=422, detail="unknown filter or sort") from None
+
     @app.get("/api/solana/wallets/{address}/trades")
     async def wallet_trades(
         request: Request,

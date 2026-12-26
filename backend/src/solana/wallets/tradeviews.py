@@ -22,20 +22,39 @@ from src.solana.wallets.performance import (
 )
 from src.solana.wallets.persistence import schema_version
 from src.solana.wallets.sql import (
+    account_discovery,
+    analysis_queue,
     analysis_runs,
     enrichment_items,
     enrichment_state,
     provider_calls,
     sources,
+    token_accounts,
     trade_import_progress,
     trade_rejects,
     trade_tx,
     trades,
+    wallet_roles,
+    wallet_signatures,
     wallets,
 )
 
 TRADE_SCHEMA: Final = 4
 ENRICH_SCHEMA: Final = 5
+OPTIMIZATION_SCHEMA: Final = 6  # token accounts, discoveries, raw cache
+MAX_PAGE: Final = 100
+SORTS: Final = ("trades", "activity", "pnl", "hit_rate", "coverage", "mints", "closed")
+QUALITY_FILTERS: Final = (
+    "ALL",
+    "SUFFICIENT",
+    "EVALUABLE",
+    "INSUFFICIENT",
+    "HISTORY_COMPLETE",
+    "SELLS_WITHOUT_BUY",
+    "OPEN_POSITIONS",
+    "ENRICHED",
+)
+ROLE_FILTERS: Final = ("ALL", "REGISTERED", "NOT_REGISTERED", "BOT_LIKE", "SELECTED")
 ENRICH_PROFILE: Final = "TRADE_ENRICH"
 # A controller that has not written for this long is reported as not reporting
 # (it writes at least every 30 s while it waits, and after every step).
@@ -87,8 +106,13 @@ async def _enrichment_rows(
     if version < ENRICH_SCHEMA:
         return {}, {}
     query = select(trade_tx)
+    # Read to the start and holding every known trade of the wallet and mint
+    # (no coverage note): the history of that mint is complete as far as the
+    # wallet's token accounts with a known trade go.
     done = select(enrichment_items.c.wallet, enrichment_items.c.mint).where(
-        enrichment_items.c.state == "DONE", enrichment_items.c.account_confirmed.is_(True)
+        enrichment_items.c.state == "DONE",
+        enrichment_items.c.account_confirmed.is_(True),
+        enrichment_items.c.note.is_(None),
     )
     if addresses is not None:
         query = query.where(trade_tx.c.wallet.in_(addresses))
@@ -170,6 +194,14 @@ async def trade_summary(sessions: async_sessionmaker[AsyncSession]) -> dict[str,
             else set()
         )
         tx_rows, complete = await _enrichment_rows(session, version)
+        registered_total = int(
+            (
+                await session.execute(
+                    select(func.count()).select_from(wallets).where(wallets.c.is_fixture.is_(False))
+                )
+            ).scalar()
+            or 0
+        )
     performances = {
         address: wallet_performance(
             address,
@@ -199,6 +231,15 @@ async def trade_summary(sessions: async_sessionmaker[AsyncSession]) -> dict[str,
         "wallets": len(performances),
         "mints": mints,
         "wallets_in_memory": len(known),
+        # Two stores of addresses, never added up: the wallet register (creators,
+        # signers, funders and traders of the live observation) and the trader
+        # addresses of the recorded trades; overlap counted once.
+        "addresses": {
+            "registered": registered_total,
+            "traders": len(performances),
+            "overlap": len(known),
+            "unique": registered_total + len(performances) - len(known),
+        },
         "wallets_evaluable": sum(1 for p in performances.values() if evaluable(p)),
         "wallets_sufficient": sum(
             1 for p in performances.values() if p["verdict"] == "OBSERVED_ONLY"
@@ -268,6 +309,15 @@ async def wallet_trades(
             await session.execute(select(wallets.c.address).where(wallets.c.address == address))
         ).first() is not None
         tx_rows, complete = await _enrichment_rows(session, version, [address])
+        last_fetch = (
+            (
+                await session.execute(
+                    select(func.max(trade_tx.c.fetched_at)).where(trade_tx.c.wallet == address)
+                )
+            ).scalar()
+            if version >= ENRICH_SCHEMA
+            else None
+        )
     truncated = len(rows) > MAX_WALLET_TRADES
     rows = rows[:MAX_WALLET_TRADES]
     performance = wallet_performance(
@@ -302,6 +352,9 @@ async def wallet_trades(
             for row in recent
         ],
         "trades_total": len(rows),
+        "observed_from": _iso(rows[0].event_time) if rows else None,
+        "observed_to": _iso(rows[-1].event_time) if rows else None,
+        "last_fetch_at": _iso(last_fetch),
     }
 
 
@@ -361,7 +414,8 @@ async def enrichment_status(
                 .limit(1)
             )
         ).first()
-    progress = await en.batch_progress(sessions)
+    batches = await en.all_batch_progress(sessions)
+    progress = en.combined_progress(batches)
     current = now()
     today = current.date()
     used_today = [c for c in calls if c.at is not None and _aware(c.at).date() == today]
@@ -393,6 +447,15 @@ async def enrichment_status(
         "accounts (read-only provider methods under the shared budget ledger).",
         "controller": controller,
         "batch": progress,
+        "batches": [
+            {
+                "batch_id": b["batch_id"],
+                "wallets": len(b["wallets"]),
+                "items": b["items"],
+                "items_total": b["items_total"],
+            }
+            for b in batches
+        ],
         "wallets_selected": len(progress["wallets"]) if progress else 0,
         "wallets_done": wallets_done,
         "wallets_remaining": (len(progress["wallets"]) - wallets_done) if progress else 0,
@@ -402,6 +465,9 @@ async def enrichment_status(
             "transactions_known_skipped": progress["transactions_known"] if progress else 0,
             "token_accounts_confirmed": progress["account_confirmed"] if progress else 0,
             "token_accounts_not_confirmed": progress["account_not_confirmed"] if progress else 0,
+            "items_fully_covered": progress.get("items_fully_covered", 0) if progress else 0,
+            "items_done": progress["items"].get("DONE", 0) if progress else 0,
+            "items_total": progress["items_total"] if progress else 0,
             "items_failed": (progress["items"].get("FAILED", 0) if progress else 0),
             "items_skipped": (progress["items"].get("SKIPPED", 0) if progress else 0),
             "unsupported": progress["unsupported"] if progress else 0,
@@ -413,9 +479,7 @@ async def enrichment_status(
             "requests_today": len(used_today),
             "reserved_today": sum(int(c.reserved) for c in used_today),
             "not_ok": sum(1 for c in calls if c.outcome != "OK"),
-            "basis": "the wallet memory's audit of every request (reserved in the "
-            "shared ledger before it was sent); billed credits only from operator "
-            "statements",
+            "basis": "AUDIT_RESERVED",
         },
         "last_pass": None
         if last_run is None
@@ -430,6 +494,438 @@ async def enrichment_status(
     }
 
 
+async def _performances(
+    session: AsyncSession, version: int, *, journal_only: bool = False
+) -> tuple[dict[str, dict[str, Any]], dict[str, tuple[datetime | None, datetime | None]]]:
+    """Every observed wallet's performance (as the summary computes it) and
+    its observation period. `journal_only`: the trades as the offline import
+    gave them, without anything the enrichment added (the comparison base)."""
+    from src.solana.wallets import enrichment as en
+
+    query = select(*_COLUMNS)
+    if journal_only:  # everything but what the enrichment added
+        query = query.where(
+            trades.c.source_key.not_in([en.REAL_SOURCE.source_key, en.FIXTURE_SOURCE.source_key])
+        )
+    rows = (
+        await session.execute(
+            query.order_by(
+                trades.c.wallet, trades.c.slot, trades.c.signature, trades.c.event_index
+            ).limit(MAX_SUMMARY_TRADES)
+        )
+    ).all()
+    by_wallet: dict[str, list[Any]] = defaultdict(list)
+    for row in rows:
+        by_wallet[row.wallet].append(row._mapping)
+    tx_rows, complete = ({}, {}) if journal_only else await _enrichment_rows(session, version)
+    performances = {
+        address: wallet_performance(
+            address,
+            items,
+            tx_rows=tx_rows.get(address, ()),
+            complete_mints=complete.get(address, frozenset()),
+        )
+        for address, items in by_wallet.items()
+    }
+    periods = {
+        address: (items[0]["event_time"], items[-1]["event_time"])
+        for address, items in by_wallet.items()
+    }
+    return performances, periods
+
+
+def _share(value: Any) -> float | None:
+    return None if value is None else float(value)
+
+
+async def trader_wallets(
+    sessions: async_sessionmaker[AsyncSession],
+    *,
+    query: str = "",
+    quality: str = "ALL",
+    role: str = "ALL",
+    sort: str = "trades",
+    descending: bool = True,
+    offset: int = 0,
+    limit: int = 25,
+) -> dict[str, Any]:
+    """Every observed trader address, searchable, filterable, sortable and
+    paged (never only the most active). Sorting by result is offered as a
+    column order only; no wallet is called profitable from it."""
+    if quality not in QUALITY_FILTERS or role not in ROLE_FILTERS or sort not in SORTS:
+        raise ValueError("unknown filter or sort")
+    limit = max(1, min(int(limit), MAX_PAGE))
+    offset = max(0, int(offset))
+    async with sessions() as session:
+        version = await _ready(session)
+        if version is None:
+            return _unavailable()
+        performances, periods = await _performances(session, version)
+        registered = (
+            set(
+                (
+                    await session.execute(
+                        select(wallets.c.address).where(wallets.c.address.in_(list(performances)))
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if performances
+            else set()
+        )
+        roles: dict[str, set[str]] = defaultdict(set)
+        if performances:
+            for address, name in (
+                await session.execute(
+                    select(wallet_roles.c.address, wallet_roles.c.role).where(
+                        wallet_roles.c.address.in_(list(performances))
+                    )
+                )
+            ).tuples():
+                roles[str(address)].add(str(name))
+        selected: dict[str, str] = {}
+        fetched_at: dict[str, datetime] = {}
+        if version >= ENRICH_SCHEMA:
+            for address, state in (
+                await session.execute(
+                    select(analysis_queue.c.address, analysis_queue.c.state).where(
+                        analysis_queue.c.note.startswith("ENRICHMENT:", autoescape=True)
+                    )
+                )
+            ).tuples():
+                selected[str(address)] = str(state)
+            for address, at in (
+                await session.execute(
+                    select(trade_tx.c.wallet, func.max(trade_tx.c.fetched_at)).group_by(
+                        trade_tx.c.wallet
+                    )
+                )
+            ).tuples():
+                fetched_at[str(address)] = at
+    needle = query.strip()
+    rows: list[dict[str, Any]] = []
+    for address, p in performances.items():
+        if needle and needle.lower() not in address.lower():
+            continue
+        if role == "REGISTERED" and address not in registered:
+            continue
+        if role == "NOT_REGISTERED" and address in registered:
+            continue
+        if role == "BOT_LIKE" and not p["bot_like"]:
+            continue
+        if role == "SELECTED" and address not in selected:
+            continue
+        valued = int(p["tx_cost_coverage"]["trades_valued"])
+        known_cost = int(p["tx_cost_coverage"]["trades_with_known_cost"])
+        row = {
+            "address": address,
+            "trades": p["trades"],
+            "buys": p["buys"],
+            "sells": p["sells"],
+            "mints": p["mints"],
+            "positions_closed": p["positions_closed"],
+            "positions_open": p["positions_open"],
+            "realized_observed_sol": p["realized_observed_sol"],
+            "realized_observed_lamports": p["realized_observed_lamports"],
+            "known_fees_lamports": p["known_fees_lamports"],
+            "network_costs_known_lamports": p["network_costs_known_lamports"],
+            "trades_with_known_network_cost": known_cost,
+            "trades_without_known_network_cost": max(0, valued - known_cost),
+            "wins": p["wins"],
+            "closed_sample": p["positions_closed"],
+            "hit_rate": p["hit_rate"],
+            "hold_seconds_median": p["hold_seconds_median"],
+            "sells_without_buy": p["sells_without_buy"],
+            "matched_sell_share": p["matched_sell_share"],
+            "history": p["history"],
+            "verdict": p["verdict"],
+            "evaluable": evaluable(p),
+            "bot_like": p["bot_like"],
+            "gaps": p["gaps"],
+            "token_account_history": p["token_account_history"],
+            "first_trade_at": _iso(periods[address][0]),
+            "last_trade_at": _iso(periods[address][1]),
+            "last_fetch_at": _iso(fetched_at.get(address)),
+            "registered": address in registered,
+            "roles": sorted(roles.get(address, ())),
+            "enrichment": selected.get(address),
+        }
+        if quality == "SUFFICIENT" and row["verdict"] != "OBSERVED_ONLY":
+            continue
+        if quality == "EVALUABLE" and not row["evaluable"]:
+            continue
+        if quality == "INSUFFICIENT" and row["verdict"] == "OBSERVED_ONLY":
+            continue
+        if quality == "HISTORY_COMPLETE" and row["history"] != "COMPLETE_IN_OBSERVATION":
+            continue
+        if quality == "SELLS_WITHOUT_BUY" and not row["sells_without_buy"]:
+            continue
+        if quality == "OPEN_POSITIONS" and not row["positions_open"]:
+            continue
+        if quality == "ENRICHED" and address not in fetched_at:
+            continue
+        rows.append(row)
+
+    def key(row: dict[str, Any]) -> tuple[Any, ...]:
+        value: Any
+        if sort == "activity":
+            value = row["last_trade_at"]
+        elif sort == "pnl":
+            value = row["realized_observed_lamports"]
+        elif sort == "hit_rate":
+            value = _share(row["hit_rate"])
+        elif sort == "coverage":
+            value = _share(row["matched_sell_share"])
+        elif sort == "mints":
+            value = row["mints"]
+        elif sort == "closed":
+            value = row["positions_closed"]
+        else:
+            value = row["trades"]
+        # Unknown values last in either direction; ties by address.
+        return (value is None, value if value is not None else 0)
+
+    known = [r for r in rows if key(r)[0] is False]
+    unknown = [r for r in rows if key(r)[0] is True]
+    known.sort(key=lambda r: r["address"])
+    known.sort(key=lambda r: key(r)[1], reverse=descending)
+    unknown.sort(key=lambda r: r["address"])
+    ordered = known + unknown
+    return {
+        "available": True,
+        "total": len(ordered),
+        "offset": offset,
+        "limit": limit,
+        "sort": sort,
+        "descending": descending,
+        "quality": quality,
+        "role": role,
+        "query": needle,
+        "rule": "every observed trader address; sorting by result orders a column, it "
+        "rates no wallet",
+        "rows": ordered[offset : offset + limit],
+    }
+
+
+async def _improved(session: AsyncSession, version: int, subjects: set[str]) -> dict[str, Any]:
+    """The same wallets before (journal trades only) and after (with what the
+    enrichment added): a comparison on identical stored data."""
+    before, _ = await _performances(session, version, journal_only=True)
+    after, _ = await _performances(session, version)
+    improved = 0
+    gaps_closed = 0
+    for address in subjects:
+        old, new = before.get(address), after.get(address)
+        if old is None or new is None:
+            continue
+        if int(new["sells_without_buy"]) < int(old["sells_without_buy"]) or (
+            _share(new["matched_sell_share"]) or 0
+        ) > (_share(old["matched_sell_share"]) or 0):
+            improved += 1
+        gaps_closed += max(0, int(old["sells_without_buy"]) - int(new["sells_without_buy"]))
+    return {
+        "wallets_compared": len(subjects),
+        "wallets_with_improved_cost_basis": improved,
+        "sells_without_buy_resolved": gaps_closed,
+        "sufficient_before": sum(1 for p in before.values() if p["verdict"] == "OBSERVED_ONLY"),
+        "sufficient_after": sum(1 for p in after.values() if p["verdict"] == "OBSERVED_ONLY"),
+        "evaluable_before": sum(1 for p in before.values() if evaluable(p)),
+        "evaluable_after": sum(1 for p in after.values() if evaluable(p)),
+        "basis": "identical stored trades: before = the journal import alone, after = "
+        "journal plus the enrichment's additions and fetched transaction facts",
+    }
+
+
+async def measurement(sessions: async_sessionmaker[AsyncSession]) -> dict[str, Any]:
+    """Live figures of the enrichment by pass rules (first rules vs. the
+    optimisation's), from the audit and the run summaries. Reserved credits
+    are the ledger's reservations; billed credits are only an estimate
+    (about one per answered request, operator statements) and named so."""
+    async with sessions() as session:
+        version = await _ready(session)
+        if version is None or version < ENRICH_SCHEMA:
+            return {"available": False, "reason": "WALLET_SCHEMA_BELOW_5"}
+        runs = (
+            await session.execute(
+                select(analysis_runs.c.run_id, analysis_runs.c.summary).where(
+                    analysis_runs.c.profile == ENRICH_PROFILE,
+                    analysis_runs.c.is_fixture.is_(False),
+                )
+            )
+        ).all()
+        calls = (
+            await session.execute(
+                select(
+                    provider_calls.c.run_id,
+                    provider_calls.c.address,
+                    provider_calls.c.outcome,
+                    provider_calls.c.reserved,
+                )
+                .join(analysis_runs, analysis_runs.c.run_id == provider_calls.c.run_id)
+                .where(
+                    analysis_runs.c.profile == ENRICH_PROFILE,
+                    provider_calls.c.is_fixture.is_(False),
+                )
+            )
+        ).all()
+        subjects = set(
+            (
+                await session.execute(
+                    select(analysis_queue.c.address).where(
+                        analysis_queue.c.note.startswith("ENRICHMENT:", autoescape=True)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        comparison = await _improved(session, version, subjects)
+        unreadable = await _unreadable(session, version)
+        accounts = await _account_figures(session, version)
+    rules_of = {
+        row.run_id: str((row.summary or {}).get("pass_rules") or "wi-enrich-pass-v1")
+        for row in runs
+    }
+    groups: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {
+            "passes": 0,
+            "requests": 0,
+            "reserved": 0,
+            "not_ok": 0,
+            "wallets": set(),
+            "trades_added": 0,
+            "items_done": 0,
+            "items_fully_covered": 0,
+            "cache_hits": 0,
+            "discoveries_found": 0,
+        }
+    )
+    for row in runs:
+        group = groups[rules_of[row.run_id]]
+        summary = dict(row.summary or {})
+        group["passes"] += 1
+        for key in ("trades_added", "items_done", "items_fully_covered", "cache_hits"):
+            group[key] += int(summary.get(key) or 0)
+        group["discoveries_found"] += int(summary.get("discovery_found") or 0)
+    for call in calls:
+        group = groups[rules_of.get(call.run_id, "wi-enrich-pass-v1")]
+        group["requests"] += 1
+        group["reserved"] += int(call.reserved)
+        group["not_ok"] += int(call.outcome != "OK")
+        if call.address:
+            group["wallets"].add(str(call.address))
+    by_rules: dict[str, Any] = {}
+    for name, group in sorted(groups.items()):
+        wallets_touched = len(group.pop("wallets"))
+        requests = group["requests"]
+        by_rules[name] = {
+            **group,
+            "wallets_touched": wallets_touched,
+            "billed_estimate": requests,
+            "reserved_per_added_trade": (
+                round(group["reserved"] / group["trades_added"], 1)
+                if group["trades_added"]
+                else None
+            ),
+            "requests_per_added_trade": (
+                round(requests / group["trades_added"], 2) if group["trades_added"] else None
+            ),
+            "reserved_per_closed_gap": (
+                round(group["reserved"] / group["items_fully_covered"], 1)
+                if group["items_fully_covered"]
+                else None
+            ),
+            "requests_per_wallet": (
+                round(requests / wallets_touched, 1) if wallets_touched else None
+            ),
+            "not_ok_share": round(group["not_ok"] / requests, 4) if requests else None,
+        }
+    return {
+        "available": True,
+        "kind": "LIVE",
+        "by_pass_rules": by_rules,
+        "comparison": comparison,
+        "unreadable": unreadable,
+        "accounts": accounts,
+        "rule": "live figures only (simulations are in the tests, never here); an "
+        "efficiency is claimed only from these numbers",
+    }
+
+
+async def _unreadable(session: AsyncSession, version: int) -> dict[str, int]:
+    """What could not be read, by cause (named, counted, never guessed)."""
+    from src.solana.wallets import enrichment as en
+
+    found: dict[str, int] = defaultdict(int)
+    for error, count in (
+        await session.execute(
+            select(wallet_signatures.c.decode_error, func.count())
+            .where(wallet_signatures.c.decode_error.is_not(None))
+            .group_by(wallet_signatures.c.decode_error)
+        )
+    ).tuples():
+        text = str(error)
+        if text == en.VERSION_REFUSED_V0:
+            found["TRANSACTION_VERSION_1_NOT_YET_READ"] += int(count)
+        elif text == en.VERSION_REFUSED_V1:
+            found["TRANSACTION_VERSION_ABOVE_SUPPORTED"] += int(count)
+        elif text == "NOT_FOUND_AT_FINALIZED":
+            found["NOT_FOUND_AT_FINALIZED"] += int(count)
+        elif text.startswith("DECODE:"):
+            found["UNDECODABLE"] += int(count)
+    for detail in (
+        await session.execute(
+            select(trade_tx.c.detail).where(trade_tx.c.classification == "UNSUPPORTED")
+        )
+    ).scalars():
+        value = dict(detail or {})
+        if value.get("venue") == "PUMP_AMM" or en.PUMP_AMM_PROGRAM in (value.get("programs") or []):
+            found["PUMP_AMM_TRADE_NOT_DECODED"] += 1
+        else:
+            found[str(value.get("reason") or "TOKEN_MOVEMENT_BY_ANOTHER_PROGRAM")] += 1
+    return {cause: found[cause] for cause in en.UNREADABLE_CAUSES if found.get(cause)}
+
+
+async def _account_figures(session: AsyncSession, version: int) -> dict[str, Any]:
+    if version < OPTIMIZATION_SCHEMA:
+        return {"available": False}
+    by: dict[str, int] = defaultdict(int)
+    confirmed = 0
+    for source, state, covered in (
+        await session.execute(
+            select(token_accounts.c.source, token_accounts.c.state, token_accounts.c.known_covered)
+        )
+    ).tuples():
+        by[f"{source}:{state}"] += 1
+        confirmed += int(int(covered) > 0)
+    outcomes = dict(
+        (
+            await session.execute(
+                select(account_discovery.c.outcome, func.count()).group_by(
+                    account_discovery.c.outcome
+                )
+            )
+        )
+        .tuples()
+        .all()
+    )
+    from_cache = (
+        await session.execute(
+            select(func.count())
+            .select_from(account_discovery)
+            .where(account_discovery.c.from_cache.is_(True))
+        )
+    ).scalar_one()
+    return {
+        "available": True,
+        "by_source_and_state": dict(sorted(by.items())),
+        "confirmed": confirmed,
+        "discoveries": {str(k): int(v) for k, v in outcomes.items()},
+        "discoveries_from_cache": int(from_cache),
+    }
+
+
 def _aware(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
@@ -439,6 +935,8 @@ __all__ = [
     "MAX_WALLET_TRADES",
     "TRADE_SCHEMA",
     "enrichment_status",
+    "measurement",
     "trade_summary",
+    "trader_wallets",
     "wallet_trades",
 ]

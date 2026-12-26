@@ -655,3 +655,32 @@ async def test_the_api_serves_the_trade_views_read_only(sessions, live_sessions,
                 await client.get("/api/solana/wallets/not-an-address/trades")
             ).status_code == 422
             assert (await client.post("/api/solana/wallets/trades/summary")).status_code == 405
+            assert summary["addresses"] == {
+                "registered": 1,
+                "traders": summary["wallets"],
+                "overlap": 1,
+                "unique": summary["wallets"],
+            }
+            table = await client.get(
+                "/api/solana/wallets/trades/wallets",
+                params={"limit": 1, "offset": 0, "trader_sort": "closed", "order": "desc"},
+            )
+            assert table.status_code == 200
+            page = table.json()
+            assert page["total"] == summary["wallets"] and len(page["rows"]) == 1
+            registered = await client.get(
+                "/api/solana/wallets/trades/wallets",
+                params={"trader_role": "REGISTERED", "q": ALICE[:5]},
+            )
+            assert [r["address"] for r in registered.json()["rows"]] == [ALICE]
+            for bad in (
+                {"trader_sort": "profit"},
+                {"trader_quality": "BEST"},
+                {"order": "up"},
+                {"q": "0OIl"},
+                {"limit": 101},
+            ):
+                found = await client.get("/api/solana/wallets/trades/wallets", params=bad)
+                assert found.status_code == 422
+            measured = await client.get("/api/solana/wallets/enrichment/measurement")
+            assert measured.status_code == 200 and measured.json()["by_pass_rules"] == {}

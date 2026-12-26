@@ -565,6 +565,10 @@
   display: grid;
   gap: 12px;
 }
+/* The discovery runs' data mode on the wallet page: history, folded away. */
+.ck-history > .ck-banner {
+  margin: 12px 14px 14px;
+}
 
 /* --- states ---------------------------------------------------------------------- */
 

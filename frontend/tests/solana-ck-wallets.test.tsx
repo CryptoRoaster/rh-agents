@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import { WalletArea } from "@/components/solana/ck/areas/wallets";
-import { solanaTarget, walletTradesPath } from "@/lib/solana";
+import { solanaTarget, tradersPath, walletTradesPath } from "@/lib/solana";
 
 // The area only reads; the shell's navigation hooks are never called here, but
 // the shell module imports them.
@@ -391,6 +391,87 @@ const TRADE_SUMMARY = {
     },
   ],
   most_active_rule: "by observed trade count, never by result",
+  addresses: { registered: 472, traders: 1835, overlap: 11, unique: 2296 },
+};
+
+const TRADER = {
+  address: WALLET,
+  trades: 75,
+  buys: 40,
+  sells: 35,
+  mints: 17,
+  positions_closed: 25,
+  positions_open: 3,
+  realized_observed_lamports: null,
+  known_fees_lamports: 9000,
+  trades_with_known_network_cost: 2,
+  trades_without_known_network_cost: 50,
+  wins: 10,
+  closed_sample: 25,
+  hit_rate: "0.4",
+  hold_seconds_median: 2,
+  sells_without_buy: 4,
+  matched_sell_share: "0.75",
+  history: "INCOMPLETE",
+  verdict: "INSUFFICIENT_DATA",
+  evaluable: true,
+  bot_like: true,
+  gaps: [],
+  first_trade_at: "2026-12-21T05:11:34+00:00",
+  last_trade_at: "2026-12-21T19:41:28+00:00",
+  last_fetch_at: null,
+  registered: true,
+  roles: ["TRADER"],
+  enrichment: "QUEUED",
+};
+
+const TRADERS = {
+  available: true,
+  total: 1835,
+  offset: 0,
+  limit: 25,
+  rule: "every observed trader address",
+  rows: [TRADER],
+};
+
+const MEASUREMENT = {
+  available: true,
+  kind: "LIVE",
+  by_pass_rules: {
+    "wi-enrich-pass-v1": {
+      passes: 2,
+      requests: 117,
+      reserved: 990,
+      not_ok: 13,
+      trades_added: 45,
+      items_done: 28,
+      items_fully_covered: 0,
+      cache_hits: 0,
+      discoveries_found: 0,
+      wallets_touched: 20,
+      billed_estimate: 117,
+      reserved_per_added_trade: 22,
+      requests_per_added_trade: 2.6,
+      reserved_per_closed_gap: null,
+      requests_per_wallet: 5.8,
+      not_ok_share: 0.1111,
+    },
+  },
+  comparison: {
+    wallets_compared: 20,
+    wallets_with_improved_cost_basis: 2,
+    sells_without_buy_resolved: 11,
+    sufficient_before: 2,
+    sufficient_after: 3,
+    evaluable_before: 328,
+    evaluable_after: 329,
+    basis: "identical stored trades",
+  },
+  unreadable: {
+    TRANSACTION_VERSION_1_NOT_YET_READ: 12,
+    PUMP_AMM_TRADE_NOT_DECODED: 5,
+  },
+  accounts: { available: false },
 };
 
 const WALLET_TRADES = {
@@ -489,6 +570,9 @@ const ENRICHMENT = {
     items_failed: 1,
     items_skipped: 0,
     unsupported: 1,
+    items_fully_covered: 8,
+    items_done: 28,
+    items_total: 130,
   },
   credits: {
     requests: 62,
@@ -512,10 +596,17 @@ function routes(
     trades?: unknown;
     walletTrades?: unknown;
     enrichment?: unknown;
+    traders?: unknown;
+    measurement?: unknown;
   } = {},
 ): Routes {
   return [
+    [
+      "solana/wallets/enrichment/measurement",
+      options.measurement ?? MEASUREMENT,
+    ],
     ["solana/wallets/enrichment", options.enrichment ?? ENRICHMENT],
+    ["solana/wallets/trades/wallets", options.traders ?? TRADERS],
     ["solana/wallets/trades/summary", options.trades ?? TRADE_SUMMARY],
     [`solana/wallets/${WALLET}/trades`, options.walletTrades ?? WALLET_TRADES],
     ["solana/wallets/summary", options.summary ?? summary()],
@@ -651,7 +742,7 @@ describe("Wallet Intelligence (Cockpit)", () => {
     expect(empty.parentElement?.textContent).toMatch(/NOT_CONFIGURED/);
     expect(empty.parentElement?.textContent).toMatch(/keine Entwarnung/);
     expect(screen.getByRole("note").textContent).toMatch(
-      /Die Wallet-Datenbank ist laufübergreifend; sie enthält importierte Launches bis LIVE02/,
+      /Die Wallet-Datenbank ist laufübergreifend: Trade-Historien aus den Stream-Aufzeichnungen und der Anreicherung, das Ersteller-Register aus den importierten Launches \(LIVE01, LIVE02\)/,
     );
     expect(urls()).toEqual(["/api/solana/wallets/summary"]);
     readOnly(fetch);
@@ -660,7 +751,7 @@ describe("Wallet Intelligence (Cockpit)", () => {
   it("zeigt Kennzahlen mit Evidenzklassen, Unbekannt als nicht risikofrei und die Legende", async () => {
     const { fetch, container } = setup();
     const figures = await screen.findByRole("region", {
-      name: "Kennzahlen der Wallet-Datenbank",
+      name: "Ersteller-Register",
     });
     const text = figures.textContent ?? "";
     expect(text).toMatch(/7Ersteller, on-chain verifiziert/);
@@ -729,7 +820,10 @@ describe("Wallet Intelligence (Cockpit)", () => {
     });
     expect(table.textContent).toMatch(/Fixture \(synthetisch\)/);
     expect(table.textContent).not.toMatch(/Belegt/);
-    fireEvent.click(screen.getByRole("button", { name: "Weiter" }));
+    const list = screen.getByRole("region", {
+      name: "Ersteller-Register: Wallets",
+    });
+    fireEvent.click(within(list).getByRole("button", { name: "Weiter" }));
     await vi.waitFor(() =>
       expect(urls()).toContain(
         "/api/solana/wallets?creators_only=true&limit=25&offset=25",
@@ -1124,7 +1218,7 @@ describe("Wallet Intelligence (Cockpit)", () => {
       /Teilweise abgedeckt: Historie unterbrochen 5 HISTORY_PARTIAL/,
     );
     const figures = screen.getByRole("region", {
-      name: "Kennzahlen der Wallet-Datenbank",
+      name: "Ersteller-Register",
     });
     expect(figures.textContent).toMatch(
       /0 \/ 124Ersteller vollständig analysiert.*Teilweise abgedeckt: 4 · Unbekannt \(nicht analysiert\): 120/,
@@ -1223,20 +1317,112 @@ describe("Wallet Intelligence (Cockpit)", () => {
     expect(urls()).toContain(`/api/solana/wallets/${FUNDER}/funding`);
   });
 
-  it("zeigt beobachtete Trades mit Datenqualität und wählt nach Aktivität, nie nach Ergebnis", async () => {
+  it("trennt Register, Trader-Adressen und eindeutige Adressen und zählt nichts doppelt", async () => {
     const { fetch } = setup();
-    const panel = await screen.findByRole("region", {
-      name: "Beobachtete Trades und Datenqualität",
+    const figures = await screen.findByRole("region", { name: "Kennzahlen" });
+    await within(figures).findByText("1.835");
+    const text = figures.textContent ?? "";
+    expect(text).toMatch(/472Registrierte Wallets/);
+    expect(text).toMatch(/1\.835Trader-Adressen/);
+    expect(text).toMatch(/2\.296Eindeutige Adressen gesamt/);
+    expect(text).toMatch(/11 in beiden, einmal gezählt/);
+    expect(text).toMatch(/328Auswertbar/);
+    expect(text).toMatch(/2Ausreichende Datenbasis/);
+    await vi.waitFor(() =>
+      expect(figures.textContent).toMatch(
+        /8 \/ 130Vollständig bearbeitete Historien/,
+      ),
+    );
+    expect(figures.textContent).toMatch(/davon 11 durch Anreicherung ergänzt/);
+    await vi.waitFor(() =>
+      expect(figures.textContent).toMatch(/11Geschlossene Lücken/),
+    );
+    const imported = screen.getByRole("region", {
+      name: "Trade-Aufzeichnungen: Import und Datenqualität",
     });
-    await within(panel).findByText("1.835");
-    expect(panel.textContent).toMatch(/0 Provider-Aufrufe|Provider-Aufrufe0/);
-    expect(panel.textContent).toMatch(/keine Profitabilitätsbewertung/);
-    expect(panel.textContent).toContain("Unzureichende Datenbasis");
-    expect(panel.textContent).toContain("bot-ähnlich");
-    expect(panel.textContent).toContain("nie nach Ergebnis");
-    expect(panel.textContent).toMatch(/21\.515 fehlgeschlagene Transaktionen/);
+    await within(imported).findByText(/Provider-Aufrufe des Offline-Imports/);
+    expect(imported.textContent).toMatch(
+      /Provider-Aufrufe des Offline-Imports0/,
+    );
+    expect(imported.textContent).toMatch(/keine Profitabilitätsbewertung/);
+    expect(imported.textContent).toMatch(
+      /21\.515 fehlgeschlagene Transaktionen/,
+    );
+    // The top-10 list is gone: the trader table pages through every address.
+    expect(imported.textContent).not.toMatch(/Aktivste Wallets/);
+    readOnly(fetch);
+  });
+
+  it("blättert, sucht, filtert und sortiert alle Trader-Wallets und öffnet das Detail", async () => {
+    const { fetch, urls } = setup();
+    const panel = await screen.findByRole("region", { name: "Trader-Wallets" });
+    const table = await within(panel).findByRole("table", {
+      name: "Trader-Wallets",
+    });
+    expect(table.textContent).toMatch(/75 \(40\/35\)/);
+    expect(table.textContent).toMatch(/40 % \(n = 25\)/);
+    expect(table.textContent).toContain("bot-ähnlich");
+    expect(table.textContent).toContain("unbekannt"); // PnL without a basis
+    expect(table.textContent).not.toMatch(/0,0000 SOL/);
+    expect(panel.textContent).toMatch(
+      /Seite 1 von 74 · Einträge 1–25 von 1\.835/,
+    );
+    expect(panel.textContent).toContain("sie bewertet keine Wallet");
+    fireEvent.click(within(panel).getByRole("button", { name: "Weiter" }));
+    await vi.waitFor(() =>
+      expect(
+        urls().some(
+          (url) =>
+            url.startsWith("/api/solana/wallets/trades/wallets?") &&
+            url.includes("offset=25"),
+        ),
+      ).toBe(true),
+    );
+    fireEvent.change(
+      within(panel).getByRole("combobox", { name: "Sortierung" }),
+      {
+        target: { value: "hit_rate" },
+      },
+    );
+    fireEvent.change(
+      within(panel).getByRole("combobox", { name: "Datenqualität" }),
+      { target: { value: "SUFFICIENT" } },
+    );
+    fireEvent.change(within(panel).getByRole("combobox", { name: "Rolle" }), {
+      target: { value: "REGISTERED" },
+    });
+    await vi.waitFor(() =>
+      expect(
+        urls().some(
+          (url) =>
+            url.includes("trader_sort=hit_rate") &&
+            url.includes("trader_quality=SUFFICIENT") &&
+            url.includes("trader_role=REGISTERED") &&
+            url.includes("offset=0"),
+        ),
+      ).toBe(true),
+    );
+    const input = within(panel).getByRole("searchbox", {
+      name: "Adresse suchen",
+    });
+    const before = fetch.mock.calls.length;
+    fireEvent.change(input, { target: { value: "0OIl/../status" } });
+    fireEvent.click(within(panel).getByRole("button", { name: "Suchen" }));
+    expect((await within(panel).findByRole("alert")).textContent).toMatch(
+      /Es wurde keine Anfrage gesendet/,
+    );
+    expect(fetch.mock.calls.length).toBe(before);
+    fireEvent.change(input, { target: { value: WALLET.slice(0, 6) } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await vi.waitFor(() =>
+      expect(
+        urls().some((url) => url.includes(`q=${WALLET.slice(0, 6)}`)),
+      ).toBe(true),
+    );
     fireEvent.click(
-      within(panel).getByRole("button", { name: /im Detail öffnen/ }),
+      within(
+        await within(panel).findByRole("table", { name: "Trader-Wallets" }),
+      ).getByRole("button", { name: /im Detail öffnen/ }),
     );
     const view = await screen.findByRole("region", { name: "Wallet-Detail" });
     await within(view).findByRole("region", { name: "Trade-Historie" });
@@ -1269,25 +1455,38 @@ describe("Wallet Intelligence (Cockpit)", () => {
       available: false,
       reason: "WALLET_SCHEMA_BELOW_4: migration not applied",
     };
-    setup(routes({ trades: reason, walletTrades: reason }));
-    const panel = await screen.findByRole("region", {
-      name: "Beobachtete Trades und Datenqualität",
-    });
-    await within(panel).findByText(/Trade-Historie nicht verfügbar/);
-    expect(panel.textContent).toContain("WALLET_SCHEMA_BELOW_4");
+    setup(routes({ trades: reason, walletTrades: reason, traders: reason }));
+    for (const name of [
+      "Kennzahlen",
+      "Trade-Aufzeichnungen: Import und Datenqualität",
+    ]) {
+      const panel = await screen.findByRole("region", { name });
+      await within(panel).findByText(/Trade-Historie nicht verfügbar/);
+      expect(panel.textContent).toContain("WALLET_SCHEMA_BELOW_4");
+    }
+    const table = await screen.findByRole("region", { name: "Trader-Wallets" });
+    await within(table).findByText(/Trader-Wallets nicht verfügbar/);
+    expect(table.textContent).toContain("WALLET_SCHEMA_BELOW_4");
   });
 
-  it("zeigt den Anreicherungsbetrieb mit Fortschritt, Pausegrund, Qualität und Credits", async () => {
+  it("zeigt den Wallet-Controller mit Fortschritt, Pausegrund, Qualität und Credits", async () => {
     setup();
     const panel = await screen.findByRole("region", {
-      name: "Historien-Anreicherung",
+      name: "Wallet-Controller",
     });
     await within(panel).findByText("Pausiert: Tagesbudget aufgebraucht");
+    expect(panel.textContent).toContain("Tagesgrenze der Serie erreicht");
     expect(panel.textContent).toContain("BUDGET:SERIES_DAY");
-    expect(panel.textContent).toContain("Wallets bearbeitet");
-    expect(panel.textContent).toContain("von 20 ausgewählten");
-    expect(panel.textContent).toContain("Verbleibende Warteschlange");
-    expect(panel.textContent).toContain("571");
+    expect(panel.textContent).toMatch(/7 \/ 20Wallets fertig bearbeitet/);
+    expect(panel.textContent).toContain("13 in der Warteschlange");
+    expect(panel.textContent).toMatch(
+      /28 \/ 130Aufgaben \(Wallet × Mint\) erledigt/,
+    );
+    expect(panel.textContent).toContain("gesamt 571 reserviert in 62 Abfragen");
+    expect(panel.textContent).toContain("280Heute reservierte Credits");
+    expect(panel.textContent).toContain("(geplant, nicht bestätigt)");
+    expect(panel.textContent).toContain("Lebenszeichen");
+    expect(panel.textContent).not.toMatch(/audit of every request/);
     expect(panel.textContent).toContain("1 fehlgeschlagene");
     expect(panel.textContent).toContain("MISSING_COST_BASIS");
     expect(
@@ -1305,7 +1504,7 @@ describe("Wallet Intelligence (Cockpit)", () => {
       }),
     );
     const panel = await screen.findByRole("region", {
-      name: "Historien-Anreicherung",
+      name: "Wallet-Controller",
     });
     await within(panel).findByText("Meldet sich nicht (Status veraltet)");
     cleanup();
@@ -1318,10 +1517,34 @@ describe("Wallet Intelligence (Cockpit)", () => {
       }),
     );
     const missing = await screen.findByRole("region", {
-      name: "Historien-Anreicherung",
+      name: "Wallet-Controller",
     });
-    await within(missing).findByText(/Anreicherung nicht verfügbar/);
+    await within(missing).findByText(/Controller-Status nicht verfügbar/);
     expect(missing.textContent).toContain("WALLET_SCHEMA_BELOW_5");
+  });
+
+  it("misst nur Live-Durchläufe und nennt nicht lesbare Transaktionen nach Ursache", async () => {
+    setup();
+    const panel = await screen.findByRole("region", {
+      name: "Wallet-Controller",
+    });
+    const rules = await within(panel).findByRole("table", {
+      name: "Live-Durchläufe nach Regelwerk",
+    });
+    expect(rules.textContent).toMatch(/Erste Regeln/);
+    expect(rules.textContent).toMatch(/1179904522unbekannt5,811,1 %0/);
+    expect(rules.textContent).toContain("unbekannt"); // no closed gap yet
+    expect(panel.textContent).toMatch(
+      /20 angereicherte Wallets: 2 mit besserer Kostenbasis, 11 Verkäufe ohne Kauf zugeordnet/,
+    );
+    expect(panel.textContent).toMatch(/vorher 2 · nachher 3 Wallets/);
+    expect(panel.textContent).toMatch(
+      /Transaktionsversion 1, noch nicht erneut gelesen: 12/,
+    );
+    expect(panel.textContent).toMatch(
+      /PumpSwap-AMM-Trade \(nicht dekodiert\): 5/,
+    );
+    expect(panel.textContent).toContain("Simulationen werden hier nie gezählt");
   });
 
   it("lässt die Trade-Pfade durch den Proxy, nur lesend und mit geprüfter Abfrage", () => {
@@ -1345,6 +1568,52 @@ describe("Wallet Intelligence (Cockpit)", () => {
       "/api/solana/wallets/enrichment",
     );
     expect(toTarget("wallets/enrichment/start")).toBeNull();
+    expect(toTarget("wallets/enrichment/measurement")?.pathname).toBe(
+      "/api/solana/wallets/enrichment/measurement",
+    );
+    const traders = toTarget(
+      tradersPath({
+        q: WALLET.slice(0, 6),
+        sort: "pnl",
+        descending: false,
+        quality: "EVALUABLE",
+        role: "BOT_LIKE",
+        offset: 50,
+        limit: 25,
+      }),
+    );
+    expect(traders?.pathname).toBe("/api/solana/wallets/trades/wallets");
+    expect(Object.fromEntries(traders?.searchParams ?? [])).toEqual({
+      q: WALLET.slice(0, 6),
+      trader_sort: "pnl",
+      order: "asc",
+      trader_quality: "EVALUABLE",
+      trader_role: "BOT_LIKE",
+      offset: "50",
+      limit: "25",
+    });
+    // Values outside the trader table's own sets are dropped, never passed on.
+    const dropped = toTarget(
+      "wallets/trades/wallets?trader_sort=profit&trader_quality=BEST&trader_role=ADMIN&order=up&q=0OIl",
+    );
+    expect([...(dropped?.searchParams.keys() ?? [])]).toEqual([]);
+    // The launch filters keep their own value sets.
+    expect(
+      toTarget("launches?sort=trades")?.searchParams.get("sort"),
+    ).toBeNull();
+    expect(
+      tradersPath({
+        q: "../x",
+        sort: "trades",
+        descending: true,
+        quality: "ALL",
+        role: "ALL",
+        offset: -5,
+        limit: 500,
+      }),
+    ).toBe(
+      "wallets/trades/wallets?trader_sort=trades&order=desc&trader_quality=ALL&trader_role=ALL&offset=0&limit=100",
+    );
     expect(toTarget(`wallets/${WALLET}/trades/x`)).toBeNull();
     expect(toTarget("wallets/not-an-address!/trades")).toBeNull();
   });
