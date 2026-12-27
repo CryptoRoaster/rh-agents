@@ -1,0 +1,459 @@
+"""A versioned Helius cost model with its evidence, a safety reserve and a fallback.
+
+Model only: nothing here changes what the ledger reserves. The ledger keeps
+reserving the conservative costs (`src.solana.live.costs.HELIUS_RESERVED_CREDITS`)
+until an operator activates a calibrated model with its own approval (order
+option E), and only when the evidence suffices.
+
+Evidence per method is kept apart by kind:
+
+- DOCUMENTED: the provider's credits page (read 2026-12-27: getTransaction,
+  getSignaturesForAddress and getSignatureStatuses 1 credit, every other
+  standard call 1; standard WebSockets 2 credits per 0.1 MB). The earlier
+  conflict (the method reference said 10 for the history calls) is no longer
+  on the method pages: they state no cost.
+- BILLED_DIRECT: a dashboard delta equal to a run's requests where the method's
+  cost is pinned down (LIVE02, LIVE03: getTransaction billed 1).
+- BILLED_AGGREGATE: a delta over mixed methods. With every answered call
+  costing at least 1 credit, a delta equal to the answered requests means
+  every method in it cost 1 — unless answered calls went unbilled and cancel
+  dearer ones; LIVE04 showed one answered request unaccounted, so an aggregate
+  alone is strong, not conclusive (PILOT03: 21 getSignaturesForAddress inside
+  424/424).
+
+A calibrated reservation keeps a safety reserve over the billed cost
+(`SAFETY_FACTOR`), and a worst-case guard keeps the plan safe even if the
+dearer documented cost were true: the requests per day must stay within the
+plan's daily share at the worst-case cost (`worst_case_requests_per_day`).
+An unknown or changed method falls back to the conservative reservation.
+
+Calibration without new provider calls: the operator reads the Helius
+dashboard's credit counter twice (no API call); the ledger counts every
+answered request per method in between. The two hypotheses predict clearly
+different deltas (`calibration_report`).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, Final
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from src.solana.live.costs import HELIUS_FREE_MONTHLY_CREDITS, HELIUS_RESERVED_CREDITS
+
+MODEL_VERSION: Final = "helius-cost-model-1"
+DOCS_READ_AT: Final = "2026-12-27"
+DOCS_URL: Final = "https://www.helius.dev/docs/billing/credits"
+SAFETY_FACTOR: Final = 2
+CONSERVATIVE_UNKNOWN: Final = 10
+PLAN_DAYS: Final = 31
+HISTORY_METHODS: Final = ("getTransaction", "getSignaturesForAddress")
+ANSWERED: Final = frozenset(
+    {"OK", "ANSWERED", "UNSUPPORTED_TRANSACTION_VERSION", "SENT_ANSWER_REFUSED"}
+)
+UNBILLED: Final = frozenset({"HTTP_429", "TRANSPORT_ERROR"})
+
+EVIDENCE: Final[dict[str, dict[str, Any]]] = {
+    "getTransaction": {
+        "documented": 1,
+        "worst_case": 10,
+        "kind": "BILLED_DIRECT",
+        "status": "CONFIRMED",
+        "sources": [
+            "LIVE02 2026-12-06: +359 credits = 359 requests incl. 2 getTransaction",
+            "LIVE03 2026-12-11: +321 = 321 answered incl. 1 getTransaction",
+            "PILOT03 2026-12-15: +424 = 424 answered incl. 27 getTransaction",
+            f"{DOCS_URL} ({DOCS_READ_AT}): 1 credit",
+        ],
+    },
+    "getSignaturesForAddress": {
+        "documented": 1,
+        "worst_case": 10,
+        "kind": "BILLED_AGGREGATE",
+        "status": "STRONG_NOT_CONCLUSIVE",
+        "sources": [
+            "PILOT03 2026-12-15: +424 = 424 answered incl. 21 getSignaturesForAddress",
+            "LIVE04 2026-12-12: +1893 for 1894 answered incl. 232 (one request unaccounted)",
+            f"{DOCS_URL} ({DOCS_READ_AT}): 1 credit; the method page states no cost",
+        ],
+    },
+    "getMultipleAccounts": {
+        "documented": 1,
+        "worst_case": 1,
+        "kind": "BILLED_AGGREGATE",
+        "status": "CONFIRMED",
+        "sources": ["LIVE02, LIVE03, PILOT03 aggregates", f"{DOCS_URL}: standard call 1"],
+    },
+    "getSignatureStatuses": {
+        "documented": 1,
+        "worst_case": 1,
+        "kind": "BILLED_AGGREGATE",
+        "status": "CONFIRMED",
+        "sources": ["LIVE02, LIVE03, PILOT03 aggregates", f"{DOCS_URL}: 1 credit"],
+    },
+    "getTokenLargestAccounts": {
+        "documented": 1,
+        "worst_case": 1,
+        "kind": "BILLED_AGGREGATE",
+        "status": "CONFIRMED",
+        "sources": ["LIVE02, LIVE03, PILOT03 aggregates", f"{DOCS_URL}: standard call 1"],
+    },
+    "getAccountInfo": {
+        "documented": 1,
+        "worst_case": 1,
+        "kind": "DOCUMENTED",
+        "status": "DOCUMENTED_ONLY",
+        "sources": [f"{DOCS_URL}: standard call 1"],
+    },
+    "getTokenAccountsByOwner": {
+        "documented": 1,
+        "worst_case": 10,
+        "kind": "DOCUMENTED",
+        "status": "DOCUMENTED_ONLY",
+        "sources": [f"{DOCS_URL}: standard call 1 (catch-all row)"],
+    },
+    "websocket": {
+        "documented": "2 credits per 0.1 MB uncompressed",
+        "worst_case": "2 credits per 0.1 MB",
+        "kind": "DOCUMENTED",
+        "status": "RESERVED_BY_BYTES",
+        "sources": [f"{DOCS_URL}: LaserStream WSS standard methods, 2 per 0.1 MB"],
+    },
+}
+
+
+@dataclass(frozen=True)
+class CostModel:
+    version: str
+    reserved: Mapping[str, int]
+    basis: str
+    safety_factor: int = 1
+    fallback: str = "unknown or changed methods reserve the conservative cost"
+    notes: tuple[str, ...] = field(default_factory=tuple)
+
+    def reservation(self, method: str) -> int:
+        """The credits to reserve for one call; conservative when unknown."""
+        if method in self.reserved:
+            return int(self.reserved[method])
+        return int(HELIUS_RESERVED_CREDITS.get(method, CONSERVATIVE_UNKNOWN))
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "reserved": dict(self.reserved),
+            "basis": self.basis,
+            "safety_factor": self.safety_factor,
+            "fallback": self.fallback,
+            "notes": list(self.notes),
+        }
+
+
+CONSERVATIVE: Final = CostModel(
+    "conservative-2026-12-06",
+    dict(HELIUS_RESERVED_CREDITS),
+    "the higher documented cost where the documentation conflicted (in force)",
+)
+CALIBRATED: Final = CostModel(
+    f"{MODEL_VERSION}-calibrated",
+    {
+        **dict(HELIUS_RESERVED_CREDITS),
+        **{method: 1 * SAFETY_FACTOR for method in HISTORY_METHODS},
+    },
+    "billed 1 credit per history call times a safety factor of 2 (PROPOSAL, not active)",
+    safety_factor=SAFETY_FACTOR,
+    notes=(
+        "activation needs its own operator approval (order option E)",
+        "the worst-case guard caps requests per day at the plan's daily share",
+    ),
+)
+
+
+def worst_case_requests_per_day(
+    mix: Mapping[str, float], *, plan_month: int = HELIUS_FREE_MONTHLY_CREDITS
+) -> int:
+    """Requests a day that stay within the plan's daily share even if every
+    method cost its worst-case documented price (mix: request shares)."""
+    total = sum(mix.values()) or 1.0
+    per_request = sum(share / total * float(_worst(method)) for method, share in mix.items())
+    return int((plan_month / PLAN_DAYS) // max(per_request, 1.0))
+
+
+def _worst(method: str) -> int:
+    value = (EVIDENCE.get(method) or {}).get("worst_case", CONSERVATIVE_UNKNOWN)
+    return int(value) if isinstance(value, int) else CONSERVATIVE_UNKNOWN
+
+
+def usage_by_method(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int]]:
+    """Ledger reservations grouped by method: answered, unbilled, other, reserved."""
+    found: dict[str, dict[str, int]] = {}
+    for row in rows:
+        method = str(row["method"])
+        slot = found.setdefault(
+            method, {"answered": 0, "unbilled": 0, "other": 0, "reserved": 0, "billed_known": 0}
+        )
+        outcome = str(row.get("outcome") or "")
+        count = int(row.get("count") or 1)
+        if not row.get("request_sent", True):
+            slot["other"] += count
+        elif outcome in ANSWERED or outcome.startswith("RPC_"):
+            slot["answered"] += count
+        elif outcome in UNBILLED:
+            slot["unbilled"] += count
+        else:
+            slot["other"] += count
+        slot["reserved"] += int(row.get("reserved") or 0)
+        slot["billed_known"] += int(row.get("billed_count") or 0)
+    return found
+
+
+def calibration_report(
+    usage: Mapping[str, Mapping[str, int]],
+    *,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    dashboard_delta: int | None = None,
+    websocket_credits: int = 0,
+) -> dict[str, Any]:
+    """What each hypothesis predicts for the interval, and — given an operator's
+    dashboard reading — which one the bill supports."""
+    answered = {m: v["answered"] for m, v in usage.items() if m != "websocket"}
+    h1 = sum(answered.values()) + websocket_credits
+    h10 = sum(n * _worst(m) for m, n in answered.items()) + websocket_credits
+    verdict = "AWAITING_DASHBOARD_READING"
+    if dashboard_delta is not None:
+        tolerance = max(5, int(0.02 * h1))
+        if abs(dashboard_delta - h1) <= tolerance:
+            verdict = "SUPPORTS_BILLED_1"
+        elif abs(dashboard_delta - h10) <= max(5, int(0.02 * h10)):
+            verdict = "SUPPORTS_WORST_CASE"
+        else:
+            verdict = "INCONCLUSIVE"
+    history = sum(answered.get(m, 0) for m in HISTORY_METHODS)
+    return {
+        "since": since.isoformat() if since else None,
+        "until": until.isoformat() if until else None,
+        "answered_by_method": answered,
+        "history_calls": history,
+        "predicted_if_billed_1": h1,
+        "predicted_if_worst_case": h10,
+        "separation": h10 - h1,
+        "dashboard_delta": dashboard_delta,
+        "verdict": verdict,
+        "rule": (
+            "dashboard delta within 2 % of the billed-1 prediction supports it; the "
+            "difference between the hypotheses must exceed the reading error"
+        ),
+        "plan": [
+            "read the Helius dashboard credit counter at a window boundary (T1)",
+            "let the authorised operation run >= 24 h with no other use of the key",
+            "read it again at a window boundary (T2): no provider call is needed",
+            "compare T2 - T1 with this report for [T1, T2] (enrichctl/analyticsctl cost-model)",
+        ],
+    }
+
+
+def projection(
+    item_costs: Mapping[str, Any],
+    *,
+    open_items: int,
+    items_per_wallet: float,
+    evaluable_share: float | None,
+    budgets: tuple[int, ...] = (8_000, 12_000, 16_000),
+) -> list[dict[str, Any]]:
+    """Items, wallets, credits per wallet and queue days per model and day budget
+    (SIMULATED from the measured per-item request mix)."""
+    count = int(item_costs.get("items") or 0)
+    if not count:
+        return []
+    new = item_costs["new"]
+    requests = {
+        "getSignaturesForAddress": new["listing"]
+        / CONSERVATIVE.reservation("getSignaturesForAddress"),
+        "getTransaction": new["fetch"] / CONSERVATIVE.reservation("getTransaction"),
+        "getMultipleAccounts": new["accounts"] / CONSERVATIVE.reservation("getMultipleAccounts"),
+    }
+    per_item_requests = sum(requests.values()) / count
+    guard = worst_case_requests_per_day(requests)
+    rows = []
+    for model in (CONSERVATIVE, CALIBRATED):
+        per_item = sum(n * model.reservation(m) for m, n in requests.items()) / count
+        for budget in budgets:
+            items = budget / per_item
+            capped = False
+            if model is CALIBRATED and items * per_item_requests > guard:
+                items, capped = guard / per_item_requests, True
+            wallets = items / items_per_wallet if items_per_wallet else None
+            rows.append(
+                {
+                    "model": model.version,
+                    "day_credits_reserved": budget,
+                    "reserved_per_item": round(per_item, 1),
+                    "requests_per_item": round(per_item_requests, 1),
+                    "items_per_day": round(items, 1),
+                    "wallets_per_day": round(wallets, 1) if wallets else None,
+                    "reserved_per_wallet": round(per_item * items_per_wallet, 1)
+                    if items_per_wallet
+                    else None,
+                    "reserved_per_evaluable_wallet": round(
+                        per_item * items_per_wallet / evaluable_share, 1
+                    )
+                    if items_per_wallet and evaluable_share
+                    else None,
+                    "days_to_clear_queue": round(open_items / items, 1) if items else None,
+                    "worst_case_guard_applied": capped,
+                    "basis": "SIMULATED",
+                    "needs_approval": model is CALIBRATED or budget > 8_000,
+                }
+            )
+    return rows
+
+
+def model_document(
+    usage: Mapping[str, Mapping[str, int]] | None = None,
+    *,
+    report: Mapping[str, Any] | None = None,
+    projections: list[dict[str, Any]] | None = None,
+    measured: Mapping[str, Any] | None = None,
+    period: Mapping[str, Any] | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    return {
+        "version": MODEL_VERSION,
+        "generated_at": now.isoformat() if now else None,
+        "in_force": CONSERVATIVE.as_dict(),
+        "proposal": CALIBRATED.as_dict(),
+        "evidence": EVIDENCE,
+        "worst_case_guard": {
+            "rule": "requests/day x worst-case cost per request <= plan month / 31",
+            "plan_month_credits": HELIUS_FREE_MONTHLY_CREDITS,
+        },
+        "usage_by_method": usage,
+        "calibration": report,
+        "projections": projections,
+        "measured_throughput": measured,
+        "period": period,
+        "decision": (
+            "getTransaction: billed 1 confirmed. getSignaturesForAddress: strong but not "
+            "conclusive (aggregate only). The calibrated model stays a proposal until a "
+            "dashboard reading over >= 24 h of the running operation supports billed 1."
+        ),
+    }
+
+
+async def ledger_usage(
+    budget_sessions: async_sessionmaker[AsyncSession],
+    *,
+    since: datetime,
+    until: datetime,
+) -> tuple[dict[str, dict[str, int]], int]:
+    """Reservations per method and outcome between two moments (read only)."""
+    from src.solana.providerbudget.sql import reservations as r
+
+    async with budget_sessions() as session:
+        rows = (
+            await session.execute(
+                select(
+                    r.c.method,
+                    r.c.outcome,
+                    r.c.request_sent,
+                    func.count().label("count"),
+                    func.sum(r.c.reserved).label("reserved"),
+                    func.sum(r.c.expected).label("expected"),
+                    func.count(r.c.billed).label("billed_count"),
+                )
+                .where(r.c.created_at >= since, r.c.created_at < until)
+                .group_by(r.c.method, r.c.outcome, r.c.request_sent)
+            )
+        ).all()
+    mapped = [dict(row._mapping) for row in rows]
+    websocket = sum(int(m["expected"] or 0) for m in mapped if m["method"] == "websocket")
+    return usage_by_method(mapped), websocket
+
+
+async def refresh(
+    wallet_sessions: async_sessionmaker[AsyncSession],
+    budget_sessions: async_sessionmaker[AsyncSession] | None,
+    *,
+    now: datetime,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    dashboard_delta: int | None = None,
+    store: bool = True,
+) -> dict[str, Any]:
+    """The cost model document from the ledger (read only) and the measured
+    enrichment items; stored in `wi_analytics_state` for the dashboard."""
+    from src.solana.wallets import sql as t
+    from src.solana.wallets.throughput import throughput_figures
+
+    until = until or now
+    since = since or until - timedelta(days=7)
+    usage: dict[str, dict[str, int]] | None = None
+    report = None
+    if budget_sessions is not None:
+        usage, websocket = await ledger_usage(budget_sessions, since=since, until=until)
+        report = calibration_report(
+            usage,
+            since=since,
+            until=until,
+            dashboard_delta=dashboard_delta,
+            websocket_credits=websocket,
+        )
+    async with wallet_sessions() as session:
+        figures = await throughput_figures(session, now)
+        evaluable = (
+            await session.execute(
+                select(func.count())
+                .select_from(t.wallet_analytics)
+                .where(t.wallet_analytics.c.positions_closed >= 1)
+            )
+        ).scalar()
+        analysed = (
+            await session.execute(select(func.count()).select_from(t.wallet_analytics))
+        ).scalar()
+    share = (int(evaluable or 0) / int(analysed)) if analysed else None
+    projections = projection(
+        figures["replay"],
+        open_items=int(figures["open_items"]),
+        items_per_wallet=float(figures["items_per_wallet"]),
+        evaluable_share=share,
+    )
+    document = model_document(
+        usage,
+        report=report,
+        projections=projections,
+        measured={
+            "items_worked": figures["items_worked"],
+            "wallets_worked": figures["wallets_worked"],
+            "items_per_wallet": figures["items_per_wallet"],
+            "open_items": figures["open_items"],
+            "evaluable_share_of_analysed": None if share is None else round(share, 4),
+        },
+        period={"since": since.isoformat(), "until": until.isoformat()},
+        now=now,
+    )
+    if store:
+        from src.solana.wallets.analytics.runner import set_state
+
+        async with wallet_sessions.begin() as session:
+            await set_state(session, "cost_model", document, now)
+    return document
+
+
+__all__ = [
+    "ledger_usage",
+    "refresh",
+    "CALIBRATED",
+    "CONSERVATIVE",
+    "CostModel",
+    "EVIDENCE",
+    "MODEL_VERSION",
+    "calibration_report",
+    "model_document",
+    "projection",
+    "usage_by_method",
+    "worst_case_requests_per_day",
+]

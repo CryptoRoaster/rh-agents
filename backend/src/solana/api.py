@@ -628,6 +628,105 @@ def create_app(
             }
         return await wallets(request).operation()
 
+    # The wallet intelligence analytics (schema v10, read only; registered before
+    # `/wallets/{address}`: "intelligence" is a path, not an address).
+    def _no_wallets() -> dict[str, Any]:
+        return {
+            "available": False,
+            "reason": f"WALLET_DATABASE_NOT_CONFIGURED ({WALLET_URL_ENV} is not set)",
+        }
+
+    @app.get("/api/solana/wallets/intelligence")
+    async def wallet_intelligence(request: Request) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        found: dict[str, Any] = await wallets(request).intelligence("overview", now=clock())
+        return found
+
+    @app.get("/api/solana/wallets/intelligence/ranking")
+    async def wallet_intelligence_ranking(
+        request: Request,
+        view: Annotated[str, Query(pattern=r"^[a-z_]{2,20}$")] = "all",
+        q: Annotated[str, Query(max_length=44, pattern=r"^[1-9A-HJ-NP-Za-km-z]*$")] = "",
+        state: Annotated[str, Query(pattern=r"^[A-Z_]{2,24}$")] = "ALL",
+        profile: Annotated[str, Query(pattern=r"^[A-Z_]{2,24}$")] = "ALL",
+        min_closed: Annotated[int, Query(ge=0, le=100_000)] = 0,
+        rank_sort: Annotated[str, Query(pattern=r"^[a-z_0-9]{2,16}$")] = "ci_low",
+        order: Annotated[str, Query(pattern=r"^(asc|desc)$")] = "desc",
+        offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    ) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        try:
+            found: dict[str, Any] = await wallets(request).intelligence(
+                "ranking",
+                now=clock(),
+                view=view,
+                query=q,
+                state=state,
+                profile=profile,
+                min_closed=min_closed,
+                sort=rank_sort,
+                descending=order == "desc",
+                offset=offset,
+                limit=limit,
+            )
+        except ValueError:
+            raise HTTPException(status_code=422, detail="unknown view, state or sort") from None
+        return found
+
+    @app.get("/api/solana/wallets/intelligence/compare")
+    async def wallet_intelligence_compare(
+        request: Request,
+        addresses: Annotated[str, Query(max_length=240, pattern=r"^[1-9A-HJ-NP-Za-km-z,]+$")],
+    ) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        picked = [_address(a) for a in addresses.split(",") if a][:5]
+        found: dict[str, Any] = await wallets(request).intelligence("compare", addresses=picked)
+        return found
+
+    @app.get("/api/solana/wallets/intelligence/relations")
+    async def wallet_intelligence_relations(
+        request: Request, limit: Annotated[int, Query(ge=1, le=200)] = 60
+    ) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        found: dict[str, Any] = await wallets(request).intelligence("relation_graph", limit=limit)
+        return found
+
+    @app.get("/api/solana/wallets/intelligence/validation")
+    async def wallet_intelligence_validation(request: Request) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        found: dict[str, Any] = await wallets(request).intelligence("validation", now=clock())
+        return found
+
+    @app.get("/api/solana/wallets/intelligence/contract")
+    async def wallet_intelligence_contract(request: Request) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        found: dict[str, Any] = await wallets(request).intelligence("contract", now=clock())
+        return found
+
+    @app.get("/api/solana/wallets/intelligence/costs")
+    async def wallet_intelligence_costs(request: Request) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        found: dict[str, Any] = await wallets(request).intelligence("costs")
+        return found
+
+    @app.get("/api/solana/wallets/intelligence/wallet/{address}")
+    async def wallet_intelligence_wallet(request: Request, address: str) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        found = await wallets(request).intelligence("wallet", address=_address(address))
+        if found is None:
+            raise HTTPException(status_code=404, detail="Not found")
+        result: dict[str, Any] = found
+        return result
+
     @app.get("/api/solana/wallets/trades/wallets")
     async def wallet_trader_list(
         request: Request,

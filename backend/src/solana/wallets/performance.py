@@ -68,6 +68,10 @@ class Trade:
     fee: int
     creator_fee: int
     tx_cost: int | None = None  # network fee and tips of its transaction, if known
+    # The curve state after the trade (wi_trades), when the row carries it:
+    # (virtual quote, virtual token, real quote, real token) reserves.
+    reserves: tuple[int, int, int, int] | None = None
+    curve_kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -78,6 +82,19 @@ class TokenMovement:
     slot: int
     kind: str  # TRANSFER_IN, TRANSFER_OUT, UNSUPPORTED
     tokens: int  # the wallet's balance change (signed)
+
+
+def _reserves(row: Mapping[Any, Any]) -> tuple[int, int, int, int] | None:
+    keys = (
+        "virtual_quote_reserves",
+        "virtual_token_reserves",
+        "real_quote_reserves",
+        "real_token_reserves",
+    )
+    if not all(key in row and row[key] is not None for key in keys):
+        return None
+    vq, vt, rq, rt = (int(row[key]) for key in keys)
+    return (vq, vt, rq, rt)
 
 
 def trade_of(row: Mapping[Any, Any]) -> Trade:
@@ -93,6 +110,8 @@ def trade_of(row: Mapping[Any, Any]) -> Trade:
         token_amount=int(row["token_amount"]),
         fee=int(row["fee"]),
         creator_fee=int(row["creator_fee"]),
+        reserves=_reserves(row),
+        curve_kind=str(row["curve_kind"]) if "curve_kind" in row else None,
     )
 
 
@@ -101,6 +120,61 @@ class _Lot:
     tokens: int
     cost: int
     known: bool = True  # False: received by transfer, cost basis unknown
+
+
+@dataclass
+class PositionEvent:
+    """One trade of a position: its time, side, tokens and SOL net of the
+    known costs (a BUY's cost, a SELL's proceeds), and the curve after it."""
+
+    at: datetime
+    slot: int
+    signature: str
+    event_index: int
+    side: str
+    tokens: int
+    lamports: int
+    reserves: tuple[int, int, int, int] | None
+    curve_kind: str | None
+    pnl: int | None = None  # a SELL's result on its matched tokens (None: unknown basis)
+
+
+@dataclass
+class Position:
+    """One position of a wallet in one mint, FIFO: it opens with the first lot
+    into an empty book and ends when the book is empty again.
+
+    status: CLOSED (left by a sale of observed cost basis: has a result), OPEN
+    (tokens still held: never valued), TRANSFERRED_OUT (left by a transfer: no
+    result), UNKNOWN_BASIS (opened by tokens received by transfer: its cost is
+    unknown, so it has no result), PARTIAL_BASIS (emptied, but some sold tokens
+    had no observed cost basis: the matched part is realized, the position is
+    not a closed round trip and counts in no position figure)."""
+
+    mint: str
+    opened_at: datetime | None
+    status: str = "OPEN"
+    closed_at: datetime | None = None
+    pnl: int | None = None
+    cost: int = 0  # cost basis of its sold, matched tokens
+    proceeds: int = 0  # proceeds of those tokens
+    open_cost: int = 0
+    events: list[PositionEvent] = field(default_factory=list)
+    unmatched_tokens: int = 0  # sold tokens of this position without observed basis
+
+    @property
+    def buys(self) -> int:
+        return sum(1 for event in self.events if event.side == "BUY")
+
+    @property
+    def sells(self) -> int:
+        return sum(1 for event in self.events if event.side == "SELL")
+
+    @property
+    def hold_seconds(self) -> float | None:
+        if self.opened_at is None or self.closed_at is None:
+            return None
+        return (self.closed_at - self.opened_at).total_seconds()
 
 
 @dataclass
@@ -119,6 +193,7 @@ class MintBook:
     proceeds_unknown_basis: int = 0
     known_fees: int = 0
     closed: list[tuple[int, float]] = field(default_factory=list)  # (pnl, hold s)
+    partial_positions: int = 0  # emptied with sold tokens of unknown basis
     open_tokens: int = 0
     open_cost: int = 0
     not_sol: int = 0
@@ -131,6 +206,7 @@ class MintBook:
     transfer_out_unmatched: int = 0
     unsupported: int = 0
     open_unknown_tokens: int = 0  # held tokens received by transfer
+    positions: list[Position] = field(default_factory=list)
 
 
 def _sol(lamports: int | None) -> str | None:
@@ -166,6 +242,15 @@ def mint_book(
     lots: deque[_Lot] = deque()
     opened_at: datetime | None = None
     position_pnl = 0
+    current: Position | None = None
+
+    def end(status: str, at: datetime | None) -> None:
+        nonlocal current
+        if current is not None:
+            current.status = status
+            current.closed_at = at
+            book.positions.append(current)
+        current = None
 
     def take(amount: int) -> tuple[int, int, int, int]:
         """Remove `amount` tokens FIFO: (known tokens, their cost, unknown, missing)."""
@@ -195,6 +280,7 @@ def mint_book(
                 book.tokens_in_by_transfer += item.tokens
                 if not lots:
                     opened_at, position_pnl = None, 0  # no observed opening cost
+                    current = Position(mint, None, status="UNKNOWN_BASIS")
                 lots.append(_Lot(item.tokens, 0, known=False))
             elif item.kind == "TRANSFER_OUT" and item.tokens < 0:
                 book.transfers_out += 1
@@ -202,6 +288,7 @@ def mint_book(
                 book.transfer_out_unmatched += missing
                 if not lots:
                     opened_at, position_pnl = None, 0  # left by transfer: no result
+                    end("TRANSFERRED_OUT", None)
             continue
         trade = item
         book.trades += 1
@@ -219,24 +306,46 @@ def mint_book(
             book.bought_tokens += trade.token_amount
             if not lots:
                 opened_at, position_pnl = trade.event_time, 0
-            lots.append(
-                _Lot(trade.token_amount, trade.quote_amount + trade.fee + trade.creator_fee + extra)
-            )
+                current = Position(mint, trade.event_time)
+            cost = trade.quote_amount + trade.fee + trade.creator_fee + extra
+            lots.append(_Lot(trade.token_amount, cost))
+            if current is not None:
+                current.events.append(_event(trade, cost))
             continue
         book.sells += 1
         book.sold_tokens += trade.token_amount
         proceeds = trade.quote_amount - trade.fee - trade.creator_fee - extra
+        sale = _event(trade, proceeds)
+        if current is not None:
+            current.events.append(sale)
         matched_tokens, matched_cost, transfer_tokens, remaining = take(trade.token_amount)
+        if current is not None:
+            current.unmatched_tokens += transfer_tokens + remaining
         if trade.token_amount > 0 and matched_tokens:
             share = proceeds * matched_tokens // trade.token_amount
             pnl = share - matched_cost
+            sale.pnl = pnl
             book.realized += pnl
             book.cost_matched += matched_cost
             book.matched_tokens += matched_tokens
             position_pnl += pnl
+            if current is not None:
+                current.cost += matched_cost
+                current.proceeds += share
             if not lots and opened_at is not None:
-                hold = (trade.event_time - opened_at).total_seconds()
-                book.closed.append((position_pnl, hold))
+                # A round trip only when every sold token of it had an observed
+                # basis: a position emptied by a sale beyond its buys (or of
+                # tokens received by transfer) is PARTIAL_BASIS, not a win or loss.
+                if current is not None and current.unmatched_tokens:
+                    current.pnl = position_pnl
+                    book.partial_positions += 1
+                    end("PARTIAL_BASIS", trade.event_time)
+                else:
+                    hold = (trade.event_time - opened_at).total_seconds()
+                    book.closed.append((position_pnl, hold))
+                    if current is not None:
+                        current.pnl = position_pnl
+                    end("CLOSED", trade.event_time)
         if transfer_tokens:
             book.sells_from_transfer += 1
             book.unmatched_tokens += transfer_tokens
@@ -249,10 +358,29 @@ def mint_book(
                 book.proceeds_unknown_basis += proceeds * remaining // trade.token_amount
         if not lots:
             opened_at, position_pnl = None, 0
+            if current is not None:  # emptied by a sale of unknown basis
+                end("UNKNOWN_BASIS", trade.event_time)
     book.open_tokens = sum(lot.tokens for lot in lots)
     book.open_cost = sum(lot.cost for lot in lots if lot.known)
     book.open_unknown_tokens = sum(lot.tokens for lot in lots if not lot.known)
+    if current is not None:
+        current.open_cost = book.open_cost
+        book.positions.append(current)  # still held (OPEN or UNKNOWN_BASIS)
     return book
+
+
+def _event(trade: Trade, lamports: int) -> PositionEvent:
+    return PositionEvent(
+        at=trade.event_time,
+        slot=trade.slot,
+        signature=trade.signature,
+        event_index=trade.event_index,
+        side=trade.side,
+        tokens=trade.token_amount,
+        lamports=lamports,
+        reserves=trade.reserves,
+        curve_kind=trade.curve_kind,
+    )
 
 
 def _tx_costs(tx_rows: Iterable[Mapping[Any, Any]]) -> dict[str, int]:
@@ -292,6 +420,14 @@ def wallet_performance(
     `tx_rows`: the wallet's fetched transactions (`wi_trade_tx`), for the known
     network costs and the token movements outside the curve. `complete_mints`:
     mints whose associated token account history was read to its start."""
+    books = wallet_books(rows, tx_rows=tx_rows)
+    return books_summary(address, books, complete_mints)
+
+
+def wallet_books(
+    rows: Iterable[Mapping[Any, Any]], *, tx_rows: Iterable[Mapping[Any, Any]] = ()
+) -> list[MintBook]:
+    """The wallet's FIFO books per mint (the one computation every figure uses)."""
     tx_list = list(tx_rows)
     costs = _tx_costs(tx_list)
     moved = _movements(tx_list)
@@ -311,7 +447,12 @@ def wallet_performance(
             trade = Trade(**{**trade.__dict__, "tx_cost": part})
         by_mint[trade.mint].append(trade)
     mints = sorted(set(by_mint) | set(moved))
-    books = [mint_book(mint, by_mint.get(mint, []), moved.get(mint, [])) for mint in mints]
+    return [mint_book(mint, by_mint.get(mint, []), moved.get(mint, [])) for mint in mints]
+
+
+def books_summary(
+    address: str, books: list[MintBook], complete_mints: frozenset[str]
+) -> dict[str, Any]:
     closed = [item for book in books for item in book.closed]
     holds = [hold for _, hold in closed]
     wins = sum(1 for pnl, _ in closed if pnl > 0)
@@ -388,6 +529,7 @@ def wallet_performance(
         "cost_basis_matched_lamports": sum(b.cost_matched for b in books),
         "known_fees_lamports": sum(b.known_fees for b in books),
         "positions_closed": len(closed),
+        "positions_partial_basis": sum(b.partial_positions for b in books),
         "positions_open": sum(1 for b in books if b.open_tokens),
         "open_cost_basis_lamports": sum(b.open_cost for b in books),
         "wins": wins,
@@ -417,6 +559,8 @@ def wallet_performance(
                     if b.open_tokens
                     else "CLOSED"
                     if b.closed
+                    else "PARTIAL_BASIS"
+                    if b.partial_positions
                     else "UNKNOWN_BASIS"
                     if b.sells_without_buy
                     else "NO_POSITION"
@@ -450,10 +594,14 @@ __all__ = [
     "MIN_CLOSED_POSITIONS",
     "MIN_MATCHED_SHARE",
     "MintBook",
+    "Position",
+    "PositionEvent",
     "TokenMovement",
     "Trade",
+    "books_summary",
     "evaluable",
     "mint_book",
     "trade_of",
+    "wallet_books",
     "wallet_performance",
 ]

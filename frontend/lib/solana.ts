@@ -1040,6 +1040,10 @@ const ALLOWED = [
   /^wallets\/enrichment\/measurement$/,
   /^wallets\/trades\/wallets$/,
   /^wallets\/operation$/,
+  // The wallet intelligence analytics (wallet schema v10, persisted, read only).
+  /^wallets\/intelligence$/,
+  /^wallets\/intelligence\/(ranking|compare|relations|validation|contract|costs)$/,
+  new RegExp(`^wallets/intelligence/wallet/${BASE58}$`),
   /^wallet-incidents$/,
   // Per-run intelligence views (read-only).
   /^runs$/,
@@ -1088,6 +1092,16 @@ const QUERY: Record<string, RegExp> = {
   trader_status:
     /^(ALL|NEW|RECURRING|IN_ANALYSIS|PENDING|SUFFICIENT|INCOMPLETE|BOT_LIKE|ACTIVE|ANALYSED|REFRESH_DUE)$/,
   order: /^(asc|desc)$/,
+  // The analytics ranking (own names, validated against the server's lists).
+  view: /^(all|qualified|economic|consistent|reproducible|post_check|early|active|new|risk|groups|needs_analysis)$/,
+  state:
+    /^(ALL|NEW|PRELIMINARY|WATCHLIST|DEEP_ANALYSIS|QUALIFIED|VALIDATION_PENDING|VALIDATED|DETERIORATING|INACTIVE|INSUFFICIENT_DATA)$/,
+  profile:
+    /^(ALL|EARLY_LAUNCH|POST_CHECK_ENTRY|MOMENTUM|BREAKOUT|PULLBACK|SCALPING|STAGED_ENTRY|LONGER_HOLD|CREATOR_RELATED|AUTOMATED_PATTERN)$/,
+  min_closed: /^\d{1,5}$/,
+  rank_sort:
+    /^(ci_low|net_closed|net_realized|roi|hit_rate|profit_factor|max_drawdown|closed|mints|hold|entry_age|without_top1|repro_30|last_trade|trades)$/,
+  addresses: /^[1-9A-HJ-NP-Za-km-z]{32,44}(,[1-9A-HJ-NP-Za-km-z]{32,44}){0,4}$/,
 };
 
 // Read-only boundary: GET only (the route exports nothing else), a fixed path
@@ -2012,4 +2026,377 @@ export interface OperationSpeed {
   queue_net_growth_7d: number;
   keeping_pace: "KEEPING_PACE" | "FALLING_BEHIND" | "UNKNOWN" | string;
   new_wallets: { today: number; h24: number; d7: number; d30: number };
+}
+
+// --- wallet intelligence analytics (wallet schema v10) ----------------------------
+// Persisted by the local analytics run; the cockpit only reads. Observed figures
+// (recorded trades) and hypothetical ones (the delayed follower) stay apart.
+
+export type IntelView =
+  | "all"
+  | "qualified"
+  | "economic"
+  | "consistent"
+  | "reproducible"
+  | "post_check"
+  | "early"
+  | "active"
+  | "new"
+  | "risk"
+  | "groups"
+  | "needs_analysis";
+
+export type IntelSort =
+  | "ci_low"
+  | "net_closed"
+  | "net_realized"
+  | "roi"
+  | "hit_rate"
+  | "profit_factor"
+  | "max_drawdown"
+  | "closed"
+  | "mints"
+  | "hold"
+  | "entry_age"
+  | "without_top1"
+  | "repro_30"
+  | "last_trade"
+  | "trades";
+
+export type IntelDimension =
+  | "PERFORMANCE"
+  | "CONSISTENCY"
+  | "RISK"
+  | "REPRODUCIBILITY"
+  | "DATA_QUALITY"
+  | "NETWORK_RISK"
+  | "ACTIVITY";
+
+export type IntelRow = {
+  rank: number | null;
+  address: string;
+  watch_state: string | null;
+  watch_reason: string | null;
+  profiles: string[];
+  positions_closed: number | null;
+  positions_open: number | null;
+  closed_mints: number | null;
+  mints: number | null;
+  trades: number | null;
+  observed_days: number | null;
+  net_closed_sol: string | null;
+  net_realized_sol: string | null;
+  roi: number | null;
+  hit_rate: number | null;
+  profit_factor: number | null;
+  max_drawdown_sol: string | null;
+  hold_median_seconds: number | null;
+  entry_age_median_seconds: number | null;
+  net_without_top1_sol: string | null;
+  ci_low_sol: string | null;
+  ci_high_sol: string | null;
+  p_value: number | null;
+  significant: boolean | null;
+  repro_sol: Record<string, string | null>;
+  levels: Record<IntelDimension, string | null>;
+  relation_kinds: string[];
+  qualified: boolean | null;
+  last_trade_at: string | null;
+  first_known_at: string | null;
+  computed_at: string | null;
+  stale: boolean | null;
+  error: string | null;
+};
+
+type Unavailable = { available: false; reason: string };
+
+export type IntelOverview =
+  | Unavailable
+  | {
+      available: true;
+      generated_at: string;
+      rules: string;
+      figures: Record<string, number>;
+      definitions: {
+        key: string;
+        label: string;
+        rule: string;
+        source: string;
+        count: number | null;
+      }[];
+      watch_states: Record<string, number>;
+      levels: Record<string, Record<string, number>>;
+      minimums: Record<string, number>;
+      fdr_q: number;
+      views: Record<string, string>;
+      last_run: {
+        run_id: string;
+        started_at: string | null;
+        finished_at: string | null;
+        state: string;
+        trigger: string;
+        computed: number;
+        failed: number;
+        remaining_stale: number;
+        seconds: number | null;
+      } | null;
+      stale: boolean;
+      stale_rule: string;
+      series: {
+        days: ({ day: string } & Record<string, unknown>)[];
+        new_traders_by_day: Record<string, number>;
+        trades_by_day: Record<string, number>;
+      };
+      scatter: {
+        address: string;
+        closed: number;
+        net_closed_sol: string | null;
+        roi: number | null;
+        max_drawdown_sol: string | null;
+        hold_median_seconds: number | null;
+        entry_age_median_seconds: number | null;
+        watch_state: string | null;
+        quality_level: string | null;
+      }[];
+      aggregates: {
+        delay_curve_size_sol: string;
+        delays: Record<
+          string,
+          {
+            wallets: number;
+            wallets_evaluated: number;
+            closed_curve_positions: number;
+            priced_positions: number;
+            follower_net_lamports: number;
+            wallet_net_same_positions_lamports: number;
+            follower_positive_positions_share: number | null;
+          }
+        >;
+        profiles: Record<string, number>;
+        kind: string;
+      } | null;
+      relations: Record<string, unknown> | null;
+      cost_model: IntelCostModel | null;
+      cost_model_at: string | null;
+      discovery: {
+        markets_by_state: Record<string, number>;
+        newest_market_at: string | null;
+      };
+      label: string;
+    };
+
+export type IntelCostModel = {
+  version: string;
+  generated_at: string | null;
+  in_force: {
+    version: string;
+    reserved: Record<string, number>;
+    basis: string;
+  };
+  proposal: {
+    version: string;
+    reserved: Record<string, number>;
+    basis: string;
+    notes: string[];
+  };
+  evidence: Record<
+    string,
+    {
+      documented: number | string;
+      worst_case: number | string;
+      kind: string;
+      status: string;
+      sources: string[];
+    }
+  >;
+  calibration: {
+    answered_by_method: Record<string, number>;
+    predicted_if_billed_1: number;
+    predicted_if_worst_case: number;
+    verdict: string;
+    plan: string[];
+    since: string | null;
+    until: string | null;
+  } | null;
+  projections:
+    | {
+        model: string;
+        day_credits_reserved: number;
+        reserved_per_item: number;
+        items_per_day: number;
+        wallets_per_day: number | null;
+        reserved_per_wallet: number | null;
+        reserved_per_evaluable_wallet: number | null;
+        days_to_clear_queue: number | null;
+        worst_case_guard_applied: boolean;
+        needs_approval: boolean;
+      }[]
+    | null;
+  measured_throughput: Record<string, number | null> | null;
+  decision: string;
+};
+
+export type IntelRanking =
+  | Unavailable
+  | {
+      available: true;
+      view: IntelView;
+      view_rule: string | null;
+      sort: IntelSort;
+      order: "asc" | "desc";
+      total: number;
+      offset: number;
+      limit: number;
+      rows: IntelRow[];
+      ordering_rule: string;
+      empty_reason: string | null;
+    };
+
+export type IntelDimensionDetail = {
+  level: string;
+  value: unknown;
+  basis: string;
+  inputs: Record<string, unknown>;
+  coverage: unknown;
+  uncertainty: unknown;
+  missing: string[];
+};
+
+export type IntelWallet =
+  | Unavailable
+  | {
+      available: true;
+      summary: IntelRow;
+      detail: {
+        metrics?: Record<string, unknown>;
+        behaviour?: Record<string, unknown>;
+        replication?: Record<string, unknown>;
+        quality?: Record<string, unknown>;
+        dimensions?: Record<string, IntelDimensionDetail>;
+        qualification?: Record<string, unknown>;
+        hints?: unknown[];
+      } & Record<string, unknown>;
+      missing_information: string[];
+      history: {
+        at: string | null;
+        from: string | null;
+        to: string;
+        reason: string | null;
+        changes: unknown;
+        figures: unknown;
+      }[];
+      relations: {
+        hint_key: string;
+        kind: string;
+        category: string;
+        members: string[];
+        strength: number | null;
+        evidence: unknown;
+        counter: string | null;
+        current: boolean;
+        first_seen_at: string | null;
+      }[];
+      snapshots: {
+        snapshot_id: string;
+        group: string;
+        rank: number | null;
+        taken_at: string | null;
+        exploratory: boolean;
+      }[];
+      label: string;
+    };
+
+export type IntelCompare =
+  Unavailable | { available: true; rows: IntelRow[]; missing: string[] };
+
+export type IntelRelations =
+  | Unavailable
+  | {
+      available: true;
+      nodes: {
+        address: string;
+        watch_state: string | null;
+        net_closed_sol: string | null;
+      }[];
+      edges: {
+        source: string;
+        target: string;
+        kind: string;
+        category: string;
+      }[];
+      hints: {
+        hint_key: string;
+        kind: string;
+        category: string;
+        members: string[];
+        strength: number | null;
+        evidence: unknown;
+        counter: string | null;
+      }[];
+      label: string;
+    };
+
+export type IntelValidation =
+  | Unavailable
+  | {
+      available: true;
+      generated_at: string;
+      snapshots: {
+        snapshot_id: string;
+        taken_at: string;
+        data_cutoff: string | null;
+        exploratory: boolean;
+        counts: Record<string, unknown> | null;
+        coverage: Record<string, unknown> | null;
+        params_digest: string;
+        rules_version: string;
+        horizons: {
+          horizon_hours: number;
+          due_at: string;
+          status: string;
+          by_group: Record<string, unknown> | null;
+          comparison: Record<string, unknown> | null;
+          evaluated_at: string | null;
+        }[];
+      }[];
+      validated: string[];
+      validated_rule: string;
+      rules: {
+        horizons_hours: number[];
+        market_sources: string[];
+        independence: string;
+        exploratory_note: string;
+      };
+    };
+
+export const INTEL_PAGE = 25;
+
+export function intelRankingPath(query: {
+  view: IntelView;
+  q?: string;
+  state?: string;
+  profile?: string;
+  minClosed?: number;
+  sort: IntelSort;
+  order: "asc" | "desc";
+  offset: number;
+  limit?: number;
+}): string {
+  const params = new URLSearchParams({
+    view: query.view,
+    rank_sort: query.sort,
+    order: query.order,
+    offset: String(query.offset),
+    limit: String(query.limit ?? INTEL_PAGE),
+  });
+  if (query.q) params.set("q", query.q);
+  if (query.state && query.state !== "ALL") params.set("state", query.state);
+  if (query.profile && query.profile !== "ALL")
+    params.set("profile", query.profile);
+  if (query.minClosed) params.set("min_closed", String(query.minClosed));
+  return `wallets/intelligence/ranking?${params.toString()}`;
+}
+
+export function intelComparePath(addresses: string[]): string {
+  return `wallets/intelligence/compare?addresses=${addresses.slice(0, 5).join(",")}`;
 }

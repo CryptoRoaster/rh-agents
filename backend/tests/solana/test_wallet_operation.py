@@ -525,7 +525,7 @@ async def test_the_chain_discovery_to_dashboard_with_lifecycle_and_figures(
     assert figures.credits_reserved == sum(c["reserved_used"] for c in windows)
     assert figures.trades_added >= 1
     view = await operation_status(wallet_sessions, now=rig.clock)
-    assert view["schema"] == 9 and view["controller"]["mode"] == "PERMANENT"
+    assert view["schema"] == 10 and view["controller"]["mode"] == "PERMANENT"
     figures_view = view["operation"]
     assert sum(figures_view["lifecycle"].values()) == 1
     assert figures_view["populations"]["wallets"] == 1

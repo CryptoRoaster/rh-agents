@@ -1236,6 +1236,7 @@ class Controller:
         is_fixture: bool = False,
         pid: int | None = None,
         discovery: Callable[["Controller"], Awaitable[None]] | None = None,
+        analytics: Callable[["Controller"], Awaitable[None]] | None = None,
     ) -> None:
         self.series_id, self.code_sha = series_id, code_sha
         profile = SERIES_PROFILES.get(series_id)
@@ -1255,6 +1256,10 @@ class Controller:
         # The discovery task (continuous series only): its status is published
         # with the controller's; a fatal discovery end makes the controller ERROR.
         self.discovery = discovery
+        # The local analytics (no provider): a side task that runs only while the
+        # operator's audited activation stands (`analytics.operate`).
+        self.analytics = analytics
+        self.analytics_status: dict[str, Any] | None = None
         self.discovery_status: Any = None
         self.discovery_error: str | None = None
         self._stop_event: asyncio.Event | None = None
@@ -1470,20 +1475,47 @@ class Controller:
     async def run(self) -> int:
         """Until STOPPED or ERROR. Returns the exit code (0 stopped, 1 error).
         A continuous series runs its discovery as a task beside the loop."""
-        task: asyncio.Task[None] | None = None
+        tasks: list[asyncio.Task[None]] = []
         if self.discovery is not None and self.continuous:
-            task = asyncio.create_task(self._discovery_loop())
+            tasks.append(asyncio.create_task(self._discovery_loop()))
+        if self.analytics is not None and self.continuous:
+            tasks.append(asyncio.create_task(self._analytics_loop()))
         try:
             return await self._run()
         finally:
             self.stop_event.set()
-            if task is not None:
+            for task in tasks:
                 try:
                     await asyncio.wait_for(task, 60)
                 except BaseException:  # noqa: BLE001 - the controller's end wins
                     task.cancel()
                     with contextlib.suppress(BaseException):
                         await task
+
+    async def _analytics_loop(self) -> None:
+        """The local analytics until the stop; a fault is journaled and retried
+        later, it never touches the windows or the ledger."""
+        assert self.analytics is not None
+        faults = 0
+        while not self.stop_event.is_set():
+            try:
+                await self.analytics(self)
+                faults = 0
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:  # noqa: BLE001 - the analytics fail alone
+                faults += 1
+                self.journal("ANALYTICS_FAULT", error=type(error).__name__, text=str(error)[:200])
+                self.analytics_status = {
+                    "state": "RECOVERING",
+                    "reason": type(error).__name__,
+                    "at": self.clock().isoformat(),
+                }
+            if self.stop_event.is_set():
+                return
+            wait = RECOVERY_BACKOFF_SECONDS[min(max(faults, 1), len(RECOVERY_BACKOFF_SECONDS)) - 1]
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.stop_event.wait(), wait)
 
     async def _discovery_loop(self) -> None:
         """The discovery until the stop: a fault restarts it after a backoff
@@ -2257,6 +2289,7 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     from src.solana.live.codeversion import CodeVersionRefused, code_version
     from src.solana.providerbudget.persistence import BudgetIsolationError, LedgerUnavailable
     from src.solana.wallets import live
+    from src.solana.wallets.analytics.operate import analytics_cycle
     from src.solana.wallets.operation import run_discovery
     from src.solana.wallets.persistence import WalletIsolationError
 
@@ -2476,6 +2509,9 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
                 ),
                 exclusive=lambda: bool(live.exclusivity(key_file)["exclusive"]),
                 discovery=partial(run_discovery, key_file=key_file)
+                if profile_of(args.series_id).continuous
+                else None,
+                analytics=partial(analytics_cycle, budget_sessions=sessions)
                 if profile_of(args.series_id).continuous
                 else None,
             )

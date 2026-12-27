@@ -707,6 +707,35 @@ async def test_a_discovery_fault_is_isolated_and_the_kill_switch_ends_everything
     assert controller.stop_event.is_set()
 
 
+async def test_an_analytics_fault_is_isolated_from_the_operation(
+    tmp_path, wallet_sessions, ledger_db, monkeypatch
+):
+    monkeypatch.setattr(es, "RECOVERY_BACKOFF_SECONDS", (0.01,) * 5)
+    rig = await continuous_rig(tmp_path, wallet_sessions, ledger_db)
+    calls: list[str] = []
+
+    async def analytics(controller: es.Controller) -> None:
+        calls.append("run")
+        if len(calls) == 1:
+            raise RuntimeError("synthetic analytics failure")
+        controller.analytics_status = {"state": "DISABLED"}
+
+    async def sleep(seconds: float) -> None:
+        rig.clock.move(seconds=seconds)
+        await asyncio.sleep(0.02)
+        if len(calls) >= 2:
+            (rig.directory / es.STOP_FILE).touch()
+
+    controller = continuous_controller(rig, analytics=analytics)
+    controller._sleep = sleep
+    assert await controller.run() == 0  # the analytics fail alone
+    journal = es.read_journal(rig.directory / es.JOURNAL_FILE)
+    assert any(r["event"] == "ANALYTICS_FAULT" for r in journal)
+    assert controller.analytics_status == {"state": "DISABLED"}
+    (state,) = await rows(wallet_sessions, enrichment_state)
+    assert state.state == "STOPPED"
+
+
 async def test_a_revoked_series_stops_the_continuous_operation(
     tmp_path, wallet_sessions, ledger_db
 ):
