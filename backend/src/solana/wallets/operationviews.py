@@ -19,7 +19,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Final
 
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.wallets.persistence import schema_version
@@ -40,6 +40,7 @@ from src.solana.wallets.sql import (
 
 DISCOVERY_SCHEMA: Final = 7
 LIFECYCLE_SCHEMA: Final = 8
+WINDOWS_SCHEMA: Final = 9
 EFFICIENCY_DAYS: Final = 7
 PUMPSWAP_PROGRAM: Final = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
 NOT_REPORTING_SECONDS: Final = 300
@@ -105,6 +106,8 @@ async def operation_status(
         permanent = (
             await _permanent(session, current, today) if version >= LIFECYCLE_SCHEMA else None
         )
+        if permanent is not None and version >= WINDOWS_SCHEMA:
+            permanent.update(await _speed(session, current, today))
         markets = dict(
             (
                 await session.execute(
@@ -186,6 +189,11 @@ def _controller(state: Any, current: datetime) -> dict[str, Any]:
         "database_fault": detail.get("database_fault"),
         "last_intake_at": detail.get("last_intake_at"),
         "budget": detail.get("budget"),
+        "last_fault": detail.get("last_fault"),
+        "pass_revision": detail.get("pass_revision"),
+        "supervisor": detail.get("supervisor") or {"kind": "MANUAL"},
+        "billing": detail.get("billing"),
+        "intake_plan": detail.get("intake_plan"),
         "discovery": discovery,
     }
 
@@ -597,4 +605,174 @@ async def _permanent(session: AsyncSession, current: datetime, today: date) -> d
     }
 
 
-__all__ = ["DISCOVERY_SCHEMA", "LIFECYCLE_SCHEMA", "next_step", "operation_status", "origin_of"]
+async def _speed(session: AsyncSession, current: datetime, today: date) -> dict[str, Any]:
+    """Schema 9: the analysis windows from the ledger (requests and credits per
+    method), the pace against the intake, PumpSwap coverage and the new-wallet
+    counts over 1, 7 and 30 days."""
+    from src.solana.wallets import pumpamm
+    from src.solana.wallets import register as rg
+    from src.solana.wallets.sql import operation_windows
+
+    week = today - timedelta(days=EFFICIENCY_DAYS - 1)
+    rows = (
+        await session.execute(
+            select(operation_windows)
+            .where(operation_windows.c.day >= week)
+            .order_by(operation_windows.c.issued_at)
+        )
+    ).all()
+    by_method: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        for method, entry in dict(row.by_method or {}).items():
+            into = by_method.setdefault(
+                method,
+                {"requests": 0, "reserved": 0, "expected": 0, "failed": 0, "billed": None},
+            )
+            for key in ("requests", "reserved", "expected", "failed"):
+                into[key] += int(entry.get(key) or 0)
+            if entry.get("billed") is not None:
+                into["billed"] = int(into["billed"] or 0) + int(entry["billed"])
+    today_rows = [r for r in rows if r.day == today]
+    avoided: dict[str, int] = defaultdict(int)
+    for row in rows:
+        for key in ("cache_hits", "transactions_known", "accounts_reused", "ata_listings_skipped"):
+            avoided[key] += int(dict(row.counts or {}).get(key) or 0)
+    windows = [
+        {
+            "window_id": r.window_id,
+            "state": r.state,
+            "issued_at": _iso(r.issued_at),
+            "finished_at": _iso(r.finished_at),
+            "credit_limit": int(r.credit_limit),
+            "request_limit": int(r.request_limit),
+            "requests": int(r.requests),
+            "reserved": int(r.reserved),
+            "failed_requests": int(r.failed_requests),
+            "credit_use": _ratio(int(r.reserved), int(r.credit_limit), 3),
+            "request_use": _ratio(int(r.requests), int(r.request_limit), 3),
+            "stop_reason": r.stop_reason,
+            "pass_revision": r.pass_revision,
+        }
+        for r in rows[-8:]
+    ]
+    throughput = await rg.analysis_throughput(session, current)
+    new_counts = {}
+    for label, seconds in (
+        ("today", None),
+        ("h24", 86_400),
+        ("d7", 7 * 86_400),
+        ("d30", 30 * 86_400),
+    ):
+        if seconds is None:
+            since = datetime.combine(today, datetime.min.time(), tzinfo=UTC)
+        else:
+            since = current - timedelta(seconds=seconds)
+        new_counts[label] = await _scalar(
+            session,
+            select(func.count())
+            .select_from(wallet_activity)
+            .where(
+                wallet_activity.c.first_known_at >= since,
+                wallet_activity.c.address_kind == "SIGNING_KEY",
+            ),
+        )
+    since_week = current - timedelta(days=EFFICIENCY_DAYS)
+    admitted_week = await _scalar(
+        session,
+        select(func.count()).where(
+            analysis_queue.c.enqueued_at >= since_week, analysis_queue.c.state != "SUPERSEDED"
+        ),
+    )
+    completed_week = await _scalar(
+        session,
+        select(func.count()).where(
+            analysis_queue.c.state.in_(("DONE", "SKIPPED")),
+            analysis_queue.c.updated_at >= since_week,
+        ),
+    )
+    finished_week = await _scalar(
+        session,
+        select(func.count()).where(
+            enrichment_items.c.state.in_(rg.FINISHED_STATES),
+            enrichment_items.c.updated_at >= since_week,
+        ),
+    )
+    analysed_by_day = [
+        {"day": str(day), "items": int(count)}
+        for day, count in (
+            await session.execute(
+                select(func.date(enrichment_items.c.updated_at), func.count())
+                .where(
+                    enrichment_items.c.state.in_(rg.FINISHED_STATES),
+                    enrichment_items.c.updated_at >= current - timedelta(days=EFFICIENCY_DAYS),
+                )
+                .group_by(func.date(enrichment_items.c.updated_at))
+                .order_by(func.date(enrichment_items.c.updated_at))
+            )
+        )
+        .tuples()
+        .all()
+    ]
+    amm_trades = await _scalar(
+        session, select(func.count()).where(trades.c.curve_kind == pumpamm.VENUE)
+    )
+    amm_unsupported = await _scalar(
+        session,
+        select(func.count()).where(
+            trade_tx.c.classification == "UNSUPPORTED",
+            # Older rows name the program only (`detail.programs`), newer the venue.
+            cast(trade_tx.c.detail, String).like(f"%{pumpamm.PUMP_AMM_PROGRAM}%")
+            | cast(trade_tx.c.detail, String).like(f'%"{pumpamm.VENUE}"%'),
+        ),
+    )
+    net_growth = admitted_week - completed_week
+    keeping_pace = (
+        "UNKNOWN"
+        if throughput["items_per_day"] is None
+        else "KEEPING_PACE"
+        if net_growth <= 0
+        else "FALLING_BEHIND"
+    )
+    return {
+        "windows": {
+            "days": EFFICIENCY_DAYS,
+            "count": len(rows),
+            "running": sum(1 for r in rows if r.state == "ISSUED"),
+            "completed": sum(1 for r in rows if r.state != "ISSUED"),
+            "requests_today": sum(int(r.requests) for r in today_rows),
+            "reserved_today": sum(int(r.reserved) for r in today_rows),
+            "failed_today": sum(int(r.failed_requests) for r in today_rows),
+            "by_method": by_method,
+            "avoided": dict(avoided),
+            "recent": windows,
+            "basis": "the shared ledger's reservations per window (one per request), copied "
+            "after each window; billed only where the provider stated it",
+        },
+        "speed": {
+            **throughput,
+            "analysed_by_day": analysed_by_day,
+            "items_finished_7d": finished_week,
+            "wallets_admitted_7d": admitted_week,
+            "wallets_completed_7d": completed_week,
+            "queue_net_growth_7d": net_growth,
+            "keeping_pace": keeping_pace,
+            "new_wallets": new_counts,
+        },
+        "pumpswap": {
+            "program": PUMPSWAP_PROGRAM,
+            "decoder": pumpamm.DECODER,
+            "trades": amm_trades,
+            "unsupported": amm_unsupported,
+            "coverage": _ratio(amm_trades, amm_trades + amm_unsupported, 3),
+        },
+    }
+
+
+__all__ = [
+    "DISCOVERY_SCHEMA",
+    "LIFECYCLE_SCHEMA",
+    "WINDOWS_SCHEMA",
+    "next_step",
+    "operation_status",
+    "origin_of",
+]

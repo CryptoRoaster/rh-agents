@@ -38,6 +38,7 @@ from src.solana.wallets.sql import (
     V6_TABLES,
     V7_TABLES,
     V8_TABLES,
+    V9_TABLES,
     metadata,
     schema_versions,
 )
@@ -94,6 +95,10 @@ def _v8(sync: Connection) -> None:
     metadata.create_all(sync, tables=list(V8_TABLES))
 
 
+def _v9(sync: Connection) -> None:
+    metadata.create_all(sync, tables=list(V9_TABLES))
+
+
 MIGRATIONS: Final = (
     WalletMigration(
         1,
@@ -143,6 +148,12 @@ MIGRATIONS: Final = (
         "Permanent wallet operation: wallet lifecycle (state, analysis time, coverage, "
         "next check) and the analysis day figures: additive",
         _v8,
+    ),
+    WalletMigration(
+        9,
+        "Analysis windows from the shared ledger: requests and reserved credits per method "
+        "and outcome, caps, pass counts (cache, reuse): additive",
+        _v9,
     ),
 )
 

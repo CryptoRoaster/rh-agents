@@ -14,6 +14,23 @@
         --source TEXT --operator NAME
     uv run python -m src.solana.providerbudget.cli record-statement --credits-used N \
         --basis PROVIDER_DASHBOARD --as-of-utc ISO --operator NAME
+    uv run python -m src.solana.providerbudget.cli issue-billing-renewal \
+        --anchor-utc 2026-12-06T00:00:00+00:00 --reserved-limit 600000 \
+        --confirm-policy-id RH_BILLING_RENEWAL_01 --operator NAME [--lead-days 3]
+    uv run python -m src.solana.providerbudget.cli billing-renewal-status
+    uv run python -m src.solana.providerbudget.cli renew-billing-period
+    uv run python -m src.solana.providerbudget.cli revoke-billing-renewal \
+        --confirm-policy-id RH_BILLING_RENEWAL_01 --operator NAME
+
+Billing renewal (RH-WALLET-INTELLIGENCE-OPTIMIZATION-02): the provider documents
+no cycle anchor and no usage API, so the next billing period cannot be
+verified. `issue-billing-renewal` records the operator's one-time, revocable
+policy (`renewal.py`): from `--lead-days` before the running period ends, the
+next calendar-month period from the anchor (UTC) is registered with the same
+reserved cap, at most one ahead, never overlapping; each registration is an
+audited approval event. It holds only while 31 ledger days at the unchanged
+day cap stay below the plan's credits (620,000 < 1,000,000). Without the
+policy a missing period pauses every paid call (the ledger refuses), as before.
 
 The ledger database comes from `SOLANA_BUDGET_DATABASE_URL` (PostgreSQL; its
 name must contain `solana` and `budget`, and never `wallet`, `copy` or
@@ -59,10 +76,12 @@ from typing import Any, Final
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from src.solana.providerbudget import renewal
 from src.solana.providerbudget.ledger import (
     HELIUS_FREE,
     RETIRED_APPROVALS,
     ApprovalSpec,
+    ApprovalState,
     BillingStatement,
     BudgetRefused,
     SharedBudget,
@@ -158,6 +177,19 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     shares.add_argument("--confirm-ledger-id", required=True)
     shares.add_argument("--operator", required=True)
     shares.add_argument("--order", required=True)
+    renewal_issue = commands.add_parser(
+        "issue-billing-renewal", help="the revocable billing period renewal policy (once)"
+    )
+    renewal_issue.add_argument("--anchor-utc", required=True)
+    renewal_issue.add_argument("--reserved-limit", required=True, type=int)
+    renewal_issue.add_argument("--lead-days", type=int, default=renewal.DEFAULT_LEAD_DAYS)
+    renewal_issue.add_argument("--confirm-policy-id", required=True)
+    renewal_issue.add_argument("--operator", required=True)
+    renewal_revoke = commands.add_parser("revoke-billing-renewal")
+    renewal_revoke.add_argument("--confirm-policy-id", required=True)
+    renewal_revoke.add_argument("--operator", required=True)
+    commands.add_parser("billing-renewal-status")
+    commands.add_parser("renew-billing-period", help="register the next period if one is due")
     args = parser.parse_args(argv)
     engine = None
     try:
@@ -246,6 +278,53 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             )
             _print(reallocated)
             return 0
+        if args.command in ("issue-billing-renewal", "revoke-billing-renewal"):
+            if args.confirm_policy_id != renewal.POLICY_ID:
+                raise BudgetRefused("POLICY_ID_NOT_CONFIRMED")
+        if args.command == "issue-billing-renewal":
+            anchor = datetime.fromisoformat(args.anchor_utc)
+            if anchor.tzinfo is None:
+                raise BudgetRefused("ANCHOR_NEEDS_A_TIME_ZONE")
+            periods = await renewal.registered_periods(budget)
+            plan_credits = {int(p["provider_plan_credits"]) for p in periods} or {0}
+            if len(plan_credits) != 1:
+                raise BudgetRefused("PROVIDER_PLAN_AMBIGUOUS")
+            try:
+                spec = renewal.policy_spec(
+                    provider=HELIUS_FREE,
+                    anchor=anchor,
+                    reserved_limit=args.reserved_limit,
+                    provider_plan_credits=plan_credits.pop(),
+                    issued_by=_name(args.operator),
+                    now=datetime.now(UTC),
+                    lead_days=args.lead_days,
+                )
+            except renewal.RenewalRefused as refused:
+                raise BudgetRefused(refused.code) from None
+            await budget.issue(spec)
+            _print(await renewal.policy_record(budget))
+            return 0
+        if args.command == "revoke-billing-renewal":
+            await budget.finish(
+                renewal.POLICY_ID, actor=_name(args.operator), state=ApprovalState.REVOKED
+            )
+            _print(await budget.approval(renewal.POLICY_ID))
+            return 0
+        if args.command == "billing-renewal-status":
+            now = datetime.now(UTC)
+            info = await renewal.policy_record(budget)
+            _print(
+                {
+                    **renewal.renewal_status(info, await renewal.registered_periods(budget), now),
+                    "events": []
+                    if info is None
+                    else await budget.approval_events_of(renewal.POLICY_ID),
+                }
+            )
+            return 0
+        if args.command == "renew-billing-period":
+            _print(await renewal.renew(budget, now=datetime.now(UTC)))
+            return 0
         if args.command == "confirm-clock":
             stated = datetime.fromisoformat(args.stated_utc)
             done = await budget.confirm_clock(actor=_name(args.operator), stated=stated)
@@ -262,7 +341,13 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             return 0
         _print(await budget.status())
         return 0
-    except (BudgetIsolationError, LedgerUnavailable, BudgetRefused, ValueError) as error:
+    except (
+        BudgetIsolationError,
+        LedgerUnavailable,
+        BudgetRefused,
+        renewal.RenewalRefused,
+        ValueError,
+    ) as error:
         sys.stderr.write(f"REFUSED: {error}\n")
         return REFUSED
     except (OSError, SQLAlchemyError) as error:

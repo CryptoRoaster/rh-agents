@@ -990,6 +990,41 @@ operation_days = Table(
 
 V8_TABLES: Final = (wallet_lifecycle, operation_days)
 
+# Schema 9 (RH-WALLET-INTELLIGENCE-OPTIMIZATION-02): one row per analysis
+# window, rebuilt from the shared ledger (authoritative: requests and reserved
+# credits per method and outcome, the window's own credit and request caps)
+# and the window's pass counts (cache hits, transactions already stored,
+# account lookups reused, listings skipped). Billed credits only where the
+# ledger holds a provider-confirmed figure (`billed_known`), never estimated.
+operation_windows = Table(
+    "wi_operation_windows",
+    metadata,
+    Column("window_id", String(80), primary_key=True),
+    Column("series_id", String(60), nullable=False),
+    Column("day", Date, nullable=False),
+    Column("batch_id", Uuid),
+    Column("state", String(12), nullable=False),  # the ledger approval's state
+    Column("issued_at", DateTime(timezone=True), nullable=False),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("credit_limit", Integer, nullable=False),
+    Column("request_limit", Integer, nullable=False),
+    Column("requests", Integer, nullable=False),
+    Column("reserved", Integer, nullable=False),
+    Column("expected", Integer, nullable=False),
+    Column("failed_requests", Integer, nullable=False),
+    Column("billed_known", Integer, nullable=False),  # reservations with a billed figure
+    Column("billed", Integer),  # their sum; None when none is known
+    Column("by_method", Json, nullable=False),
+    Column("counts", Json, nullable=False),
+    Column("stop_reason", String(60)),
+    Column("pass_revision", String(40)),
+    Column("synced_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_operation_windows_day", "day"),
+)
+
+V9_TABLES: Final = (operation_windows,)
+
 V1_TABLES: Final = (
     sources,
     import_runs,

@@ -1093,7 +1093,7 @@ class SharedBudget:
     # An approval that stays in force (an unbounded, revocable operation) records
     # its later operator decisions as events on itself: append-only, with actor
     # and time, never a change of its stored terms (so its digest never moves).
-    RECORDABLE_EVENTS: Final = frozenset({"CODE_BOUND"})
+    RECORDABLE_EVENTS: Final = frozenset({"CODE_BOUND", "BILLING_PERIOD_REGISTERED"})
 
     async def record_event(self, approval_id: str, *, event: str, actor: str, detail: str) -> None:
         """Append an operator decision to an ISSUED or ACTIVE approval's history."""

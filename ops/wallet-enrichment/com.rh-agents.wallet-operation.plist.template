@@ -2,29 +2,19 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   Automatic restart of the permanent wallet operation (macOS launchd,
-  RH-PERMANENT-WALLET-INTELLIGENCE-01, operating option E). NOT installed by
-  any script of this repository; an operator renders and loads it after the
-  bundled approval, after the PostgreSQL agent
-  (com.rh-agents.pg-intelligence.plist.template):
-
-    sed -e "s#__REPO__#/path/to/runtime-checkout#g" \
-        -e "s#__SERIES__#RH_WALLET_OPERATION_01#g" \
-        -e "s#__ENV__#/path/to/pilot.env#g" \
-        -e "s#__PGSOCK__#$HOME/.local/share/rh-solana-intelligence/pgsock#g" \
-        -e "s#__PGPORT__#55438#g" \
-        -e "s#__LOG__#/path/to/supervise.log#g" \
-        -e "s#__PATH__#$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin#g" \
-        ops/wallet-enrichment/com.rh-agents.wallet-operation.plist.template \
-        > ~/Library/LaunchAgents/com.rh-agents.wallet-operation.plist
-    plutil -lint ~/Library/LaunchAgents/com.rh-agents.wallet-operation.plist
-    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.rh-agents.wallet-operation.plist
+  RH-PERMANENT-WALLET-INTELLIGENCE-01 option E, RH-WALLET-INTELLIGENCE-
+  OPTIMIZATION-02 option D). Installed only by
+  ops/wallet-enrichment/launchd.sh install after the operator's approval,
+  together with com.rh-agents.pg-intelligence (the database it waits for).
 
   Starts at load (login, reboot). Restarts only an end without a final state
   (supervise.sh exits non-zero: killed, or the database not ready in 5 min),
-  at most every ThrottleInterval seconds. Never after STOPPED (STOP file,
-  revocation), ERROR or a refusal: supervise.sh exits 0 then. A STOP file
-  stays a kill switch across reboots. Removal:
-    launchctl bootout gui/$(id -u)/com.rh-agents.wallet-operation
+  at most every ThrottleInterval seconds, and holds after a crash loop (HOLD
+  file). Never after STOPPED (STOP file, revocation), ERROR (refused
+  credentials, ledger or clock refusal, security fault) or a refusal (an
+  unbound code, another controller): supervise.sh exits 0 then. A STOP file
+  stays a kill switch across reboots. Status, controlled stop and removal:
+  ops/wallet-enrichment/launchd.sh status | stop | uninstall.
   No secrets here; the env file names the databases only.
 -->
 <plist version="1.0">
@@ -46,6 +36,10 @@
   <dict>
     <key>PATH</key>
     <string>__PATH__</string>
+    <key>SUPERVISE_LOG_SELF</key>
+    <string>1</string>
+    <key>SUPERVISE_LABEL</key>
+    <string>com.rh-agents.wallet-operation</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>

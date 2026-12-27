@@ -60,6 +60,7 @@ from src.solana.live.tradestream import TRADE_DISCRIMINATOR, StreamTrade, decode
 from src.solana.programs import PUMP_FUN_PROGRAM, SPL_TOKEN_PROGRAM, TOKEN_2022_PROGRAM
 from src.solana.providerbudget.ledger import BudgetRefused
 from src.solana.wallets import performance as perf
+from src.solana.wallets import pumpamm
 from src.solana.wallets.address import (
     ASSOCIATED_TOKEN_PROGRAM,
     SYSTEM_PROGRAM,
@@ -101,12 +102,29 @@ SELECTION_SEED: Final = "wce01-comparison-sample"
 QUEUE_NOTE: Final = f"ENRICHMENT:{RULES}"
 SELECTED: Final = 20
 COMPARISON: Final = 4  # of SELECTED, drawn by the seeded hash
-PAGE_SIZE: Final = 100  # a token account's history is short; one page usually holds it
+# The RPC method's own maximum (1..1,000, the provider's reference): one
+# request lists a whole ordinary token account; a long one costs a tenth of the
+# requests it cost at 100 (RH-WALLET-INTELLIGENCE-OPTIMIZATION-02).
+PAGE_SIZE: Final = 1_000
 MAX_PAGES_PER_STEP: Final = 2  # listing pages of one item before the next item's turn
 MAX_TX_PER_STEP: Final = 6  # transactions of one item before the next item's turn
 MAX_ITEM_ATTEMPTS: Final = 3  # consecutive provider failures of one item: then FAILED
 MAX_PROVIDER_FAILURES_IN_ROW: Final = 3  # across items: the pass ends
 MAX_MINTS_PER_WALLET: Final = 100  # one getMultipleAccounts per wallet
+# Per-item cost bounds (the targeted history step of the operation): a token
+# account with more listed transactions than this is a bot's or a market
+# maker's, and an item that fetched this many transactions without settling
+# has given what one item may cost. Both are DEFERRED, named and kept with
+# whatever they stored (never dropped, never silently cut): see `DEFERRED_NOTES`.
+MAX_LISTED_PER_ITEM: Final = 1_000
+MAX_FETCHED_PER_ITEM: Final = 120
+HISTORY_LARGE: Final = "HISTORY_LARGE"
+FETCH_CAP: Final = "FETCH_CAP"
+DEFERRED_NOTES: Final = (HISTORY_LARGE, FETCH_CAP)
+# Pass behaviour revision (code, bound by CODE_BOUND; the operation's policy
+# names `PASS_RULES` and stays unchanged): v3 = page size 1,000, mint program
+# reuse, per-item cost bounds, newest-first fetch of open positions, PumpSwap.
+PASS_REVISION: Final = "wi-enrich-pass-v3"
 # The pass rules (RH-WALLET-INTELLIGENCE-OPTIMIZATION-01): accounts found from
 # known trades, coverage of the known trades, version 1, the raw cache and
 # rounds fair between wallets. The selection rules (`RULES`) are unchanged.
@@ -120,7 +138,7 @@ ACCOUNT_FROM_TX: Final = "TRANSACTION_BALANCE"
 VERSION_REFUSED_V0: Final = UNSUPPORTED_TRANSACTION_VERSION
 # Refused at version 1 as well: a newer version, never asked again.
 VERSION_REFUSED_V1: Final = f"{UNSUPPORTED_TRANSACTION_VERSION}_ABOVE_1"
-PUMP_AMM_PROGRAM: Final = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
+PUMP_AMM_PROGRAM: Final = pumpamm.PUMP_AMM_PROGRAM
 # The dashboard's names of what could not be read (by cause).
 UNREADABLE_CAUSES: Final = (
     "TRANSACTION_VERSION_ABOVE_SUPPORTED",
@@ -134,6 +152,7 @@ UNREADABLE_CAUSES: Final = (
 )
 OPEN_STATES: Final = ("PENDING", "LISTED")
 TERMINAL_STATES: Final = ("DONE", "FAILED", "SKIPPED")
+DEFERRED: Final = "DEFERRED"  # not open, not terminal: kept, named, reopenable
 TOKEN_PROGRAMS: Final = frozenset({SPL_TOKEN_PROGRAM, TOKEN_2022_PROGRAM})
 
 # Jito's eight tip accounts (`getTipAccounts`), as QuickNode's documentation
@@ -639,6 +658,8 @@ class TxFacts:
     # Token accounts of this mint the transaction's token balances name with
     # this wallet as owner (pre- or post-balance): attested, not derived.
     owned_accounts: tuple[str, ...] = ()
+    # PumpSwap trades of the transaction (`pumpamm.read_amm`), any wallet.
+    amm_trades: tuple[pumpamm.AmmTrade, ...] = ()
 
 
 def _token_amount(entry: object) -> int | None:
@@ -730,6 +751,25 @@ def trade_facts(
         found = []  # an incomplete log: its event order cannot be trusted
     delta = token_delta(meta, wallet, mint)
     mine = sum(1 for trade in found if trade.trader == wallet and trade.mint == mint)
+    # PumpSwap (the migrated pool): its own events, never a curve trade.
+    amm = pumpamm.read_amm(envelope)
+    amm_mine = amm.of(wallet, mint)
+    if amm_mine and not truncated:
+        curve_net = sum(
+            (t.token_amount if t.side.value == "BUY" else -t.token_amount)
+            for t in found
+            if t.trader == wallet and t.mint == mint
+        )
+        amm_net = sum((t.token_amount if t.side == "BUY" else -t.token_amount) for t in amm_mine)
+        if curve_net + amm_net != delta:
+            # The pool trades do not explain the wallet's token change: not counted.
+            detail["amm_problem"] = "PUMP_AMM_DELTA_UNEXPLAINED"
+            amm_mine = ()
+    else:
+        amm_mine = ()
+    if amm.problems:
+        detail["amm_problems"] = list(amm.problems)
+    amm_liquidity = sorted({item.kind for item in amm.liquidity if item.user == wallet})
     tips = [
         t
         for t in decoded.transfers
@@ -738,15 +778,23 @@ def trade_facts(
         and t.target_account in TIP_ACCOUNTS
     ]
     programs = sorted({item.program_id for item in envelope.instructions or ()})
+    if amm_mine:
+        detail["venue"] = pumpamm.VENUE
+        detail["amm_decoder"] = pumpamm.DECODER
     if envelope.failed:
         kind = "FAILED"
     elif truncated or rejected:
         kind = "UNSUPPORTED"
         detail["reason"] = "LOG_TRUNCATED" if truncated else "TRADE_DECODE_FAILED"
-    elif mine:
+    elif mine or amm_mine:
         kind = "TRADE"
     elif delta == 0:
         kind = "NO_TOKEN_CHANGE"
+    elif amm_liquidity:
+        # A deposit into or a withdrawal from a PumpSwap pool: no trade.
+        kind = "LIQUIDITY"
+        detail["venue"] = pumpamm.VENUE
+        detail["liquidity"] = amm_liquidity
     elif set(programs) <= NO_VALUE_PROGRAMS and not decoded.unsupported:
         kind = "TRANSFER_IN" if delta > 0 else "TRANSFER_OUT"
     else:
@@ -771,7 +819,8 @@ def trade_facts(
         classification=kind,
         token_delta=delta,
         trades=tuple(found),
-        wallet_trades=mine,
+        wallet_trades=mine + len(amm_mine),
+        amm_trades=tuple(amm_mine),
         detail=detail,
         version=decoded.version,
         owned_accounts=tuple(
@@ -785,6 +834,37 @@ def trade_facts(
         ),
     )
     return facts, decoded.document()
+
+
+async def known_token_programs(
+    session: AsyncSession, mints: Sequence[str], *, fixture: bool
+) -> dict[str, str]:
+    """The token program already read for each of `mints` (any batch, any
+    wallet): an item's resolved `token_program` or a token account's. Only a
+    token program counts (a mint not found or owned by something else is read
+    again)."""
+    if not mints:
+        return {}
+    found: dict[str, str] = {}
+    for column_mint, column_program, fixture_column in (
+        (enrichment_items.c.mint, enrichment_items.c.token_program, enrichment_items.c.is_fixture),
+        (token_accounts.c.mint, token_accounts.c.token_program, token_accounts.c.is_fixture),
+    ):
+        rows = (
+            await session.execute(
+                select(column_mint, column_program)
+                .where(
+                    column_mint.in_(list(mints)),
+                    column_program.in_(sorted(TOKEN_PROGRAMS)),
+                    fixture_column.is_(fixture),
+                )
+                .distinct()
+            )
+        ).all()
+        for mint, program in rows:
+            if found.setdefault(str(mint), str(program)) != str(program):
+                found[str(mint)] = ""  # two programs on record: read it again
+    return {mint: program for mint, program in found.items() if program}
 
 
 # -- the pass -----------------------------------------------------------------------
@@ -1067,6 +1147,8 @@ class EnrichmentPass(WalletAnalyzer):
         if item.token_account is None:
             await self._resolve_accounts(wallet, report)
             return True
+        if await self._bounded(item, report):
+            return True
         moved = False
         if not item.reached_start:
             if await self._prefers_discovery(item):
@@ -1077,6 +1159,8 @@ class EnrichmentPass(WalletAnalyzer):
                 await self._list(item, report)
                 moved = True
             item = await self._reload(item)
+            if await self._bounded(item, report):
+                return True  # the listing showed it past a bound: no fetch
         fetched = 0
         if item.reached_start:
             fetched = await self._fetch(item, report)
@@ -1085,6 +1169,29 @@ class EnrichmentPass(WalletAnalyzer):
         if self.on_progress is not None:
             await self.on_progress(wallet, mint)
         return moved
+
+    async def _bounded(self, item: Any, report: PassReport) -> bool:
+        """Defer an item past its cost bounds (`MAX_LISTED_PER_ITEM`,
+        `MAX_FETCHED_PER_ITEM`) while it still has work open."""
+        listed = int(item.listed) - int(item.failed_listed)
+        note = None
+        if listed > MAX_LISTED_PER_ITEM or (
+            not item.reached_start and int(item.listed) >= MAX_LISTED_PER_ITEM
+        ):
+            note = HISTORY_LARGE
+        elif int(item.fetched) >= MAX_FETCHED_PER_ITEM:
+            note = FETCH_CAP
+        if note is None:
+            return False
+        async with self.sessions.begin() as session:
+            await session.execute(
+                update(enrichment_items)
+                .where(*self._item_key(item), enrichment_items.c.state.in_(OPEN_STATES))
+                .values(state=DEFERRED, note=note, updated_at=self._now())
+            )
+        report.counts["items_deferred"] += 1
+        report.counts[f"items_deferred_{note.lower()}"] += 1
+        return True
 
     async def _reload(self, item: Any) -> Any:
         async with self.sessions() as session:
@@ -1164,14 +1271,23 @@ class EnrichmentPass(WalletAnalyzer):
                 )
             ).scalars()
             mints = sorted(set(rows))[:MAX_MINTS_PER_WALLET]
+            known = await known_token_programs(session, mints, fixture=self.source.is_fixture)
         if not mints:
             return
-        self._check_time()
-        accounts = await self.port.multiple_accounts(mints, wallet)
-        report.counts["accounts_requests"] += 1
+        # A mint's token program is a property of the mint, the same for every
+        # wallet: read once, reused for every later wallet of that mint.
+        unknown = [mint for mint in mints if mint not in known]
+        answers: dict[str, object] = {mint: {"owner": known[mint]} for mint in known}
+        if unknown:
+            self._check_time()
+            accounts = await self.port.multiple_accounts(unknown, wallet)
+            report.counts["accounts_requests"] += 1
+            answers.update(zip(unknown, accounts, strict=True))
+        report.counts["accounts_reused"] += len(mints) - len(unknown)
         now = self._now()
         async with self.sessions.begin() as session:
-            for mint, account in zip(mints, accounts, strict=True):
+            for mint in mints:
+                account = answers[mint]
                 values: dict[str, Any] = {"updated_at": now}
                 owner = account.get("owner") if isinstance(account, Mapping) else None
                 if account is None:
@@ -1374,8 +1490,17 @@ class EnrichmentPass(WalletAnalyzer):
                 )
         return raw, False
 
+    @staticmethod
+    def _fetch_order(item: Any) -> tuple[Any, ...]:
+        """Oldest first (the missing buy of a sell without one is the oldest);
+        an open position's missing sell is its newest transaction: newest first."""
+        if str(item.reason) == "OPEN_POSITION":
+            return (wallet_signatures.c.slot.desc(), wallet_signatures.c.signature.desc())
+        return (wallet_signatures.c.slot, wallet_signatures.c.signature)
+
     async def _fetch(self, item: Any, report: PassReport) -> int:
-        """Up to MAX_TX_PER_STEP open transactions of the account, oldest first.
+        """Up to MAX_TX_PER_STEP open transactions of the account, oldest first
+        (an open position: newest first, `_fetch_order`).
         Open: never processed, or refused by a version-0 read (read again once,
         at version 1)."""
         wallet, mint, account = str(item.wallet), str(item.mint), str(item.token_account)
@@ -1397,7 +1522,7 @@ class EnrichmentPass(WalletAnalyzer):
                         ),
                         wallet_signatures.c.is_fixture.is_(self.source.is_fixture),
                     )
-                    .order_by(wallet_signatures.c.slot, wallet_signatures.c.signature)
+                    .order_by(*self._fetch_order(item))
                     .limit(MAX_TX_PER_STEP * 4)
                 )
             ).all()
@@ -1523,6 +1648,20 @@ class EnrichmentPass(WalletAnalyzer):
                 ).scalar_one_or_none()
                 if existing is not None and existing != trade.digest:
                     conflicts += 1  # one key, two contents: kept as first seen, counted
+            for amm_trade in facts.amm_trades:
+                stored = await insert_ignore(
+                    session,
+                    trades,
+                    pumpamm.trade_row(
+                        amm_trade,
+                        source_key=self.source.source_key,
+                        known_at=now,
+                        imported_at=now,
+                        is_fixture=self.source.is_fixture,
+                    ),
+                    ["chain", "signature", "event_index"],
+                )
+                added += int(stored)
             detail = dict(facts.detail)
             if conflicts:
                 detail["digest_conflicts"] = conflicts
@@ -2025,6 +2164,134 @@ class EnrichmentPass(WalletAnalyzer):
 
 
 # -- reading back ---------------------------------------------------------------------
+
+
+REPROCESS_RULES: Final = f"wi-reprocess-v1:{pumpamm.DECODER}"
+
+
+async def reprocess_stored(
+    sessions: async_sessionmaker[AsyncSession],
+    *,
+    apply: bool,
+    fixture: bool = False,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Read again what was set aside as UNSUPPORTED, from the stored raw answers
+    only (`wi_tx_raw`; no provider call): a transaction the current decoder now
+    reads (a PumpSwap trade) gets its trades and its new classification; one
+    without a stored answer is counted, never fetched. Idempotent: trades are
+    keyed by (signature, event index), a reclassified row is UNSUPPORTED no
+    more, a second run changes nothing. `apply` False: only counts."""
+    moment = now or datetime.now(UTC)
+    rows = await _read_all(
+        sessions,
+        select(trade_tx, tx_raw.c.raw)
+        .select_from(
+            trade_tx.outerjoin(
+                tx_raw,
+                and_(
+                    tx_raw.c.chain == trade_tx.c.chain,
+                    tx_raw.c.signature == trade_tx.c.signature,
+                ),
+            )
+        )
+        .where(
+            trade_tx.c.classification == "UNSUPPORTED",
+            trade_tx.c.is_fixture.is_(fixture),
+        )
+        .order_by(trade_tx.c.signature, trade_tx.c.wallet, trade_tx.c.mint),
+    )
+    report: dict[str, Any] = {
+        "rules": REPROCESS_RULES,
+        "apply": apply,
+        "unsupported": len(rows),
+        "pump_amm": 0,
+        "raw_missing": 0,
+        "raw_missing_pump_amm": 0,
+        "reclassified": defaultdict(int),
+        "still_unsupported": defaultdict(int),
+        "trades_added": 0,
+        "trades_present": 0,
+    }
+    for row in rows:
+        detail = dict(row.detail or {})
+        amm_row = detail.get("venue") == pumpamm.VENUE or PUMP_AMM_PROGRAM in (
+            detail.get("programs") or []
+        )
+        report["pump_amm"] += int(amm_row)
+        if row.raw is None:
+            report["raw_missing"] += 1
+            report["raw_missing_pump_amm"] += int(amm_row)
+            continue
+        try:
+            facts, _ = trade_facts(
+                row.raw,
+                wallet=str(row.wallet),
+                mint=str(row.mint),
+                finality=Finality.FINALIZED.value,
+                received_at=moment,
+                is_fixture=fixture,
+                max_version=MAX_TX_VERSION,
+            )
+        except DecodeError:
+            report["still_unsupported"]["UNDECODABLE"] += 1
+            continue
+        if facts.classification == "UNSUPPORTED":
+            reason = str(facts.detail.get("reason") or "UNSUPPORTED")
+            problems = facts.detail.get("amm_problems") or []
+            report["still_unsupported"][problems[0] if problems else reason] += 1
+            continue
+        report["reclassified"][facts.classification] += 1
+        if not apply:
+            report["trades_added"] += len(facts.amm_trades)
+            continue
+        async with sessions.begin() as session:
+            for amm_trade in facts.amm_trades:
+                stored = await insert_ignore(
+                    session,
+                    trades,
+                    pumpamm.trade_row(
+                        amm_trade,
+                        source_key=str(row.source_key),
+                        known_at=_utc(row.fetched_at),
+                        imported_at=moment,
+                        is_fixture=fixture,
+                    ),
+                    ["chain", "signature", "event_index"],
+                )
+                report["trades_added" if stored else "trades_present"] += 1
+            detail.update(facts.detail)
+            detail.pop("reason", None)
+            detail.pop("programs", None)
+            detail["reprocessed"] = {
+                "rules": REPROCESS_RULES,
+                "at": moment.isoformat(),
+                "was": "UNSUPPORTED",
+                "was_reason": (row.detail or {}).get("reason"),
+            }
+            await session.execute(
+                update(trade_tx)
+                .where(
+                    trade_tx.c.chain == row.chain,
+                    trade_tx.c.signature == row.signature,
+                    trade_tx.c.wallet == row.wallet,
+                    trade_tx.c.mint == row.mint,
+                    trade_tx.c.classification == "UNSUPPORTED",
+                )
+                .values(
+                    classification=facts.classification,
+                    curve_trades=facts.wallet_trades,
+                    detail=detail,
+                )
+            )
+    report["reclassified"] = dict(report["reclassified"])
+    report["still_unsupported"] = dict(report["still_unsupported"])
+    return report
+
+
+async def _read_all(sessions: async_sessionmaker[AsyncSession], query: Any) -> list[Any]:
+    async with sessions() as session:
+        return list((await session.execute(query)).all())
 
 
 async def batch_progress(

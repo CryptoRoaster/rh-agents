@@ -271,8 +271,9 @@ function EnrichmentBody({ data }: { data: WalletEnrichment }) {
             </p>
           ) : null}
           <ul>
-            {data.batch.wallets.map((wallet) => (
-              <li key={`${wallet.address}`}>
+            {data.batch.wallets.map((wallet, index) => (
+              // A wallet admitted again (DONE, then QUEUED) is listed twice.
+              <li key={`${wallet.address}-${index}`}>
                 <span className="ck-mono">
                   {short(plain(wallet.address, 44))}
                 </span>

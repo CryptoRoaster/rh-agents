@@ -587,6 +587,69 @@ const ENRICHMENT = {
   last_progress_at: "2026-12-23T10:20:00+00:00",
 };
 
+// Labelled UI fixture: the permanent operation (wallet schema 8), synthetic.
+const PERMANENT = {
+  lifecycle: {
+    NEW: 1200,
+    QUEUED: 40,
+    IN_ANALYSIS: 5,
+    SUFFICIENT: 13,
+    PARTIAL: 7,
+  },
+  populations: {
+    register: 4123,
+    traders: 2473,
+    wallets: 2452,
+    not_wallets: 21,
+    by_kind: { SIGNING_KEY: 2452, PROGRAM_DERIVED: 21 },
+    roles: { TRADER: 2473, CURVE_CREATOR: 221 },
+  },
+  new_traders_24h: 638,
+  origin: {
+    total: { MARKET_OBSERVATION: 638, HISTORICAL_IMPORT: 1835 },
+    by_day: [{ day: "2026-12-26", MARKET_OBSERVATION: 638 }],
+  },
+  queue: {
+    items: { PENDING: 216, LISTED: 10, DONE: 88 },
+    open_items: 226,
+    open_wallets: 45,
+    in_analysis: [WALLET],
+  },
+  analysis: {
+    last_success_at: new Date(Date.now() - 60_000).toISOString(),
+    windows_today: 2,
+    trades_added_today: 571,
+  },
+  budget: {
+    enrichment_reserved_today: 6660,
+    enrichment_requests_today: 666,
+    billed_today: null,
+  },
+  efficiency: {
+    days: 7,
+    reserved_per_new_wallet: 1.9,
+    reserved_per_added_trade: 11.7,
+    reserved_per_newly_sufficient_wallet: null,
+    avoided_requests: 104,
+    cache_hit_rate: 0.15,
+    enrichment_reserved: 6660,
+    enrichment_requests: 666,
+    discovery_reserved: 1230,
+    basis: "reserved",
+  },
+  quality: {
+    sufficient: 13,
+    partial: 7,
+    missing_cost_basis: 900,
+    items_failed_or_skipped: 0,
+    transactions: { TRADE: 1333, UNSUPPORTED: 47, NO_TOKEN_CHANGE: 23 },
+    unsupported_7d: 17,
+    became_sufficient_by_day: [],
+    selection_bias: "watched markets only",
+  },
+  pumpswap_program: "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+};
+
 // Labelled UI fixture: a continuous operation with real-looking but synthetic
 // counts; two recorded days only (a day without records is not drawn).
 const OPERATION = {
@@ -1777,67 +1840,6 @@ describe("Wallet Intelligence (Cockpit)", () => {
   });
 
   it("zeigt den Dauerbetrieb oben: Bestand, Lebenszyklus, Herkunft, Effizienz und nie geschätzte Abrechnung", async () => {
-    const PERMANENT = {
-      lifecycle: {
-        NEW: 1200,
-        QUEUED: 40,
-        IN_ANALYSIS: 5,
-        SUFFICIENT: 13,
-        PARTIAL: 7,
-      },
-      populations: {
-        register: 4123,
-        traders: 2473,
-        wallets: 2452,
-        not_wallets: 21,
-        by_kind: { SIGNING_KEY: 2452, PROGRAM_DERIVED: 21 },
-        roles: { TRADER: 2473, CURVE_CREATOR: 221 },
-      },
-      new_traders_24h: 638,
-      origin: {
-        total: { MARKET_OBSERVATION: 638, HISTORICAL_IMPORT: 1835 },
-        by_day: [{ day: "2026-12-26", MARKET_OBSERVATION: 638 }],
-      },
-      queue: {
-        items: { PENDING: 216, LISTED: 10, DONE: 88 },
-        open_items: 226,
-        open_wallets: 45,
-        in_analysis: [WALLET],
-      },
-      analysis: {
-        last_success_at: new Date(Date.now() - 60_000).toISOString(),
-        windows_today: 2,
-        trades_added_today: 571,
-      },
-      budget: {
-        enrichment_reserved_today: 6660,
-        enrichment_requests_today: 666,
-        billed_today: null,
-      },
-      efficiency: {
-        days: 7,
-        reserved_per_new_wallet: 1.9,
-        reserved_per_added_trade: 11.7,
-        reserved_per_newly_sufficient_wallet: null,
-        avoided_requests: 104,
-        cache_hit_rate: 0.15,
-        enrichment_reserved: 6660,
-        enrichment_requests: 666,
-        discovery_reserved: 1230,
-        basis: "reserved",
-      },
-      quality: {
-        sufficient: 13,
-        partial: 7,
-        missing_cost_basis: 900,
-        items_failed_or_skipped: 0,
-        transactions: { TRADE: 1333, UNSUPPORTED: 47, NO_TOKEN_CHANGE: 23 },
-        unsupported_7d: 17,
-        became_sufficient_by_day: [],
-        selection_bias: "watched markets only",
-      },
-      pumpswap_program: "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
-    };
     const { fetch } = setup(
       routes({
         operation: {
@@ -1888,6 +1890,137 @@ describe("Wallet Intelligence (Cockpit)", () => {
     expect(panel.textContent).toMatch(/· 740 geschätzt ·/);
     expect(panel.textContent).not.toMatch(/740\.000/);
     expect(panel.textContent).not.toMatch(/Keine Live-Verbindung/);
+    readOnly(fetch);
+  });
+
+  it("zeigt Tempo, Methoden aus dem Ledger, PumpSwap-Abdeckung, Autostart und eine Abrechnungswarnung (Schema 9)", async () => {
+    const now = Date.now();
+    const { fetch } = setup(
+      routes({
+        operation: {
+          ...OPERATION,
+          schema: 9,
+          controller: {
+            ...OPERATION.controller,
+            series_id: "RH_WALLET_OPERATION_01",
+            mode: "PERMANENT",
+            last_fault: {
+              reason: "CLOCK_UNAVAILABLE:SNTP_NO_VALID_ANSWER",
+              at: new Date(now - 3_600_000).toISOString(),
+            },
+            supervisor: {
+              kind: "LAUNCHD",
+              label: "com.rh-agents.wallet-operation",
+              restarts: 1,
+              hold: null,
+            },
+            billing: {
+              policy: "NONE",
+              policy_reason: null,
+              policy_id: "RH_BILLING_RENEWAL_01",
+              running: "2026-12-06/2027-01-06",
+              running_ends_at: "2027-01-06T00:00:00+00:00",
+              days_left: 3.2,
+              next_registered: null,
+              verification: "NOT_VERIFIED_BY_PROVIDER",
+            },
+          },
+          operation: {
+            ...PERMANENT,
+            windows: {
+              days: 7,
+              count: 2,
+              running: 1,
+              completed: 1,
+              requests_today: 591,
+              reserved_today: 2661,
+              failed_today: 0,
+              by_method: {
+                getMultipleAccounts: {
+                  requests: 361,
+                  reserved: 361,
+                  expected: 361,
+                  failed: 0,
+                  billed: null,
+                },
+                getTransaction: {
+                  requests: 198,
+                  reserved: 1980,
+                  expected: 198,
+                  failed: 0,
+                  billed: null,
+                },
+              },
+              avoided: { accounts_reused: 12, transactions_known: 30 },
+              recent: [
+                {
+                  window_id: "RH_WALLET_OPERATION_01_W2026122707",
+                  state: "CONSUMED",
+                  issued_at: new Date(now - 7_200_000).toISOString(),
+                  finished_at: new Date(now - 5_400_000).toISOString(),
+                  credit_limit: 1330,
+                  request_limit: 1330,
+                  requests: 210,
+                  reserved: 1330,
+                  failed_requests: 0,
+                  credit_use: 1,
+                  request_use: 0.158,
+                  stop_reason: "BUDGET:APPROVAL_EXHAUSTED",
+                  pass_revision: "wi-enrich-pass-v3",
+                },
+              ],
+              basis: "ledger",
+            },
+            speed: {
+              days: 3,
+              finished: 89,
+              items_per_day: 29.7,
+              open_items: 1087,
+              oldest_pending_at: new Date(now - 2 * 86_400_000).toISOString(),
+              days_to_clear: 36.6,
+              analysed_by_day: [{ day: "2026-12-26", items: 81 }],
+              items_finished_7d: 120,
+              wallets_admitted_7d: 400,
+              wallets_completed_7d: 20,
+              queue_net_growth_7d: 380,
+              keeping_pace: "FALLING_BEHIND",
+              new_wallets: { today: 14, h24: 638, d7: 2452, d30: 2452 },
+            },
+            pumpswap: {
+              program: "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+              decoder: "pump-amm-v1",
+              trades: 35,
+              unsupported: 11,
+              coverage: 0.761,
+            },
+          },
+        },
+      }),
+    );
+    const panel = await screen.findByRole("region", { name: "Wallet-Betrieb" });
+    expect(await within(panel).findByText("Fällt zurück")).toBeTruthy();
+    expect(within(panel).getByText("14 / 638 / 2.452 / 2.452")).toBeTruthy();
+    expect(within(panel).getByText("36,6 Tage")).toBeTruthy();
+    expect(within(panel).getByText("76,1 %")).toBeTruthy();
+    expect(within(panel).getByText("591 / 2.661")).toBeTruthy();
+    const methods = within(panel).getByRole("table", {
+      name: /Anfragen und Credits je Methode/,
+    });
+    expect(within(methods).getByText("Konten lesen")).toBeTruthy();
+    expect(within(methods).getByText("1.980")).toBeTruthy();
+    expect(within(methods).getAllByText("unbekannt").length).toBe(2);
+    const recent = within(panel).getByRole("table", {
+      name: "Letzte Analysefenster",
+    });
+    expect(within(recent).getByText(/210 \/ 1\.330/)).toBeTruthy();
+    expect(panel.textContent).toMatch(/launchd aktiv/);
+    expect(panel.textContent).toMatch(/Zeitquelle nicht erreichbar/);
+    expect(panel.textContent).toMatch(/nächste noch nicht eingetragen/);
+    expect(panel.textContent).toMatch(/Token-Programm wiederverwendet: 12/);
+    const billing = within(panel)
+      .getByText(/läuft 2026-12-06\/2027-01-06/)
+      .closest("[data-evidence]");
+    expect(billing?.getAttribute("data-evidence")).toBe("missing");
     readOnly(fetch);
   });
 

@@ -1792,6 +1792,40 @@ export interface OperationController {
   recoveries?: number;
   database_fault?: string | null;
   last_intake_at?: string | null;
+  // Wallet schema 9 (RH-WALLET-INTELLIGENCE-OPTIMIZATION-02).
+  last_fault?: { reason: string; at: string } | null;
+  pass_revision?: string | null;
+  supervisor?: OperationSupervisor | null;
+  billing?: OperationBilling | null;
+  intake_plan?: {
+    mode: string;
+    day_wallets: number;
+    backlog_target: number;
+    open_items: number;
+  } | null;
+}
+
+export interface OperationSupervisor {
+  kind: "LAUNCHD" | "MANUAL" | string;
+  label?: string;
+  started_at?: string;
+  restarts?: number;
+  last_exit?: number | null;
+  last_exit_at?: string;
+  hold?: string | null;
+}
+
+export interface OperationBilling {
+  policy: string;
+  policy_reason: string | null;
+  policy_id: string;
+  running: string | null;
+  running_ends_at: string | null;
+  days_left: number | null;
+  next_registered: string | null;
+  verification: string;
+  last?: { policy: string; registered: string | null; reason: string | null };
+  error?: string;
 }
 
 export interface OperationGrowth {
@@ -1914,4 +1948,68 @@ export interface PermanentOperation {
     selection_bias: string;
   };
   pumpswap_program: string;
+  // Wallet schema 9: analysis windows from the ledger, pace, PumpSwap coverage.
+  windows?: OperationWindows;
+  speed?: OperationSpeed;
+  pumpswap?: {
+    program: string;
+    decoder: string;
+    trades: number;
+    unsupported: number;
+    coverage: number | null;
+  };
+}
+
+export interface OperationMethodUse {
+  requests: number;
+  reserved: number;
+  expected: number;
+  failed: number;
+  billed: number | null;
+}
+
+export interface OperationWindow {
+  window_id: string;
+  state: string;
+  issued_at: string | null;
+  finished_at: string | null;
+  credit_limit: number;
+  request_limit: number;
+  requests: number;
+  reserved: number;
+  failed_requests: number;
+  credit_use: number | null;
+  request_use: number | null;
+  stop_reason: string | null;
+  pass_revision: string | null;
+}
+
+export interface OperationWindows {
+  days: number;
+  count: number;
+  running: number;
+  completed: number;
+  requests_today: number;
+  reserved_today: number;
+  failed_today: number;
+  by_method: Record<string, OperationMethodUse>;
+  avoided: Record<string, number>;
+  recent: OperationWindow[];
+  basis: string;
+}
+
+export interface OperationSpeed {
+  days: number;
+  finished: number;
+  items_per_day: number;
+  open_items: number;
+  oldest_pending_at: string | null;
+  days_to_clear: number | null;
+  analysed_by_day: Array<{ day: string; items: number }>;
+  items_finished_7d: number;
+  wallets_admitted_7d: number;
+  wallets_completed_7d: number;
+  queue_net_growth_7d: number;
+  keeping_pace: "KEEPING_PACE" | "FALLING_BEHIND" | "UNKNOWN" | string;
+  new_wallets: { today: number; h24: number; d7: number; d30: number };
 }

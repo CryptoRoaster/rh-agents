@@ -1,8 +1,12 @@
 "use client";
 import { apiNote, num, plain, short, when } from "@/lib/cockpit";
 import type {
+  OperationBilling,
+  OperationController,
   OperationDay,
   OperationDiscovery,
+  OperationSpeed,
+  OperationWindows,
   PermanentOperation,
   WalletOperation,
 } from "@/lib/solana";
@@ -10,7 +14,7 @@ import { usePoll } from "../use-poll";
 import { useCockpit } from "./shell";
 import { Empty, Facts, Figure, Figures, Panel, Read, Table, Tag } from "./ui";
 
-// The permanent wallet operation (wallet schema 8, earlier the continuous
+// The permanent wallet operation (wallet schema 8/9, earlier the continuous
 // series of schema 7): discovery and analysis
 // state, heartbeat, the last real data intake, growth and its daily history.
 // Read-only and re-read every 30 s. Every figure is a stored record: days
@@ -72,11 +76,93 @@ const REASON: Record<string, string> = {
   STOP_REQUESTED: "Stopp angefordert",
   SERIES_REVOKED: "Serie widerrufen",
   NO_MARKET_READY: "kein Markt bereit",
+  BACKLOG_TRICKLE_CAP: "Aufnahme gedrosselt: Warteschlange lang",
+  "BUDGET:APPROVAL_EXHAUSTED": "Fensterbudget aufgebraucht",
+  CLOCK_UNAVAILABLE: "Zeitquelle nicht erreichbar",
+  PROVIDER_UNAVAILABLE: "Anbieter nicht erreichbar",
+  DATABASE_UNAVAILABLE: "Datenbank nicht erreichbar",
 };
+
+const METHOD: Record<string, string> = {
+  getTransaction: "Transaktion abrufen",
+  getSignaturesForAddress: "Signaturen auflisten",
+  getMultipleAccounts: "Konten lesen",
+};
+
+const AVOIDED: Record<string, string> = {
+  cache_hits: "Cache-Treffer",
+  transactions_known: "schon gespeichert",
+  accounts_reused: "Token-Programm wiederverwendet",
+  ata_listings_skipped: "Kontolisten übersprungen",
+};
+
+const PACE: Record<string, [string, "measured" | "missing" | "context"]> = {
+  KEEPING_PACE: ["Hält Schritt", "measured"],
+  FALLING_BEHIND: ["Fällt zurück", "missing"],
+  UNKNOWN: ["Noch unbekannt", "context"],
+};
+
+const BILLING_POLICY: Record<string, string> = {
+  IN_FORCE: "automatische Verlängerung aktiv",
+  NOT_IN_FORCE: "automatische Verlängerung nicht in Kraft",
+  NONE: "keine automatische Verlängerung (manuell)",
+  UNKNOWN: "Status unbekannt",
+};
+
+function autostart(controller: OperationController | undefined): string {
+  const sup = controller?.supervisor;
+  if (!sup || sup.kind !== "LAUNCHD")
+    return "nicht eingerichtet (von Hand gestartet, kein automatischer Neustart)";
+  const parts = [`launchd aktiv (${sup.label ?? "Agent"})`];
+  parts.push(`${num(sup.restarts ?? 0)} Neustarts in der letzten Stunde`);
+  if (sup.hold) parts.push(`angehalten: ${plain(sup.hold, 40)}`);
+  return parts.join(" · ");
+}
+
+function lastFault(controller: OperationController | undefined): string {
+  const fault = controller?.last_fault;
+  if (!fault) return "keine seit dem Start";
+  return `${reason(fault.reason)} · ${age(fault.at)} (${when(fault.at)})`;
+}
+
+function billingText(billing: OperationBilling | null | undefined): string {
+  if (!billing) return "unbekannt";
+  const parts: string[] = [];
+  parts.push(
+    billing.running
+      ? `läuft ${billing.running}${
+          billing.days_left !== null
+            ? ` · noch ${num(billing.days_left)} Tage`
+            : ""
+        }`
+      : "keine laufende Periode: bezahlte Abfragen pausiert",
+  );
+  parts.push(
+    billing.next_registered
+      ? `nächste eingetragen: ${billing.next_registered}`
+      : "nächste noch nicht eingetragen",
+  );
+  parts.push(BILLING_POLICY[billing.policy] ?? plain(billing.policy, 40));
+  return parts.join(" · ");
+}
+
+function billingWarning(billing: OperationBilling | null | undefined): boolean {
+  if (!billing) return false;
+  if (!billing.running) return true;
+  return (
+    !billing.next_registered &&
+    billing.days_left !== null &&
+    billing.days_left <= 5
+  );
+}
 
 function reason(code: string | null | undefined): string {
   if (!code) return "";
-  return REASON[code] ?? plain(code, 60);
+  if (REASON[code]) return REASON[code];
+  // "CLOCK_UNAVAILABLE:SNTP_NO_VALID_ANSWER": the named cause, then its detail.
+  const [head, ...rest] = code.split(":");
+  if (REASON[head]) return `${REASON[head]} (${plain(rest.join(":"), 40)})`;
+  return plain(code, 60);
 }
 
 // A decimal string from the API ("740.000" = 740 credits): read as a number,
@@ -227,6 +313,19 @@ function OperationBody({ data }: { data: WalletOperation }) {
                 : "unbekannt",
             ],
             ["Fehler und Wiederanlauf", recovery(data)],
+            ["Letzte Störung", lastFault(controller)],
+            ["Autostart", autostart(controller)],
+            [
+              "Abrechnungsperiode",
+              <Tag
+                key="b"
+                evidence={
+                  billingWarning(controller?.billing) ? "missing" : "context"
+                }
+              >
+                {billingText(controller?.billing)}
+              </Tag>,
+            ],
             [
               controller?.mode === "PERMANENT" ? "Betriebsfreigabe" : "Serie",
               controller?.series_id
@@ -241,6 +340,13 @@ function OperationBody({ data }: { data: WalletOperation }) {
         />
       </div>
       {data.operation ? <Permanent op={data.operation} /> : null}
+      {data.operation?.speed && data.operation.windows ? (
+        <Speed
+          speed={data.operation.speed}
+          windows={data.operation.windows}
+          op={data.operation}
+        />
+      ) : null}
       {growth ? (
         <Figures>
           <Figure
@@ -503,6 +609,178 @@ function Permanent({ op }: { op: PermanentOperation }) {
           [
             "Auswahlverzerrung",
             "nur beobachtete Märkte: Wallets unbeobachteter Märkte sind unterrepräsentiert",
+          ],
+        ]}
+      />
+    </div>
+  );
+}
+
+function pct(value: number | null | undefined): string {
+  return value === null || value === undefined
+    ? "–"
+    : `${num(Math.round(value * 1000) / 10)} %`;
+}
+
+function Speed({
+  speed,
+  windows,
+  op,
+}: {
+  speed: OperationSpeed;
+  windows: OperationWindows;
+  op: PermanentOperation;
+}) {
+  const [paceText, paceEvidence] = PACE[speed.keeping_pace] ?? [
+    plain(speed.keeping_pace, 40),
+    "context",
+  ];
+  const methods = Object.entries(windows.by_method);
+  const avoided = Object.entries(windows.avoided).filter(([, v]) => v > 0);
+  const amm = op.pumpswap;
+  return (
+    <div data-wallet-operation="speed">
+      <Figures>
+        <Figure
+          value={<Tag evidence={paceEvidence}>{paceText}</Tag>}
+          label="Analyse hält mit der Aufnahme Schritt?"
+          hint={`7 Tage: ${num(speed.wallets_admitted_7d)} Wallets aufgenommen, ${num(speed.wallets_completed_7d)} fertig · Netto ${speed.queue_net_growth_7d > 0 ? "+" : ""}${num(speed.queue_net_growth_7d)}`}
+          evidence="derived"
+        />
+        <Figure
+          value={`${num(speed.new_wallets.today)} / ${num(speed.new_wallets.h24)} / ${num(speed.new_wallets.d7)} / ${num(speed.new_wallets.d30)}`}
+          label="Neue Wallets heute / 24 h / 7 T / 30 T"
+          hint="signierfähige Adressen, zuerst empfangen"
+          evidence="measured"
+        />
+        <Figure
+          value={num(speed.items_per_day)}
+          label="Analysierte Aufgaben je Tag"
+          hint={`Mittel der letzten ${speed.days} vollen UTC-Tage (${num(speed.finished)} fertig)`}
+          evidence="measured"
+        />
+        <Figure
+          value={
+            speed.days_to_clear === null
+              ? "–"
+              : `${num(speed.days_to_clear)} Tage`
+          }
+          label="Erwartete Dauer für die Warteschlange"
+          hint={`${num(speed.open_items)} offene Aufgaben ÷ Tempo; Schätzung, keine Zusage`}
+          evidence="derived"
+        />
+        <Figure
+          value={
+            speed.oldest_pending_at ? age(speed.oldest_pending_at) : "keine"
+          }
+          label="Älteste offene Aufgabe"
+          hint={
+            speed.oldest_pending_at
+              ? when(speed.oldest_pending_at)
+              : "keine Aufgabe offen"
+          }
+          evidence="measured"
+        />
+        <Figure
+          value={`${num(windows.requests_today)} / ${num(windows.reserved_today)}`}
+          label="Anfragen / Credits heute (Ledger)"
+          hint={`${num(windows.failed_today)} fehlgeschlagen · ${num(windows.running)} Fenster läuft · ${num(windows.completed)} abgeschlossen (${windows.days} T) · abgerechnet unbekannt`}
+          evidence="measured"
+        />
+        {amm ? (
+          <Figure
+            value={pct(amm.coverage)}
+            label="PumpSwap-Abdeckung"
+            hint={`${num(amm.trades)} PumpSwap-Trades gelesen · ${num(amm.unsupported)} PumpSwap-Transaktionen noch nicht unterstützt · Decoder ${amm.decoder}`}
+            evidence="measured"
+          />
+        ) : null}
+      </Figures>
+      <Table
+        caption={`Anfragen und Credits je Methode (Ledger, ${windows.days} Tage)`}
+        stacked
+        head={[
+          { text: "Methode" },
+          { text: "Anfragen", numeric: true },
+          { text: "fehlgeschlagen", numeric: true },
+          { text: "reserviert", numeric: true },
+          { text: "geschätzt", numeric: true },
+          { text: "abgerechnet", numeric: true },
+        ]}
+      >
+        {methods.length ? (
+          methods.map(([method, use]) => (
+            <tr key={method}>
+              <td data-label="Methode">{METHOD[method] ?? method}</td>
+              <td className="ck-num" data-label="Anfragen">
+                {num(use.requests)}
+              </td>
+              <td className="ck-num" data-label="fehlgeschlagen">
+                {num(use.failed)}
+              </td>
+              <td className="ck-num" data-label="reserviert">
+                {num(use.reserved)}
+              </td>
+              <td className="ck-num" data-label="geschätzt">
+                {num(use.expected)}
+              </td>
+              <td className="ck-num" data-label="abgerechnet">
+                {use.billed === null ? "unbekannt" : num(use.billed)}
+              </td>
+            </tr>
+          ))
+        ) : (
+          <tr>
+            <td colSpan={6}>Noch kein Fenster seit der Umstellung erfasst.</td>
+          </tr>
+        )}
+      </Table>
+      <Table
+        caption="Letzte Analysefenster"
+        stacked
+        head={[
+          { text: "Fenster" },
+          { text: "Zustand" },
+          { text: "Anfragen / Grenze", numeric: true },
+          { text: "Credits / Grenze", numeric: true },
+          { text: "Ende" },
+        ]}
+      >
+        {windows.recent.map((w) => (
+          <tr key={w.window_id}>
+            <td data-label="Fenster">{w.window_id.split("_").pop()}</td>
+            <td data-label="Zustand">{plain(w.state, 20)}</td>
+            <td className="ck-num" data-label="Anfragen / Grenze">
+              {num(w.requests)} / {num(w.request_limit)} ({pct(w.request_use)})
+            </td>
+            <td className="ck-num" data-label="Credits / Grenze">
+              {num(w.reserved)} / {num(w.credit_limit)} ({pct(w.credit_use)})
+            </td>
+            <td data-label="Ende">
+              {w.stop_reason ? reason(w.stop_reason) : "regulär"}
+            </td>
+          </tr>
+        ))}
+      </Table>
+      <Facts
+        items={[
+          [
+            "Vermiedene Abfragen (7 T)",
+            avoided.length
+              ? avoided
+                  .map(
+                    ([key, value]) => `${AVOIDED[key] ?? key}: ${num(value)}`,
+                  )
+                  .join(" · ")
+              : "noch keine erfasst",
+          ],
+          [
+            "Analysiert je Tag",
+            speed.analysed_by_day.length
+              ? speed.analysed_by_day
+                  .map((d) => `${d.day}: ${num(d.items)}`)
+                  .join(" · ")
+              : "noch kein Tag",
           ],
         ]}
       />
