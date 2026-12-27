@@ -517,7 +517,12 @@ async def test_the_chain_discovery_to_dashboard_with_lifecycle_and_figures(
     assert after.items_total >= 1 and after.items_open == 0 and after.next_check_at is not None
     (figures,) = [r for r in await rows(wallet_sessions, operation_days) if r.kind == "ENRICHMENT"]
     assert figures.windows >= 1 and figures.credits_reserved > 0
-    assert figures.requests == figures.credits_reserved // es.RESERVED_PER_REQUEST
+    # The requests are the ledger's request counters of the windows, never
+    # reserved // 10 (getMultipleAccounts reserves 1 credit a request).
+    counters = (await rig.budget.status())["counters"]
+    windows = [c for c in counters if c["kind"] == "APPROVAL" and es.WINDOW_PATTERN.match(c["key"])]
+    assert figures.requests == sum(c["requests"] for c in windows) > 0
+    assert figures.credits_reserved == sum(c["reserved_used"] for c in windows)
     assert figures.trades_added >= 1
     view = await operation_status(wallet_sessions, now=rig.clock)
     assert view["schema"] == 8 and view["controller"]["mode"] == "PERMANENT"
