@@ -54,7 +54,12 @@ render() {  # <repo> <series> <env> <out-dir>
       -e "s#__PGSOCK__#$pgsock#g" -e "s#__PGPORT__#$pgport#g" \
       -e "s#__LOG__#$logs/wallet-operation-launchd.log#g" -e "s#__PATH__#$path_value#g" \
       "$here/com.rh-agents.wallet-operation.plist.template" >"$out/$op_label.plist"
-  "$plutil" -lint "$out/$pg_label.plist" "$out/$op_label.plist" >/dev/null
+  if [[ -x "$plutil" ]]; then
+    "$plutil" -lint "$out/$pg_label.plist" "$out/$op_label.plist" >/dev/null
+  else  # not macOS (CI): at least well-formed XML; install runs on macOS only
+    python3 -I -c 'import sys, xml.dom.minidom as m; [m.parse(p) for p in sys.argv[1:]]' \
+      "$out/$pg_label.plist" "$out/$op_label.plist" || die "PLIST_NOT_WELL_FORMED"
+  fi
   if grep -q "__[A-Z]*__" "$out/$pg_label.plist" "$out/$op_label.plist"; then
     die "PLACEHOLDER_LEFT"
   fi
