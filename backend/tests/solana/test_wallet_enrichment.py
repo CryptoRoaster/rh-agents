@@ -935,8 +935,12 @@ async def test_the_controller_runs_the_batch_to_its_end_and_reports_it(
     assert events.count("WINDOW_STARTED") == events.count("WINDOW_ENDED") == 1
     window = await rig.budget.approval("RH_WALLET_ENRICHMENT_SERIES_01_W001")
     assert window is not None and window["state"] == "CONSUMED"
-    # The series day cap binds below the ledger's: whole requests only.
-    assert window["credit_limit"] == 1_000 and window["request_limit"] == 100
+    # The series day cap binds below the ledger's: whole requests only. The
+    # request cap is what those credits pay for at the cheapest method (1 credit,
+    # getMultipleAccounts), independent of the credit cap (RH-WALLET-INTELLIGENCE-
+    # OPTIMIZATION-02; it was credits / 10).
+    assert window["credit_limit"] == 1_000
+    assert window["request_limit"] == es.window_request_limit(1_000) == 1_000
 
 
 async def test_a_spent_day_pauses_and_the_next_utc_day_continues(

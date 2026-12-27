@@ -8,7 +8,8 @@ itself. A controller, detached from any session, then runs the enrichment
 (`enrichment.EnrichmentPass`) in **windows**: each its own one-time approval
 `<series>_W<NNN>` (scope `WALLET_ENRICHMENT_WINDOW`, the three read methods,
 ≤ 1,800 s, ≤ 20 wallets, credits = what the day and the series still allow,
-requests = credits / 10). The ledger's own day, month, billing and
+requests = what those credits pay for at the cheapest allowed method, at most
+what the pace sends in a window: `window_request_limit`). The ledger's own day, month, billing and
 WALLET_INTEL caps stay exactly as they are; the lower one always binds.
 
 The controller's states (`STATES`, written to `wi_enrichment_state` for the
@@ -92,6 +93,7 @@ from src.solana.providerbudget.ledger import (
 from src.solana.providerbudget.sql import approvals
 from src.solana.wallets import enrichment as en
 from src.solana.wallets.helius import ALLOWED_METHODS
+from src.solana.wallets.history import RESERVED
 from src.solana.wallets.sql import analysis_queue, enrichment_state
 from src.solana.wallets.store import _insert
 
@@ -775,6 +777,23 @@ def next_month(now: datetime) -> datetime:
     return datetime(first.year, first.month, 1, tzinfo=UTC)
 
 
+def window_request_limit(credits: int) -> int:
+    """A window's request cap, independent of its credit cap (both bind in the
+    ledger, each on its own): as many requests as its credits pay for at the
+    cheapest allowed method (getMultipleAccounts reserves 1, the history
+    methods 10: the credit cap is what binds those), and never more than the
+    enrichment pace can send in a window (`ENRICHMENT_PACE_TERMS` x
+    `WINDOW_SECONDS`). Before RH-WALLET-INTELLIGENCE-OPTIMIZATION-02 it was
+    credits / 10, which ended a window of account lookups after a tenth of its
+    credits (`BUDGET:APPROVAL_EXHAUSTED`)."""
+    cheapest = min(int(RESERVED[method]) for method in ALLOWED_METHODS)
+    paced = min(
+        WINDOW_SECONDS * int(ENRICHMENT_PACE_TERMS["per_second"]),
+        WINDOW_SECONDS // 60 * int(ENRICHMENT_PACE_TERMS["per_minute"]),
+    )
+    return max(0, min(credits // cheapest, paced))
+
+
 def window_spec(
     series_id: str, number: int, *, credits: int, wallets: int, now: datetime, issued_by: str
 ) -> ApprovalSpec:
@@ -787,7 +806,7 @@ def window_spec(
         methods=tuple(sorted(ALLOWED_METHODS)),
         max_duration_seconds=WINDOW_SECONDS,
         wallet_limit=wallets,
-        request_limit=credits // RESERVED_PER_REQUEST,
+        request_limit=window_request_limit(credits),
         credit_limit=credits,
         starts_at=now,
         ends_at=now + timedelta(seconds=WINDOW_VALID_SECONDS),
@@ -929,6 +948,23 @@ def private_dir(path: Path) -> Path:
     if info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise SeriesRefused("STATE_DIR_NOT_PRIVATE")
     return path
+
+
+SUPERVISOR_FILE: Final = "supervisor.json"
+
+
+def read_supervisor(directory: Path) -> dict[str, Any]:
+    """What the launchd supervisor (`ops/wallet-enrichment/supervise.sh`) wrote
+    about itself, or MANUAL (started by hand, nothing restarts it)."""
+    path = directory / SUPERVISOR_FILE
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"kind": "MANUAL"}
+    if not isinstance(document, dict):
+        return {"kind": "MANUAL"}
+    keep = ("kind", "label", "started_at", "restarts", "last_exit", "last_exit_at", "hold")
+    return {key: document.get(key) for key in keep if key in document}
 
 
 def append_journal(path: Path, row: Mapping[str, Any]) -> None:
@@ -1215,6 +1251,7 @@ class Controller:
         self._intake_reason: str | None = None
         self.recoveries = 0
         self.db_fault: str | None = None
+        self.billing: dict[str, Any] | None = None
         # The discovery task (continuous series only): its status is published
         # with the controller's; a fatal discovery end makes the controller ERROR.
         self.discovery = discovery
@@ -1301,7 +1338,13 @@ class Controller:
             "recoveries": self.recoveries,
             "database_fault": self.db_fault,
             "last_intake_at": self.last_intake_at,
+            "pass_revision": en.PASS_REVISION,
+            "supervisor": read_supervisor(self.directory),
         }
+        if self.billing is not None:
+            detail["billing"] = self.billing
+        if self.last_intake is not None and "plan" in self.last_intake:
+            detail["intake_plan"] = self.last_intake["plan"]
         if self.discovery_status is None:
             return detail
         return {**detail, "discovery": self.discovery_status.document()}
@@ -1521,6 +1564,10 @@ class Controller:
         the next UTC day. False when a stop came while waiting."""
         self.faults_in_row += 1
         self.recoveries += 1
+        self.detail = {
+            **self.detail,
+            "last_fault": {"reason": reason[:120], "at": self.clock().isoformat()},
+        }
         if self.faults_in_row > len(RECOVERY_BACKOFF_SECONDS):
             self.faults_in_row = 0
             return await self.pause(
@@ -1538,6 +1585,8 @@ class Controller:
     async def _round(self) -> int | None:
         self.budget = self.budget_factory()
         await self._series()
+        if self.permanent:
+            await self._billing_renewal()
         if self.continuous:
             from src.solana.wallets import register
 
@@ -1686,9 +1735,55 @@ class Controller:
             summary=outcome.summary,
         )
         self.window_id = None
+        await self._window_figures(spec.approval_id, outcome)
         if self.continuous:
             await self._after_window(spec.approval_id, outcome)
         return await self._after(outcome)
+
+    async def _billing_renewal(self) -> None:
+        """Register the next billing period when the operator's renewal policy
+        says one is due (`providerbudget.renewal`); without a policy nothing
+        happens and a spent period pauses as before. Never a fault of the
+        operation: a failure is journaled and the round goes on."""
+        from src.solana.providerbudget import renewal
+
+        now = self.clock()
+        try:
+            result = await renewal.renew(self.budget, now=now)
+            info = await renewal.policy_record(self.budget)
+            periods = await renewal.registered_periods(self.budget)
+        except Exception as error:  # noqa: BLE001 - the next round tries again
+            self.billing = {"policy": "UNKNOWN", "error": type(error).__name__}
+            return
+        self.billing = {**renewal.renewal_status(info, periods, now), "last": result}
+        if result.get("registered"):
+            self.journal(
+                "BILLING_PERIOD_REGISTERED",
+                period_id=result["registered"],
+                policy=renewal.POLICY_ID,
+            )
+
+    async def _window_figures(self, window_id: str, outcome: WindowOutcome) -> None:
+        """The window's ledger figures into the wallet memory (any series; a
+        missing row is not a fault: `sync-windows` rebuilds it)."""
+        now = self.clock()
+        try:
+            from src.solana.wallets import windowfigures
+
+            await windowfigures.sync_window(
+                self.budget,
+                self.wallet_sessions,
+                window_id,
+                series_id=self.series_id,
+                summary=outcome.summary,
+                stop_reason=outcome.stop_reason,
+                batch_id=self.batch_id,
+                pass_revision=en.PASS_REVISION,
+                now=now,
+                fixture=self.is_fixture,
+            )
+        except Exception as error:  # noqa: BLE001 - see above
+            self.journal("WINDOW_FIGURES_FAILED", error=type(error).__name__)
 
     async def _after_window(self, window_id: str, outcome: WindowOutcome) -> None:
         """The register's states and the day's analysis figures after a window
@@ -1753,17 +1848,33 @@ class Controller:
         else:
             limit = max(0, int(self.terms["wallets"]) - await self._handover_wallets())
             since, cap = None, "SERIES_WALLET_CAP"
+        day_wallets, max_items, plan = int(terms["day_wallets"]), None, None
+        if self.permanent:
+            # The intake follows the analysis: within the policy's day cap, no
+            # more work than the measured throughput clears (`intake_plan`).
+            async with self.wallet_sessions() as session:
+                throughput = await register.analysis_throughput(
+                    session, now, fixture=self.is_fixture
+                )
+            plan = {**register.intake_plan(day_wallets, throughput), "throughput": throughput}
+            day_wallets, max_items = int(plan["day_wallets"]), plan["max_items"]
         report = await register.admit(
             self.wallet_sessions,
             series_id=self.series_id,
             now=now,
-            day_wallets=int(terms["day_wallets"]),
+            day_wallets=day_wallets,
             total_wallets=limit,
             comparison_share=float(terms["comparison_share"]),
             fixture=self.is_fixture,
             since=since,
             total_cap_reason=cap,
+            max_items=max_items,
         )
+        if plan is not None:
+            report["plan"] = plan
+            if not report["admitted"] and report.get("reason") == "DAY_WALLET_CAP":
+                if plan["mode"] == "TRICKLE":
+                    report["reason"] = "BACKLOG_TRICKLE_CAP"
         self.last_intake, self.last_intake_at = report, now
         reason = None if report["admitted"] else str(report.get("reason") or "NO_NEW_WORK")
         if report["admitted"] or reason != self._intake_reason:
@@ -2003,6 +2114,14 @@ async def _offline(
     now = datetime.now(UTC)
     if args.command == "register-sync":
         return await register.sync_register(sessions, now)
+    if args.command == "throughput":
+        from src.solana.wallets.throughput import throughput_figures
+
+        async with sessions() as session:
+            return {
+                "throughput": await register.analysis_throughput(session, now),
+                **await throughput_figures(session, now),
+            }
     if args.command == "replay-journals":
         root = Path(args.root) if args.root else Path(environ.get(ROOT_ENV) or DEFAULT_ROOT)
         reports = []
@@ -2110,6 +2229,22 @@ def _parser() -> Any:
     replay.add_argument("--root", help="state root holding stream-paper-pilot-*/live/journal.jsonl")
     intake = commands.add_parser("intake-preview", help="the intake's ranking, read only")
     intake.add_argument("--limit", type=int, default=20)
+    commands.add_parser(
+        "throughput",
+        help="measured pace, the v3 rules replayed on the same items, day-budget scenarios "
+        "(read only)",
+    )
+    windows = commands.add_parser(
+        "sync-windows",
+        help="window figures from the ledger, day figures corrected (dry run unless --apply)",
+    )
+    windows.add_argument("--series-id", required=True)
+    windows.add_argument("--apply", action="store_true")
+    reprocess = commands.add_parser(
+        "reprocess-stored",
+        help="UNSUPPORTED transactions read again from stored answers (dry run unless --apply)",
+    )
+    reprocess.add_argument("--apply", action="store_true")
     return parser
 
 
@@ -2136,7 +2271,7 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             (directory / STOP_FILE).touch()
             _print({"stop_file": str(directory / STOP_FILE)})
             return 0
-        if args.command in ("register-sync", "replay-journals", "intake-preview"):
+        if args.command in ("register-sync", "replay-journals", "intake-preview", "throughput"):
             context = await live._open(environ, ledger=False)
             _print(await _offline(args, context.wallet_sessions, environ))
             return 0
@@ -2157,8 +2292,31 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             else:
                 _print(await en.cost_plan(context.wallet_sessions, UUID(args.batch_id)))
             return 0
+        if args.command == "reprocess-stored":
+            context = await live._open(environ, ledger=False)
+            _print(
+                await en.reprocess_stored(
+                    context.wallet_sessions, apply=bool(args.apply), now=datetime.now(UTC)
+                )
+            )
+            return 0
         context = await live._open(environ)
         ledger: SharedBudget = context.budget
+        if args.command == "sync-windows":
+            from src.solana.wallets import windowfigures
+
+            journal = read_journal(state_dir(environ, args.series_id) / JOURNAL_FILE)
+            _print(
+                await windowfigures.repair(
+                    ledger,
+                    context.wallet_sessions,
+                    series_id=args.series_id,
+                    journal=journal,
+                    apply=bool(args.apply),
+                    now=datetime.now(UTC),
+                )
+            )
+            return 0
         if args.command == "status":
             directory = state_dir(environ, args.series_id)
             status_path = directory / STATUS_FILE

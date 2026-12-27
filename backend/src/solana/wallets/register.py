@@ -269,6 +269,9 @@ def lifecycle_of(
             return "PARTIAL", "NO_ITEM_TAKEN"
         if sufficient:
             return "SUFFICIENT", "EVIDENCE_RULE_MET"
+        if int(items.get("deferred", 0)):
+            # Past an item's cost bound (a very long history): kept, named.
+            return "DEFERRED", "ITEMS_DEFERRED_COST_BOUND"
         return "PARTIAL", "ITEMS_FAILED" if failed else "EVIDENCE_RULE_NOT_MET"
     if need in ADMISSIBLE_NEEDS:
         if bot_like:
@@ -286,7 +289,14 @@ async def _item_counts(
 ) -> dict[str, dict[str, Any]]:
     """Per wallet: its enrichment items over every batch (counts, last finish)."""
     found: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {"total": 0, "done": 0, "failed": 0, "open": 0, "finished_at": None}
+        lambda: {
+            "total": 0,
+            "done": 0,
+            "failed": 0,
+            "deferred": 0,
+            "open": 0,
+            "finished_at": None,
+        }
     )
     for start in range(0, len(addresses), CHUNK):
         for row in (
@@ -304,7 +314,10 @@ async def _item_counts(
             if state in ("PENDING", "LISTED"):
                 entry["open"] += 1
                 continue
-            entry["done" if state == "DONE" else "failed"] += 1
+            if state == "DEFERRED":
+                entry["deferred"] += 1
+            else:
+                entry["done" if state == "DONE" else "failed"] += 1
             at = _utc(row.updated_at)
             if entry["finished_at"] is None or at > entry["finished_at"]:
                 entry["finished_at"] = at
@@ -729,6 +742,98 @@ async def series_batches(session: AsyncSession, series_id: str) -> list[UUID]:
     return [UUID(str(row[0])) for row in rows]
 
 
+# The operation's intake follows the analysis (RH-WALLET-INTELLIGENCE-
+# OPTIMIZATION-02): registering a wallet (discovery, the register) never stops,
+# but work items are only created while the open backlog is below what the
+# analysis finishes in `INTAKE_BACKLOG_DAYS` (measured over the last
+# `THROUGHPUT_DAYS` UTC days, at least `INTAKE_BACKLOG_MIN_ITEMS`). Over it, a
+# small fresh share still comes in every day (`INTAKE_TRICKLE_DAY_WALLETS`,
+# with its comparison sample), so new wallets keep being analysed.
+INTAKE_BACKLOG_DAYS: Final = 2
+INTAKE_BACKLOG_MIN_ITEMS: Final = 150
+INTAKE_TRICKLE_DAY_WALLETS: Final = 10
+THROUGHPUT_DAYS: Final = 3
+FINISHED_STATES: Final = ("DONE", "DEFERRED", "FAILED", "SKIPPED")
+
+
+async def analysis_throughput(
+    session: AsyncSession, now: datetime, *, days: int = THROUGHPUT_DAYS, fixture: bool = False
+) -> dict[str, Any]:
+    """Work items finished per UTC day, over the last `days` complete days
+    (measured from the items' last change; DONE, DEFERRED, FAILED, SKIPPED),
+    and the open backlog."""
+    today = datetime(now.year, now.month, now.day, tzinfo=UTC)
+    start = today - timedelta(days=days)
+    finished = int(
+        (
+            await session.execute(
+                select(func.count())
+                .select_from(enrichment_items)
+                .where(
+                    enrichment_items.c.state.in_(FINISHED_STATES),
+                    enrichment_items.c.updated_at >= start,
+                    enrichment_items.c.updated_at < today,
+                    enrichment_items.c.is_fixture.is_(fixture),
+                )
+            )
+        ).scalar_one()
+    )
+    open_items = int(
+        (
+            await session.execute(
+                select(func.count())
+                .select_from(enrichment_items)
+                .where(
+                    enrichment_items.c.state.in_(("PENDING", "LISTED")),
+                    enrichment_items.c.is_fixture.is_(fixture),
+                )
+            )
+        ).scalar_one()
+    )
+    oldest = (
+        await session.execute(
+            select(func.min(enrichment_items.c.updated_at)).where(
+                enrichment_items.c.state == "PENDING",
+                enrichment_items.c.is_fixture.is_(fixture),
+            )
+        )
+    ).scalar()
+    per_day = finished / days
+    return {
+        "days": days,
+        "finished": finished,
+        "items_per_day": round(per_day, 1),
+        "open_items": open_items,
+        "oldest_pending_at": None if oldest is None else _utc(oldest).isoformat(),
+        "days_to_clear": None if per_day <= 0 else round(open_items / per_day, 1),
+        "basis": "work items finished (DONE, DEFERRED, FAILED, SKIPPED) per complete UTC day",
+    }
+
+
+def intake_plan(day_wallets: int, throughput: Mapping[str, Any]) -> dict[str, Any]:
+    """Today's intake bound from the backlog and the measured throughput."""
+    target = max(
+        INTAKE_BACKLOG_MIN_ITEMS,
+        math.ceil(INTAKE_BACKLOG_DAYS * float(throughput["items_per_day"])),
+    )
+    room = target - int(throughput["open_items"])
+    if room <= 0:
+        return {
+            "mode": "TRICKLE",
+            "day_wallets": min(day_wallets, INTAKE_TRICKLE_DAY_WALLETS),
+            "max_items": None,
+            "backlog_target": target,
+            "open_items": int(throughput["open_items"]),
+        }
+    return {
+        "mode": "FOLLOW",
+        "day_wallets": day_wallets,
+        "max_items": max(room, INTAKE_TRICKLE_DAY_WALLETS),
+        "backlog_target": target,
+        "open_items": int(throughput["open_items"]),
+    }
+
+
 async def admit(
     sessions: async_sessionmaker[AsyncSession],
     *,
@@ -741,10 +846,13 @@ async def admit(
     fixture: bool = False,
     since: datetime | None = None,
     total_cap_reason: str = "SERIES_WALLET_CAP",
+    max_items: int | None = None,
 ) -> dict[str, Any]:
     """Take ranked wallets into today's intake batch of `series_id` (idempotent).
     `total_wallets` bounds the series' whole intake, or with `since` (the
-    operation: the calendar month's start) the intake since then."""
+    operation: the calendar month's start) the intake since then. `max_items`:
+    no further wallet once this many work items were created (the operation's
+    backlog bound, `intake_plan`)."""
     if not 0 <= comparison_share <= 0.5:
         raise ValueError("The comparison sample is at most half of an intake")
     batch = daily_batch_id(series_id, now.date())
@@ -802,6 +910,9 @@ async def admit(
         rows_by = await _trade_rows(session, addresses)
         _, held = await analysis_states(session, addresses)
         for rank, (row, is_sample) in enumerate(chosen):
+            if max_items is not None and report["items"] >= max_items:
+                report["stopped_at_items"] = max_items
+                break
             address = str(row.address)
             performance = perf.wallet_performance(address, rows_by.get(address, []))
             books = [
