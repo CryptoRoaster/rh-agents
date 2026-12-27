@@ -1094,6 +1094,7 @@ async def record_window(
     now: datetime,
     *,
     reserved: int,
+    requests: int,
     summary: Mapping[str, Any],
     stop_reason: str | None,
     fixture: bool,
@@ -1107,9 +1108,9 @@ async def record_window(
         value = summary.get(key)
         if isinstance(value, int) and not isinstance(value, bool):
             values[target] = int(value)
-    # Every provider request reserves RESERVED_PER_REQUEST: the reserved credits
-    # count the requests sent (answered or not) without guessing.
-    requests = reserved // RESERVED_PER_REQUEST
+    # `requests`: the ledger's request counter of the window's approval (every
+    # request sent, answered or not). Not derived from the reserved credits:
+    # getMultipleAccounts reserves 1 credit, the history methods 10.
     day = now.date()
     async with sessions.begin() as session:
         row = (
@@ -1700,11 +1701,12 @@ class Controller:
         except Exception as error:  # noqa: BLE001 - a stale state is not a fault
             self.journal("REGISTER_REFRESH_FAILED", error=type(error).__name__)
         try:
-            used = await self._window_used(window_id)
+            used, requests = await self._window_used(window_id)
             await record_window(
                 self.wallet_sessions,
                 now,
                 reserved=used,
+                requests=requests,
                 summary=outcome.summary,
                 stop_reason=outcome.stop_reason,
                 fixture=self.is_fixture,
@@ -1712,12 +1714,13 @@ class Controller:
         except Exception as error:  # noqa: BLE001 - see above
             self.journal("ANALYSIS_FIGURES_FAILED", error=type(error).__name__)
 
-    async def _window_used(self, window_id: str) -> int:
+    async def _window_used(self, window_id: str) -> tuple[int, int]:
+        """Reserved credits and requests of a window, from the ledger's counter."""
         status = await self.budget.status()
         for counter in status["counters"]:
             if counter["kind"] == "APPROVAL" and counter["key"] == window_id:
-                return int(counter["reserved_used"])
-        return 0
+                return int(counter["reserved_used"]), int(counter["requests"])
+        return 0, 0
 
     async def _handover_wallets(self) -> int:
         bound = batch_ids_of(self.terms)
