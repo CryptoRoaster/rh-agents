@@ -92,6 +92,12 @@ from src.solana.providerbudget.ledger import (
 )
 from src.solana.providerbudget.sql import approvals
 from src.solana.wallets import enrichment as en
+from src.solana.wallets.analytics.tariff import (
+    MIN_GUARD_REQUESTS,
+    Choice,
+    bound_reservation,
+    choose,
+)
 from src.solana.wallets.helius import ALLOWED_METHODS
 from src.solana.wallets.history import RESERVED
 from src.solana.wallets.sql import analysis_queue, enrichment_state
@@ -799,8 +805,22 @@ def window_request_limit(credits: int) -> int:
 
 
 def window_spec(
-    series_id: str, number: int, *, credits: int, wallets: int, now: datetime, issued_by: str
+    series_id: str,
+    number: int,
+    *,
+    credits: int,
+    wallets: int,
+    now: datetime,
+    issued_by: str,
+    tariff: Choice | None = None,
 ) -> ApprovalSpec:
+    """`tariff`: the calibrated cost model this window is bound to, with the
+    worst-case guard's request cap; None: the conservative reservation."""
+    requests = window_request_limit(credits)
+    provenance: dict[str, Any] = {"series": series_id, "window": number, "order": ORDER}
+    if tariff is not None and tariff.calibrated:
+        requests = min(requests, int(tariff.requests or 0))
+        provenance["cost_model"] = tariff.model.version
     if credits < MIN_WINDOW_CREDITS:
         raise SeriesRefused("WINDOW_TOO_SMALL")
     return ApprovalSpec(
@@ -810,12 +830,12 @@ def window_spec(
         methods=tuple(sorted(ALLOWED_METHODS)),
         max_duration_seconds=WINDOW_SECONDS,
         wallet_limit=wallets,
-        request_limit=window_request_limit(credits),
+        request_limit=requests,
         credit_limit=credits,
         starts_at=now,
         ends_at=now + timedelta(seconds=WINDOW_VALID_SECONDS),
         issued_by=issued_by,
-        provenance={"series": series_id, "window": number, "order": ORDER},
+        provenance=provenance,
     )
 
 
@@ -1753,6 +1773,17 @@ class Controller:
                 )
                 return None if ok else await self._stopped()
             credits = min(credits, paced)
+        tariff = await self._tariff(status, now)
+        room["cost_model"] = None if tariff is None else tariff.as_dict()
+        if (
+            tariff is not None
+            and tariff.requests is not None
+            and tariff.requests < MIN_GUARD_REQUESTS
+        ):
+            ok = await self.pause(
+                next_pacing_slot(now), "WAITING_FOR_BUDGET", "BUDGET:WORST_CASE_GUARD", budget=room
+            )
+            return None if ok else await self._stopped()
         if not self.exclusive():
             if not await self._recover("NOT_EXCLUSIVE"):
                 return await self._stopped()
@@ -1780,6 +1811,7 @@ class Controller:
             wallets=int(self.terms.get("window_wallets") or self.terms["wallets"]),
             now=issued_at,
             issued_by=OPERATOR,
+            tariff=tariff,
         )
         await self.budget.issue(spec)
         await self.budget.activate(spec.approval_id, actor=OPERATOR)
@@ -1789,6 +1821,8 @@ class Controller:
             "WINDOW_STARTED",
             window_id=spec.approval_id,
             credits=spec.credit_limit,
+            requests=spec.request_limit,
+            cost_model=None if tariff is None else tariff.as_dict(),
             batch_id=str(self.batch_id),
         )
         await self.set_state("RUNNING", None, window_credits=spec.credit_limit, budget=room)
@@ -1860,6 +1894,19 @@ class Controller:
             )
         except Exception as error:  # noqa: BLE001 - see above
             self.journal("WINDOW_FIGURES_FAILED", error=type(error).__name__)
+
+    async def _tariff(self, status: Mapping[str, Any], now: datetime) -> Choice | None:
+        """The cost model of the next window (`analytics.tariff`): the permanent
+        operation only; every other series keeps the conservative reservation."""
+        if not self.permanent:
+            return None
+        return await choose(
+            self.wallet_sessions,
+            self.budget.sessions,
+            day_limits=status["plan"]["consumer_day_limits"],
+            now=now,
+            slots=PACING_SLOTS,
+        )
 
     async def _after_window(self, window_id: str, outcome: WindowOutcome) -> None:
         """The register's states and the day's analysis figures after a window
@@ -2033,6 +2080,11 @@ class Controller:
 # -- the real window ----------------------------------------------------------------------
 
 
+async def window_reservation(budget: SharedBudget, window_id: str) -> dict[str, int]:
+    """What each call of this window reserves, from its own approval's record."""
+    return bound_reservation((await approval_record(budget, window_id) or {}).get("provenance"))
+
+
 async def real_window(
     window_id: str,
     *,
@@ -2090,7 +2142,9 @@ async def real_window(
         max_requests=int(info["request_limit"]),
         duration_seconds=WINDOW_SECONDS,
     )
-    budgeted = BudgetedPort(port, budget, approval_id=window_id)
+    budgeted = BudgetedPort(
+        port, budget, approval_id=window_id, reserved=await window_reservation(budget, window_id)
+    )
     live.bind_window(port, budgeted)
     scan = [time.monotonic()]
     lost: list[str] = []

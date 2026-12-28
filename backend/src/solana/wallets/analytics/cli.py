@@ -11,6 +11,12 @@ disable --operator NAME [--reason TEXT]
 cost-model [--since ISO] [--until ISO] [--dashboard-delta N] [--no-store]
                           the cost model from the ledger (read only) and the
                           measured items; stored for the dashboard unless --no-store
+cost-status               the reservation model in use, its evidence (read only)
+cost-enable --operator NAME --confirm-model VERSION [--reason TEXT]
+                          reserve the calibrated cost per history call in the
+                          permanent operation: only with the operator's explicit
+                          approval, refused unless a dashboard reading supports it
+cost-disable --operator NAME [--reason TEXT]
 contract                  the agents' read-only data contract
 benchmark --wallets N     an isolated SYNTHETIC benchmark (no database)
 """
@@ -74,6 +80,13 @@ def _parser() -> argparse.ArgumentParser:
     cost.add_argument("--until")
     cost.add_argument("--dashboard-delta", type=int)
     cost.add_argument("--no-store", action="store_true")
+    commands.add_parser("cost-status")
+    for name in ("cost-enable", "cost-disable"):
+        tariff_switch = commands.add_parser(name)
+        tariff_switch.add_argument("--operator", required=True)
+        tariff_switch.add_argument("--reason", default="")
+        if name == "cost-enable":
+            tariff_switch.add_argument("--confirm-model", required=True)
     commands.add_parser("contract")
     bench = commands.add_parser("benchmark")
     bench.add_argument("--wallets", type=int, default=10_000)
@@ -83,7 +96,7 @@ def _parser() -> argparse.ArgumentParser:
 
 async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     from src.solana.wallets import live
-    from src.solana.wallets.analytics import costmodel, operate, views
+    from src.solana.wallets.analytics import costmodel, operate, tariff, views
     from src.solana.wallets.analytics import runner as rn
 
     args = _parser().parse_args(list(argv))
@@ -93,7 +106,7 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
         _print(benchmark.run(args.wallets, trades_per_wallet=args.trades_per_wallet))
         return 0
     now = datetime.now(UTC)
-    context = await live._open(environ, ledger=args.command == "cost-model")
+    context = await live._open(environ, ledger=args.command.startswith("cost-"))
     try:
         sessions = context.wallet_sessions
         if args.command == "status":
@@ -132,6 +145,28 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             _print(
                 await operate.disable(sessions, operator=args.operator, now=now, reason=args.reason)
             )
+        elif args.command in ("cost-status", "cost-enable", "cost-disable"):
+            from sqlalchemy.ext.asyncio import async_sessionmaker
+
+            ledger = async_sessionmaker(context.budget_engine, expire_on_commit=False)
+            if args.command != "cost-status":
+                await tariff.switch(
+                    sessions,
+                    ledger,
+                    enabled=args.command == "cost-enable",
+                    operator=args.operator,
+                    now=now,
+                    confirm_model=getattr(args, "confirm_model", ""),
+                    reason=args.reason,
+                )
+            good, why, basis = await tariff.evidence(sessions, ledger, now=now)
+            _print(
+                {
+                    "activation": await tariff.activation(sessions),
+                    "evidence": {"supported": good, "reason": why, "reading": basis},
+                    "calibrated": costmodel.CALIBRATED.as_dict(),
+                }
+            )
         elif args.command == "cost-model":
             from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -150,7 +185,7 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
             )
         elif args.command == "contract":
             _print(await views.contract(sessions, now=now))
-    except (operate.ActivationRefused, rn.AnalyticsRefused) as refused:
+    except (operate.ActivationRefused, rn.AnalyticsRefused, tariff.TariffRefused) as refused:
         _print({"refused": str(refused)})
         return 3
     finally:

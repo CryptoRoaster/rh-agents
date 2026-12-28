@@ -821,7 +821,13 @@ class Rig:
         assert info is not None
         report = await en.EnrichmentPass(
             self.wallet_sessions,
-            BudgetedPort(port, budget, approval_id=window_id, clock=self.clock),
+            BudgetedPort(
+                port,
+                budget,
+                approval_id=window_id,
+                clock=self.clock,
+                reserved=await es.window_reservation(budget, window_id),  # as `real_window` does
+            ),
             batch_id=batch_id,
             source=en.FIXTURE_SOURCE,
             ledger_id=budget.ledger_id,
