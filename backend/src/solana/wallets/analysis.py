@@ -211,8 +211,11 @@ class BudgetedPort:
         *,
         approval_id: str,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        reserved: Mapping[str, int] | None = None,
     ) -> None:
         self.port, self.budget, self.approval_id, self._clock = port, budget, approval_id, clock
+        # What a call reserves: the approval's bound model, conservative by default.
+        self.reserved: Mapping[str, int] = RESERVED if reserved is None else reserved
         self.calls: list[CallRecord] = []
         # Set by the analyzer for its run: the approval claim token, the audit
         # writer, and the check that says the run's window is closed.
@@ -256,7 +259,7 @@ class BudgetedPort:
             consumer=Consumer.WALLET_INTEL,
             approval_id=self.approval_id,
             method=method,
-            reserved=RESERVED[method],
+            reserved=self.reserved[method],
             expected=EXPECTED[method],
             wallet=address,
             claim=self.claim,
@@ -269,7 +272,7 @@ class BudgetedPort:
             address=address,
             method=method,
             reservation_id=reservation.id,
-            reserved=RESERVED[method],
+            reserved=self.reserved[method],
             expected=EXPECTED[method],
             outcome="IN_FLIGHT",
             at=self._clock(),

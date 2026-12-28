@@ -13,7 +13,7 @@ order, no signature, no trade release. The frozen research protocol
 | --- | --- | --- | --- |
 | Security measurements | off | 100 reserved credits | `observectl enable security …` |
 | Observation and PumpSwap pools | off | 400 reserved credits | `observectl enable observation …` |
-| Calibrated reservation | proposal only | – | own approval, after a dashboard reading |
+| Calibrated reservation | off (`analyticsctl cost-enable`) | same day limits | own approval, after a dashboard reading that supports it |
 | Messages to an outside recipient | off | – | `alert.json` with the approval |
 
 With both switches off the controller makes the same requests as before. An

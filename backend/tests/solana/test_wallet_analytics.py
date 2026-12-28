@@ -766,7 +766,7 @@ def test_the_calibration_report_separates_the_hypotheses():
 
 def test_the_worst_case_guard_caps_requests_at_the_plans_daily_share():
     cap = costmodel.worst_case_requests_per_day({"getTransaction": 1.0})
-    assert cap == (1_000_000 // 31) // 10
+    assert cap == (1_000_000 // 31 - costmodel.OTHER_CONSUMERS_DAY) // 10
     rows = costmodel.projection(
         {"items": 10, "new": {"listing": 100, "fetch": 1000, "accounts": 10}},
         open_items=100,

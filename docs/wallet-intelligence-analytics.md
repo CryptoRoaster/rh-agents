@@ -149,11 +149,25 @@ Evidence: docs (credits page read 2026-12-27: history calls 1 credit, the old
 deltas equal to answered requests (`getTransaction` billed 1: CONFIRMED;
 `getSignaturesForAddress` only inside aggregates: STRONG, NOT CONCLUSIVE).
 
-Proposal (not active): reserve 2 per history call (billed 1 × safety factor 2),
-plus a worst-case guard (requests/day × documented worst case ≤ plan / 31) and
-a fallback to the conservative cost for unknown methods. Simulated effect at
-8000 reserved/day: about 78 → 315 items/day, the guard binding. Activation is
-order option **E** and needs its own approval.
+Calibrated model (off until an operator activates it, order option **E**):
+reserve 2 per history call (billed 1 × safety factor 2), in the permanent
+operation's enrichment windows only. Day limits do not change.
+
+- `analyticsctl cost-enable --operator NAME --confirm-model VERSION` is refused
+  unless the newest reading over at least 200 history calls supports a cost of 1
+  **and** leaves no average above the 2 credits reserved: everything not explained
+  by standard calls and measured WebSocket bytes is charged to the history calls.
+- Every window asks again and is bound to its model in its approval's provenance.
+  A contradicting reading, a changed model version or an unreadable state means
+  the conservative 10 again, by itself. `cost-disable` does it by hand;
+  `cost-status` shows the model and its evidence.
+- Worst-case guard: even at 10 credits per history call a day stays within
+  plan / 31, less the other consumers' day limits. It caps the requests of each
+  window's approval, so the ledger enforces it (`BUDGET:WORST_CASE_GUARD`).
+
+First reading used: 2026-12-28 19:59 UTC, 14,810 credits (+8,403 since
+2026-12-15) for 4,259 answered requests plus WebSocket bytes. At 10 per history
+call it would have been more than 41,000.
 
 Calibration without provider calls: read the Helius dashboard counter at two
 window boundaries ≥ 24 h apart; `analyticsctl cost-model --since T1 --until T2
@@ -179,7 +193,7 @@ what it may read. No field grants or approves anything.
   runs the cycle as a side task beside the discovery and does nothing without
   an activation; faults are journaled (`ANALYTICS_FAULT`) and retried with
   backoff, never touching the windows or the ledger.
-- `analyticsctl cost-model`, `contract`, `status`, `benchmark --wallets N`.
+- `analyticsctl cost-model`, `cost-status`, `cost-enable`, `cost-disable`, `contract`, `status`, `benchmark --wallets N`.
 
 ## Scalability (SYNTHETIC benchmark, one core, no database)
 

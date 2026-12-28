@@ -1,9 +1,10 @@
 """A versioned Helius cost model with its evidence, a safety reserve and a fallback.
 
-Model only: nothing here changes what the ledger reserves. The ledger keeps
-reserving the conservative costs (`src.solana.live.costs.HELIUS_RESERVED_CREDITS`)
-until an operator activates a calibrated model with its own approval (order
-option E), and only when the evidence suffices.
+Model only: nothing here changes what the ledger reserves. The wallet enrichment
+keeps reserving the conservative costs (`src.solana.live.costs.HELIUS_RESERVED_CREDITS`)
+until an operator activates the calibrated model with its own approval (order
+option E, `analytics.tariff`), and only while the evidence suffices. Every other
+consumer stays conservative.
 
 Evidence per method is kept apart by kind:
 
@@ -58,6 +59,8 @@ DOCS_URL: Final = "https://www.helius.dev/docs/billing/credits"
 SAFETY_FACTOR: Final = 2
 CONSERVATIVE_UNKNOWN: Final = 10
 PLAN_DAYS: Final = 31
+# Day limits of the ledger's other consumers, set aside before the worst-case guard.
+OTHER_CONSUMERS_DAY: Final = 4_000
 HISTORY_METHODS: Final = ("getTransaction", "getSignaturesForAddress")
 ANSWERED: Final = frozenset(
     {"OK", "ANSWERED", "UNSUPPORTED_TRANSACTION_VERSION", "SENT_ANSWER_REFUSED"}
@@ -172,7 +175,7 @@ CALIBRATED: Final = CostModel(
         **dict(HELIUS_RESERVED_CREDITS),
         **{method: 1 * SAFETY_FACTOR for method in HISTORY_METHODS},
     },
-    "1 Credit je Historien-Aufruf mal Sicherheitsfaktor 2 (Vorschlag, nicht aktiv)",
+    "1 Credit je Historien-Aufruf mal Sicherheitsfaktor 2",
     safety_factor=SAFETY_FACTOR,
     notes=(
         "activation needs its own operator approval (order option E)",
@@ -184,16 +187,23 @@ CALIBRATED: Final = CostModel(
 def worst_case_requests_per_day(
     mix: Mapping[str, float], *, plan_month: int = HELIUS_FREE_MONTHLY_CREDITS
 ) -> int:
-    """Requests a day that stay within the plan's daily share even if every
-    method cost its worst-case documented price (mix: request shares)."""
+    """Requests a day that stay within the plan's daily share, less the other
+    consumers' day limits, even if every method cost its worst-case documented
+    price (mix: request shares)."""
     total = sum(mix.values()) or 1.0
     per_request = sum(share / total * float(_worst(method)) for method, share in mix.items())
-    return int((plan_month / PLAN_DAYS) // max(per_request, 1.0))
+    day = max(0.0, plan_month / PLAN_DAYS - OTHER_CONSUMERS_DAY)
+    return int(day // max(per_request, 1.0))
 
 
 def _worst(method: str) -> int:
     value = (EVIDENCE.get(method) or {}).get("worst_case", CONSERVATIVE_UNKNOWN)
     return int(value) if isinstance(value, int) else CONSERVATIVE_UNKNOWN
+
+
+def worst_cost(method: str) -> int:
+    """The dearest documented price of one call; conservative when unknown."""
+    return _worst(method)
 
 
 def usage_by_method(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int]]:
@@ -399,11 +409,16 @@ def model_document(
     measured: Mapping[str, Any] | None = None,
     period: Mapping[str, Any] | None = None,
     now: datetime | None = None,
+    activation: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    active = bool(
+        activation and activation.get("enabled") and activation.get("model") == CALIBRATED.version
+    )
     return {
         "version": MODEL_VERSION,
         "generated_at": now.isoformat() if now else None,
-        "in_force": CONSERVATIVE.as_dict(),
+        "in_force": (CALIBRATED if active else CONSERVATIVE).as_dict(),
+        "activation": dict(activation) if activation else None,
         "proposal": CALIBRATED.as_dict(),
         "evidence": EVIDENCE,
         "worst_case_guard": {
@@ -416,12 +431,37 @@ def model_document(
         "measured_throughput": measured,
         "period": period,
         "decision": (
-            "Beide Historien-Methoden wurden im Dezember 2026 mit 1 Credit abgerechnet, "
+            "Das kalibrierte Modell ist für die Wallet-Anreicherung freigegeben. Jedes Fenster "
+            "prüft die neueste Dashboard-Ablesung erneut und reserviert wieder konservativ, "
+            "sobald sie den Tarif nicht mehr stützt."
+            if active
+            else "Beide Historien-Methoden wurden im Dezember 2026 mit 1 Credit abgerechnet, "
             "getSignaturesForAddress auch einzeln gemessen. Das kalibrierte Modell bleibt ein "
             "Vorschlag, bis eine aktuelle Dashboard-Ablesung denselben Tarif zeigt und die "
             "Umstellung freigegeben ist."
         ),
     }
+
+
+def discovery_measured(
+    wallet_sessions: async_sessionmaker[AsyncSession],
+) -> Callable[[datetime, datetime], Awaitable[int]]:
+    from src.solana.wallets import sql as t
+
+    async def measured_bytes(start: datetime, end: datetime) -> int:
+        """The discovery's credits from received bytes: a lower bound, so only the
+        UTC days that lie wholly between the two readings count."""
+        dd = t.discovery_days
+        first = (start + timedelta(days=1) - timedelta(microseconds=1)).date()
+        async with wallet_sessions() as session:
+            value = await session.scalar(
+                select(func.sum(dd.c.credits_estimated)).where(
+                    dd.c.day >= first, dd.c.day < end.date()
+                )
+            )
+        return int(value or 0)
+
+    return measured_bytes
 
 
 async def ledger_usage(
@@ -627,6 +667,7 @@ async def refresh(
     """The cost model document from the ledger (read only) and the measured
     enrichment items; stored in `wi_analytics_state` for the dashboard."""
     from src.solana.wallets import sql as t
+    from src.solana.wallets.analytics import tariff
     from src.solana.wallets.throughput import throughput_figures
 
     until = until or now
@@ -674,24 +715,11 @@ async def refresh(
         },
         period={"since": since.isoformat(), "until": until.isoformat()},
         now=now,
+        activation=await tariff.activation(wallet_sessions),
     )
     if budget_sessions is not None:
-
-        async def measured_bytes(start: datetime, end: datetime) -> int:
-            """The discovery's credits from received bytes: a lower bound, so only the
-            UTC days that lie wholly between the two readings count."""
-            dd = t.discovery_days
-            first = (start + timedelta(days=1) - timedelta(microseconds=1)).date()
-            async with wallet_sessions() as session:
-                value = await session.scalar(
-                    select(func.sum(dd.c.credits_estimated)).where(
-                        dd.c.day >= first, dd.c.day < end.date()
-                    )
-                )
-            return int(value or 0)
-
         document["readings"] = await billing_intervals(
-            budget_sessions, now=until, websocket_measured=measured_bytes
+            budget_sessions, now=until, websocket_measured=discovery_measured(wallet_sessions)
         )
         document["by_consumer"] = await usage_by_consumer(budget_sessions, now=until)
     if store:
@@ -711,6 +739,8 @@ __all__ = [
     "CALIBRATED",
     "CONSERVATIVE",
     "CostModel",
+    "discovery_measured",
+    "worst_cost",
     "EVIDENCE",
     "MODEL_VERSION",
     "calibration_report",
