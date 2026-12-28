@@ -7,7 +7,9 @@ launchd supervisor's crash-loop hold."""
 
 import hashlib
 import json
+import plistlib
 import subprocess
+import time
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -549,6 +551,35 @@ def test_the_controller_reads_the_supervisor_file_into_its_detail(tmp_path):
     assert es.read_supervisor(tmp_path)["kind"] in ("MANUAL", "UNREADABLE")
 
 
+@pytest.mark.parametrize("label", ["pg-intelligence", "wallet-operation", "wallet-monitor"])
+def test_an_agent_waits_for_a_checkout_that_is_mounted_after_login(tmp_path, label):
+    """The reboot of 2026-12-28: launchd was faster than the volume of the checkout."""
+    template = SUPERVISOR.parent / f"com.rh-agents.{label}.plist.template"
+    argv = plistlib.loads(template.read_bytes())["ProgramArguments"]
+    script = tmp_path / "volume" / "entry.sh"
+    argv = [str(script) if a.startswith("__REPO__") else a for a in argv]
+    argv[2] = argv[2].replace("sleep 5", "sleep 0.1")
+    started = subprocess.Popen(argv, stdout=subprocess.PIPE, text=True)
+    time.sleep(0.3)
+    assert started.poll() is None  # waiting, not failed
+    script.parent.mkdir()
+    ready = tmp_path / "entry.sh"
+    ready.write_text('echo "ran $*"\n')
+    ready.rename(script)
+    out, _ = started.communicate(timeout=30)
+    assert started.returncode == 0 and out == f"ran {' '.join(argv[5:])}\n"
+    argv[2] = argv[2].replace("seq 120", "seq 1")
+    argv[4] = str(tmp_path / "never")
+    gone = subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
+    assert gone.returncode == 75 and "RUNTIME_NOT_MOUNTED" in gone.stdout  # launchd retries
+
+
+def test_the_database_agent_has_a_locale():
+    """postgres on macOS ends at once without one, and launchd passes none."""
+    template = SUPERVISOR.parent / "com.rh-agents.pg-intelligence.plist.template"
+    assert plistlib.loads(template.read_bytes())["EnvironmentVariables"]["LC_ALL"]
+
+
 def test_the_launchd_renderer_leaves_no_placeholder(tmp_path):
     script = SUPERVISOR.parent / "launchd.sh"
     done = subprocess.run(
@@ -563,6 +594,8 @@ def test_the_launchd_renderer_leaves_no_placeholder(tmp_path):
     for name in ("com.rh-agents.pg-intelligence.plist", "com.rh-agents.wallet-operation.plist"):
         text = (tmp_path / "out" / name).read_text()
         assert "__" not in text.replace("__REPO__", "") and "/repo/ops/wallet-enrichment/" in text
+        # A working directory on a volume not mounted yet ends the agent with EX_CONFIG.
+        assert "WorkingDirectory" not in plistlib.loads(text.encode())
     refused = subprocess.run(
         ["/bin/bash", str(script), "install", "/repo", "OP", "/env"],
         env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
