@@ -7,7 +7,6 @@ import { num, when } from "@/lib/cockpit";
 import {
   ADVANCED,
   DEFAULTS,
-  FILTER_NAME,
   FILTER_TEXT,
   FILTERS,
   filtersOf,
@@ -27,7 +26,7 @@ import { useRead } from "../shell";
 import { Performance, Spark, type ChartMetric } from "./charts";
 import { Matrix, type MatrixView } from "./matrix";
 import { ResearchPanel } from "./panel";
-import { Box, Kept, Letter, Segments, Stat, Track } from "./parts";
+import { Box, Choice, Kept, Letter, Segments, Stat, Track } from "./parts";
 
 // Strategy Research: three approaches and their baselines on recorded markets.
 // One filter bar (its state is the URL) drives every card, chart, table and the
@@ -42,6 +41,10 @@ const NAV = [
   ["patterns", "Muster"],
   ["wallets", "Wallets"],
   ["validation", "Validierung"],
+  ["exits", "Exit-Vergleich"],
+  ["quality", "Datenqualität"],
+  ["costs", "Kosten"],
+  ["system", "Systemstatus"],
 ] as const;
 
 export interface Navigation {
@@ -55,7 +58,20 @@ export interface Navigation {
 
 // Panel state besides the filters: they live in the URL too, so back, forward
 // and a shared link restore exactly what was on screen.
-const PANEL_KEYS = ["panel", "anzeige", "seite", "token"];
+const PANEL_KEYS = [
+  "panel",
+  "anzeige",
+  "seite",
+  "token",
+  "regel",
+  "faelle",
+  "familie",
+  "markt",
+  "quelle",
+  "folgt",
+  "exits",
+  "wert",
+];
 
 function useNavigation(): Navigation {
   const params = useSearchParams();
@@ -207,24 +223,6 @@ export function StrategyResearch() {
 }
 
 // --- filters -----------------------------------------------------------------------------
-
-function Choice({ name, nav }: { name: FilterKey; nav: Navigation }) {
-  return (
-    <label>
-      {FILTER_NAME[name]}
-      <select
-        value={nav.filters[name]}
-        onChange={(event) => nav.set({ [name]: event.target.value })}
-      >
-        {FILTERS[name].map((key) => (
-          <option key={key} value={key}>
-            {FILTER_TEXT[name][key]}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
 
 function FilterBar({ nav }: { nav: Navigation }) {
   const active = ADVANCED.filter((key) => nav.filters[key] !== DEFAULTS[key]);
@@ -460,9 +458,9 @@ function Coverage({ data, nav }: { data: Ready; nav: Navigation }) {
       <button
         type="button"
         className="sr-more-link"
-        onClick={() => nav.open("sensitivity")}
+        onClick={() => nav.open("quality")}
       >
-        Zeitversatz untersuchen →
+        Datenqualität im Detail →
       </button>
     </Box>
   );

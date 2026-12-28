@@ -679,6 +679,12 @@ body:has(.sr-drawer[open]) {
   .sr .sr-card {
     padding: 12px;
   }
+  .sr-card-head {
+    flex-wrap: wrap;
+  }
+  .sr-card-head > svg {
+    display: none;
+  }
   .sr-spark {
     width: 30%;
   }
@@ -765,5 +771,138 @@ body:has(.sr-drawer[open]) {
   }
   .sr .sr-card:hover {
     transform: none;
+  }
+}
+
+/* --- exit comparison, data quality, costs ------------------------------------------------------ */
+
+.sr-drawer[data-wide] {
+  width: min(1120px, 100%);
+}
+.sr-duo {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+  gap: 14px;
+  align-items: start;
+}
+.sr-duo > * {
+  min-width: 0;
+}
+.sr-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 14px;
+}
+.sr-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.sr-plot-low {
+  height: 200px;
+}
+.sr-filters > .sr-more {
+  flex-basis: 100%;
+}
+.sr-drawer .sr-filters > .sr-seg {
+  margin-left: 0;
+}
+.sr input:not([type="checkbox"]) {
+  border: 1px solid var(--sr-line);
+  border-radius: 8px;
+  background: #fff;
+  color: #1e3558;
+  padding: 8px;
+  font-size: 13px;
+  width: 150px;
+  max-width: 100%;
+}
+.sr input[aria-invalid="true"] {
+  border-color: var(--sr-down);
+}
+.sr-pick {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+}
+.sr-pick input {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.ck .sr table.sr-exits td:nth-child(2) {
+  white-space: nowrap;
+}
+.sr-exits b {
+  display: inline-block;
+  min-width: 62px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.sr-bar,
+.sr-range {
+  position: relative;
+  display: inline-block;
+  vertical-align: middle;
+  width: 190px;
+  height: 12px;
+  margin-right: 8px;
+}
+.sr-bar[data-both]::before,
+.sr-range::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -3px;
+  bottom: -3px;
+  width: 1px;
+  background: #b8c4d6;
+}
+.sr-bar i,
+.sr-range i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 3px;
+}
+.sr-range {
+  width: 110px;
+  height: 8px;
+}
+.sr-bar i[data-tone="up"],
+.sr-range i[data-tone="up"] {
+  background: var(--sr-up);
+}
+.sr-bar i[data-tone="down"],
+.sr-range i[data-tone="down"] {
+  background: var(--sr-down);
+}
+.sr-bar i[data-tone="plain"] {
+  background: #7d92b5;
+}
+@media (max-width: 760px) {
+  .sr-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sr-bar {
+    width: 90px;
+  }
+  .sr-exits .sr-pick span {
+    max-width: 150px;
+    white-space: normal;
+  }
+  .sr .sr-pick {
+    min-height: 40px;
+  }
+}
+/* The status table is shared with the wallet page: words, not figures. */
+.ck .sr .ck-system table {
+  white-space: normal;
+}
+@media (min-width: 761px) {
+  .ck .sr .ck-system :is(th, td) {
+    text-align: left;
   }
 }

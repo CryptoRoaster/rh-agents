@@ -78,30 +78,30 @@ export function Spark({
   );
 }
 
-type Row = { at: number } & Partial<Record<StrategyId, number>> & {
-    ends?: Partial<Record<StrategyId, boolean>>;
-  };
+export type Row<K extends string = StrategyId> = { at: number } & Partial<
+  Record<K, number>
+>;
 
 // One row per exit time; each series keeps its last value until its next
 // position closes, so the shared tooltip shows all of them at one moment.
-export function chartRows(
-  strategies: Pick<StrategyView, "id" | "curve">[],
+export function chartRows<K extends string>(
+  strategies: { id: K; curve: CurvePoint[] }[],
   metric: ChartMetric,
-): Row[] {
+): Row<K>[] {
   const times = [
     ...new Set(strategies.flatMap((s) => s.curve.map((p) => Date.parse(p.at)))),
   ].sort((a, b) => a - b);
   if (times.length === 0) return [];
   const span = times[times.length - 1] - times[0];
   const start = times[0] - Math.max(60_000, span * 0.02);
-  const rows: Row[] = [{ at: start }, ...times.map((at) => ({ at }))];
+  const rows = [{ at: start }, ...times.map((at) => ({ at }))] as Row<K>[];
   for (const s of strategies) {
     if (s.curve.length === 0) continue;
     const at = new Map(s.curve.map((p) => [Date.parse(p.at), p[metric]]));
     let value = 0;
     for (const row of rows) {
       value = at.get(row.at) ?? value;
-      row[s.id] = value;
+      Object.assign(row, { [s.id]: value });
     }
   }
   return rows;
@@ -111,7 +111,7 @@ const DAY = 86_400_000;
 
 // Days without any recording between the first and the last plotted moment.
 export function gapsOf(
-  rows: Row[],
+  rows: { at: number }[],
   days: { day: string }[],
 ): { from: number; to: number }[] {
   if (rows.length < 2) return [];
@@ -132,11 +132,11 @@ export function gapsOf(
   return found;
 }
 
-const TIME = new Intl.DateTimeFormat("de-DE", {
+export const TIME = new Intl.DateTimeFormat("de-DE", {
   hour: "2-digit",
   minute: "2-digit",
 });
-const DATE = new Intl.DateTimeFormat("de-DE", {
+export const DATE = new Intl.DateTimeFormat("de-DE", {
   day: "2-digit",
   month: "2-digit",
 });

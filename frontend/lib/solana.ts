@@ -1040,6 +1040,7 @@ const ALLOWED = [
   /^wallets\/enrichment\/measurement$/,
   /^wallets\/trades\/wallets$/,
   /^wallets\/operation$/,
+  /^wallets\/system$/,
   // The wallet intelligence analytics (wallet schema v10, persisted, read only).
   /^wallets\/intelligence$/,
   /^wallets\/intelligence\/(ranking|compare|relations|validation|contract|costs)$/,
@@ -1047,6 +1048,7 @@ const ALLOWED = [
   // The strategy research (wallet schema v11, persisted, read only).
   /^strategy-research$/,
   /^strategy-research\/(sensitivity|patterns|validation|methodology|signals|wallets)$/,
+  /^strategy-research\/(exits|exits\/cases|quality|costs)$/,
   /^strategy-research\/strategy\/[A-Z]$/,
   /^strategy-research\/signal\/[0-9a-f]{64}$/,
   new RegExp(`^strategy-research/wallet/${BASE58}$`),
@@ -1120,7 +1122,7 @@ const RESEARCH_QUERY: Record<string, RegExp> = {
   cost: /^(none|standard|stress)$/,
   exit: /^(T30|T60|T120|T300|RISK|STAGED|TRAIL|FADE|CREATOR|WALLET)$/,
   security: /^(proven|theoretical)$/,
-  sample: /^(all|common)$/,
+  sample: /^(all|common|complete)$/,
   phase: /^(all|dev|forward)$/,
   quality: /^(all|linked)$/,
   profile:
@@ -1129,6 +1131,10 @@ const RESEARCH_QUERY: Record<string, RegExp> = {
   liquidity: /^(any|lt5|5to20|gt20)$/,
   market_phase: /^(any|EARLY_CURVE|MID_CURVE|LATE_CURVE)$/,
   variant: /^[A-Z0-9_]{1,24}$/,
+  family: /^[A-Z]{3,8}$/,
+  market: /^(any|curve|migrated)$/,
+  evidence: /^(any|trades|states)$/,
+  pick: /^[A-Z0-9_]{1,12}(,[A-Z0-9_]{1,12}){0,3}$/,
   show: /^(all|counted|excluded|open|unknown)$/,
   token: /^[1-9A-HJ-NP-Za-km-z]{1,44}$/,
   lead: /^[1-9A-HJ-NP-Za-km-z]{1,44}$/,
