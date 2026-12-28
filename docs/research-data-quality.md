@@ -132,6 +132,20 @@ observectl readings            # proven cost between two dashboard readings
 After `exits-freeze` the controller computes the exits after each research cycle,
 bounded in time; an error there is journaled and stops nothing else.
 
+## After a reboot
+
+Three launchd agents start at login: the database (55438), the controller and the
+monitor. The first real reboot (2026-12-28 13:35 CET) stopped the capture until it
+was repaired by hand, for two reasons, both fixed in the templates:
+
+- launchd passes no locale, and postgres on macOS then ends with `postmaster
+  became multithreaded during startup`. The agent now sets `LC_ALL`.
+- The agents were faster than the volume the checkout is on. They now wait for
+  their script (at most 10 minutes) and name no `WorkingDirectory` there.
+
+The dashboard's processes (55433, 8100, 8103, 8120, 3000, 3003) have no agent and
+are started by hand; no data is lost while they are down.
+
 ## Migration and rollback
 
 v12 only adds tables (`wi_market_states`, `wi_state_watches`, `wi_market_screens`,

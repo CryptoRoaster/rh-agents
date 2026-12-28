@@ -16,6 +16,9 @@
   stays a kill switch across reboots. Status, controlled stop and removal:
   ops/wallet-enrichment/launchd.sh status | stop | uninstall.
   No secrets here; the env file names the databases only.
+  The checkout may lie on a volume that is mounted only after login: the inline
+  command waits for the script (at most 10 minutes, then launchd retries), and no
+  WorkingDirectory names the volume (launchd would end with 78, EX_CONFIG).
 -->
 <plist version="1.0">
 <dict>
@@ -24,14 +27,15 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
+    <string>-c</string>
+    <string>for _ in $(seq 120); do if [[ -r "$1" ]]; then exec /bin/bash "$@"; fi; sleep 5; done; echo "RUNTIME_NOT_MOUNTED $1"; exit 75</string>
+    <string>wait-for-runtime</string>
     <string>__REPO__/ops/wallet-enrichment/supervise.sh</string>
     <string>__SERIES__</string>
     <string>__ENV__</string>
     <string>__PGSOCK__</string>
     <string>__PGPORT__</string>
   </array>
-  <key>WorkingDirectory</key>
-  <string>__REPO__/backend</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>

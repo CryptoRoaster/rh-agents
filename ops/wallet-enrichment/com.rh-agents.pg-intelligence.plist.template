@@ -14,6 +14,11 @@
   (non-zero end) is restarted after ThrottleInterval (its own WAL recovery
   applies), launchd's SIGTERM at shutdown is a smart shutdown (exit 0).
   Removal: ops/wallet-enrichment/launchd.sh uninstall
+  The checkout may lie on a volume that is mounted only after login: the inline
+  command waits for the script (at most 10 minutes, then launchd retries), and no
+  WorkingDirectory names the volume (launchd would end with 78, EX_CONFIG).
+  LC_ALL: without a locale postgres ends on macOS with "postmaster became
+  multithreaded during startup"; launchd passes none.
 -->
 <plist version="1.0">
 <dict>
@@ -22,10 +27,18 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
+    <string>-c</string>
+    <string>for _ in $(seq 120); do if [[ -r "$1" ]]; then exec /bin/bash "$@"; fi; sleep 5; done; echo "RUNTIME_NOT_MOUNTED $1"; exit 75</string>
+    <string>wait-for-runtime</string>
     <string>__REPO__/ops/wallet-enrichment/pg-run.sh</string>
     <string>__PGBIN__</string>
     <string>__PGDATA__</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>LC_ALL</key>
+    <string>en_US.UTF-8</string>
+  </dict>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
