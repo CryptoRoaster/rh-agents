@@ -604,6 +604,9 @@ body:has(.sr-drawer[open]) {
   justify-content: space-between;
   gap: 10px;
 }
+.ck .sr .sr-heat thead th:not(:first-child) {
+  text-align: center;
+}
 .ck .sr .sr-heat td {
   padding: 4px;
 }
@@ -616,6 +619,7 @@ body:has(.sr-drawer[open]) {
   color: #142340;
 }
 .sr .sr-heat td button small {
+  display: block;
   color: #34445e;
   font-size: 11px;
 }
@@ -661,11 +665,8 @@ body:has(.sr-drawer[open]) {
   .sr-pair {
     gap: 10px;
   }
-  .sr-card-head .sr-badge {
-    display: none;
-  }
-  .sr-card-head svg {
-    margin-left: auto;
+  .sr-card-head {
+    gap: 7px;
   }
 }
 @media (max-width: 950px) {
@@ -699,12 +700,6 @@ body:has(.sr-drawer[open]) {
   .sr .sr-card {
     padding: 13px 14px;
     gap: 8px;
-  }
-  .sr-card-head .sr-badge {
-    display: inline-flex;
-  }
-  .sr-card-head svg {
-    margin-left: 0;
   }
   .sr-card-value,
   .sr-card-empty {
