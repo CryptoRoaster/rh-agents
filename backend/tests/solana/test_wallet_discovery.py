@@ -516,7 +516,11 @@ async def continuous_ledger(ledger_db: Any, clock: Clock, *, wallet_day: int) ->
     plan = LedgerPlan(
         day_reserved_limit=20_000,
         month_reserved_limit=600_000,
-        consumer_day_limits={"DISCOVERY": 2_000, "WALLET_INTEL": wallet_day},
+        consumer_day_limits={
+            "DISCOVERY": 2_000,
+            "WALLET_INTEL": wallet_day,
+            "MONITORING": 1_000,
+        },
     )
     ledger_id = await init_ledger(
         sessions, label="cwd-test", now=clock(), plan=plan, periods=[period], statements=[]

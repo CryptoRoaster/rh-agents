@@ -258,6 +258,7 @@
   border-radius: var(--ck-radius-m);
   padding: 20px 24px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   align-content: start;
   min-width: 0;
@@ -536,7 +537,7 @@
 
 .ck-facts {
   display: grid;
-  grid-template-columns: minmax(150px, max-content) minmax(0, 1fr);
+  grid-template-columns: fit-content(45%) minmax(0, 1fr);
   gap: 8px 20px;
   margin: 0;
 }
@@ -810,6 +811,20 @@
   .ck-book .ck-facts dd {
     text-align: left;
   }
+}
+
+/* The state of every component, what it did last and what it uses. */
+.ck-system {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.ck-system > p,
+.ck-system > h3 {
+  margin: 0;
+}
+.ck-system > h3 {
+  margin-top: 8px;
 }
 
 /* The wallet operation: status facts, inline day bars. */

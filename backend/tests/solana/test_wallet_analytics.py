@@ -668,7 +668,7 @@ async def test_views_say_when_the_schema_is_older(tmp_path):
 
 
 def test_schema_v11_is_the_newest_migration():
-    assert len(MIGRATIONS) == 11 and MIGRATIONS[-1].version == 11
+    assert len(MIGRATIONS) == 12 and MIGRATIONS[-1].version == 12
 
 
 # --- activation and controller cycle -----------------------------------------------

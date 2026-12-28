@@ -115,6 +115,9 @@ The filter state, the open panel and the chart's metric are in the URL.
 
 ## Known limits
 
+Measuring security in operation, watching markets after a signal, and comparing
+exits is described in [research-data-quality.md](research-data-quality.md).
+
 - Security is proven for 37 markets of one trading day. Every market discovered
   since is `UNKNOWN`, so the forward sample on proven security stays empty until
   such readings are approved (`methodology` → `observation_need`).

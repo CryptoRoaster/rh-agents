@@ -778,6 +778,14 @@ function routes(
       { available: false, reason: "WALLET_SCHEMA_BELOW_10 (fixture)" },
     ],
     ["solana/wallets/summary", options.summary ?? summary()],
+    [
+      "solana/wallets/system",
+      { available: false, reason: "MONITOR_NOT_RUNNING: fixture" },
+    ],
+    [
+      "solana/strategy-research/quality",
+      { available: false, reason: "WALLET_SCHEMA_BELOW_12: fixture" },
+    ],
     ["solana/wallets/analysis/queue", QUEUE],
     ["solana/wallets/analysis", options.analysis ?? ANALYSIS],
     [`solana/wallets/${WALLET}/funding`, options.funding ?? funding(WALLET)],
@@ -845,7 +853,10 @@ function detailStatus(): string {
 function readOnly(fetch: ReturnType<typeof respond>) {
   for (const [input, init] of fetch.mock.calls) {
     expect(init?.method ?? "GET").toBe("GET");
-    expect(String(input).startsWith("/api/solana/wallets")).toBe(true);
+    // The wallet routes, and the one read of the research's data quality.
+    expect(String(input)).toMatch(
+      /^\/api\/solana\/(wallets|strategy-research\/quality\?period=7d$)/,
+    );
   }
 }
 

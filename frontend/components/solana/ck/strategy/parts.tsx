@@ -4,16 +4,21 @@ import Link from "next/link";
 import { short } from "@/lib/cockpit";
 import {
   code,
+  FILTER_NAME,
+  FILTER_TEXT,
+  FILTERS,
   signed,
   SERIES,
   tone,
   type Figures,
+  type FilterKey,
   type Interval,
   type Missing,
   type StrategyId,
 } from "@/lib/strategy";
 import type { Polled } from "../../use-poll";
 import { Failed, Loading } from "../ui";
+import type { Navigation } from "./area";
 
 // Small pieces the research page and its side panel share.
 
@@ -81,6 +86,25 @@ export function Segments<T extends string>({
   );
 }
 
+// One page filter as a select; its value lives in the URL.
+export function Choice({ name, nav }: { name: FilterKey; nav: Navigation }) {
+  return (
+    <label>
+      {FILTER_NAME[name]}
+      <select
+        value={nav.filters[name]}
+        onChange={(event) => nav.set({ [name]: event.target.value })}
+      >
+        {FILTERS[name].map((key) => (
+          <option key={key} value={key}>
+            {FILTER_TEXT[name][key]}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 export function Stat({ label, value }: { label: string; value: ReactNode }) {
   return (
     <span className="sr-stat">
@@ -121,12 +145,14 @@ export function Track({
 }) {
   return (
     <div className="sr-track" aria-hidden="true">
-      <div
-        style={{
-          width: `${whole ? Math.min(100, (part / whole) * 100) : 0}%`,
-          background: color,
-        }}
-      />
+      {part > 0 ? (
+        <div
+          style={{
+            width: `${whole ? Math.min(100, (part / whole) * 100) : 0}%`,
+            background: color,
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -196,11 +222,14 @@ export function Kept<T extends { available: boolean }>({
 }
 
 function NotReady({ reason }: { reason: string }) {
+  const schema = /^WALLET_SCHEMA_BELOW_(\d+)/.exec(reason)?.[1];
   const text = reason.startsWith("NO_FROZEN_PROTOCOL")
-    ? "Die Strategieforschung ist noch nicht aktiviert. Es gibt noch keine Auswertung."
-    : reason.startsWith("WALLET_SCHEMA_BELOW")
-      ? "Die Wallet-Datenbank kennt die Forschungstabellen noch nicht (Schema 11 nötig)."
-      : "Die Wallet-Datenbank ist nicht verbunden.";
+    ? "Diese Auswertung ist noch nicht aktiviert. Es gibt noch keine Ergebnisse."
+    : schema
+      ? `Die Wallet-Datenbank kennt die nötigen Tabellen noch nicht (Schema ${schema} nötig).`
+      : reason.startsWith("WALLET_SCHEMA")
+        ? "Die Wallet-Datenbank kennt die nötigen Tabellen noch nicht."
+        : "Die Wallet-Datenbank ist nicht verbunden.";
   return (
     <div className="ck-state" role="status">
       <strong>Noch keine Auswertung.</strong> {text}

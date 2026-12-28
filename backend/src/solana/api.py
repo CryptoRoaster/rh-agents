@@ -26,6 +26,7 @@ served from the one database that holds it; no `run` means the newest run of
 all databases; `all` means every run of the first database only, and says so.
 """
 
+import asyncio
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
@@ -883,6 +884,109 @@ def create_app(
         found: dict[str, Any] = await wallets(request).research(
             "wallet", _address(address), query, now=clock()
         )
+        return found
+
+    # The exit comparison, the data quality and the costs (schema v12, read only).
+    def exit_filter(
+        variant: Annotated[str, Query(pattern=r"^[A-Z0-9_]{1,24}$")] = "A2",
+        period: Annotated[str, Query(pattern=r"^[a-z0-9]{2,4}$")] = "30d",
+        delay: Annotated[int, Query(ge=1, le=600)] = 30,
+        size: Annotated[str, Query(pattern=r"^0\.[0-9]{1,3}$")] = "0.1",
+        cost: Annotated[str, Query(pattern=r"^[a-z]{4,10}$")] = "standard",
+        security: Annotated[str, Query(pattern=r"^[a-z]{4,12}$")] = "proven",
+        sample: Annotated[str, Query(pattern=r"^[a-z]{3,8}$")] = "complete",
+        phase: Annotated[str, Query(pattern=r"^[a-z]{3,8}$")] = "all",
+        family: Annotated[str, Query(pattern=r"^[A-Z]{3,8}$")] = "ALL",
+        market: Annotated[str, Query(pattern=r"^[a-z]{3,8}$")] = "any",
+        market_phase: Annotated[str, Query(pattern=r"^(any|[A-Z_]{4,12})$")] = "any",
+        evidence_source: Annotated[str, Query(alias="evidence", pattern=r"^[a-z]{3,8}$")] = "any",
+        lead: Annotated[str, Query(max_length=44, pattern=r"^[1-9A-HJ-NP-Za-km-z]*$")] = "",
+    ) -> Any:
+        from src.solana.wallets.exits.views import ExitQuery
+
+        try:
+            return ExitQuery(
+                variant=variant,
+                period=period,
+                delay=delay,
+                size=int(Decimal(size) * 1_000_000_000),
+                cost=cost,
+                security=security,
+                sample=sample,
+                phase=phase,
+                family=family,
+                market=market,
+                market_phase=market_phase,
+                source=evidence_source,
+                wallet=lead,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
+
+    exit_query = Annotated[Any, Depends(exit_filter)]
+    picked_exits = Annotated[str, Query(max_length=60, pattern=r"^[A-Z0-9_,]*$")]
+
+    @app.get("/api/solana/strategy-research/exits")
+    async def strategy_exits(
+        request: Request, query: exit_query, pick: picked_exits = ""
+    ) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        found: dict[str, Any] = await wallets(request).exits(
+            "comparison", query, now=clock(), picked=[p for p in pick.split(",") if p]
+        )
+        return found
+
+    @app.get("/api/solana/strategy-research/exits/cases")
+    async def strategy_exit_cases(
+        request: Request,
+        query: exit_query,
+        pick: picked_exits = "",
+        offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    ) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        found: dict[str, Any] = await wallets(request).exits(
+            "cases",
+            query,
+            now=clock(),
+            picked=[p for p in pick.split(",") if p],
+            offset=offset,
+            limit=limit,
+        )
+        return found
+
+    @app.get("/api/solana/strategy-research/quality")
+    async def strategy_quality(
+        request: Request, period: Annotated[str, Query(pattern=r"^[a-z0-9]{2,4}$")] = "7d"
+    ) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        try:
+            found: dict[str, Any] = await wallets(request).quality(
+                "quality", now=clock(), period=period
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
+        return found
+
+    @app.get("/api/solana/strategy-research/costs")
+    async def strategy_costs(request: Request) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        found: dict[str, Any] = await wallets(request).quality("costs", now=clock())
+        return found
+
+    # The independent monitor's last pass (a local file, no database: it answers
+    # when the wallet database does not).
+    @app.get("/api/solana/wallets/system")
+    async def wallet_system() -> dict[str, Any]:
+        from src.solana.wallets.monitor.run import OPERATION, default_root, monitor_directory
+        from src.solana.wallets.quality.views import system
+
+        directory = monitor_directory(default_root(), OPERATION)
+        found: dict[str, Any] = await asyncio.to_thread(system, directory, now=clock())
         return found
 
     @app.get("/api/solana/wallets/trades/wallets")

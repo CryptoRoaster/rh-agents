@@ -21,6 +21,12 @@ Evidence per method is kept apart by kind:
   alone is strong, not conclusive (PILOT03: 21 getSignaturesForAddress inside
   424/424).
 
+Two readings with a single call between them settle that call's cost: on
+2026-12-08 one getSignaturesForAddress moved the counter by 1, and it still
+stood there hours later (`billing_intervals`). What stays open is only whether
+the tariff is still the same: one current reading answers that, because the
+ledger has counted every call since the newest one.
+
 A calibrated reservation keeps a safety reserve over the billed cost
 (`SAFETY_FACTOR`), and a worst-case guard keeps the plan safe even if the
 dearer documented cost were true: the requests per day must stay within the
@@ -35,9 +41,9 @@ different deltas (`calibration_report`).
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from itertools import product
 from typing import Any, Final
 
@@ -74,9 +80,11 @@ EVIDENCE: Final[dict[str, dict[str, Any]]] = {
     "getSignaturesForAddress": {
         "documented": 1,
         "worst_case": 10,
-        "kind": "BILLED_AGGREGATE",
-        "status": "STRONG_NOT_CONCLUSIVE",
+        "kind": "BILLED_DIRECT",
+        "status": "CONFIRMED",
         "sources": [
+            "2026-12-08 13:07-13:13: +1 for this call alone, unchanged at 16:42 (dashboard)",
+            "2026-12-08 16:42-17:06: +36 = 36 answered incl. 5 getSignaturesForAddress",
             "PILOT03 2026-12-15: +424 = 424 answered incl. 21 getSignaturesForAddress",
             "LIVE04 2026-12-12: +1893 for 1894 answered incl. 232 (one request unaccounted)",
             f"{DOCS_URL} ({DOCS_READ_AT}): 1 credit; the method page states no cost",
@@ -408,9 +416,10 @@ def model_document(
         "measured_throughput": measured,
         "period": period,
         "decision": (
-            "getTransaction: 1 Credit bestätigt. getSignaturesForAddress: starke, aber nicht "
-            "abschließende Belege (nur Summen). Das kalibrierte Modell bleibt ein Vorschlag, bis "
-            "eine Dashboard-Ablesung über mindestens 24 h Betrieb 1 Credit stützt."
+            "Beide Historien-Methoden wurden im Dezember 2026 mit 1 Credit abgerechnet, "
+            "getSignaturesForAddress auch einzeln gemessen. Das kalibrierte Modell bleibt ein "
+            "Vorschlag, bis eine aktuelle Dashboard-Ablesung denselben Tarif zeigt und die "
+            "Umstellung freigegeben ist."
         ),
     }
 
@@ -443,6 +452,166 @@ async def ledger_usage(
     mapped = [dict(row._mapping) for row in rows]
     websocket = sum(int(m["expected"] or 0) for m in mapped if m["method"] == "websocket")
     return usage_by_method(mapped), websocket
+
+
+def _tolerance(predicted: int) -> int:
+    return max(5, int(0.02 * predicted))
+
+
+def judge_interval(
+    usage: Mapping[str, Mapping[str, int]],
+    delta: int | None,
+    *,
+    websocket: tuple[int, int] = (0, 0),
+) -> dict[str, Any]:
+    """One interval between two readings: what a cost of 1 and the worst case predict.
+
+    WebSocket credits are known only as a range (measured bytes .. reserved), so
+    both predictions are ranges. `method` names the one method of an interval
+    that held no other: its cost is then measured, not inferred."""
+    answered = {m: int(v["answered"]) for m, v in usage.items() if m != "websocket"}
+    answered = {m: n for m, n in answered.items() if n}
+    calls = sum(answered.values())
+    worst = sum(n * _worst(m) for m, n in answered.items())
+    low, high = websocket
+    one, dear = [calls + low, calls + high], [worst + low, worst + high]
+    verdict = "NO_CALLS" if not calls and not high else "AWAITING_DASHBOARD_READING"
+    if delta is not None and not calls and not high and delta > _tolerance(0):
+        verdict = "USAGE_OUTSIDE_LEDGER"
+    if delta is not None and (calls or high):
+        near = one[0] - _tolerance(one[0]) <= delta <= one[1] + _tolerance(one[1])
+        far = dear[0] - _tolerance(dear[0]) <= delta <= dear[1] + _tolerance(dear[1])
+        if near and far:
+            verdict = "NOT_SEPARABLE"
+        else:
+            verdict = (
+                "SUPPORTS_BILLED_1"
+                if near
+                else "SUPPORTS_WORST_CASE"
+                if far
+                else "USAGE_OUTSIDE_LEDGER"
+                if delta > one[1]
+                else "INCONCLUSIVE"
+            )
+        if len(answered) == 1 and not high:
+            verdict = "MEASURED_SINGLE_METHOD"
+    single = verdict == "MEASURED_SINGLE_METHOD"
+    return {
+        "answered": answered,
+        "calls": calls,
+        "delta": delta,
+        "if_billed_1": one,
+        "if_worst_case": dear,
+        "verdict": verdict,
+        "method": next(iter(answered)) if single else None,
+        "cost": round(delta / calls, 3) if single and delta is not None else None,
+    }
+
+
+async def billing_intervals(
+    budget_sessions: async_sessionmaker[AsyncSession],
+    *,
+    now: datetime,
+    websocket_measured: Callable[[datetime, datetime], Awaitable[int]] | None = None,
+) -> dict[str, Any]:
+    """Every pair of consecutive dashboard readings against the ledger (read only),
+    and what a reading taken now should show."""
+    from src.solana.providerbudget.sql import billing_periods, billing_records
+
+    br, bp = billing_records, billing_periods
+    async with budget_sessions() as session:
+        rows = (
+            await session.execute(
+                select(br).where(br.c.as_of.is_not(None)).order_by(br.c.as_of, br.c.recorded_at)
+            )
+        ).all()
+        running = (
+            await session.execute(
+                select(bp.c.period_id, bp.c.ends_at)
+                .where(bp.c.starts_at <= now, bp.c.ends_at > now)
+                .limit(1)
+            )
+        ).first()
+
+    def aware(value: datetime) -> datetime:
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+    async def between(start: datetime, end: datetime, delta: int | None) -> dict[str, Any]:
+        usage, reserved = await ledger_usage(budget_sessions, since=start, until=end)
+        measured = reserved
+        if reserved and websocket_measured is not None:
+            measured = min(await websocket_measured(start, end), reserved)
+        return {
+            "from": start.isoformat(),
+            "to": end.isoformat(),
+            **judge_interval(usage, delta, websocket=(measured, reserved)),
+        }
+
+    intervals = []
+    for before, after in zip(rows, rows[1:], strict=False):
+        if before.period_id != after.period_id or before.provider != after.provider:
+            continue
+        intervals.append(
+            await between(
+                aware(before.as_of),
+                aware(after.as_of),
+                int(after.credits_used) - int(before.credits_used),
+            )
+        )
+    newest = rows[-1] if rows else None
+    expected = None
+    if newest is not None and running is not None and newest.period_id == running.period_id:
+        since = await between(aware(newest.as_of), now, None)
+        base = int(newest.credits_used)
+        expected = {
+            **since,
+            "last_reading": base,
+            "last_reading_at": aware(newest.as_of).isoformat(),
+            "dashboard_if_billed_1": [base + v for v in since["if_billed_1"]],
+            "dashboard_if_worst_case": [base + v for v in since["if_worst_case"]],
+        }
+    measured = {
+        i["method"]: {"cost": i["cost"], "calls": i["calls"], "from": i["from"], "to": i["to"]}
+        for i in intervals
+        if i["method"] is not None
+    }
+    return {
+        "readings": len(rows),
+        "intervals": intervals,
+        "measured_single_method": measured,
+        "now": expected,
+        "period": None if running is None else running.period_id,
+        "need": "eine aktuelle Ablesung des Credit-Zählers (Uhrzeit, Credits, Zeitraum, Tarif, "
+        "andere Nutzung des Keys); eine zweite nach mindestens 24 h bestätigt sie",
+    }
+
+
+async def usage_by_consumer(
+    budget_sessions: async_sessionmaker[AsyncSession], *, now: datetime, days: int = 7
+) -> list[dict[str, Any]]:
+    """Reserved and expected credits per consumer, method and UTC day."""
+    from src.solana.providerbudget.sql import reservations as r
+
+    since = (now - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    found: dict[tuple[str, str, str], dict[str, Any]] = {}
+    async with budget_sessions() as session:
+        rows = await session.execute(
+            select(r.c.created_at, r.c.consumer, r.c.method, r.c.reserved, r.c.expected).where(
+                r.c.created_at >= since, r.c.created_at < now, r.c.state != "RELEASED"
+            )
+        )
+        for row in rows.all():
+            at = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=UTC)
+            day = at.astimezone(UTC).date().isoformat()
+            slot = found.setdefault(
+                (day, row.consumer, row.method),
+                {"day": day, "consumer": row.consumer, "method": row.method, "requests": 0,
+                 "reserved": 0, "expected": 0},
+            )  # fmt: skip
+            slot["requests"] += 1
+            slot["reserved"] += int(row.reserved)
+            slot["expected"] += int(row.expected)
+    return [found[key] for key in sorted(found)]
 
 
 async def refresh(
@@ -506,6 +675,25 @@ async def refresh(
         period={"since": since.isoformat(), "until": until.isoformat()},
         now=now,
     )
+    if budget_sessions is not None:
+
+        async def measured_bytes(start: datetime, end: datetime) -> int:
+            """The discovery's credits from received bytes: a lower bound, so only the
+            UTC days that lie wholly between the two readings count."""
+            dd = t.discovery_days
+            first = (start + timedelta(days=1) - timedelta(microseconds=1)).date()
+            async with wallet_sessions() as session:
+                value = await session.scalar(
+                    select(func.sum(dd.c.credits_estimated)).where(
+                        dd.c.day >= first, dd.c.day < end.date()
+                    )
+                )
+            return int(value or 0)
+
+        document["readings"] = await billing_intervals(
+            budget_sessions, now=until, websocket_measured=measured_bytes
+        )
+        document["by_consumer"] = await usage_by_consumer(budget_sessions, now=until)
     if store:
         from src.solana.wallets.analytics.runner import set_state
 
@@ -515,7 +703,10 @@ async def refresh(
 
 
 __all__ = [
+    "billing_intervals",
+    "judge_interval",
     "ledger_usage",
+    "usage_by_consumer",
     "refresh",
     "CALIBRATED",
     "CONSERVATIVE",

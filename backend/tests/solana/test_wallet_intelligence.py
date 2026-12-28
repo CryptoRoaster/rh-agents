@@ -1800,6 +1800,7 @@ def test_every_wallet_route_is_a_get():
         "/api/solana/wallets/enrichment",
         "/api/solana/wallets/enrichment/measurement",
         "/api/solana/wallets/operation",
+        "/api/solana/wallets/system",
         "/api/solana/wallets/intelligence",
         "/api/solana/wallets/intelligence/ranking",
         "/api/solana/wallets/intelligence/compare",

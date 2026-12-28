@@ -42,6 +42,8 @@ import {
 } from "../ui";
 import { edgeProof, relationLabel, WalletGraphView } from "../wallet-graph";
 import { EnrichmentPanel } from "../wallet-enrichment";
+import { CapturePanel } from "../capture-quality";
+import { SystemPanel } from "../system-status";
 import { OperationPanel } from "../wallet-operation";
 import { WalletIntelligence } from "../wallet-intelligence";
 import { TradeDataPanel, WalletTradesView } from "../wallet-trades";
@@ -254,7 +256,9 @@ function Workspace({ summary }: { summary: WalletSummary }) {
   const [selected, setSelected] = useState<string | null>(null);
   return (
     <>
+      <SystemPanel />
       <OperationPanel />
+      <CapturePanel />
       <WalletIntelligence />
       <EnrichmentPanel />
       <WalletKeyFigures />

@@ -21,6 +21,10 @@ import {
 } from "@/lib/strategy";
 import { useRead } from "../shell";
 import type { Navigation } from "./area";
+import { SystemStatus } from "../system-status";
+import { CostsView } from "./costs";
+import { ExitsView } from "./exits";
+import { QualityView } from "./quality";
 import { ConsensusView, SignalView, SignalsView } from "./signals";
 import { MethodologyView, PatternsView, ValidationView } from "./research";
 import { SensitivityView } from "./sensitivity";
@@ -54,7 +58,15 @@ const TITLES: Record<PanelView["kind"], string> = {
   wallets: "Nachahmung je Wallet",
   validation: "Validierung und Forschungsprotokoll",
   methodology: "Methodik",
+  exits: "Exit-Vergleich",
+  quality: "Datenqualität",
+  costs: "Kosten und Budget",
+  system: "Systemstatus",
 };
+
+const WIDE: PanelView["kind"][] = ["exits", "quality", "costs", "system"];
+// These say themselves what they cover: the page's filters do not (all) apply.
+const OWN_SETTINGS = WIDE;
 
 export function settings(filters: Filters): string {
   return [
@@ -94,6 +106,7 @@ export function ResearchPanel({
     <dialog
       ref={dialog}
       className="sr-drawer"
+      data-wide={WIDE.includes(panel.kind) ? "" : undefined}
       aria-labelledby="sr-drawer-title"
       onCancel={(event) => {
         event.preventDefault();
@@ -119,7 +132,9 @@ export function ResearchPanel({
           </button>
         </header>
         <h1 id="sr-drawer-title">{title}</h1>
-        <p className="sr-muted">{settings(nav.filters)}</p>
+        {OWN_SETTINGS.includes(panel.kind) ? null : (
+          <p className="sr-muted">{settings(nav.filters)}</p>
+        )}
         <Content panel={panel} nav={nav} />
       </div>
     </dialog>
@@ -155,6 +170,18 @@ function Content({ panel, nav }: { panel: PanelView; nav: Navigation }) {
       return <ValidationView nav={nav} />;
     case "methodology":
       return <MethodologyView nav={nav} />;
+    case "exits":
+      return <ExitsView nav={nav} />;
+    case "quality":
+      return <QualityView nav={nav} />;
+    case "costs":
+      return <CostsView />;
+    case "system":
+      return (
+        <section className="sr-box">
+          <SystemStatus />
+        </section>
+      );
   }
 }
 

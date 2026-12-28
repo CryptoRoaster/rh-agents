@@ -189,9 +189,20 @@ def pick(
     slots: int,
     now: datetime,
     started: int,
+    screened: Mapping[str, str] | None = None,
 ) -> list[tuple[Market, str]]:
     """Which markets to start watching now (with why), filling free slots in
-    `ROTATION` order from the `started`-th position. Deterministic."""
+    `ROTATION` order from the `started`-th position. Deterministic.
+
+    `screened` (only while the operator's observation activation stands): fresh
+    launches whose curve a screen found holding SOL come first, unscreened ones
+    next. The REWATCH and COMPARISON slots never look at it."""
+    found = screened or {}
+
+    def rank(market: Market) -> int:
+        result = found.get(market.mint)
+        return 0 if result == "LIVE" else 1 if result is None else 2
+
     free = slots - len(watching)
     if free <= 0:
         return []
@@ -224,7 +235,8 @@ def pick(
             key=lambda m: (-m.new_traders, m.next_watch_at or now, m.mint),
         ),
         "FRESH": sorted(
-            (m for m in markets if fresh(m)), key=lambda m: (-m.first_seen_at.timestamp(), m.mint)
+            (m for m in markets if fresh(m)),
+            key=lambda m: (rank(m), -m.first_seen_at.timestamp(), m.mint),
         ),
         # A resting market only once its rest is over (a storm rests 4 h).
         "COMPARISON": sorted(
@@ -890,7 +902,9 @@ class TradeWatcher:
         on_ingest: Callable[[IngestReport], Awaitable[None]] | None = None,
         slots: int = WATCH_SLOTS,
         session_bytes: int = SESSION_BYTES,
+        screened: Callable[[datetime], Awaitable[Mapping[str, str]]] | None = None,
     ) -> None:
+        self.screened = screened
         self.sessions, self.port, self.url, self.ledger = sessions, port, url, ledger
         self.source, self.status, self.stop, self.fixture = source, status, stop, fixture
         self.clock, self.sleep, self.monotonic = clock, sleep, monotonic
@@ -1006,6 +1020,7 @@ class TradeWatcher:
             slots=self.slots,
             now=now,
             started=self.started,
+            screened=None if self.screened is None else await self.screened(now),
         )
         for market, reason in chosen:
             assert market.curve is not None

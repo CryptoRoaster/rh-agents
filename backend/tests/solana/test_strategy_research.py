@@ -857,7 +857,7 @@ async def test_the_views_say_why_nothing_is_there(sessions):
         await session.execute(
             update(t.schema_versions).where(t.schema_versions.c.version == 11).values(version=99)
         )
-        await session.execute(t.schema_versions.delete().where(t.schema_versions.c.version == 99))
+        await session.execute(t.schema_versions.delete().where(t.schema_versions.c.version >= 12))
     old = await views.overview(sessions, views.Query(), now=NOW)
     assert old["available"] is False and "SCHEMA" in old["reason"]
 

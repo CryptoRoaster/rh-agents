@@ -196,6 +196,18 @@ class WalletViews:
 
         return await getattr(research_views, method)(self.sessions, *args, **query)
 
+    async def exits(self, method: str, *args: Any, **query: Any) -> Any:
+        """The exit comparison (schema v12, read only; computes no exit)."""
+        from src.solana.wallets.exits import views as exit_views
+
+        return await getattr(exit_views, method)(self.sessions, *args, **query)
+
+    async def quality(self, method: str, **query: Any) -> Any:
+        """Data quality and costs (schema v12, read only)."""
+        from src.solana.wallets.quality import views as quality_views
+
+        return await getattr(quality_views, method)(self.sessions, **query)
+
     async def operation(self) -> dict[str, Any]:
         from src.solana.wallets import operationviews
 

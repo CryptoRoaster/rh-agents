@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from src.solana.wallets import sql as t
 from src.solana.wallets.analytics import costmodel
 from src.solana.wallets.analytics import runner as rn
+from src.solana.wallets.exits.operate import exit_cycle
 from src.solana.wallets.research.operate import research_cycle
 
 ACTIVATION_KEY: Final = "activation"
@@ -257,7 +258,7 @@ async def cycle(
 
 
 async def analytics_cycle(controller: Any, *, budget_sessions: Any = None) -> None:
-    """The controller's side task body: the analytics, then the research.
+    """The controller's side task body: the analytics, the research, then its exits.
 
     Each fails alone: an analytics fault still reaches the controller, but only
     after the research had its turn, and the research reports its own faults.
@@ -266,6 +267,7 @@ async def analytics_cycle(controller: Any, *, budget_sessions: Any = None) -> No
         await _analytics(controller, budget_sessions)
     finally:
         await research_cycle(controller)
+        await exit_cycle(controller)
 
 
 async def _analytics(controller: Any, budget_sessions: Any) -> None:

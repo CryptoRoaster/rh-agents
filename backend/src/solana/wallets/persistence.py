@@ -42,6 +42,7 @@ from src.solana.wallets.sql import (
     V10_INDEXES,
     V10_TABLES,
     V11_TABLES,
+    V12_TABLES,
     metadata,
     schema_versions,
 )
@@ -110,6 +111,10 @@ def _v10(sync: Connection) -> None:
 
 def _v11(sync: Connection) -> None:
     metadata.create_all(sync, tables=list(V11_TABLES))
+
+
+def _v12(sync: Connection) -> None:
+    metadata.create_all(sync, tables=list(V12_TABLES))
 
 
 MIGRATIONS: Final = (
@@ -181,6 +186,12 @@ MIGRATIONS: Final = (
         "recorded security readings, frozen protocols, hypothetical signals with their "
         "outcomes, forward validation, runs, progress: additive",
         _v11,
+    ),
+    WalletMigration(
+        12,
+        "Research data quality: account states and their observation intervals, curve "
+        "screens, PumpSwap pools, the separate exit protocol, provider readings",
+        _v12,
     ),
 )
 

@@ -1389,6 +1389,144 @@ V11_TABLES: Final = (
     research_validation,
 )
 
+# --- v12: research data quality (RH-RESEARCH-DATA-QUALITY-01) -----------------------------
+# Account-state evidence, screens, pools and the separate exit protocol. Additive:
+# nothing the earlier versions wrote is changed or read differently.
+
+# One observed state of a market's own account(s): the pump.fun curve, or a
+# PumpSwap pool with both vaults. `known_at` is when it was received or read.
+market_states = Table(
+    "wi_market_states",
+    metadata,
+    Column("state_key", String(64), primary_key=True),
+    Column("chain", String(20), nullable=False),
+    Column("mint", Address, nullable=False),
+    Column("venue", String(12), nullable=False),  # CURVE / PUMP_AMM
+    Column("slot", BigInteger, nullable=False),
+    Column("known_at", DateTime(timezone=True), nullable=False),
+    Column("quote_effective", Raw, nullable=False),
+    Column("base_effective", Raw, nullable=False),
+    Column("quote_real", Raw, nullable=False),
+    Column("base_real", Raw, nullable=False),
+    Column("complete", Boolean, nullable=False),
+    Column("basis", String(20), nullable=False),  # NOTIFICATION / READ / JOURNAL
+    Column("source_key", String(80), nullable=False),
+    Column("recorded_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_market_states_mint", "chain", "mint", "slot"),
+    Index("ix_wi_market_states_recorded", "recorded_at"),
+)
+
+# One interval in which every state change of the account(s) was received. It
+# proves prices and silence, never who traded (that is `wi_market_watches`).
+state_watches = Table(
+    "wi_state_watches",
+    metadata,
+    Column("watch_key", String(64), primary_key=True),
+    Column("chain", String(20), nullable=False),
+    Column("mint", Address, nullable=False),
+    Column("venue", String(12), nullable=False),
+    Column("stage", String(12), nullable=False),  # ACTIVE / DEEP / FOLLOW_UP
+    Column("source_key", String(80), nullable=False),
+    Column("subscribed_at", DateTime(timezone=True), nullable=False),
+    Column("ended_at", DateTime(timezone=True), nullable=False),
+    Column("end_reason", String(40), nullable=False),
+    Column("messages", Integer, nullable=False),
+    Column("bytes", BigInteger, nullable=False),
+    Column("states", Integer, nullable=False),
+    Column("recorded_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_state_watches_mint", "chain", "mint", "subscribed_at"),
+    Index("ix_wi_state_watches_recorded", "recorded_at"),
+)
+
+# The pre-check of candidate curves: up to 100 in one read.
+market_screens = Table(
+    "wi_market_screens",
+    metadata,
+    Column("chain", String(20), primary_key=True),
+    Column("mint", Address, primary_key=True),
+    Column("screened_at", DateTime(timezone=True), primary_key=True),
+    Column("slot", BigInteger, nullable=False),
+    Column("result", String(16), nullable=False),  # LIVE THIN MAYHEM COMPLETE UNSUPPORTED ABSENT
+    Column("quote_real", Raw),
+    Column("changed", Boolean),  # since its previous screen; None: first screen
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_market_screens_at", "screened_at"),
+)
+
+# Token -> bonding curve -> migration -> PumpSwap pool.
+market_pools = Table(
+    "wi_market_pools",
+    metadata,
+    Column("chain", String(20), primary_key=True),
+    Column("mint", Address, primary_key=True),
+    Column("curve", Address),
+    Column("pool", Address, nullable=False),
+    Column("base_vault", Address),
+    Column("quote_vault", Address),
+    Column("quote_mint", Address),
+    Column("status", String(24), nullable=False),  # POOL_STATE_* / POOL_LAYOUT_UNSUPPORTED
+    Column("migration_known_at", DateTime(timezone=True)),
+    Column("attempts", Integer, nullable=False),
+    Column("next_read_at", DateTime(timezone=True)),
+    Column("facts", Json, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+)
+
+# The exits of the exit protocol for one stored entry signal. The signal itself
+# stays in `wi_research_signals`, untouched. A FORWARD row's priced outcomes are
+# never rewritten, only completed.
+exit_outcomes = Table(
+    "wi_exit_outcomes",
+    metadata,
+    Column("protocol", String(80), primary_key=True),
+    Column("signal_key", String(64), primary_key=True),
+    Column("phase", String(8), nullable=False),  # DEV / FORWARD of the exit protocol
+    Column("strategy", String(12), nullable=False),
+    Column("variant", String(24), nullable=False),
+    Column("mint", Address, nullable=False),
+    Column("signal_at", DateTime(timezone=True), nullable=False),
+    Column("lead_wallet", Address),
+    Column("case_key", String(64), nullable=False),
+    Column("overlap", Boolean, nullable=False),
+    Column("market_kind", String(20), nullable=False),
+    Column("market_phase", String(20), nullable=False),
+    Column("stage", String(24), nullable=False),  # how far the evidence reaches
+    Column("gap", String(40)),  # why it ends there
+    Column("evidence", Json, nullable=False),
+    Column("outcomes", Json, nullable=False),
+    Column("resolved", Boolean, nullable=False),
+    Column("recorded_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_exit_outcomes_variant", "protocol", "variant", "signal_at"),
+    Index("ix_wi_exit_outcomes_mint", "mint", "protocol"),
+)
+
+exit_mints = Table(
+    "wi_exit_mints",
+    metadata,
+    Column("chain", String(20), primary_key=True),
+    Column("mint", Address, primary_key=True),
+    Column("stale", Boolean, nullable=False),
+    Column("computed_at", DateTime(timezone=True)),
+    Column("signals", Integer, nullable=False),
+    Column("recheck_at", DateTime(timezone=True)),
+    Column("error", String(200)),
+    Index("ix_wi_exit_mints_stale", "stale"),
+)
+
+V12_TABLES: Final = (
+    market_states,
+    state_watches,
+    market_screens,
+    market_pools,
+    exit_outcomes,
+    exit_mints,
+)
+
 V1_TABLES: Final = (
     sources,
     import_runs,
@@ -1413,6 +1551,13 @@ __all__ = [
     "V10_INDEXES",
     "V10_TABLES",
     "V11_TABLES",
+    "V12_TABLES",
+    "exit_mints",
+    "exit_outcomes",
+    "market_pools",
+    "market_screens",
+    "market_states",
+    "state_watches",
     "V8_TABLES",
     "operation_days",
     "market_security",

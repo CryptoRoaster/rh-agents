@@ -252,7 +252,11 @@ export type PanelView =
         | "patterns"
         | "wallets"
         | "validation"
-        | "methodology";
+        | "methodology"
+        | "exits"
+        | "quality"
+        | "costs"
+        | "system";
     };
 
 export function panelOf(value: string | null): PanelView | null {
@@ -272,7 +276,11 @@ export function panelOf(value: string | null): PanelView | null {
     kind === "patterns" ||
     kind === "wallets" ||
     kind === "validation" ||
-    kind === "methodology"
+    kind === "methodology" ||
+    kind === "exits" ||
+    kind === "quality" ||
+    kind === "costs" ||
+    kind === "system"
   )
     return { kind };
   return null;
@@ -896,6 +904,24 @@ export const CODE_TEXT: Record<string, string> = {
   USEFUL_WITH_DATA: "nützlich, Daten fehlen",
   TOO_EARLY: "zu früh",
   UNCHANGED: "unverändert",
+  SECURITY_UNKNOWN: "Sicherheit nicht belegt",
+  SECURITY_FAILED: "Sicherheit nicht bestanden",
+  SECURITY_REJECTED: "Sicherheit nicht bestanden",
+  SECURITY_INCOMPLETE: "Sicherheitsprüfung unvollständig",
+  SECURITY_STALE: "Sicherheitsnachweis zu alt",
+  VALIDATION_PENDING: "Prüfung steht aus",
+  EXIT_TRADERS_NOT_PROVEN: "Verkäufe der Wallets nicht belegt",
+  W_SALE: "Verkauf der Wallet",
+  W_PART: "Anteiliger Verkauf der Wallet",
+  W_FULL: "Wallet ganz ausgestiegen",
+  W_TWO: "Zwei Konsens-Wallets verkauften",
+  W_FADE: "Keine neuen Käufer",
+  M_FADE: "Kein Kaufvolumen",
+  M_SELL: "Verkaufsdruck",
+  M_LIQ: "Liquidität fiel",
+  M_MOM: "Momentum verloren",
+  S_CREATOR: "Creator verkaufte",
+  S_SECURITY: "Sicherheit verletzt",
 };
 
 export function code(value: string | null | undefined): string {
