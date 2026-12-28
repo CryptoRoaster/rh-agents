@@ -5,7 +5,7 @@ and the operator's command line. SYNTHETIC data; no provider is called."""
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -287,3 +287,44 @@ async def test_enabling_needs_the_policys_digest_and_an_operator(sessions, monke
     assert await cli.run(["exits-freeze", "--operator", "op"], {}) == 0
     assert json.loads(capsys.readouterr().out)["protocol"].startswith("wi-exit-1:")
     assert await cli.run(["status"], {}) == 0
+
+
+async def test_only_whole_days_between_two_readings_are_a_proven_lower_bound(sessions):  # noqa: F811
+    noon = datetime(2026, 12, 26, 12, tzinfo=UTC)
+    async with sessions.begin() as session:
+        for day in (26, 27, 28):
+            row = {
+                "day": noon.date().replace(day=day),
+                "source": "T",
+                "credits_estimated": 1_000,
+                "errors": {},
+                "updated_at": noon,
+                "is_fixture": True,
+            }
+            empty = {c.name: 0 for c in t.discovery_days.columns if c.name not in row}
+            await session.execute(insert(t.discovery_days).values(**empty, **row))
+
+    async def intervals(budget: Any, *, now: datetime, websocket_measured: Any) -> dict[str, Any]:
+        for start, end in (
+            (noon, noon + timedelta(hours=6)),
+            (noon, noon + timedelta(days=2)),
+            (noon.replace(hour=0), noon + timedelta(days=1)),
+        ):
+            found.append(await websocket_measured(start, end))
+        return {}
+
+    found: list[int] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(costmodel, "billing_intervals", intervals)
+        patch.setattr(costmodel, "ledger_usage", lambda *a, **k: _none())
+        patch.setattr(costmodel, "usage_by_consumer", lambda *a, **k: _rows())
+        await costmodel.refresh(sessions, sessions, now=noon, store=False)
+    assert found == [0, 1_000, 1_000]
+
+
+async def _none() -> tuple[dict[str, dict[str, int]], int]:
+    return {}, 0
+
+
+async def _rows() -> list[dict[str, Any]]:
+    return []

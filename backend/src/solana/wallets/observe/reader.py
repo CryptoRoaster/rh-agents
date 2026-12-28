@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -47,6 +48,8 @@ class Reader:
         self._closer: Closer | None = None
         self._opened = 0.0
         self._requests = 0
+        # The port takes one armed request at a time; both loops of the observation read.
+        self._turn = asyncio.Lock()
         self.failures = 0
         self.paused_until = 0.0
         self.last_error: str | None = None
@@ -86,6 +89,17 @@ class Reader:
         send: Callable[[AccountPort], Awaitable[Mapping[str, Any]]],
     ) -> Mapping[str, Any] | None:
         """The answer; None when the budget says not now; `ReadFailed` otherwise."""
+        async with self._turn:
+            if not self.ready():  # the read before this one failed
+                raise ReadFailed(self.last_error or "PAUSED")
+            return await self._send(gate, method, send)
+
+    async def _send(
+        self,
+        gate: DayGate,
+        method: str,
+        send: Callable[[AccountPort], Awaitable[Mapping[str, Any]]],
+    ) -> Mapping[str, Any] | None:
         try:
             port = await self._open()
         except Exception as error:  # noqa: BLE001 - nothing reserved, nothing sent

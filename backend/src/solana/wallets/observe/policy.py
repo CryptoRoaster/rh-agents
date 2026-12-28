@@ -57,7 +57,7 @@ HORIZON_SECONDS: Final = 3_600  # after the last trade with a known trader
 DEEP_MAX_SECONDS: Final = 3 * 3_600
 SESSION_BYTES: Final = 500_000  # one connection: 1 + 2 per 0.1 MB = 11 credits
 SESSION_SECONDS: Final = 4 * 3_600
-MARKET_BYTES: Final = 1_000_000  # per market and watch: one storm may not take the day
+MARKET_BYTES: Final = 1_000_000  # per market and UTC day: one storm may not take the day
 HORIZONS: Final = (120, 300, 900, 1_800, 3_600)
 
 # --- security ---------------------------------------------------------------------------
@@ -97,7 +97,7 @@ def document() -> dict[str, Any]:
             "max": DEEP_MAX_SECONDS,
             "session_bytes": SESSION_BYTES,
             "session_seconds": SESSION_SECONDS,
-            "market_bytes": MARKET_BYTES,
+            "market_bytes_per_day": MARKET_BYTES,
         },
         "observe_day_credits": OBSERVE_DAY_CREDITS,
         "burst_hours": BURST_HOURS,

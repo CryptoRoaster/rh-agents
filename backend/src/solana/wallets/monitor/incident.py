@@ -112,7 +112,21 @@ def step(
     return new, None
 
 
-def sent(state: Mapping[str, Any], notice: Notice, now: datetime) -> dict[str, Any]:
+def readdress(state: Mapping[str, Any], via: str) -> dict[str, Any]:
+    """A begin that only reached the outbox told nobody: once a recipient is approved,
+    the incident is announced to them first, or ends without an all-clear."""
+    new = dict(state)
+    incident = dict(new.get("incident") or {})
+    if incident.get("announced_at") and incident.get("announced_via") != via:
+        for key in ("announced_at", "announced_via", "notified_at"):
+            incident.pop(key, None)
+        new["incident"] = {**incident, "reminders": 0}
+    return new
+
+
+def sent(
+    state: Mapping[str, Any], notice: Notice, now: datetime, via: str = "OUTBOX"
+) -> dict[str, Any]:
     """After a delivery: only then a begin counts as announced."""
     new = dict(state)
     if new.get("incident") and notice.kind in (BEGIN, REMINDER):
@@ -120,6 +134,7 @@ def sent(state: Mapping[str, Any], notice: Notice, now: datetime) -> dict[str, A
         incident["notified_at"] = now.isoformat()
         if notice.kind == BEGIN:
             incident["announced_at"] = now.isoformat()
+            incident["announced_via"] = via
         else:
             incident["reminders"] = int(incident.get("reminders") or 0) + 1
         new["incident"] = incident
@@ -136,4 +151,14 @@ def undelivered(state: Mapping[str, Any], notice: Notice) -> dict[str, Any]:
     return new
 
 
-__all__ = ["BEGIN", "CLEARED", "REMINDER", "Notice", "checks", "sent", "step", "undelivered"]
+__all__ = [
+    "BEGIN",
+    "CLEARED",
+    "REMINDER",
+    "Notice",
+    "checks",
+    "readdress",
+    "sent",
+    "step",
+    "undelivered",
+]

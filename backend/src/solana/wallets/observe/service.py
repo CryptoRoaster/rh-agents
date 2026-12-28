@@ -200,9 +200,11 @@ class Observer:
             await store.bump(session, now, states=new)
 
     async def ended(self, follow: states.Follow, end: datetime, reason: str) -> None:
-        start = follow.confirmed_at
-        if start is None or end <= start:
+        if follow.confirmed_at is None or follow.first_at is None:
             return  # nothing was proven
+        start = max(follow.confirmed_at, follow.first_at)
+        if end <= start:
+            return
         now = self.clock()
         async with self.sessions.begin() as session:
             await store.add_state_watch(
@@ -244,6 +246,11 @@ class Observer:
             active = await store.active_markets(session, self.watching(), now, fixture=self.fixture)
             readings = await store.readings_today(session, [m.mint for m in active], now)
         due = policy.security_list(active, readings, now)
+        if not due:
+            return 0
+        # One read per market and one for all: a round that cannot be paid in full
+        # would only buy incomplete readings.
+        due = due[: max(0, await gate.room() - 1)]
         largest: dict[str, Mapping[str, Any]] = {}
         for market in due:
             answer = await self.reader.largest(gate, market.mint)
@@ -325,6 +332,8 @@ class Observer:
                     fixture=self.fixture,
                 )
                 if facts is not None and candidate.mint in followed:
+                    if facts.complete:  # migrated while no connection saw it
+                        self.watcher.follows[candidate.mint, store.CURVE].complete = True
                     points.append(
                         store.curve_state(
                             candidate.mint, facts, slot=slot, known_at=known, basis="READ"

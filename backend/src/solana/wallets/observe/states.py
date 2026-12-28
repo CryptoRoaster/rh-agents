@@ -8,8 +8,8 @@ post-state, 8 ms later at the median. It names no trader, so it proves prices
 and silence and never opens a signal. A PumpSwap market needs three accounts
 (pool, base vault, quote vault): their changes of one slot form one state.
 
-An interval is proven from the acknowledged subscription, or the first state
-read inside it, to the last moment the connection was known to live: its last
+An interval is proven from its first known state after the acknowledged
+subscription to the last moment the connection was known to live: its last
 frame, or `PING_PROOF_SECONDS` before the last tick on which it was still open
 (the socket's own ping closes a dead connection within that time).
 """
@@ -23,7 +23,7 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final, Protocol
 
 from src.solana.accounts import AccountLayoutError, decode_token_account
@@ -68,6 +68,7 @@ class Follow:
     subscriptions: dict[int, str] = field(default_factory=dict)
     refused: bool = False
     confirmed_at: datetime | None = None
+    first_at: datetime | None = None  # the first state: from here on all is known
     blind_at: datetime | None = None
     last_frame_at: datetime | None = None
     messages: int = 0
@@ -113,6 +114,10 @@ class StateWatcher:
         self.pending: dict[int, tuple[tuple[str, str], str]] = {}
         self.by_subscription: dict[int, tuple[str, str]] = {}
         self.buffer: list[store.State] = []
+        # Across connections: when a market was first followed, and its bytes of a UTC day.
+        self.begun: dict[tuple[str, str], datetime] = {}
+        self.day_bytes: Counter[tuple[str, str]] = Counter()
+        self.day: date | None = None
         self.request_id = 0
         self.failures = 0
         self.received = 0
@@ -136,7 +141,8 @@ class StateWatcher:
     # -- requests ---------------------------------------------------------------------
 
     async def _subscribe(self, connection: WsConnectionLike, target: Target) -> None:
-        self.follows[target.key] = Follow(target, self.clock())
+        since = self.begun.setdefault(target.key, self.clock())
+        self.follows[target.key] = Follow(target, since)
         for role, address in target.accounts:
             self.request_id += 1
             self.pending[self.request_id] = (target.key, role)
@@ -197,6 +203,7 @@ class StateWatcher:
             return  # late for a market no longer followed
         follow.messages += 1
         follow.received += size
+        self.day_bytes[follow.target.key] += size
         follow.last_frame_at = now
         result = params.get("result")
         value = result.get("value") if isinstance(result, Mapping) else None
@@ -225,6 +232,7 @@ class StateWatcher:
 
     def _emit(self, follow: Follow, state: store.State) -> None:
         follow.states += 1
+        follow.first_at = follow.first_at or state.known_at
         follow.last = (state.slot, state.quote_effective, state.base_effective)
         self.last_state_at = state.known_at
         self.buffer.append(state)
@@ -285,15 +293,27 @@ class StateWatcher:
 
     async def _flush(self) -> None:
         if self.buffer:
-            found, self.buffer = self.buffer, []
+            found = list(self.buffer)
             await self.plan.write(found)
+            del self.buffer[: len(found)]  # only what was stored
+
+    async def _flush_or_blind(self) -> None:
+        """A state that could not be stored is no silence: its interval ends before it."""
+        try:
+            await self._flush()
+        except Exception:  # noqa: BLE001 - the interval is cut, the connection decides itself
+            self.errors["WRITE_FAILED"] += 1
+            for state in self.buffer:
+                follow = self.follows.get((state.mint, state.venue))
+                if follow is not None:
+                    follow.blind_at = min(follow.blind_at or state.known_at, state.known_at)
 
     async def _end(
         self, connection: WsConnectionLike | None, follow: Follow, reason: str, alive: datetime
     ) -> None:
         if follow.open_slot is not None:
             self._close_slot(follow, follow.open_since or alive)
-        await self._flush()
+        await self._flush_or_blind()
         self.follows.pop(follow.target.key, None)
         if connection is not None:
             with contextlib.suppress(Exception):
@@ -308,6 +328,29 @@ class StateWatcher:
         if follow.complete and follow.target.venue == store.CURVE:
             await self.plan.migrated(follow.target)
 
+    async def _targets(self) -> list[Target]:
+        """The plan's markets without those that had their share: `DEEP_MAX_SECONDS`
+        since first followed (again after a day), `MARKET_BYTES` of a UTC day.
+        Both hold across connections, so one storm never takes the day's credits."""
+        now = self.clock()
+        if (day := now.astimezone(UTC).date()) != self.day:
+            self.day = day
+            self.day_bytes.clear()
+        for key, since in list(self.begun.items()):
+            if now - since > timedelta(hours=24) and key not in self.follows:
+                del self.begun[key]
+
+        def open_(target: Target) -> bool:
+            since = self.begun.get(target.key)
+            return self.day_bytes[target.key] < policy.MARKET_BYTES and (
+                target.venue != store.CURVE
+                or since is None
+                or now - since <= timedelta(seconds=policy.DEEP_MAX_SECONDS)
+            )
+
+        following = {k: f.since for k, f in self.follows.items()}
+        return [target for target in await self.plan.targets(following) if open_(target)]
+
     async def _replan(self, connection: WsConnectionLike, now: datetime) -> int:
         """End what is due, start what the plan adds; how many are followed."""
         for follow in list(self.follows.values()):
@@ -319,12 +362,12 @@ class StateWatcher:
                 else "UNREADABLE"
                 if follow.blind_at is not None
                 else "MARKET_BYTES"
-                if follow.received >= policy.MARKET_BYTES
+                if self.day_bytes[follow.target.key] >= policy.MARKET_BYTES
                 else None
             )
             if reason is not None:
                 await self._end(connection, follow, reason, now)
-        targets = await self.plan.targets({k: f.since for k, f in self.follows.items()})
+        targets = await self._targets()
         wanted = {target.key for target in targets}
         for key, follow in list(self.follows.items()):
             if key not in wanted:
@@ -348,16 +391,22 @@ class StateWatcher:
             follow = self.follows.get((state.mint, state.venue))
             if follow is None or (follow.last is not None and follow.last[0] >= state.slot):
                 continue  # a notification was newer
-            if follow.target.pool is not None and not follow.values:
-                follow.values = {
-                    "quote": (state.slot, state.quote_real),
-                    "base": (state.slot, state.base_real),
-                    "pool": (state.slot, state.quote_effective - state.quote_real),
+            if follow.target.pool is not None:
+                read = {
+                    "quote": state.quote_real,
+                    "base": state.base_real,
+                    "pool": state.quote_effective - state.quote_real,
                 }
+                for role, value in read.items():  # a notification may have come first
+                    if role not in follow.values or follow.values[role][0] < state.slot:
+                        follow.values[role] = (state.slot, value)
+                if follow.open_slot is not None and follow.open_slot <= state.slot:
+                    follow.open_slot, follow.open_since = None, None
             self._emit(follow, state)
+            follow.complete = follow.complete or state.complete  # migrated while not connected
 
     async def session(self) -> str:
-        if not await self.plan.targets({}):
+        if not await self._targets():
             return "NOTHING_TO_FOLLOW"
         handle = await self.plan.reserve(policy.session_credits(self.session_bytes))
         if handle is None:
@@ -427,6 +476,7 @@ class StateWatcher:
                 with contextlib.suppress(Exception):
                     await self._end(None, follow, f"CONNECTION_ENDED:{outcome}"[:40], alive)
             self.follows.clear()
+            self.buffer.clear()  # what is left was not stored and is no evidence
             self.by_subscription.clear()
             self.pending.clear()
             if connection is not None:

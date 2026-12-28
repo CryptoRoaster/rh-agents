@@ -266,6 +266,40 @@ def test_an_undelivered_message_is_tried_again_and_never_lost(tmp_path):
     assert {x["failure"] for x in lines if not x["delivered"]} == {"SEND_EXIT_1"}
 
 
+def test_a_full_disk_repeats_no_message(tmp_path, monkeypatch):
+    receiver = Receiver()
+    play(tmp_path, receiver, range(1), process_alive=False)
+
+    def full(path: Path, text: str) -> None:
+        raise OSError(28, "No space left on device")
+
+    write = run._write
+    monkeypatch.setattr(run, "_write", full)
+    play(tmp_path, receiver, range(1, 10), process_alive=False)
+    assert len(receiver.texts) == 1
+    play(tmp_path, receiver, range(10, 20))
+    assert len(receiver.texts) == 2 and "WIEDERHERGESTELLT" in receiver.texts[1]
+    monkeypatch.setattr(run, "_write", write)
+    play(tmp_path, receiver, range(20, 25))
+    assert len(receiver.texts) == 2
+    assert run.read_json(tmp_path / run.STATE_FILE)["incidents"]["incident"] is None
+
+
+def test_a_recipient_approved_during_an_incident_hears_its_begin_first(tmp_path):
+    receiver = Receiver()
+    for minute in range(5):  # nobody is approved yet
+        run.one_pass(tmp_path, healthy(NOW + minute * MINUTE, process_alive=False))
+    play(tmp_path, receiver, range(5, 8), process_alive=False)
+    assert len(receiver.texts) == 1 and "GESTÖRT" in receiver.texts[0]
+    play(tmp_path, receiver, range(8, 14))
+    assert len(receiver.texts) == 2 and "WIEDERHERGESTELLT" in receiver.texts[1]
+    other = tmp_path / "other"
+    for minute in range(5):
+        run.one_pass(other, healthy(NOW + minute * MINUTE, process_alive=False))
+    play(other, receiver, range(5, 12))  # already over: no all-clear for the unheard
+    assert len(receiver.texts) == 2
+
+
 def test_planned_work_is_recorded_not_reported_and_never_for_long(tmp_path):
     receiver = Receiver()
     (tmp_path / run.MAINTENANCE_FILE).write_text((NOW + timedelta(minutes=30)).isoformat())

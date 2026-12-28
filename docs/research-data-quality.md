@@ -44,6 +44,10 @@ It carries every state of the curve in about 1/37 of the log stream's data, up t
 an hour after the last trade. It proves price, liquidity and silence. It does
 **not** say who traded, so exits that follow a wallet still need the log watch.
 
+A market is followed for at most three hours and 1 MB per UTC day, across
+connections. An interval starts with its first known state and ends before any
+state that could not be read or stored.
+
 Selection never looks at whether a price rose: newest launches, followed markets
 and a seeded comparison draw. Watches that end are kept with their reason.
 
@@ -131,12 +135,21 @@ bounded in time; an error there is journaled and stops nothing else.
 ## Migration and rollback
 
 v12 only adds tables (`wi_market_states`, `wi_state_watches`, `wi_market_screens`,
-`wi_market_pools`, `wi_exit_outcomes`, `wi_exit_mints`). The previous runtime keeps
-running on it; its command line tools and new API routes want their own version.
+`wi_market_pools`, `wi_exit_outcomes`, `wi_exit_mints`). A process of the previous
+version that is already running goes on working, but it **cannot start again** on
+v12: its start wants exactly its own schema version. So migrate while the
+controller is stopped, right before the new version starts.
 
-Before going back to an older runtime switch both parts off (`observectl disable
-…`): it does not know their day approvals and would refuse to start beside one
-that a crash left open.
+Back to the previous version:
+
+1. `observectl disable security …` and `observectl disable observation …` (it does
+   not know their day approvals and would refuse to start beside an open one)
+2. stop the controller, back up
+3. `delete from solana_wallet_intel.wi_schema_version where version = 12;`
+4. `bind-code` and start with the previous version
+
+The six tables stay where they are, unused. A later `cli migrate` finds them and
+only sets the version again. All of this was rehearsed on a restored copy.
 
 ## Page
 

@@ -99,6 +99,10 @@ SOURCES: Final = {
 }
 
 
+# `recorded_at` is taken before its commit: what is this young is looked at twice.
+COMMIT_LAG: Final = timedelta(minutes=2)
+
+
 async def _mark_stale(session: AsyncSession, now: datetime) -> int:
     em, rs = t.exit_mints, t.research_signals
     mark = await runner.get_state(session, WATERMARK) or {}
@@ -106,7 +110,8 @@ async def _mark_stale(session: AsyncSession, now: datetime) -> int:
     newest: dict[str, Any] = {}
     changed: set[str] = set()
     for key, (table, column) in SOURCES.items():
-        newest[key] = await session.scalar(select(func.max(column)))
+        found = await session.scalar(select(func.max(column)))
+        newest[key] = None if found is None else min(utc(found), now - COMMIT_LAG)
         since = runner.EPOCH if fresh else runner._parse(mark.get(key))
         rows = await session.execute(select(table.c.mint).where(column > since).distinct())
         changed |= set(rows.scalars().all())

@@ -157,10 +157,12 @@ def _write(path: Path, text: str) -> None:
 
 
 def _record(directory: Path, entry: Mapping[str, Any]) -> None:
-    """Appends to the outbox and keeps its newest lines."""
+    """Appends to the outbox and keeps its newest lines; a full disk costs the line only."""
     path = directory / OUTBOX_FILE
-    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
-    _write(path, "\n".join([*lines, json.dumps(entry, ensure_ascii=False)][-OUTBOX_LINES:]) + "\n")
+    with contextlib.suppress(OSError):
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        kept = [*lines, json.dumps(entry, ensure_ascii=False)][-OUTBOX_LINES:]
+        _write(path, "\n".join(kept) + "\n")
 
 
 def _maintenance(directory: Path, now: datetime) -> datetime | None:
@@ -192,6 +194,19 @@ def _trades_since(item: Mapping[str, Any], r: Readings) -> bool:
     return last is not None and ended is not None and last >= ended - timedelta(minutes=5)
 
 
+# The newest state of this process: on a full disk the file stays behind, and a
+# message that went out must not go out again a minute later.
+_LATEST: dict[Path, dict[str, Any]] = {}
+
+
+def _state(directory: Path) -> dict[str, Any]:
+    stored = read_json(directory / STATE_FILE) or {}
+    latest = _LATEST.get(directory)
+    if latest is not None and latest.get("unwritten"):
+        return latest
+    return stored
+
+
 def one_pass(directory: Path, r: Readings, *, transport: Transport | None = None) -> dict[str, Any]:
     """Judges the readings, moves the incident, writes state and outbox."""
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -199,7 +214,7 @@ def one_pass(directory: Path, r: Readings, *, transport: Transport | None = None
     reason: str | None = None
     if transport is None:
         transport, reason = transport_of(approval)
-    before = read_json(directory / STATE_FILE) or {}
+    before = _state(directory)
     alerts: dict[str, Any] = {**dict(before.get("alerts") or {}), "reason": reason}
     r.alerts = alerts
     parts = checks.assess(r)
@@ -207,7 +222,7 @@ def one_pass(directory: Path, r: Readings, *, transport: Transport | None = None
     # The transport is shown, but no incident: it could not report itself, and its
     # own failure would hold back the all-clear it failed to deliver.
     tracked, notice = incident.step(
-        before.get("incidents") or {},
+        incident.readdress(before.get("incidents") or {}, transport.name),
         [p for p in parts if p.key != "alerts"],
         r.now,
         maintenance_until=until,
@@ -230,7 +245,7 @@ def one_pass(directory: Path, r: Readings, *, transport: Transport | None = None
             },
         )
         if failure is None:
-            tracked = incident.sent(tracked, notice, r.now)
+            tracked = incident.sent(tracked, notice, r.now, transport.name)
         else:
             tracked = incident.undelivered(tracked, notice)
     overall = checks.overall(parts)
@@ -257,7 +272,11 @@ def one_pass(directory: Path, r: Readings, *, transport: Transport | None = None
         "heartbeat": _beat(approval, before.get("heartbeat"), r.now, overall),
         "every_seconds": EVERY,
     }
-    _write(directory / STATE_FILE, json.dumps(document, ensure_ascii=False, indent=1))
+    try:
+        _write(directory / STATE_FILE, json.dumps(document, ensure_ascii=False, indent=1))
+    except OSError as error:
+        document["unwritten"] = type(error).__name__
+    _LATEST[directory] = document
     return document
 
 

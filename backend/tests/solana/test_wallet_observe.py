@@ -510,6 +510,143 @@ async def test_pool_accounts_of_one_slot_become_one_state():
     ]
 
 
+async def test_a_state_that_was_not_stored_is_no_silence():
+    class Failing(RecordingPlan):
+        fails = 99
+
+        async def write(self, found: Sequence[ob.State]) -> None:
+            self.fails -= 1
+            if self.fails >= 0:
+                raise RuntimeError("deadlock detected")
+            await super().write(found)
+
+    script = [(CURVE, 11, curve_account(5 * SOL)), *[10] * 6, WsClosed("x")]
+    plan = Failing([curve_target()])
+    watcher, _, outcome = await stream(plan, script)
+    assert outcome == "DISCONNECTED:RuntimeError" and not plan.written
+    ((_, end, _),) = plan.watches
+    assert end == T0  # the proof ends before the first lost state
+    assert watcher.errors["WRITE_FAILED"] >= 1 and watcher.buffer == []
+    # A write that works the second time loses nothing.
+    plan = Failing([curve_target()])
+    plan.fails = 1
+    await stream(plan, script)
+    assert [s.slot for s in plan.written] == [11]
+
+
+async def test_a_vault_that_moves_before_the_first_read_does_not_freeze_the_pool():
+    address = pools.canonical_pool(MINT)
+    pool = pools.decode_pool(address, security.raw(pool_account(2 * SOL)) or b"")
+    accounts = (("pool", pool.address), ("base", pool.base_vault), ("quote", pool.quote_vault))
+    plan = RecordingPlan([states.Target(MINT, ob.AMM, "FOLLOW_UP", accounts, pool)])
+    read = pools.PoolState(20, 80 * SOL, 200 * 10**12, 2 * SOL)
+    plan.first = []
+
+    async def initial(started: Sequence[states.Target]) -> Sequence[ob.State]:
+        return [ob.amm_state(MINT, read, known_at=T0 + timedelta(seconds=6), basis="READ")]
+
+    plan.initial = initial  # type: ignore[method-assign]
+    script: list[Any] = [
+        (pool.quote_vault, 19, token_account(address, 79 * SOL, WRAPPED_SOL_MINT)),
+        6,
+    ]
+    for n in range(1, 4):  # swaps move the vaults; the pool account itself never reports
+        script += [
+            (pool.base_vault, 20 + n, token_account(address, (200 - n) * 10**12)),
+            (pool.quote_vault, 20 + n, token_account(address, (80 + n) * SOL, WRAPPED_SOL_MINT)),
+            2,
+        ]
+    await stream(plan, [*script, WsClosed("x")])
+    assert [(s.slot, s.quote_effective) for s in plan.written] == [
+        (20, 82 * SOL),
+        (21, 83 * SOL),
+        (22, 84 * SOL),
+        (23, 85 * SOL),
+    ]
+
+
+async def test_a_market_that_migrated_between_two_connections_is_noticed_by_the_first_read():
+    plan = RecordingPlan([curve_target()])
+    facts = security.curve_of(curve_account(85 * SOL, complete=True))
+    assert facts is not None
+    plan.first = [ob.curve_state(MINT, facts, slot=30, known_at=T0, basis="READ")]
+    await stream(plan, [6, 6, 6, WsClosed("x")])
+    assert plan.migrations == [MINT] and plan.watches[0][2] == "MIGRATED"
+
+
+async def test_one_market_never_takes_the_day_over_several_connections(monkeypatch):
+    monkeypatch.setattr(policy, "MARKET_BYTES", 6_000)
+    plan, clock = RecordingPlan([curve_target()]), Ticks()
+    storm = [(CURVE, n, curve_account(n * SOL)) for n in range(1, 80)]
+    watcher = states.StateWatcher(
+        plan,
+        port=FakePort([Socket(storm, clock) for _ in range(9)]),
+        url=lambda: "wss://fixture.invalid/",
+        stop=asyncio.Event(),
+        clock=clock,
+        monotonic=clock.monotonic,
+        session_bytes=states.FRAME_MARGIN + 4_000,
+    )
+    outcomes = [await watcher.session() for _ in range(5)]
+    assert outcomes[:2] == ["SESSION_BYTES", "SESSION_BYTES"]
+    assert outcomes[2:] == ["NOTHING_TO_FOLLOW"] * 3
+    assert len(plan.reserved) == 2  # nothing is reserved for a market that had its share
+    clock.move(seconds=25 * 3_600)
+    assert await watcher.session() == "SESSION_BYTES"
+
+
+async def test_a_market_is_followed_for_three_hours_however_often_the_connection_changed():
+    plan, clock = RecordingPlan([curve_target()]), Ticks()
+    watcher = states.StateWatcher(
+        plan,
+        port=FakePort([Socket([10, WsClosed("x")], clock) for _ in range(9)]),
+        url=lambda: "wss://fixture.invalid/",
+        stop=asyncio.Event(),
+        clock=clock,
+        monotonic=clock.monotonic,
+    )
+    await watcher.session()
+    clock.move(seconds=policy.DEEP_MAX_SECONDS - 60)
+    assert (await watcher.session()).startswith("DISCONNECTED")
+    clock.move(seconds=120)
+    assert await watcher.session() == "NOTHING_TO_FOLLOW" and len(plan.reserved) == 2
+
+
+async def test_two_loops_share_the_port_without_disturbing_each_other():
+    class OnePort(FakeReads):
+        """Like the live port: one armed request at a time."""
+
+        armed: str | None = None
+
+        def arm(self, method: str) -> None:
+            if self.armed is not None:
+                raise RuntimeError("UnbudgetedAttempt")
+            self.armed = method
+
+        async def account_data(self, addresses: Sequence[str]) -> dict[str, Any]:
+            await asyncio.sleep(0.01)
+            self.armed = None
+            return await super().account_data(addresses)
+
+    class Gate:
+        async def reserve(self, method: str, credits: int) -> Any:
+            return object()
+
+        async def settle(self, handle: Any, *, sent: bool, outcome: str) -> None:
+            pass
+
+    port = OnePort({})
+
+    async def connect() -> Any:
+        return port, None
+
+    found = reader.Reader(connect)
+    gate: Any = Gate()
+    answers = await asyncio.gather(*(found.accounts(gate, [CURVE]) for _ in range(4)))
+    assert all(a is not None for a in answers) and port.attempts == 4
+    assert found.ready() and found.failures == 0
+
+
 # --- 5 switches and budgets -------------------------------------------------------------------
 
 
@@ -657,6 +794,38 @@ async def test_a_watched_market_is_read_once_and_stored_with_its_time(
         days = await research_runner.get_state(session, "observe_days")
     (day,) = days.values()
     assert day == {"security_reserved": 2, "security_readings": 1}
+
+
+async def test_a_round_that_cannot_be_paid_in_full_is_not_started(
+    tmp_path, wallet_sessions, ledger_db, monkeypatch
+):
+    port = FakeReads(accounts_of())
+    found, rig = await observer(tmp_path, wallet_sessions, ledger_db, port, "security")
+    await observed_market(wallet_sessions, at=rig.clock())
+    await screen(wallet_sessions, rig.clock())
+    gate = found.gates["security"]
+    allowed = [1]
+    monkeypatch.setattr(policy, "paced", lambda day, now: allowed[0])
+    assert await found.security_pass() == 0
+    assert port.calls == [] and gate.used == 0 and gate.refusal == "PACED"
+    allowed[0] = 2
+    assert await found.security_pass() == 1 and gate.used == 2
+    (row,) = await rows(wallet_sessions, t.market_security)
+    assert row.verdict == "PASS"
+
+
+async def test_an_interval_begins_with_its_first_known_state(tmp_path, wallet_sessions, ledger_db):
+    port = FakeReads({})
+    found, rig = await observer(tmp_path, wallet_sessions, ledger_db, port, "observation")
+    at = rig.clock()
+    follow = states.Follow(curve_target(), at)
+    follow.confirmed_at = at
+    await found.ended(follow, at + timedelta(minutes=5), "HORIZON")
+    assert await rows(wallet_sessions, t.state_watches) == []  # no state: nothing is known
+    follow.first_at = at + timedelta(seconds=40)
+    await found.ended(follow, at + timedelta(minutes=5), "HORIZON")
+    (row,) = await rows(wallet_sessions, t.state_watches)
+    assert ob.utc(row.subscribed_at) == at + timedelta(seconds=40)
 
 
 async def test_a_failed_read_pauses_and_a_half_reading_is_never_a_pass(

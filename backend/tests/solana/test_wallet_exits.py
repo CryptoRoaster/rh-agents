@@ -296,7 +296,10 @@ async def test_the_exits_leave_the_frozen_research_untouched_and_repeat_to_nothi
     done = await runner.run(sessions, now=NOW, fixture=True)
     assert done.mints_done == 3 and done.mints_failed == 0 and done.signals_new > 0
     again = await runner.run(sessions, now=NOW + timedelta(hours=1), fixture=True)
-    assert (again.mints_done, again.signals_new, again.signals_updated) == (0, 0, 0)
+    # Rows younger than `COMMIT_LAG` are looked at once more, and change nothing.
+    assert (again.mints_done, again.signals_new, again.signals_updated) == (3, 0, 0)
+    third = await runner.run(sessions, now=NOW + timedelta(hours=2), fixture=True)
+    assert (third.mints_done, third.signals_new, third.signals_updated) == (0, 0, 0)
     assert await _table(sessions, t.research_signals) == before[0]
     assert await _table(sessions, t.research_runs) == before[1]
     kept = [

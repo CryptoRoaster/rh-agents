@@ -71,6 +71,30 @@ class DayGate:
             return False
         return True
 
+    async def _used(self, budget: SharedBudget, days: list[tuple[int, dict[str, Any]]]) -> int:
+        status = await budget.status()
+        counted = {
+            str(c["key"]): int(c["reserved_used"])
+            for c in status["counters"]
+            if str(c["kind"]) == "APPROVAL"
+        }
+        return sum(counted.get(str(row["approval_id"]), 0) for _, row in days)
+
+    async def room(self) -> int:
+        """Credits this part may still reserve now; nothing is reserved here."""
+        now = self.controller.clock()
+        budget = self.controller.budget_factory()
+        try:
+            self.used = await self._used(budget, await self._day(budget, now))
+        except BudgetRefused as refused:
+            self.refusal = refused.code
+            return 0
+        limit = self.limit()
+        left = min(limit, policy.paced(limit, now)) - self.used
+        if left < 2:  # not even one complete reading
+            self.refusal = "DAY_LIMIT" if limit - self.used < 2 else "PACED"
+        return max(0, left)
+
     async def reserve(self, method: str, credits: int) -> tuple[SharedBudget, Reservation] | None:
         """A reservation, or None with `refusal` saying why not now."""
         now = self.controller.clock()
@@ -86,13 +110,7 @@ class DayGate:
             if any(row["state"] == ApprovalState.REVOKED for _, row in days):
                 self.refusal = "DAY_REVOKED"
                 return None
-            status = await budget.status()
-            counted = {
-                str(c["key"]): int(c["reserved_used"])
-                for c in status["counters"]
-                if str(c["kind"]) == "APPROVAL"
-            }
-            self.used = sum(counted.get(str(row["approval_id"]), 0) for _, row in days)
+            self.used = await self._used(budget, days)
             if self.used + credits > limit:
                 self.refusal = "DAY_LIMIT"
                 return None

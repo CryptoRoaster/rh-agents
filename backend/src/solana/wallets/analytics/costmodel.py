@@ -678,12 +678,14 @@ async def refresh(
     if budget_sessions is not None:
 
         async def measured_bytes(start: datetime, end: datetime) -> int:
-            """The discovery's credits from received bytes; whole UTC days."""
+            """The discovery's credits from received bytes: a lower bound, so only the
+            UTC days that lie wholly between the two readings count."""
             dd = t.discovery_days
+            first = (start + timedelta(days=1) - timedelta(microseconds=1)).date()
             async with wallet_sessions() as session:
                 value = await session.scalar(
                     select(func.sum(dd.c.credits_estimated)).where(
-                        dd.c.day >= start.date(), dd.c.day <= end.date()
+                        dd.c.day >= first, dd.c.day < end.date()
                     )
                 )
             return int(value or 0)
