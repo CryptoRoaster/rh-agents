@@ -110,6 +110,8 @@ APPROVAL_PREFIXES: Final = ("RH_WALLET_ENRICHMENT_SERIES_", "RH_WALLET_OPERATION
 # A continuous series' discovery day approval (it ends with its UTC day).
 # A day continued after a restart carries a counter: _D20261228R2.
 DISCOVERY_DAY_PATTERN: Final = re.compile(rf"({_ID})_D([0-9]{{8}})(?:R([0-9]{{1,2}}))?")
+# The day approvals of the observation (`observe.budget`): S security, O observation.
+OBSERVE_DAY_PATTERN: Final = re.compile(rf"({_ID})_[SO]([0-9]{{8}})(?:R([0-9]{{1,2}}))?")
 # A series numbers its windows (W001..W999); the operation names them by UTC
 # day and number (W<YYYYMMDD><NN>), so its ids never run out and a month's
 # windows are one prefix.
@@ -717,6 +719,7 @@ async def series_in_force(budget: SharedBudget, *, other_than: str) -> list[str]
         and str(row["approval_id"]) != other_than
         and not str(row["approval_id"]).startswith(f"{other_than}_W")
         and not DISCOVERY_DAY_PATTERN.fullmatch(str(row["approval_id"]))
+        and not OBSERVE_DAY_PATTERN.fullmatch(str(row["approval_id"]))
     ]
 
 
@@ -1238,6 +1241,7 @@ class Controller:
         pid: int | None = None,
         discovery: Callable[["Controller"], Awaitable[None]] | None = None,
         analytics: Callable[["Controller"], Awaitable[None]] | None = None,
+        observation: Callable[["Controller"], Awaitable[None]] | None = None,
     ) -> None:
         self.series_id, self.code_sha = series_id, code_sha
         profile = SERIES_PROFILES.get(series_id)
@@ -1262,6 +1266,10 @@ class Controller:
         self.analytics = analytics
         self.analytics_status: dict[str, Any] | None = None
         self.research_status: dict[str, Any] | None = None  # `research.operate`
+        # Security readings and account-state observation (`observe.service`): a
+        # side task that does nothing until an operator's activation stands.
+        self.observation = observation
+        self.observe_status: dict[str, Any] | None = None
         self.discovery_status: Any = None
         self.discovery_error: str | None = None
         self._stop_event: asyncio.Event | None = None
@@ -1354,6 +1362,8 @@ class Controller:
             detail["analytics"] = self.analytics_status
         if self.research_status is not None:
             detail["research"] = self.research_status
+        if self.observe_status is not None:
+            detail["observation"] = self.observe_status
         if self.last_intake is not None and "plan" in self.last_intake:
             detail["intake_plan"] = self.last_intake["plan"]
         if self.discovery_status is None:
@@ -1486,6 +1496,8 @@ class Controller:
             tasks.append(asyncio.create_task(self._discovery_loop()))
         if self.analytics is not None and self.continuous:
             tasks.append(asyncio.create_task(self._analytics_loop()))
+        if self.observation is not None and self.continuous:
+            tasks.append(asyncio.create_task(self._observation_loop()))
         try:
             return await self._run()
         finally:
@@ -1514,6 +1526,31 @@ class Controller:
                 self.journal("ANALYTICS_FAULT", error=type(error).__name__, text=str(error)[:200])
                 self.analytics_status = {
                     **(self.analytics_status or {}),
+                    "state": "RECOVERING",
+                    "reason": type(error).__name__,
+                    "at": self.clock().isoformat(),
+                }
+            if self.stop_event.is_set():
+                return
+            wait = RECOVERY_BACKOFF_SECONDS[min(max(faults, 1), len(RECOVERY_BACKOFF_SECONDS)) - 1]
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.stop_event.wait(), wait)
+
+    async def _observation_loop(self) -> None:
+        """The observation until the stop; a fault is journaled and retried
+        later, it never touches the windows, the discovery or the analytics."""
+        assert self.observation is not None
+        faults = 0
+        while not self.stop_event.is_set():
+            try:
+                await self.observation(self)
+                faults = 0
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:  # noqa: BLE001 - the observation fails alone
+                faults += 1
+                self.journal("OBSERVATION_FAULT", error=type(error).__name__, text=str(error)[:200])
+                self.observe_status = {
                     "state": "RECOVERING",
                     "reason": type(error).__name__,
                     "at": self.clock().isoformat(),
@@ -2297,6 +2334,7 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     from src.solana.providerbudget.persistence import BudgetIsolationError, LedgerUnavailable
     from src.solana.wallets import live
     from src.solana.wallets.analytics.operate import analytics_cycle
+    from src.solana.wallets.observe.service import run_observation
     from src.solana.wallets.operation import run_discovery
     from src.solana.wallets.persistence import WalletIsolationError
 
@@ -2519,6 +2557,9 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
                 if profile_of(args.series_id).continuous
                 else None,
                 analytics=partial(analytics_cycle, budget_sessions=sessions)
+                if profile_of(args.series_id).continuous
+                else None,
+                observation=partial(run_observation, key_file=key_file)
                 if profile_of(args.series_id).continuous
                 else None,
             )

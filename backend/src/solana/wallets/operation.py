@@ -305,6 +305,7 @@ async def run_discovery(controller: "Controller", *, key_file: Path) -> None:
     # The network module only past the key file, inside the running series'
     # controller (it checked its approval before starting this task).
     from src.solana.live import net
+    from src.solana.wallets.observe.service import screened_markets
 
     stop = controller.stop_event
     now = controller.clock()
@@ -319,6 +320,7 @@ async def run_discovery(controller: "Controller", *, key_file: Path) -> None:
         stop=stop,
         fixture=controller.is_fixture,
         clock=controller.clock,
+        screened=lambda now: screened_markets(controller, now),
     )
     feed = dc.LaunchFeed(
         controller.wallet_sessions,

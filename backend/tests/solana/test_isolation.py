@@ -67,6 +67,14 @@ EVENT_WATCH = SOLANA / "live" / "eventwatch.py"
 # The continuous trade history enrichment window (RH-WALLET-CONTINUOUS-ENRICHMENT-01).
 ENRICHMENT_LAUNCHER = SOLANA / "wallets" / "enrichseries.py"
 DISCOVERY_RUNNER = SOLANA / "wallets" / "operation.py"
+# The observation of open signals (RH-RESEARCH-DATA-QUALITY-01): its account reads
+# and its one subscription, each only after the operator's activation.
+OBSERVE_READER = SOLANA / "wallets" / "observe" / "reader.py"
+OBSERVE_SERVICE = SOLANA / "wallets" / "observe" / "service.py"
+# The independent monitor: `ps` for the controller's identity, and the command an
+# operator approved as the way out for a message. It opens no connection itself.
+MONITOR_COLLECT = SOLANA / "wallets" / "monitor" / "collect.py"
+MONITOR_RUN = SOLANA / "wallets" / "monitor" / "run.py"
 # The PumpPortal connection probe: imports the network module once, inside its
 # one authorised series, after every check.
 PROBE = SOLANA / "live" / "probe.py"
@@ -94,7 +102,7 @@ def test_discovery_reaches_no_trading_signing_or_network_module(path):
         NETWORK
         if path == NETWORK_MODULE
         else frozenset({"subprocess"})
-        if path in {PILOT_LAUNCHER, WATCHDOG, CODE_VERSION}
+        if path in {PILOT_LAUNCHER, WATCHDOG, CODE_VERSION, MONITOR_COLLECT, MONITOR_RUN}
         else frozenset()
     )
     for name in _imports(path):
@@ -135,6 +143,8 @@ def test_only_the_approved_live_command_imports_the_network_module():
         EVENT_WATCH,
         ENRICHMENT_LAUNCHER,
         DISCOVERY_RUNNER,
+        OBSERVE_READER,
+        OBSERVE_SERVICE,
     }
     assert sum(1 for path, _ in importers if path == PILOT_LAUNCHER) == 1
     assert sum(1 for path, _ in importers if path == CALIBRATION_LAUNCHER) == 1
@@ -145,7 +155,22 @@ def test_only_the_approved_live_command_imports_the_network_module():
     assert sum(1 for path, _ in importers if path == EVENT_WATCH) == 1
     assert sum(1 for path, _ in importers if path == ENRICHMENT_LAUNCHER) == 1
     assert sum(1 for path, _ in importers if path == DISCOVERY_RUNNER) == 1
-    assert len(importers) == 11
+    assert len(importers) == 13
+    # The observation imports it past the operator's activation (the service) and
+    # past the attested clock (the reader), and after the key file: never at
+    # module level.
+    for path, start, checks in (
+        (OBSERVE_SERVICE, "async def run_observation(", ("operate.day_limit(", "load_key(key")),
+        (OBSERVE_READER, "def helius_reader(", ("host_clock_evidence(", "load_key(key")),
+    ):
+        body = path.read_text()
+        assert sum(1 for found, _ in importers if found == path) == 1
+        top = {ast.dump(item) for item in ast.parse(body).body}
+        assert all(ast.dump(node) not in top for found, node in importers if found == path)
+        body = body[body.index(start) :]
+        where = body.index("from src.solana.live import net")
+        assert all(body.index(check) < where for check in checks)
+    importers = [i for i in importers if i[0] not in {OBSERVE_READER, OBSERVE_SERVICE}]
     # The continuous discovery imports it lazily inside `run_discovery`, past
     # the key file, never at module level.
     runner = DISCOVERY_RUNNER.read_text()
@@ -386,6 +411,40 @@ def test_the_watchdog_starts_only_ps():
     from src.solana.live import watchdog
 
     assert all(item.startswith("/") and item.endswith("/ps") for item in watchdog.PS_BINARIES)
+
+
+def _started(path: Path) -> list[ast.Call]:
+    return [
+        node
+        for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and (
+            node.func.value.id == "subprocess"
+            or (
+                node.func.value.id == "os"
+                and node.func.attr.startswith(("exec", "spawn", "system", "popen", "fork", "kill"))
+            )
+        )
+    ]
+
+
+def test_the_monitor_starts_only_ps_and_the_approved_command():
+    calls = _started(MONITOR_COLLECT)
+    assert len(calls) == 2
+    for call in calls:
+        argv = call.args[0]
+        assert isinstance(argv, ast.List) and isinstance(argv.elts[0], ast.Constant)
+        assert argv.elts[0].value == "/bin/ps"
+    # The way out for a message: one place, the approved argument list, no shell
+    # and none of this process's settings.
+    (command,) = _started(MONITOR_RUN)
+    assert ast.unparse(command.args[0]) == "self.argv"
+    assert "env" in {item.arg for item in command.keywords}
+    for call in (*calls, command):
+        assert ast.unparse(call.func) == "subprocess.run"
+        assert not any(item.arg == "shell" for item in call.keywords)
 
 
 def test_nothing_outside_the_solana_package_imports_it():

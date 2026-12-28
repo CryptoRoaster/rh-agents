@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The independent monitor of the permanent wallet operation (macOS launchd,
+  RH-RESEARCH-DATA-QUALITY-01). Installed only by monitor.sh install. It reads
+  the controller's files, both databases (read only), the process table and the
+  disk once a minute, and never starts, stops or repairs anything. It is no part
+  of the controller: installing, restarting or removing it touches no capture.
+  No secrets here; the env file names the databases only. Messages stay in the
+  local outbox until the operator approved a transport (alert.json).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.rh-agents.wallet-monitor</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__REPO__/ops/wallet-enrichment/monitor-run.sh</string>
+    <string>__SERIES__</string>
+    <string>__ENV__</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__REPO__/backend</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>60</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>__LOG__</string>
+  <key>StandardErrorPath</key>
+  <string>__LOG__</string>
+</dict>
+</plist>
