@@ -4,7 +4,8 @@ Nothing here computes a wallet's figures: the runner (`runner.py`) stores them,
 these views read them (bounded queries, server-side paging, filtering and
 sorting). Opening the dashboard never calls a provider.
 
-Three notions of "evaluable" existed side by side; they are named apart here
+The populations (registered, traders, active, analysed, evaluable, qualified,
+validated) and the notions of "evaluable" are named apart here
 and counted each (`DEFINITIONS`).
 """
 
@@ -19,8 +20,11 @@ from sqlalchemy import String, and_, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.wallets import sql as t
+from src.solana.wallets.analytics import operate
 from src.solana.wallets.analytics import ranking as rk
+from src.solana.wallets.analytics import relations as rel
 from src.solana.wallets.analytics import runner as rn
+from src.solana.wallets.analytics.behaviour import PROFILE_RULES
 from src.solana.wallets.persistence import schema_version
 
 MAX_PAGE: Final = 100
@@ -47,29 +51,61 @@ SORTS: Final = {
 }
 DEFINITIONS: Final = (
     {
+        "key": "registered_wallets",
+        "label": "Registriert",
+        "rule": "jede jemals gesehene Adresse: Trader, Creator, Geldgeber und andere Beteiligte",
+        "source": "wi_wallets",
+    },
+    {
+        "key": "traders",
+        "label": "Trader",
+        "rule": "Adressen mit mindestens einem aufgezeichneten eigenen Trade",
+        "source": "wi_trades",
+    },
+    {
+        "key": "active_traders_24h",
+        "label": "Aktiv (24 h)",
+        "rule": "Trader mit einem Trade in den letzten 24 Stunden",
+        "source": "wi_trades",
+    },
+    {
+        "key": "analysed",
+        "label": "Analysiert",
+        "rule": "Trader mit gespeichertem Analyseergebnis",
+        "source": "wi_wallet_analytics",
+    },
+    {
         "key": "evaluable",
         "label": "Auswertbar (beobachtet)",
-        "rule": "at least one closed position whose cost basis was observed (FIFO)",
+        "rule": "mindestens eine geschlossene Position mit beobachtetem Einstand (FIFO)",
         "source": "performance.evaluable",
     },
     {
         "key": "fifo_sufficient",
         "label": "FIFO-belegt",
-        "rule": ">= 10 closed positions and >= 90 % of sold tokens matched to observed buys",
+        "rule": "mindestens 10 geschlossene Positionen und mindestens 90 % der verkauften Token "
+        "beobachteten Käufen zugeordnet",
         "source": "performance verdict OBSERVED_ONLY",
     },
     {
         "key": "lifecycle_sufficient",
         "label": "Analyse abgeschlossen und belegt",
-        "rule": "the enrichment finished the wallet's work items AND the FIFO verdict is "
-        "OBSERVED_ONLY (lifecycle SUFFICIENT)",
+        "rule": "alle Arbeitsschritte der Anreicherung abgeschlossen UND FIFO-belegt "
+        "(Teilmenge von „FIFO-belegt“)",
         "source": "wi_wallet_lifecycle",
     },
     {
         "key": "qualified",
         "label": "Qualifiziert (Ranking)",
-        "rule": "every ranking minimum met (ranking.MINIMUMS, bootstrap, multiple testing)",
+        "rule": "jedes Mindestkriterium der Rangliste erfüllt, einschließlich Bootstrap-Intervall "
+        "und Mehrfachtest-Korrektur",
         "source": "wi_wallet_analytics.qualified",
+    },
+    {
+        "key": "validated",
+        "label": "Validiert (vorwärts)",
+        "rule": "qualifiziert und in später beobachteten, unabhängigen Daten bestätigt",
+        "source": "wi_validation_checks",
     },
 )
 
@@ -213,11 +249,6 @@ async def overview(sessions: async_sessionmaker[AsyncSession], *, now: datetime)
         levels["NETWORK_RISK"] = await grouped(wa.c.network_level)
         levels["ACTIVITY"] = await grouped(wa.c.activity_level)
         watch = await grouped(wa.c.watch_state)
-        run = (
-            await session.execute(
-                select(t.analytics_runs).order_by(t.analytics_runs.c.started_at.desc()).limit(1)
-            )
-        ).first()
         days = [
             {"day": r.day.isoformat(), **r.figures}
             for r in (
@@ -277,11 +308,9 @@ async def overview(sessions: async_sessionmaker[AsyncSession], *, now: datetime)
         newest_market = (
             await session.execute(select(func.max(t.discovery_markets.c.first_seen_at)))
         ).scalar()
-    run_at = run.started_at if run else None
-    stale = (
-        run_at is None
-        or now - (run_at if run_at.tzinfo else run_at.replace(tzinfo=UTC)) > STALE_AFTER
-    )
+    operation = await operate.status_document(sessions, now=now)
+    run = operation["last_check"]
+    stale = run is None or now - datetime.fromisoformat(run["started_at"]) > STALE_AFTER
     return {
         "available": True,
         "generated_at": now.isoformat(),
@@ -294,21 +323,12 @@ async def overview(sessions: async_sessionmaker[AsyncSession], *, now: datetime)
         "minimums": rk.MINIMUMS,
         "fdr_q": rk.FDR_Q,
         "views": rk.VIEWS,
-        "last_run": None
-        if run is None
-        else {
-            "run_id": str(run.run_id),
-            "started_at": _iso(run.started_at),
-            "finished_at": _iso(run.finished_at),
-            "state": run.state,
-            "trigger": run.trigger,
-            "computed": run.computed,
-            "failed": run.failed,
-            "remaining_stale": run.remaining_stale,
-            "seconds": run.seconds,
-        },
+        "last_run": run,
+        "operation": operation,
         "stale": stale,
-        "stale_rule": f"no analytics run in the last {int(STALE_AFTER.total_seconds() // 3600)} h",
+        "stale_rule": (
+            f"Kein Analyselauf in den letzten {int(STALE_AFTER.total_seconds() // 3600)} Stunden"
+        ),
         "series": {
             "days": days,
             "new_traders_by_day": {str(d): int(c) for d, c in traders_by_day},
@@ -335,8 +355,8 @@ async def overview(sessions: async_sessionmaker[AsyncSession], *, now: datetime)
         "cost_model_at": _iso(cost_at),
         "discovery": {"markets_by_state": discovery, "newest_market_at": _iso(newest_market)},
         "label": (
-            "OBSERVED: recorded trades in the mints the discovery watched since 2026-12-21; "
-            "no portfolio return, no trading advice"
+            "Beobachtet: aufgezeichnete Trades in den Märkten, die die Discovery seit dem "
+            "21.12.2026 gesehen hat; keine Portfolio-Rendite, keine Handelsempfehlung"
         ),
     }
 
@@ -534,7 +554,15 @@ async def wallet(sessions: async_sessionmaker[AsyncSession], address: str) -> di
                 .limit(30)
             )
         ).all()
-    detail = row.detail or {}
+    detail = dict(row.detail or {})
+    shown = dict(detail.get("behaviour") or {})
+    # Rows computed before the texts were German keep their stored evidence.
+    shown["profiles"] = [
+        {**p, "rule": PROFILE_RULES.get(str(p.get("profile")), p.get("rule"))}
+        for p in shown.get("profiles") or []
+    ]
+    if detail.get("behaviour"):
+        detail["behaviour"] = shown
     dims = detail.get("dimensions") or {}
     missing = sorted(
         {m for d in dims.values() for m in (d.get("missing") or [])}
@@ -564,7 +592,7 @@ async def wallet(sessions: async_sessionmaker[AsyncSession], address: str) -> di
                 "members": h.members,
                 "strength": h.strength,
                 "evidence": h.evidence,
-                "counter": h.counter,
+                "counter": rel.COUNTER.get(h.kind, h.counter),
                 "current": h.current,
                 "first_seen_at": _iso(h.first_seen_at),
             }
@@ -580,7 +608,7 @@ async def wallet(sessions: async_sessionmaker[AsyncSession], address: str) -> di
             }
             for s in snapshots
         ],
-        "label": "OBSERVED and HYPOTHETICAL values are labelled; no trading advice",
+        "label": "Beobachtete und hypothetische Werte sind gekennzeichnet; keine Handelsempfehlung",
     }
 
 
@@ -655,11 +683,13 @@ async def relation_graph(
                 "members": h.members,
                 "strength": h.strength,
                 "evidence": h.evidence,
-                "counter": h.counter,
+                "counter": rel.COUNTER.get(h.kind, h.counter),
             }
             for h in hints
         ],
-        "label": "hints with sources and counter-arguments; no statement about control or identity",
+        "label": (
+            "Hinweise mit Quellen und Gegenargumenten; keine Aussage über Kontrolle oder Identität"
+        ),
     }
 
 
@@ -726,12 +756,13 @@ async def validation(
             "horizons_hours": list(vd.HORIZONS_HOURS),
             "market_sources": list(vd.MARKET_SOURCES),
             "independence": (
-                "only positions opened after the snapshot, only market-wide stream recordings "
-                "(enrichment data favours the picked wallets and is left out)"
+                "Es zählen nur Positionen, die nach dem Snapshot eröffnet wurden, und nur "
+                "marktweite Stream-Aufzeichnungen (Anreicherungsdaten bevorzugen die "
+                "ausgewählten Wallets und bleiben außen vor)."
             ),
             "exploratory_note": (
-                "historical in-sample figures (ranking, metrics) are exploratory; only the "
-                "forward check after a snapshot is a validation"
+                "Historische Werte (Rangliste, Kennzahlen) sind explorativ; nur die Prüfung "
+                "nach einem Snapshot ist eine Validierung."
             ),
         },
     }

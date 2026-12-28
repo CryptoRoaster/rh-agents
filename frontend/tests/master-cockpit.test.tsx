@@ -350,7 +350,7 @@ const OVERVIEW = {
 };
 
 describe("Solana Intelligence im Dashboard", () => {
-  it("zeigt den aufgezeichneten Lauf als echte Daten und verlinkt alle sechs Bereiche", async () => {
+  it("zeigt den aufgezeichneten Lauf als echte Daten und verlinkt alle sieben Bereiche", async () => {
     const fetch = vi.fn(
       async () => new Response(JSON.stringify(OVERVIEW), { status: 200 }),
     );
@@ -376,6 +376,7 @@ describe("Solana Intelligence im Dashboard", () => {
       "/solana",
       "/solana/token",
       "/solana/wallets",
+      "/solana/strategy-research",
       "/solana/rug",
       "/solana/monitoring",
       "/solana/system",

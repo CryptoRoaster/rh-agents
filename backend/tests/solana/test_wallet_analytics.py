@@ -658,7 +658,7 @@ async def test_views_say_when_the_schema_is_older(tmp_path):
         async with engine.begin() as connection:
             await migrate(connection, check=_no_check)
             await connection.execute(
-                t.schema_versions.delete().where(t.schema_versions.c.version == 10)
+                t.schema_versions.delete().where(t.schema_versions.c.version >= 10)
             )
             assert await schema_version(connection) == 9
         found = await views.overview(async_sessionmaker(engine), now=T0)
@@ -667,8 +667,8 @@ async def test_views_say_when_the_schema_is_older(tmp_path):
         await engine.dispose()
 
 
-def test_schema_v10_is_the_newest_migration():
-    assert len(MIGRATIONS) == 10 and MIGRATIONS[-1].version == 10
+def test_schema_v11_is_the_newest_migration():
+    assert len(MIGRATIONS) == 11 and MIGRATIONS[-1].version == 11
 
 
 # --- activation and controller cycle -----------------------------------------------

@@ -190,6 +190,12 @@ class WalletViews:
 
         return await getattr(analytics_views, method)(self.sessions, **query)
 
+    async def research(self, method: str, *args: Any, **query: Any) -> Any:
+        """The strategy research (schema v11, read only; starts no run)."""
+        from src.solana.wallets.research import views as research_views
+
+        return await getattr(research_views, method)(self.sessions, *args, **query)
+
     async def operation(self) -> dict[str, Any]:
         from src.solana.wallets import operationviews
 

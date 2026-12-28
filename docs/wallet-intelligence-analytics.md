@@ -191,3 +191,22 @@ what it may read. No field grants or approves anything.
 
 Real snapshot (3136 wallets, 13 620 trades, PostgreSQL): a full pass 7–9 s.
 Normal operation recomputes only stale wallets; the dashboard never computes.
+
+## Populations
+
+The page and the API use one definition per word:
+
+| Term | Meaning |
+| --- | --- |
+| registered | every address the memory knows, traders or not |
+| traders | addresses with at least one recorded trade |
+| active | traders with a trade in the last 24 h |
+| analysed | traders with a computed profile |
+| evaluable | analysed with at least one closed position |
+| FIFO sufficient | at least 10 closed positions, at least 90 % of the sales matched |
+| lifecycle sufficient | FIFO sufficient **and** no open enrichment work for the wallet |
+| qualified | meets every minimum of the ranking |
+| validated | qualified, and confirmed by later data |
+
+Activation, last check and last real computation are three different times: a
+check without changed wallets computes nothing.

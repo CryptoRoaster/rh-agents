@@ -13,6 +13,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { apiNote, duration, num, plain, short, when } from "@/lib/cockpit";
 import {
   INTEL_PAGE,
@@ -31,7 +33,9 @@ import {
   type IntelView,
   type IntelWallet,
 } from "@/lib/solana";
+import { DEFAULTS } from "@/lib/strategy";
 import { useRead } from "./shell";
+import { WalletResearch } from "./strategy/wallets";
 import {
   Details,
   Empty,
@@ -235,7 +239,13 @@ function Copy({ value }: { value: string }) {
 
 export function WalletIntelligence() {
   const overview = useRead<IntelOverview>("wallets/intelligence");
-  const [selected, setSelected] = useState<string | null>(null);
+  // A strategy result opens a wallet here and names the way back to its filters.
+  const params = useSearchParams();
+  const asked = params?.get("wallet") ?? "";
+  const back = params?.get("zurueck") ?? "";
+  const [selected, setSelected] = useState<string | null>(
+    isSolanaAddress(asked) ? asked : null,
+  );
   const [compare, setCompare] = useState<string[]>([]);
   const toggle = (address: string) =>
     setCompare((current) =>
@@ -248,6 +258,17 @@ export function WalletIntelligence() {
       {(data) =>
         data.available ? (
           <>
+            {back.startsWith("/solana/strategy-research") ? (
+              <p className="ck-note">
+                <Link href={back}>← Zurück zu Strategy Research</Link>
+              </p>
+            ) : (
+              <p className="ck-note">
+                <Link href="/solana/strategy-research">
+                  Strategieforschung: Nachahmung, Konsens und Marktmuster →
+                </Link>
+              </p>
+            )}
             <OverviewPanel data={data} />
             <RankingPanel
               data={data}
@@ -286,6 +307,20 @@ export function WalletIntelligence() {
     </Read>
   );
 }
+
+type RunView = OverviewData["operation"]["last_check"];
+
+function runText(run: RunView): string {
+  if (!run) return "noch keine";
+  return `${when(run.started_at)} · ${RUN_STATES[run.state] ?? plain(run.state, 20)} · ${num(run.changed)} geändert, ${num(run.computed)} berechnet, ${num(run.failed)} Fehler · ${run.seconds ?? "?"} s`;
+}
+
+const RUN_STATES: Record<string, string> = {
+  COMPLETED: "abgeschlossen",
+  PARTIAL: "teilweise",
+  FAILED: "fehlgeschlagen",
+  RUNNING: "läuft",
+};
 
 // --- overview --------------------------------------------------------------------------
 
@@ -380,9 +415,9 @@ function OverviewPanel({ data }: { data: OverviewData }) {
           evidence="measured"
         />
       </Figures>
-      <Details summary="Was „auswertbar“ bedeutet: vier Begriffe, vier Zahlen">
+      <Details summary="Was die Zahlen zählen: Begriffe und Regeln">
         <Table
-          caption="Begriffe der Auswertbarkeit"
+          caption="Begriffe und ihre Anzahl"
           head={[
             { text: "Begriff" },
             { text: "Regel" },
@@ -404,10 +439,16 @@ function OverviewPanel({ data }: { data: OverviewData }) {
       <Facts
         items={[
           [
-            "Letzter Analyselauf",
-            data.last_run
-              ? `${when(data.last_run.started_at)} · ${plain(data.last_run.state, 20)} · ${num(data.last_run.computed)} berechnet · ${num(data.last_run.failed)} Fehler · ${data.last_run.seconds ?? "?"} s`
-              : "noch keiner",
+            "Aktivierung",
+            data.operation.enabled
+              ? `aktiv seit ${when(data.operation.activated_at)}`
+              : "nicht aktiv",
+          ],
+          ["Letzte Prüfung", runText(data.operation.last_check)],
+          ["Letzte Berechnung", runText(data.operation.last_computation)],
+          [
+            "Ausstehend",
+            `${num(data.operation.pending)} Wallets · ${num(data.operation.errors)} mit Fehler · nächste Prüfung ${data.operation.next_at ? when(data.operation.next_at) : "nicht geplant"}`,
           ],
           [
             "Discovery",
@@ -832,7 +873,22 @@ function DetailPanel({
       <Read polled={found} what="Wallet-Detail">
         {(data) =>
           data.available ? (
-            <WalletDetail data={data} />
+            <>
+              <WalletDetail data={data} />
+              <section aria-labelledby="intel-research">
+                <h3 id="intel-research">Strategieforschung (hypothetisch)</h3>
+                <p className="ck-note">
+                  <Link
+                    href={`/solana/strategy-research?panel=wallet:${address}`}
+                  >
+                    In Strategy Research öffnen →
+                  </Link>
+                </p>
+                <div className="sr">
+                  <WalletResearch address={address} filters={DEFAULTS} />
+                </div>
+              </section>
+            </>
           ) : (
             <Empty>{apiNote(data.reason, 200)}</Empty>
           )

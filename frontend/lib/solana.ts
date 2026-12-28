@@ -1044,6 +1044,12 @@ const ALLOWED = [
   /^wallets\/intelligence$/,
   /^wallets\/intelligence\/(ranking|compare|relations|validation|contract|costs)$/,
   new RegExp(`^wallets/intelligence/wallet/${BASE58}$`),
+  // The strategy research (wallet schema v11, persisted, read only).
+  /^strategy-research$/,
+  /^strategy-research\/(sensitivity|patterns|validation|methodology|signals|wallets)$/,
+  /^strategy-research\/strategy\/[A-Z]$/,
+  /^strategy-research\/signal\/[0-9a-f]{64}$/,
+  new RegExp(`^strategy-research/wallet/${BASE58}$`),
   /^wallet-incidents$/,
   // Per-run intelligence views (read-only).
   /^runs$/,
@@ -1104,6 +1110,32 @@ const QUERY: Record<string, RegExp> = {
   addresses: /^[1-9A-HJ-NP-Za-km-z]{32,44}(,[1-9A-HJ-NP-Za-km-z]{32,44}){0,4}$/,
 };
 
+// The strategy research has its own value lists for names the launch and trader
+// views use differently (phase, quality, profile): a dropped filter would show
+// figures the page does not ask for.
+const RESEARCH_QUERY: Record<string, RegExp> = {
+  period: /^(24h|7d|14d|30d|90d|all)$/,
+  delay: /^(5|15|30|60|120)$/,
+  size: /^0\.(01|05|1|10|25|5|50)$/,
+  cost: /^(none|standard|stress)$/,
+  exit: /^(T30|T60|T120|T300|RISK|STAGED|TRAIL|FADE|CREATOR|WALLET)$/,
+  security: /^(proven|theoretical)$/,
+  sample: /^(all|common)$/,
+  phase: /^(all|dev|forward)$/,
+  quality: /^(all|linked)$/,
+  profile:
+    /^(any|EARLY_LAUNCH|POST_CHECK_ENTRY|MOMENTUM|BREAKOUT|PULLBACK|SCALPING|STAGED_ENTRY|LONGER_HOLD|CREATOR_RELATED|AUTOMATED_PATTERN)$/,
+  age: /^(any|lt5m|5to60m|gt60m|unknown)$/,
+  liquidity: /^(any|lt5|5to20|gt20)$/,
+  market_phase: /^(any|EARLY_CURVE|MID_CURVE|LATE_CURVE)$/,
+  variant: /^[A-Z0-9_]{1,24}$/,
+  show: /^(all|counted|excluded|open|unknown)$/,
+  token: /^[1-9A-HJ-NP-Za-km-z]{1,44}$/,
+  lead: /^[1-9A-HJ-NP-Za-km-z]{1,44}$/,
+  limit: /^\d{1,3}$/,
+  offset: /^\d{1,6}$/,
+};
+
 // Read-only boundary: GET only (the route exports nothing else), a fixed path
 // allowlist, validated query values, loopback-style base URL without credentials.
 export function solanaTarget(
@@ -1121,8 +1153,9 @@ export function solanaTarget(
   )
     return null;
   const url = new URL(`/api/solana/${joined}`, base);
+  const rules = joined.startsWith("strategy-research") ? RESEARCH_QUERY : QUERY;
   for (const [key, value] of search) {
-    const rule = QUERY[key];
+    const rule = rules[key];
     if (rule && rule.test(value)) url.searchParams.set(key, value);
   }
   return url;
@@ -2110,6 +2143,19 @@ export type IntelRow = {
 
 type Unavailable = { available: false; reason: string };
 
+export interface IntelRunView {
+  run_id: string;
+  started_at: string;
+  finished_at: string | null;
+  state: string;
+  trigger: string;
+  changed: number;
+  computed: number;
+  failed: number;
+  remaining_stale: number;
+  seconds: number | null;
+}
+
 export type IntelOverview =
   | Unavailable
   | {
@@ -2140,6 +2186,18 @@ export type IntelOverview =
         remaining_stale: number;
         seconds: number | null;
       } | null;
+      operation: {
+        enabled: boolean;
+        activated_at: string | null;
+        activated_by: string | null;
+        last_check: IntelRunView | null;
+        last_success: IntelRunView | null;
+        last_computation: IntelRunView | null;
+        pending: number;
+        errors: number;
+        next_at: string | null;
+        newest_import_at: string | null;
+      };
       stale: boolean;
       stale_rule: string;
       series: {

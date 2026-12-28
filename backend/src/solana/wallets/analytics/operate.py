@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from src.solana.wallets import sql as t
 from src.solana.wallets.analytics import costmodel
 from src.solana.wallets.analytics import runner as rn
+from src.solana.wallets.research.operate import research_cycle
 
 ACTIVATION_KEY: Final = "activation"
 COST_MODEL_EVERY: Final = timedelta(hours=1)
@@ -37,6 +38,9 @@ LIMITS: Final = {
     "time_budget_seconds": (5, 900),
     "interval_seconds": (300, 86_400),
 }
+
+
+RUN_STATES: Final = ("COMPLETED", "PARTIAL", "FAILED", "RUNNING")
 
 
 class ActivationRefused(ValueError):
@@ -143,11 +147,73 @@ async def _last_run(sessions: async_sessionmaker[AsyncSession]) -> datetime | No
         value = (
             await session.execute(
                 select(func.max(t.analytics_runs.c.started_at)).where(
-                    t.analytics_runs.c.state.in_(("COMPLETED", "PARTIAL", "FAILED", "RUNNING"))
+                    t.analytics_runs.c.state.in_(RUN_STATES)
                 )
             )
         ).scalar()
     return None if value is None else _utc(value)
+
+
+async def status_document(
+    sessions: async_sessionmaker[AsyncSession], *, now: datetime
+) -> dict[str, Any]:
+    """The analytics' operating state, read from its own records: what the last
+    check and the last real computation did, what is pending, what comes next.
+    Activation entries (`OPERATOR:*`) are audit rows, not runs."""
+    ar, wa = t.analytics_runs, t.wallet_analytics
+    active = await activation(sessions)
+
+    def view(row: Any) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        return {
+            "run_id": str(row.run_id),
+            "started_at": _utc(row.started_at).isoformat(),
+            "finished_at": None if row.finished_at is None else _utc(row.finished_at).isoformat(),
+            "state": row.state,
+            "trigger": row.trigger,
+            "changed": row.marked_stale,
+            "computed": row.computed,
+            "failed": row.failed,
+            "remaining_stale": row.remaining_stale,
+            "seconds": row.seconds,
+        }
+
+    async with sessions() as session:
+        runs = select(ar).where(ar.c.state.in_(RUN_STATES)).order_by(ar.c.started_at.desc())
+        newest = (await session.execute(runs.limit(1))).first()
+        success = (
+            await session.execute(runs.where(ar.c.state.in_(("COMPLETED", "PARTIAL"))).limit(1))
+        ).first()
+        worked = (
+            await session.execute(
+                runs.where(ar.c.state.in_(("COMPLETED", "PARTIAL")), ar.c.computed > 0).limit(1)
+            )
+        ).first()
+        pending = await session.scalar(
+            select(func.count()).select_from(wa).where(wa.c.stale.is_(True))
+        )
+        errors = await session.scalar(
+            select(func.count()).select_from(wa).where(wa.c.error.is_not(None))
+        )
+        newest_import = await session.scalar(select(func.max(t.trades.c.imported_at)))
+    terms = {**DEFAULTS, **((active or {}).get("terms") or {})}
+    enabled = bool(active and active.get("enabled"))
+    due = None
+    if enabled and newest is not None:
+        due = _utc(newest.started_at) + timedelta(seconds=int(terms["interval_seconds"]))
+    return {
+        "enabled": enabled,
+        "activated_at": (active or {}).get("since"),
+        "activated_by": (active or {}).get("operator"),
+        "last_check": view(newest),
+        "last_success": view(success),
+        "last_computation": view(worked),
+        "pending": int(pending or 0),
+        "errors": int(errors or 0),
+        "next_at": None if due is None else max(due, now).isoformat(),
+        "newest_import_at": None if newest_import is None else _utc(newest_import).isoformat(),
+    }
 
 
 async def cycle(
@@ -191,10 +257,25 @@ async def cycle(
 
 
 async def analytics_cycle(controller: Any, *, budget_sessions: Any = None) -> None:
-    """The controller's side task body: one cycle, its status, its journal line."""
+    """The controller's side task body: the analytics, then the research.
+
+    Each fails alone: an analytics fault still reaches the controller, but only
+    after the research had its turn, and the research reports its own faults.
+    """
+    try:
+        await _analytics(controller, budget_sessions)
+    finally:
+        await research_cycle(controller)
+
+
+async def _analytics(controller: Any, budget_sessions: Any) -> None:
     now = controller.clock()
     result = await cycle(controller.wallet_sessions, budget_sessions, now=now)
-    controller.analytics_status = {"at": now.isoformat(), **result}
+    controller.analytics_status = {
+        "at": now.isoformat(),
+        "state": result["state"],
+        **await status_document(controller.wallet_sessions, now=now),
+    }
     if result["state"] == "RAN":
         run = result["run"]
         controller.journal(
@@ -218,4 +299,5 @@ __all__ = [
     "cycle",
     "disable",
     "enable",
+    "status_document",
 ]

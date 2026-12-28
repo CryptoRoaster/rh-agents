@@ -1384,9 +1384,9 @@ async def _aggregates(
 
 
 VALIDATED_RULE: Final = (
-    "in TOP of a snapshot whose 7- or 30-day forward check was EVALUATED with TOP's median "
-    "above both the random and the active control, and the wallet itself closed >= 3 forward "
-    "positions with a positive net (market recordings only)"
+    "in der Top-Gruppe eines Snapshots, dessen 7- oder 30-Tage-Prüfung ausgewertet wurde und "
+    "deren Median über Zufalls- und Aktivitäts-Kontrollgruppe liegt; die Wallet selbst schloss "
+    "danach mindestens 3 Positionen mit positivem Netto (nur marktweite Aufzeichnungen)"
 )
 
 

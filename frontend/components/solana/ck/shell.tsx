@@ -12,6 +12,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Activity,
   Coins,
+  FlaskConical,
   Gauge,
   LayoutDashboard,
   RefreshCw,
@@ -33,6 +34,11 @@ export const AREAS = [
   { href: "/solana", title: "Übersicht", icon: LayoutDashboard },
   { href: "/solana/token", title: "Token Discovery", icon: Gauge },
   { href: "/solana/wallets", title: "Wallet Intelligence", icon: Wallet },
+  {
+    href: "/solana/strategy-research",
+    title: "Strategy Research",
+    icon: FlaskConical,
+  },
   { href: "/solana/rug", title: "Rug Intelligence", icon: ShieldAlert },
   { href: "/solana/monitoring", title: "Monitoring", icon: Activity },
   { href: "/solana/system", title: "System & Budget", icon: Coins },
@@ -97,6 +103,9 @@ export function CockpitShell({ children }: { children: ReactNode }) {
       (item) => item.href !== "/solana" && pathname.startsWith(item.href),
     ) ??
     AREAS[0];
+  // The research reads the wallet memory, never an observation run: no run
+  // selection and no observer mode; the page names its own data state.
+  const research = area.href === "/solana/strategy-research";
   const value = useMemo(
     () => ({ run, version, reload, catalog: ready }),
     [run, version, reload, ready],
@@ -124,10 +133,16 @@ export function CockpitShell({ children }: { children: ReactNode }) {
                   <Link href="/">rh/agents</Link>{" "}
                   <span aria-hidden="true">/</span> Solana Intelligence
                 </p>
-                <h1>{paper ? PAPER.title : area.title}</h1>
+                {research ? (
+                  <p className="ck-crumb">
+                    <strong>Wallet Intelligence</strong> › Strategieanalyse
+                  </p>
+                ) : (
+                  <h1>{paper ? PAPER.title : area.title}</h1>
+                )}
               </div>
               <div className="ck-top-tools">
-                {paper ? null : (
+                {paper || research ? null : (
                   <label className="ck-field">
                     Lauf
                     <select
@@ -152,7 +167,7 @@ export function CockpitShell({ children }: { children: ReactNode }) {
                     </select>
                   </label>
                 )}
-                {paper ? null : (
+                {paper || research ? null : (
                   <span id="ck-run-hint" className="ck-sr">
                     Die Auswahl gilt für alle Bereiche. Ohne Auswahl wird der
                     neueste Lauf gezeigt; Läufe werden nie stillschweigend
@@ -188,7 +203,7 @@ export function CockpitShell({ children }: { children: ReactNode }) {
               </p>
             </nav>
             <main id="ck-main" className="ck-main" tabIndex={-1}>
-              {area.href === "/solana/wallets" ? (
+              {research ? null : area.href === "/solana/wallets" ? (
                 // The discovery runs' data mode is history here: the wallet
                 // memory has its own controller status (top of the page).
                 <details className="ck-history" data-ck="discovery-history">

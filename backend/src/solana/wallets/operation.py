@@ -40,6 +40,19 @@ def day_approval_id(series_id: str, now: datetime) -> str:
     return f"{series_id}_D{now:%Y%m%d}"
 
 
+MAX_DAY_APPROVALS: Final = 48  # continuations of one day: a crash loop ends here
+
+
+def continued_id(day_id: str, number: int) -> str:
+    return day_id if number == 1 else f"{day_id}R{number}"
+
+
+def number_of(day_id: str, approval_id: str) -> int:
+    """1 for the day's first approval, 2.. for its continuations."""
+    rest = approval_id.removeprefix(day_id)
+    return int(rest[1:]) if rest else 1
+
+
 def next_midnight(now: datetime) -> datetime:
     tomorrow = now.date() + timedelta(days=1)
     return datetime(tomorrow.year, tomorrow.month, tomorrow.day, tzinfo=UTC)
@@ -100,13 +113,42 @@ class DiscoveryLedger:
     def _terms(self) -> dict[str, Any]:
         return dict(self.terms or self.controller.terms.get("discovery") or {})
 
-    async def _approval(self, budget: SharedBudget, now: datetime) -> str | None:
+    async def _day(self, budget: SharedBudget, now: datetime) -> list[tuple[int, dict[str, Any]]]:
+        """The day's approvals in order: the first and its continuations."""
+        from src.solana.wallets.enrichseries import DISCOVERY_DAY_PATTERN
+
+        day_id = day_approval_id(self.controller.series_id, now)
+        return sorted(
+            (
+                (number_of(day_id, str(row["approval_id"])), dict(row))
+                for row in await budget.approvals_with_prefix(day_id)
+                if DISCOVERY_DAY_PATTERN.fullmatch(str(row["approval_id"]))
+            ),
+            key=lambda item: item[0],
+        )
+
+    async def _approval(self, budget: SharedBudget, now: datetime, day_used: int) -> str | None:
+        """Today's open approval. A stop consumes it (`close_day`); the next
+        start the same day continues with a new one over what is left of the
+        day's limit, so a restart neither ends the day nor adds to it. A
+        revoked approval is an operator's decision and is not continued."""
         from src.solana.wallets.enrichseries import DISCOVERY_SCOPE, ORDER
 
-        approval_id = day_approval_id(self.controller.series_id, now)
-        info = await budget.approval(approval_id)
+        day_id = day_approval_id(self.controller.series_id, now)
+        existing = await self._day(budget, now)
+        number, info = existing[-1] if existing else (1, None)
+        if any(row["state"] == ApprovalState.REVOKED for _, row in existing):
+            return None
+        if info is not None and info["state"] == ApprovalState.CONSUMED:
+            number, info = number + 1, None
+            if number > MAX_DAY_APPROVALS:
+                return None
+        approval_id = continued_id(day_id, number)
         terms = self._terms()
+        left = int(terms["day_credit_limit"]) - day_used
         if info is None:
+            if left <= 0:
+                return None
             ends = next_midnight(now)
             await budget.issue(
                 ApprovalSpec(
@@ -116,8 +158,8 @@ class DiscoveryLedger:
                     methods=(dc.WS_METHOD,),
                     max_duration_seconds=max(1, int((ends - now).total_seconds())),
                     wallet_limit=0,
-                    request_limit=int(terms["day_credit_limit"]) // dc.SESSION_RESERVED + 1,
-                    credit_limit=int(terms["day_credit_limit"]),
+                    request_limit=left // dc.SESSION_RESERVED + 1,
+                    credit_limit=left,
                     starts_at=now,
                     ends_at=ends,
                     issued_by=OPERATOR,
@@ -174,11 +216,16 @@ class DiscoveryLedger:
             used = {
                 (str(c["kind"]), str(c["key"])): int(c["reserved_used"]) for c in status["counters"]
             }
-            approval_id = day_approval_id(controller.series_id, now)
+            day_id = day_approval_id(controller.series_id, now)
+            day_used = sum(
+                used.get(("APPROVAL", str(r["approval_id"])), 0)
+                for r in days
+                if str(r["approval_id"]).startswith(day_id)
+            )
             caps = discovery_caps(
                 status,
                 self._terms(),
-                approval_used=used.get(("APPROVAL", approval_id), 0),
+                approval_used=day_used,
                 series_used=sum(used.get(("APPROVAL", str(r["approval_id"])), 0) for r in days),
                 now=now,
             )
@@ -186,7 +233,7 @@ class DiscoveryLedger:
             if caps[self.binding] < credits:
                 self.last_refusal = f"CAP:{self.binding}"
                 return None
-            opened = await self._approval(budget, now)
+            opened = await self._approval(budget, now, day_used)
             if opened is None:
                 self.last_refusal = "DAY_APPROVAL_NOT_ACTIVE"
                 return None
@@ -240,11 +287,10 @@ class DiscoveryLedger:
         """At the controller's end: today's discovery approval is consumed (no
         approval of a stopped series stays open)."""
         budget = self.controller.budget_factory()
-        approval_id = day_approval_id(self.controller.series_id, self.controller.clock())
         with contextlib.suppress(BudgetRefused, ValueError):
-            info = await budget.approval(approval_id)
-            if info is not None and info["state"] == ApprovalState.ACTIVE:
-                await budget.finish(approval_id, actor=OPERATOR)
+            for _, info in await self._day(budget, self.controller.clock()):
+                if info["state"] == ApprovalState.ACTIVE:
+                    await budget.finish(str(info["approval_id"]), actor=OPERATOR)
 
 
 async def run_discovery(controller: "Controller", *, key_file: Path) -> None:

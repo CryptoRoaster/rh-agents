@@ -901,3 +901,11 @@
 .ck-intel-address {
   word-break: break-all;
 }
+.ck-crumb {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.ck-crumb strong {
+  color: var(--text-primary);
+}

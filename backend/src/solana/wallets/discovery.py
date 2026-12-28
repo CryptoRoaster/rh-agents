@@ -69,7 +69,7 @@ from src.solana.wallets.address import (
     curve_point,
 )
 from src.solana.wallets.rules import CHAIN, EvidenceType, Verification, WalletRole
-from src.solana.wallets.sql import discovery_days, discovery_markets, trades
+from src.solana.wallets.sql import discovery_days, discovery_markets, market_watches, trades
 from src.solana.wallets.store import (
     EvidenceSpec,
     RoleSpec,
@@ -273,6 +273,8 @@ class Watch:
     new_traders: int = 0
     graduated: bool = False
     subscription: int | None = None
+    confirmed_at: datetime | None = None  # the subscription was acknowledged
+    blind_at: datetime | None = None  # a trade of it could not be decoded
 
 
 def watch_due_end(watch: Watch, now: datetime, *, watches_before: int) -> str | None:
@@ -747,6 +749,48 @@ async def end_watch(
     return state, reason
 
 
+async def record_watch(
+    sessions: async_sessionmaker[AsyncSession],
+    watch: Watch,
+    end: str,
+    *,
+    source_key: str,
+    last_frame_at: datetime | None,
+    now: datetime,
+    fixture: bool = False,
+) -> bool:
+    """The interval in which every trade of the market was received (schema v11):
+    from the acknowledged subscription to the connection's last frame, or to the
+    first trade that could not be decoded. The research reads it to know that a
+    market was silent, not unobserved. False when nothing was proven."""
+    start = watch.confirmed_at
+    ends = [t for t in (last_frame_at, watch.blind_at) if t is not None]
+    if start is None or last_frame_at is None or min(ends) <= start:
+        return False
+    key = hashlib.sha256(
+        f"{CHAIN}|{watch.mint}|{source_key}|{start.isoformat()}".encode()
+    ).hexdigest()
+    async with sessions.begin() as session:
+        return await insert_ignore(
+            session,
+            market_watches,
+            {
+                "watch_key": key,
+                "chain": CHAIN,
+                "mint": watch.mint,
+                "source_key": source_key[:80],
+                "subscribed_at": start,
+                "ended_at": min(ends),
+                "end_reason": end[:40],
+                "messages": watch.messages,
+                "trades": watch.trades,
+                "recorded_at": now,
+                "is_fixture": fixture,
+            },
+            ["watch_key"],
+        )
+
+
 async def release_watching(sessions: async_sessionmaker[AsyncSession], now: datetime) -> int:
     """At start: markets a crashed run left WATCHING rest (looked at again)."""
     async with sessions.begin() as session:
@@ -862,6 +906,7 @@ class TradeWatcher:
         self.failures = 0
         self.request_id = 100
         self.watches_before: dict[str, int] = {}
+        self.last_frame_at: datetime | None = None
 
     # one connection --------------------------------------------------------------
 
@@ -941,6 +986,7 @@ class TradeWatcher:
         decoded = decode_notification(result, received)
         if decoded.rejects:
             self.status.errors["TRADE_DECODE_FAILED"] += len(decoded.rejects)
+            watch.blind_at = watch.blind_at or received
         for trade in decoded.trades:
             if trade.mint != mint:
                 continue  # an event of another market in the same transaction
@@ -1000,6 +1046,18 @@ class TradeWatcher:
         self.watches.pop(watch.mint, None)
         self.status.watching = sorted(self.watches)
         await end_watch(self.sessions, watch, end, now)
+        try:
+            await record_watch(
+                self.sessions,
+                watch,
+                end,
+                source_key=self.source.source_key,
+                last_frame_at=self.last_frame_at,
+                now=now,
+                fixture=self.fixture,
+            )
+        except Exception:  # noqa: BLE001 - research evidence only: the discovery goes on
+            self.status.errors["WATCH_NOT_RECORDED"] += 1
 
     async def _end_all(self, end: str) -> None:
         now = self.clock()
@@ -1017,6 +1075,7 @@ class TradeWatcher:
             return "BUDGET"
         received = 0
         self.messages = 0
+        self.last_frame_at = None
         outcome = "ENDED"
         connection: WsConnectionLike | None = None
         try:
@@ -1042,6 +1101,7 @@ class TradeWatcher:
                 now = self.clock()
                 if frame is not None:
                     last_frame = self.monotonic()
+                    self.last_frame_at = now
                     size = len(frame.encode() if isinstance(frame, str) else frame)
                     received += size
                     self.status.session_bytes = received
@@ -1111,6 +1171,7 @@ class TradeWatcher:
             return
         if watch is not None:
             watch.subscription = result
+            watch.confirmed_at = self.clock()
             self.by_subscription[result] = mint
 
     async def run(self) -> None:
