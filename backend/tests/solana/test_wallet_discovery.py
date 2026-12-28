@@ -853,6 +853,48 @@ async def test_the_discovery_reserves_per_connection_under_its_day_approval_and_
     assert closed is not None and closed["state"] == ApprovalState.CONSUMED
 
 
+async def test_a_restart_continues_the_day_within_its_unchanged_limit(
+    tmp_path, wallet_sessions, ledger_db
+):
+    """2026-12-27 and 28: a controlled stop consumed the day's approval, and the
+    trade recording stayed off until midnight although budget was left."""
+    rig = await continuous_rig(tmp_path, wallet_sessions, ledger_db, discovery_day_credits=480)
+    controller = continuous_controller(rig)
+    await controller._series()
+    day_id = op.day_approval_id(SERIES, rig.clock())
+    taken = 0
+    for number in (1, 2, 3):  # start, stop, start, stop, start, stop
+        gate = op.DiscoveryLedger(controller)
+        assert await gate.reserve_session(dc.SESSION_RESERVED) is not None, gate.last_refusal
+        taken += 1
+        opened = await rig.budget.approval(op.continued_id(day_id, number))
+        assert opened is not None and opened["state"] == ApprovalState.ACTIVE
+        assert opened["credit_limit"] == 480 - (taken - 1) * dc.SESSION_RESERVED
+        await gate.close_day()
+        closed = await rig.budget.approval(op.continued_id(day_id, number))
+        assert closed is not None and closed["state"] == ApprovalState.CONSUMED
+    gate = op.DiscoveryLedger(controller)
+    while await gate.reserve_session(dc.SESSION_RESERVED) is not None:
+        taken += 1
+    # the same bound as without a restart: 5 × 41 ≤ 220 paced < 6 × 41
+    assert taken == 5 and gate.last_refusal == "CAP:PACED"
+    assert await es.series_in_force(rig.budget, other_than="RH_WALLET_ENRICHMENT_SERIES_04") == [
+        SERIES
+    ]  # a continuation is no series of its own
+
+
+async def test_a_revoked_day_is_not_continued(tmp_path, wallet_sessions, ledger_db):
+    rig = await continuous_rig(tmp_path, wallet_sessions, ledger_db, discovery_day_credits=480)
+    controller = continuous_controller(rig)
+    await controller._series()
+    gate = op.DiscoveryLedger(controller)
+    assert await gate.reserve_session(dc.SESSION_RESERVED) is not None
+    day_id = op.day_approval_id(SERIES, rig.clock())
+    await rig.budget.finish(day_id, actor="operator", state=ApprovalState.REVOKED)
+    assert await op.DiscoveryLedger(controller).reserve_session(dc.SESSION_RESERVED) is None
+    assert await rig.budget.approval(op.continued_id(day_id, 2)) is None
+
+
 # --- the trade watcher over a fake socket ------------------------------------------------------
 
 

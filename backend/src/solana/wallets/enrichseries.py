@@ -108,7 +108,8 @@ SERIES_PATTERN: Final = re.compile(_ID)
 OPERATION_PATTERN: Final = re.compile(r"RH_WALLET_OPERATION_[0-9]{2}")
 APPROVAL_PREFIXES: Final = ("RH_WALLET_ENRICHMENT_SERIES_", "RH_WALLET_OPERATION_")
 # A continuous series' discovery day approval (it ends with its UTC day).
-DISCOVERY_DAY_PATTERN: Final = re.compile(rf"({_ID})_D([0-9]{{8}})")
+# A day continued after a restart carries a counter: _D20261228R2.
+DISCOVERY_DAY_PATTERN: Final = re.compile(rf"({_ID})_D([0-9]{{8}})(?:R([0-9]{{1,2}}))?")
 # A series numbers its windows (W001..W999); the operation names them by UTC
 # day and number (W<YYYYMMDD><NN>), so its ids never run out and a month's
 # windows are one prefix.
