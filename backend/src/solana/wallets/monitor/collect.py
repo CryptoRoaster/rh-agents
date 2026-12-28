@@ -38,6 +38,7 @@ from src.solana.wallets.research.history import utc
 DB_SECONDS: Final = 20.0
 CONNECT_SECONDS: Final = 5.0
 CONTROLLER_MARK: Final = "enrichctl"
+POOL_TRIES: Final = 3
 
 
 def read_json(path: Path) -> dict[str, Any] | None:
@@ -129,6 +130,17 @@ async def wallet_facts(session: AsyncSession, now: datetime) -> dict[str, Any]:
         facts["pools"] = {
             "verified": await _count(
                 session, select(func.count()).select_from(mp).where(mp.c.status == pools.VERIFIED)
+            ),
+            # Tried and still not read, of the last day's migrations.
+            "unread": await _count(
+                session,
+                select(func.count())
+                .select_from(mp)
+                .where(
+                    mp.c.status == pools.UNKNOWN,
+                    mp.c.attempts >= POOL_TRIES,
+                    mp.c.migration_known_at >= day,
+                ),
             ),
             "last_state": await session.scalar(
                 select(func.max(ms.c.known_at)).where(ms.c.venue == store.AMM)

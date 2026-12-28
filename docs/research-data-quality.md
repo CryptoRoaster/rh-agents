@@ -69,6 +69,10 @@ Checked against recorded swaps: 45 of 45 sells exact, 18 of 18 buys after
 rounding up; addresses and fee configuration 63 of 63. The price must use the
 pool's effective reserves: with raw vault balances none of 63 matched.
 
+A pool whose answer cannot be used (`NOT_READABLE:<code>`) is tried again on its own
+schedule; it holds back neither the security readings nor the screens. The monitor
+reports it after three attempts (`POOLS_UNREAD`).
+
 ## Exits
 
 `exits/` prices 27 fixed rules (time, profit, loss, trailing, staged, wallet,

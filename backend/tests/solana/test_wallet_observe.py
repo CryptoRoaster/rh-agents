@@ -25,6 +25,8 @@ from src.solana.providerbudget.ledger import ApprovalState
 from src.solana.wallets import discovery as dc
 from src.solana.wallets import enrichseries as es
 from src.solana.wallets import sql as t
+from src.solana.wallets.analysis import ProviderUnavailable
+from src.solana.wallets.helius import MAX_ACCOUNT_DATA_CHARS, HeliusProviderPort
 from src.solana.wallets.observe import operate, policy, pools, reader, security, service, states
 from src.solana.wallets.observe import store as ob
 from src.solana.wallets.observe.budget import DayGate
@@ -43,6 +45,7 @@ from tests.solana.test_wallet_intelligence import key
 
 MINT = key("observe-mint", on_curve=False)
 CURVE = dc.bonding_curve_address(MINT)
+OTHER = key("observe-migrated", on_curve=False)
 CREATOR = key("observe-creator")
 SOL = 1_000_000_000
 SUPPLY = 10**15
@@ -888,6 +891,83 @@ async def test_a_migrated_market_gets_its_pool_with_fees_and_a_first_state(
     (state,) = await rows(wallet_sessions, t.market_states)
     assert (int(state.quote_effective), int(state.quote_real)) == (82 * SOL, 80 * SOL)
     assert await found.pool_pass() == 0
+
+
+def unusable(code: str = "ACCOUNT_TOO_LARGE:2:9000") -> Exception:
+    error = ProviderUnavailable(code)
+    error.outcome = "SENT_ANSWER_REFUSED"  # type: ignore[attr-defined]
+    return error
+
+
+async def test_a_pool_that_cannot_be_read_holds_back_nothing_but_itself(
+    tmp_path, wallet_sessions, ledger_db
+):
+    """2026-12-28: one unusable answer stopped the security readings and the screens."""
+    port = FakeReads(accounts_of(), unusable())
+    found, rig = await observer(
+        tmp_path, wallet_sessions, ledger_db, port, "observation", "security"
+    )
+    async with wallet_sessions.begin() as session:
+        await ob.note_migration(session, OTHER, CURVE, rig.clock(), fixture=True)
+    await found.pool_pass()
+    (row,) = await rows(wallet_sessions, t.market_pools)
+    assert row.attempts == 1 and row.facts["reason"] == "NOT_READABLE:ACCOUNT_TOO_LARGE:2:9000"
+    assert ob.utc(row.next_read_at) == rig.clock() + timedelta(seconds=service.POOL_RETRY[0])
+    assert await found.pool_pass() == 0 and port.attempts == 1  # not before its time
+    assert found.reader.ready()
+    port.failure = None
+    await observed_market(wallet_sessions, at=rig.clock())
+    await screen(wallet_sessions, rig.clock())
+    assert await found.security_pass() == 1
+    rig.clock.move(seconds=policy.SCREEN_SECONDS)
+    assert await found.screen_pass() == 1
+
+
+async def test_an_unusable_security_answer_is_not_asked_for_again_at_once(
+    tmp_path, wallet_sessions, ledger_db
+):
+    port = FakeReads(accounts_of(), unusable("HOLDERS_MALFORMED"))
+    found, rig = await observer(tmp_path, wallet_sessions, ledger_db, port, "security")
+    await observed_market(wallet_sessions, at=rig.clock())
+    await screen(wallet_sessions, rig.clock())
+    for _ in range(3):
+        assert await found.security_pass() == 0
+    assert port.attempts == 1 and found.gates["security"].used == 1
+    rig.clock.move(seconds=policy.SCREEN_SECONDS + 1)
+    port.failure = None
+    assert await found.security_pass() == 1
+
+
+async def test_a_migrated_market_gives_its_place_on_the_curve_back(
+    tmp_path, wallet_sessions, ledger_db
+):
+    port = FakeReads(accounts_of())
+    found, rig = await observer(tmp_path, wallet_sessions, ledger_db, port, "observation")
+    await observed_market(wallet_sessions, at=rig.clock())
+    await screen(wallet_sessions, rig.clock())
+    assert [x.venue for x in await found.targets({})] == [ob.CURVE]
+    async with wallet_sessions.begin() as session:
+        await ob.note_migration(session, MINT, CURVE, rig.clock(), fixture=True)
+    assert await found.targets({}) == []
+
+
+async def test_the_account_port_takes_a_fee_configuration_and_names_what_is_too_large():
+    def answer(size: int) -> dict[str, Any]:
+        item = {"owner": pools.FEE_PROGRAM, "lamports": 1, "data": ["A" * size, "base64"]}
+        return {"context": {"slot": 7}, "value": [None, item]}
+
+    port: Any = object.__new__(HeliusProviderPort)
+    port._highest_slot, result = 0, answer(20_000)
+
+    async def rpc(call: Any) -> Any:
+        return result
+
+    port._rpc = rpc
+    found = await port.account_data([MINT, pools.FEE_CONFIG])
+    assert len(found["accounts"][1]["data"]) == 20_000
+    result = answer(MAX_ACCOUNT_DATA_CHARS + 1)
+    with pytest.raises(ProviderUnavailable, match=f"ACCOUNT_TOO_LARGE:1:{65_537}"):
+        await port.account_data([MINT, pools.FEE_CONFIG])
 
 
 async def test_while_off_the_observation_reads_reserves_and_changes_nothing(

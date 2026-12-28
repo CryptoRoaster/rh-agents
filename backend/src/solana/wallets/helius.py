@@ -118,7 +118,9 @@ RESPONSE_CAPS: Final = {
     "getMultipleAccounts": 256 * 1024,
     "getTokenLargestAccounts": 64 * 1024,
 }
-MAX_ACCOUNT_DATA_CHARS: Final = 4_096  # base64 of one screened mint or curve account
+# base64 of one account. Mints, curves and pools stay below 4 KiB, PumpSwap's fee
+# configuration does not have to; the whole answer is capped by RESPONSE_CAPS.
+MAX_ACCOUNT_DATA_CHARS: Final = 65_536
 MAX_CLOCK_SKEW_SECONDS: Final = 120.0
 # Header names kept in a diagnostic: lower-case tokens, a bounded number of them.
 HEADER_NAME_PATTERN: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -782,11 +784,16 @@ class HeliusProviderPort:
                 or len(data) != 2
                 or data[1] != "base64"
                 or not isinstance(data[0], str)
-                or len(data[0]) > MAX_ACCOUNT_DATA_CHARS
                 or isinstance(lamports, bool)
                 or not isinstance(lamports, int)
             ):
                 raise _fault(ProviderUnavailable, "ACCOUNTS_MALFORMED", "SENT_ANSWER_REFUSED")
+            if len(data[0]) > MAX_ACCOUNT_DATA_CHARS:
+                raise _fault(
+                    ProviderUnavailable,
+                    f"ACCOUNT_TOO_LARGE:{len(accounts)}:{len(data[0])}",
+                    "SENT_ANSWER_REFUSED",
+                )
             accounts.append({"owner": owner, "lamports": lamports, "data": data[0]})
         self._highest_slot = max(self._highest_slot, slot)
         return {"slot": slot, "accounts": accounts}

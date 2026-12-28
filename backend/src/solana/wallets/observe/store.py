@@ -251,6 +251,14 @@ async def active_markets(
             )
         ).all()
     }
+    # The trade that completed a curve may be missing: a noted migration is enough.
+    migrated = set(
+        (
+            await session.execute(
+                select(t.market_pools.c.mint).where(t.market_pools.c.mint.in_(wanted))
+            )
+        ).scalars()
+    )
     found = []
     for mint, market in markets.items():
         trade, screen = newest.get(mint), screens.get(mint)
@@ -264,7 +272,7 @@ async def active_markets(
                     utc(trade.event_time),
                     mint in watching,
                     market.creator,
-                    int(trade.real_token_reserves) == 0,
+                    int(trade.real_token_reserves) == 0 or mint in migrated,
                 )
             )
         elif screen is not None and mint in watching:
@@ -277,6 +285,7 @@ async def active_markets(
                     utc(screen.screened_at),
                     True,
                     market.creator,
+                    mint in migrated,
                 )
             )
     return found
