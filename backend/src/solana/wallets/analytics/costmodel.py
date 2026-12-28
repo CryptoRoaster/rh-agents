@@ -7,7 +7,7 @@ option E), and only when the evidence suffices.
 
 Evidence per method is kept apart by kind:
 
-- DOCUMENTED: the provider's credits page (read 2026-12-27: getTransaction,
+- DOCUMENTED: the provider's credits page (read 2026-12-28: getTransaction,
   getSignaturesForAddress and getSignatureStatuses 1 credit, every other
   standard call 1; standard WebSockets 2 credits per 0.1 MB). The earlier
   conflict (the method reference said 10 for the history calls) is no longer
@@ -38,6 +38,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from itertools import product
 from typing import Any, Final
 
 from sqlalchemy import func, select
@@ -46,7 +47,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from src.solana.live.costs import HELIUS_FREE_MONTHLY_CREDITS, HELIUS_RESERVED_CREDITS
 
 MODEL_VERSION: Final = "helius-cost-model-1"
-DOCS_READ_AT: Final = "2026-12-27"
+DOCS_READ_AT: Final = "2026-12-28"
 DOCS_URL: Final = "https://www.helius.dev/docs/billing/credits"
 SAFETY_FACTOR: Final = 2
 CONSERVATIVE_UNKNOWN: Final = 10
@@ -132,7 +133,7 @@ class CostModel:
     reserved: Mapping[str, int]
     basis: str
     safety_factor: int = 1
-    fallback: str = "unknown or changed methods reserve the conservative cost"
+    fallback: str = "unbekannte oder geänderte Methoden reservieren den konservativen Wert"
     notes: tuple[str, ...] = field(default_factory=tuple)
 
     def reservation(self, method: str) -> int:
@@ -155,7 +156,7 @@ class CostModel:
 CONSERVATIVE: Final = CostModel(
     "conservative-2026-12-06",
     dict(HELIUS_RESERVED_CREDITS),
-    "the higher documented cost where the documentation conflicted (in force)",
+    "bei widersprüchlicher Dokumentation der höhere Wert (in Kraft)",
 )
 CALIBRATED: Final = CostModel(
     f"{MODEL_VERSION}-calibrated",
@@ -163,7 +164,7 @@ CALIBRATED: Final = CostModel(
         **dict(HELIUS_RESERVED_CREDITS),
         **{method: 1 * SAFETY_FACTOR for method in HISTORY_METHODS},
     },
-    "billed 1 credit per history call times a safety factor of 2 (PROPOSAL, not active)",
+    "1 Credit je Historien-Aufruf mal Sicherheitsfaktor 2 (Vorschlag, nicht aktiv)",
     safety_factor=SAFETY_FACTOR,
     notes=(
         "activation needs its own operator approval (order option E)",
@@ -233,6 +234,7 @@ def calibration_report(
         else:
             verdict = "INCONCLUSIVE"
     history = sum(answered.get(m, 0) for m in HISTORY_METHODS)
+    per_method = method_hypotheses(answered, websocket_credits, dashboard_delta)
     return {
         "since": since.isoformat() if since else None,
         "until": until.isoformat() if until else None,
@@ -241,19 +243,88 @@ def calibration_report(
         "predicted_if_billed_1": h1,
         "predicted_if_worst_case": h10,
         "separation": h10 - h1,
+        "per_method": per_method,
         "dashboard_delta": dashboard_delta,
         "verdict": verdict,
         "rule": (
-            "dashboard delta within 2 % of the billed-1 prediction supports it; the "
-            "difference between the hypotheses must exceed the reading error"
+            "Ein Dashboard-Wert innerhalb von 2 % einer Vorhersage stützt genau diese; der "
+            "Abstand zwischen den Vorhersagen muss größer sein als der Ablesefehler."
         ),
         "plan": [
-            "read the Helius dashboard credit counter at a window boundary (T1)",
-            "let the authorised operation run >= 24 h with no other use of the key",
-            "read it again at a window boundary (T2): no provider call is needed",
-            "compare T2 - T1 with this report for [T1, T2] (enrichctl/analyticsctl cost-model)",
+            "Credit-Zähler im Helius-Dashboard zu einem Zeitpunkt T1 ablesen",
+            "den genehmigten Betrieb mindestens 24 h ohne andere Nutzung des Keys laufen lassen",
+            "zu T2 erneut ablesen; kein Provider-Aufruf nötig",
+            "T2 − T1 mit diesem Bericht für denselben Zeitraum vergleichen",
         ],
     }
+
+
+def method_hypotheses(
+    answered: Mapping[str, int], websocket_credits: int, dashboard_delta: int | None
+) -> dict[str, Any]:
+    """Which cost per history method a single total can tell apart.
+
+    One dashboard figure is one equation: with two methods of unknown cost it
+    decides only when every combination predicts a clearly different total. The
+    documentation leaves two candidates per method (1 and the worst case), so the
+    combinations are finite; `identifiable` says whether their totals are further
+    apart than twice the reading error. Any use of the key outside the ledger
+    adds to the figure and is shown as `unexplained`, never assumed away."""
+    fixed = websocket_credits + sum(
+        n * _documented(m) for m, n in answered.items() if m not in HISTORY_METHODS
+    )
+    open_methods = [m for m in HISTORY_METHODS if answered.get(m, 0) > 0]
+    options: list[dict[str, Any]] = []
+    for costs in product(*((1, _worst(m)) for m in open_methods)):
+        total = fixed + sum(answered[m] * cost for m, cost in zip(open_methods, costs, strict=True))
+        options.append({"costs": dict(zip(open_methods, costs, strict=True)), "predicted": total})
+    options.sort(key=lambda o: o["predicted"])
+    tolerance = max(5, int(0.02 * (options[0]["predicted"] if options else 0)))
+    gaps = [b["predicted"] - a["predicted"] for a, b in zip(options, options[1:], strict=False)]
+    identifiable = bool(gaps) and min(gaps) > 2 * tolerance
+    matches: list[dict[str, Any]] = []
+    if dashboard_delta is not None:
+        matches = [o for o in options if abs(dashboard_delta - o["predicted"]) <= tolerance]
+    return {
+        "options": options,
+        "tolerance": tolerance,
+        "identifiable": identifiable,
+        "match": matches[0]["costs"] if identifiable and len(matches) == 1 else None,
+        "unexplained": (
+            None
+            if dashboard_delta is None or not options
+            else dashboard_delta - options[0]["predicted"]
+        ),
+    }
+
+
+def _documented(method: str) -> int:
+    value = (EVIDENCE.get(method) or {}).get("documented", CONSERVATIVE_UNKNOWN)
+    return int(value) if isinstance(value, int) else CONSERVATIVE_UNKNOWN
+
+
+def model_to_use(
+    calibration: Mapping[str, Any] | None,
+    *,
+    approved: bool,
+    documented: Mapping[str, int] | None = None,
+) -> tuple[CostModel, str]:
+    """The model a reservation may use, with the reason; conservative by default.
+
+    The calibrated one needs all of: an operator approval, a per-method match at
+    1 credit from a dashboard reading, and a documentation that still says so. A
+    changed tariff, contradictory evidence or a missing reading falls back. An
+    unknown method is conservative in either model (`CostModel.reservation`)."""
+    if not approved:
+        return CONSERVATIVE, "NOT_APPROVED"
+    match = ((calibration or {}).get("per_method") or {}).get("match")
+    if match is None:
+        return CONSERVATIVE, "NO_UNIQUE_READING"
+    if any(int(cost) != 1 for cost in match.values()) or set(match) != set(HISTORY_METHODS):
+        return CONSERVATIVE, "READING_CONTRADICTS"
+    if documented is not None and any(documented.get(m) != 1 for m in HISTORY_METHODS):
+        return CONSERVATIVE, "TARIFF_CHANGED"
+    return CALIBRATED, "SUPPORTED_AND_APPROVED"
 
 
 def projection(
@@ -328,7 +399,7 @@ def model_document(
         "proposal": CALIBRATED.as_dict(),
         "evidence": EVIDENCE,
         "worst_case_guard": {
-            "rule": "requests/day x worst-case cost per request <= plan month / 31",
+            "rule": "Anfragen je Tag mal ungünstigste Kosten höchstens Monatskontingent durch 31",
             "plan_month_credits": HELIUS_FREE_MONTHLY_CREDITS,
         },
         "usage_by_method": usage,
@@ -337,9 +408,9 @@ def model_document(
         "measured_throughput": measured,
         "period": period,
         "decision": (
-            "getTransaction: billed 1 confirmed. getSignaturesForAddress: strong but not "
-            "conclusive (aggregate only). The calibrated model stays a proposal until a "
-            "dashboard reading over >= 24 h of the running operation supports billed 1."
+            "getTransaction: 1 Credit bestätigt. getSignaturesForAddress: starke, aber nicht "
+            "abschließende Belege (nur Summen). Das kalibrierte Modell bleibt ein Vorschlag, bis "
+            "eine Dashboard-Ablesung über mindestens 24 h Betrieb 1 Credit stützt."
         ),
     }
 
@@ -452,6 +523,8 @@ __all__ = [
     "EVIDENCE",
     "MODEL_VERSION",
     "calibration_report",
+    "method_hypotheses",
+    "model_to_use",
     "model_document",
     "projection",
     "usage_by_method",

@@ -141,6 +141,40 @@ const OVERVIEW = {
     remaining_stale: 0,
     seconds: 8.5,
   },
+  operation: {
+    enabled: true,
+    activated_at: "2026-12-27T16:00:00+00:00",
+    activated_by: "operator",
+    last_check: {
+      run_id: "r2",
+      started_at: "2026-12-27T17:15:00+00:00",
+      finished_at: "2026-12-27T17:15:00+00:00",
+      state: "COMPLETED",
+      trigger: "CONTROLLER",
+      changed: 0,
+      computed: 0,
+      failed: 0,
+      remaining_stale: 0,
+      seconds: 0.2,
+    },
+    last_success: null,
+    last_computation: {
+      run_id: "r1",
+      started_at: "2026-12-27T17:00:00+00:00",
+      finished_at: "2026-12-27T17:00:09+00:00",
+      state: "COMPLETED",
+      trigger: "CLI",
+      changed: 3136,
+      computed: 3136,
+      failed: 0,
+      remaining_stale: 0,
+      seconds: 8.5,
+    },
+    pending: 4,
+    errors: 1,
+    next_at: "2026-12-27T17:30:00+00:00",
+    newest_import_at: "2026-12-27T16:59:00+00:00",
+  },
   stale: false,
   stale_rule: "no analytics run in the last 3 h",
   series: {
@@ -279,7 +313,7 @@ describe("Wallet-Intelligence-Analyse (Cockpit)", () => {
       screen.getByText("FIFO-belegt", { selector: ".ck-figure-label" }),
     ).toBeTruthy();
     const terms = screen.getByRole("table", {
-      name: "Begriffe der Auswertbarkeit",
+      name: "Begriffe und ihre Anzahl",
     });
     expect(within(terms).getAllByRole("row")).toHaveLength(5);
     for (const [input, init] of fetch.mock.calls) {
@@ -288,6 +322,11 @@ describe("Wallet-Intelligence-Analyse (Cockpit)", () => {
         true,
       );
     }
+    // activation, last check and last real computation are three things
+    const text = document.body.textContent ?? "";
+    expect(text).toMatch(/Aktivierungaktiv seit 27\.12\.2026/);
+    expect(text).toMatch(/Letzte Prüfung27\.12\.2026.*?0 berechnet/);
+    expect(text).toMatch(/Letzte Berechnung27\.12\.2026.*?3\.136 berechnet/);
   });
 
   it("leere qualifizierte Liste bleibt leer und nennt den Grund", async () => {

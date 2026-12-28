@@ -18,10 +18,16 @@
 #   launchd.sh stop      <series>                       # the kill switch, waits for STOPPED
 #   launchd.sh uninstall <series> --confirm-uninstall [--keep-pg]
 #
-# install refuses while a controller of the series runs outside launchd (stop
-# it first: stop.sh), when the runtime checkout is not clean, or when the env
-# file is readable by others. The database agent leaves a hand-started
-# instance alone (pg-run.sh) and takes over at the next boot. stop sets the
+# install can be repeated: an agent loaded with the same definition is kept and
+# not restarted; a changed controller agent is replaced; a changed database
+# agent never restarts a running database (its new definition is loaded when
+# launchd does not run postgres itself, else it takes effect at the next start).
+# install refuses while a controller of the series runs and its agent would
+# change (stop it first), when the runtime checkout is not clean, or when the
+# env file is readable by others. The database agent leaves a hand-started
+# instance alone (pg-run.sh) and takes over at the next boot. The database
+# agent runs pg-run.sh from the runtime checkout: keep that checkout until a
+# later install has moved the agent. stop sets the
 # STOP file (the kill switch outranks launchd; remove it by hand to resume).
 # uninstall boots out the controller agent (SIGTERM: the controller ends
 # STOPPED), then, unless --keep-pg, the database agent (a smart shutdown of a
@@ -69,6 +75,48 @@ controller_running() {  # <series>
   pgrep -f "enrichctl start --series-id $1( |$)" >/dev/null 2>&1
 }
 
+loaded() { "$launchctl" print "$domain/$1" >/dev/null 2>&1; }
+
+agent_state() {  # <label> <staged-dir>: ABSENT, KEPT (loaded, same definition) or CHANGED
+  if ! loaded "$1"; then echo ABSENT
+  elif cmp -s "$2/$1.plist" "$agents/$1.plist"; then echo KEPT
+  else echo CHANGED; fi
+}
+
+put() {  # <label> <staged-dir>: replace the definition in one step
+  mkdir -p "$agents"
+  cp "$2/$1.plist" "$agents/.$1.plist.new"
+  mv "$agents/.$1.plist.new" "$agents/$1.plist"
+}
+
+wait_unloaded() {  # bootout returns before the job is gone; bootstrap then fails
+  for _ in $(seq 50); do loaded "$1" || return 0; sleep 0.2; done
+  die "STILL_LOADED:$1"
+}
+
+install_pg() {  # <staged-dir>: never restarts a running database
+  case "$(agent_state $pg_label "$1")" in
+    KEPT) echo "$pg_label: KEPT (loaded with the same definition, not restarted)" ;;
+    ABSENT)
+      put $pg_label "$1"
+      "$launchctl" bootstrap "$domain" "$agents/$pg_label.plist"
+      echo "$pg_label: INSTALLED" ;;
+    CHANGED)
+      put $pg_label "$1"
+      if "$launchctl" print "$domain/$pg_label" 2>/dev/null | grep -qE '^[[:space:]]*pid = '; then
+        # launchd itself runs postgres: booting the job out would stop it.
+        echo "$pg_label: DEFINITION_REPLACED (the running database stays; effective at the next start)"
+      else
+        # The job is loaded but runs nothing (a hand-started postmaster): the
+        # new job finds that postmaster and leaves it alone (pg-run.sh).
+        "$launchctl" bootout "$domain/$pg_label" 2>/dev/null || true
+        wait_unloaded $pg_label
+        "$launchctl" bootstrap "$domain" "$agents/$pg_label.plist"
+        echo "$pg_label: UPDATED (the running database was not touched)"
+      fi ;;
+  esac
+}
+
 cmd=${1:-}
 case "$cmd" in
   render)
@@ -83,13 +131,27 @@ case "$cmd" in
     [[ -z "$(git -C "$repo" status --porcelain)" ]] || die "RUNTIME_CHECKOUT_NOT_CLEAN"
     [[ -f "$env" ]] || die "ENV_FILE_MISSING"
     [[ $(stat -f %Lp "$env") == 600 ]] || die "ENV_FILE_NOT_PRIVATE (chmod 600)"
-    if controller_running "$series"; then die "CONTROLLER_RUNNING_OUTSIDE_LAUNCHD (stop.sh first)"; fi
-    for label in $pg_label $op_label; do
-      if "$launchctl" print "$domain/$label" >/dev/null 2>&1; then die "ALREADY_LOADED:$label"; fi
-    done
-    render "$repo" "$series" "$env" "$agents"
-    "$launchctl" bootstrap "$domain" "$agents/$pg_label.plist"
-    "$launchctl" bootstrap "$domain" "$agents/$op_label.plist"
+    staged=$(mktemp -d)
+    trap 'rm -rf "$staged"' EXIT
+    render "$repo" "$series" "$env" "$staged"
+    op_state=$(agent_state $op_label "$staged")
+    if [[ $op_state != KEPT ]] && controller_running "$series"; then
+      die "CONTROLLER_RUNNING (stop it first: launchd.sh stop, or stop.sh outside launchd)"
+    fi
+    install_pg "$staged"
+    case "$op_state" in
+      KEPT) echo "$op_label: KEPT (loaded with the same definition, not restarted)" ;;
+      CHANGED)
+        "$launchctl" bootout "$domain/$op_label" 2>/dev/null || true
+        wait_unloaded $op_label
+        put $op_label "$staged"
+        "$launchctl" bootstrap "$domain" "$agents/$op_label.plist"
+        echo "$op_label: UPDATED" ;;
+      *)
+        put $op_label "$staged"
+        "$launchctl" bootstrap "$domain" "$agents/$op_label.plist"
+        echo "$op_label: INSTALLED" ;;
+    esac
     echo "installed: $pg_label $op_label (runtime $(git -C "$repo" rev-parse HEAD))"
     ;;
   status)

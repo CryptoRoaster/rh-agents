@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import {
+  FlaskConical,
   Activity,
   ArrowUpRight,
   Coins,
@@ -17,6 +18,11 @@ const AREAS = [
   { href: "/solana", title: "Übersicht", icon: LayoutDashboard },
   { href: "/solana/token", title: "Token Discovery", icon: Gauge },
   { href: "/solana/wallets", title: "Wallet Intelligence", icon: Wallet },
+  {
+    href: "/solana/strategy-research",
+    title: "Strategy Research",
+    icon: FlaskConical,
+  },
   { href: "/solana/rug", title: "Rug Intelligence", icon: ShieldAlert },
   { href: "/solana/monitoring", title: "Monitoring", icon: Activity },
   { href: "/solana/system", title: "System & Budget", icon: Coins },

@@ -37,28 +37,28 @@ MAX_GROUP: Final = 50
 
 COUNTER: Final = {
     "SAME_SLOT_BUYS": (
-        "Same-slot buys happen by chance on popular launches and when traders use the same "
-        "bot or RPC infrastructure; they say nothing about common control."
+        "Käufe im selben Slot entstehen bei beliebten Launches zufällig oder durch denselben "
+        "Bot oder dieselbe RPC-Infrastruktur; sie belegen keine gemeinsame Kontrolle."
     ),
     "SAME_SLOT_SELLS": (
-        "Same-slot sales follow from shared exit signals (a large sale, a price level) or "
-        "shared bot infrastructure; they say nothing about common control."
+        "Verkäufe im selben Slot folgen aus gemeinsamen Ausstiegssignalen (großer Verkauf, "
+        "Preismarke) oder gleicher Bot-Infrastruktur; sie belegen keine gemeinsame Kontrolle."
     ),
     "DIRECT_FUNDING": (
-        "A SOL transfer may be a payment, a refund or an exchange withdrawal routed "
-        "through a personal wallet; it does not prove common control."
+        "Eine SOL-Überweisung kann Zahlung, Rückzahlung oder Börsenauszahlung über eine private "
+        "Wallet sein; sie belegt keine gemeinsame Kontrolle."
     ),
     "SHARED_FUNDER": (
-        "A common funder may be a service, a payment processor or a friend; a shared "
-        "source of SOL alone proves neither common control nor insider trading."
+        "Ein gemeinsamer Geldgeber kann ein Dienst, ein Zahlungsanbieter oder Bekannte sein; die "
+        "gemeinsame Quelle allein belegt weder Kontrolle noch Insiderhandel."
     ),
     "CREATOR_SELF_TRADE": (
-        "Creators often buy their own token at launch; this is disclosed on chain and "
-        "proves nothing about intent."
+        "Creator kaufen ihren eigenen Token beim Launch oft selbst; das ist auf der Chain "
+        "sichtbar und belegt keine Absicht."
     ),
     "CREATOR_EARLY_REPEAT": (
-        "Fast buyers follow new-token streams and buy many launches early; repeated early "
-        "buys in one creator's launches can be chance or a creator-following strategy."
+        "Schnelle Käufer folgen Streams neuer Token und kaufen viele Launches früh; wiederholt "
+        "frühe Käufe bei einem Creator können Zufall oder eine Folgestrategie sein."
     ),
 }
 CATEGORY: Final = {

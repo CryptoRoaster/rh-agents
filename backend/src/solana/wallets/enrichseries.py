@@ -1260,6 +1260,7 @@ class Controller:
         # operator's audited activation stands (`analytics.operate`).
         self.analytics = analytics
         self.analytics_status: dict[str, Any] | None = None
+        self.research_status: dict[str, Any] | None = None  # `research.operate`
         self.discovery_status: Any = None
         self.discovery_error: str | None = None
         self._stop_event: asyncio.Event | None = None
@@ -1348,6 +1349,10 @@ class Controller:
         }
         if self.billing is not None:
             detail["billing"] = self.billing
+        if self.analytics_status is not None:
+            detail["analytics"] = self.analytics_status
+        if self.research_status is not None:
+            detail["research"] = self.research_status
         if self.last_intake is not None and "plan" in self.last_intake:
             detail["intake_plan"] = self.last_intake["plan"]
         if self.discovery_status is None:
@@ -1507,6 +1512,7 @@ class Controller:
                 faults += 1
                 self.journal("ANALYTICS_FAULT", error=type(error).__name__, text=str(error)[:200])
                 self.analytics_status = {
+                    **(self.analytics_status or {}),
                     "state": "RECOVERING",
                     "reason": type(error).__name__,
                     "at": self.clock().isoformat(),

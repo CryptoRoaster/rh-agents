@@ -38,20 +38,29 @@ LONG_HOLD_SECONDS: Final = 3600
 AUTOMATED_HOLD_SECONDS: Final = 2
 
 PROFILE_RULES: Final = {
-    "EARLY_LAUNCH": f"median token age at entry <= {EARLY_SECONDS} s",
+    "EARLY_LAUNCH": f"Median-Tokenalter beim Einstieg höchstens {EARLY_SECONDS} s",
     "POST_CHECK_ENTRY": (
-        f">= 60 % of entries at a token age >= {POST_CHECK_SECONDS} s (after an initial "
-        "market and safety check)"
+        f"mindestens 60 % der Einstiege bei einem Tokenalter ab {POST_CHECK_SECONDS} s (nach "
+        "einer ersten Markt- und Sicherheitsprüfung)"
     ),
-    "MOMENTUM": ">= 50 % of entries after net buying and >= 10 % price rise in the 60 s before",
-    "BREAKOUT": ">= 40 % of entries at a new high of the 300 s before (after a >= 20 % rise)",
-    "PULLBACK": ">= 40 % of entries >= 15 % below the 300 s high (after a >= 30 % rise)",
-    "SCALPING": f"median hold of closed positions <= {SCALP_SECONDS} s",
-    "STAGED_ENTRY": ">= 40 % of positions built with two or more buys",
-    "LONGER_HOLD": f"median hold of closed positions >= {LONG_HOLD_SECONDS} s",
-    "CREATOR_RELATED": "an evidenced creator relation (relations: CREATOR_*)",
+    "MOMENTUM": (
+        "mindestens 50 % der Einstiege nach Nettokäufen und mindestens 10 % Kursanstieg in den "
+        "60 s davor"
+    ),
+    "BREAKOUT": (
+        "mindestens 40 % der Einstiege auf neuem Hoch der letzten 300 s (nach mindestens 20 % "
+        "Anstieg)"
+    ),
+    "PULLBACK": (
+        "mindestens 40 % der Einstiege mindestens 15 % unter dem 300-s-Hoch (nach mindestens "
+        "30 % Anstieg)"
+    ),
+    "SCALPING": f"Median-Haltedauer geschlossener Positionen höchstens {SCALP_SECONDS} s",
+    "STAGED_ENTRY": "mindestens 40 % der Positionen mit zwei oder mehr Käufen aufgebaut",
+    "LONGER_HOLD": f"Median-Haltedauer geschlossener Positionen mindestens {LONG_HOLD_SECONDS} s",
+    "CREATOR_RELATED": "belegte Beziehung zu einem Creator",
     "AUTOMATED_PATTERN": (
-        f"bot flags of the register, or median hold <= {AUTOMATED_HOLD_SECONDS} s"
+        f"Bot-Merkmale im Register oder Median-Haltedauer höchstens {AUTOMATED_HOLD_SECONDS} s"
     ),
 }
 

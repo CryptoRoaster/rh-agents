@@ -1230,6 +1230,165 @@ V10_INDEXES: Final = (
     Index("ix_wi_trade_tx_fetched", trade_tx.c.fetched_at),
 )
 
+# --- v11: wallet strategy research (RH-WALLET-STRATEGY-RESEARCH-01) -----------------------
+# Local research tables. Nothing here is an order, an intent or a release.
+
+# One row per market observation interval: between subscribed_at and ended_at every
+# trade of the curve was received (or its absence observed). Written by the
+# discovery as each watch ends, and back-filled from the recorded pilots.
+market_watches = Table(
+    "wi_market_watches",
+    metadata,
+    Column("watch_key", String(64), primary_key=True),
+    Column("chain", String(20), nullable=False),
+    Column("mint", Address, nullable=False),
+    Column("source_key", String(80), nullable=False),
+    Column("subscribed_at", DateTime(timezone=True), nullable=False),
+    Column("ended_at", DateTime(timezone=True), nullable=False),
+    Column("end_reason", String(40), nullable=False),
+    Column("messages", Integer, nullable=False),
+    Column("trades", Integer, nullable=False),
+    Column("recorded_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_market_watches_mint", "chain", "mint", "subscribed_at"),
+    Index("ix_wi_market_watches_recorded", "recorded_at"),
+)
+
+# One row per recorded security reading of a mint (mint account and largest
+# holders), with the moment it was known. A mint without a row is UNKNOWN.
+market_security = Table(
+    "wi_market_security",
+    metadata,
+    Column("evidence_key", String(64), primary_key=True),
+    Column("chain", String(20), nullable=False),
+    Column("mint", Address, nullable=False),
+    Column("known_at", DateTime(timezone=True), nullable=False),
+    Column("source_key", String(80), nullable=False),
+    Column("verdict", String(12), nullable=False),  # PASS / FAIL / UNKNOWN
+    Column("reasons", Json, nullable=False),
+    Column("facts", Json, nullable=False),
+    Column("rules_version", String(40), nullable=False),
+    Column("recorded_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_market_security_mint", "chain", "mint", "known_at"),
+    Index("ix_wi_market_security_recorded", "recorded_at"),
+)
+
+# A frozen rule set. Signals before `cutoff_at` are development data; later
+# ones are the forward sample. A row is written once and never changed.
+research_protocols = Table(
+    "wi_research_protocols",
+    metadata,
+    Column("protocol", String(80), primary_key=True),
+    Column("rules", Json, nullable=False),
+    Column("frozen_at", DateTime(timezone=True), nullable=False),
+    Column("cutoff_at", DateTime(timezone=True), nullable=False),
+    Column("operator", String(80), nullable=False),
+)
+
+research_runs = Table(
+    "wi_research_runs",
+    metadata,
+    Column("run_id", Uuid, primary_key=True),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("state", String(20), nullable=False),
+    Column("trigger", String(30), nullable=False),
+    Column("protocol", String(80), nullable=False),
+    Column("marked_stale", Integer, nullable=False),
+    Column("mints_done", Integer, nullable=False),
+    Column("mints_failed", Integer, nullable=False),
+    Column("remaining", Integer, nullable=False),
+    Column("signals_new", Integer, nullable=False),
+    Column("signals_updated", Integer, nullable=False),
+    Column("seconds", Float),
+    Column("notes", Json, nullable=False),
+    Index("ix_wi_research_runs_started", "started_at"),
+)
+
+research_state = Table(
+    "wi_research_state",
+    metadata,
+    Column("key", String(40), primary_key=True),
+    Column("value", Json, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+# Progress per mint: what is still to compute, and why a mint failed.
+research_mints = Table(
+    "wi_research_mints",
+    metadata,
+    Column("chain", String(20), primary_key=True),
+    Column("mint", Address, primary_key=True),
+    Column("stale", Boolean, nullable=False),
+    Column("computed_at", DateTime(timezone=True)),
+    Column("protocol", String(80)),
+    Column("trades", Integer, nullable=False),
+    Column("signals", Integer, nullable=False),
+    Column("recheck_at", DateTime(timezone=True)),
+    Column("error", String(200)),
+    Index("ix_wi_research_mints_stale", "stale"),
+)
+
+# One hypothetical signal of one rule variant. The decision columns of a
+# FORWARD row are written once; only unresolved outcomes are completed later.
+research_signals = Table(
+    "wi_research_signals",
+    metadata,
+    Column("signal_key", String(64), primary_key=True),
+    Column("protocol", String(80), nullable=False),
+    Column("phase", String(8), nullable=False),  # DEV / FORWARD
+    Column("strategy", String(12), nullable=False),
+    Column("variant", String(24), nullable=False),
+    Column("chain", String(20), nullable=False),
+    Column("mint", Address, nullable=False),
+    Column("signal_at", DateTime(timezone=True), nullable=False),
+    Column("known_at", DateTime(timezone=True), nullable=False),
+    Column("recorded_at", DateTime(timezone=True), nullable=False),
+    Column("trigger_signature", Signature, nullable=False),
+    Column("lead_wallet", Address),
+    Column("wallets", Json, nullable=False),
+    Column("cohort", String(20), nullable=False),
+    Column("overlap", Boolean, nullable=False),
+    Column("security", String(12), nullable=False),  # PASS / FAIL / UNKNOWN
+    Column("security_detail", Json, nullable=False),
+    Column("market_kind", String(20), nullable=False),
+    Column("liquidity", BigInteger),  # real lamports in the curve at the signal
+    Column("token_age", Integer),
+    Column("market_phase", String(20), nullable=False),
+    Column("pattern", String(12)),
+    Column("case_key", String(64), nullable=False),
+    Column("features", Json, nullable=False),
+    Column("outcomes", Json, nullable=False),
+    Column("resolved", Boolean, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_research_signals_variant", "protocol", "variant", "signal_at"),
+    Index("ix_wi_research_signals_mint", "mint", "protocol"),
+    Index("ix_wi_research_signals_wallet", "lead_wallet", "protocol"),
+)
+
+# The result of one frozen horizon: written once when it is due.
+research_validation = Table(
+    "wi_research_validation",
+    metadata,
+    Column("protocol", String(80), primary_key=True),
+    Column("horizon_hours", Integer, primary_key=True),
+    Column("evaluated_at", DateTime(timezone=True), nullable=False),
+    Column("results", Json, nullable=False),
+)
+
+V11_TABLES: Final = (
+    market_watches,
+    market_security,
+    research_protocols,
+    research_runs,
+    research_state,
+    research_mints,
+    research_signals,
+    research_validation,
+)
+
 V1_TABLES: Final = (
     sources,
     import_runs,
@@ -1253,8 +1412,17 @@ V1_TABLES: Final = (
 __all__ = [
     "V10_INDEXES",
     "V10_TABLES",
+    "V11_TABLES",
     "V8_TABLES",
     "operation_days",
+    "market_security",
+    "market_watches",
+    "research_mints",
+    "research_protocols",
+    "research_runs",
+    "research_signals",
+    "research_state",
+    "research_validation",
     "wallet_lifecycle",
     "SCHEMA",
     "V1_TABLES",

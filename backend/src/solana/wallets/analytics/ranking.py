@@ -367,18 +367,18 @@ def watch_state(
 
 
 VIEWS: Final = {
-    "all": "every analysed wallet",
-    "qualified": "meets every minimum (ordered by the interval's lower bound)",
-    "economic": "positive realized result also without the largest win",
-    "consistent": "CONSISTENCY STRONG or MODERATE",
-    "reproducible": "REPRODUCIBILITY STRONG or MODERATE",
-    "post_check": "positive and mostly entering after an initial market and safety check",
-    "early": "positive and EARLY_LAUNCH profile",
-    "active": "traded in the last 24 h",
-    "new": "first seen in the last 24 h",
-    "risk": "RISK HIGH or ELEVATED, or NETWORK_RISK HIGH",
-    "groups": "member of a relation hint",
-    "needs_analysis": "DEEP_ANALYSIS: promising but too little data",
+    "all": "jede analysierte Wallet",
+    "qualified": "erfüllt jedes Mindestkriterium (geordnet nach unterer Intervallgrenze)",
+    "economic": "realisiertes Ergebnis positiv, auch ohne den größten Gewinn",
+    "consistent": "Konsistenz stark oder mittel",
+    "reproducible": "Reproduzierbarkeit stark oder mittel",
+    "post_check": "positiv, Einstieg meist nach einer ersten Markt- und Sicherheitsprüfung",
+    "early": "positiv, Profil „früher Launch“",
+    "active": "Trade in den letzten 24 Stunden",
+    "new": "erstmals gesehen in den letzten 24 Stunden",
+    "risk": "Risiko hoch oder erhöht, oder Netzwerkrisiko hoch",
+    "groups": "Teil eines Beziehungshinweises",
+    "needs_analysis": "vielversprechend, aber zu wenig Daten",
 }
 
 

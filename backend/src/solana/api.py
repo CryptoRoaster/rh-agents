@@ -31,11 +31,12 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi import Path as PathParam
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
@@ -726,6 +727,163 @@ def create_app(
             raise HTTPException(status_code=404, detail="Not found")
         result: dict[str, Any] = found
         return result
+
+    # The strategy research (schema v11, read only). One filter bar, one set of
+    # parameters: every route takes the same `ResearchFilter`.
+    def research_filter(
+        period: Annotated[str, Query(pattern=r"^[a-z0-9]{2,4}$")] = "30d",
+        delay: Annotated[int, Query(ge=1, le=600)] = 30,
+        size: Annotated[str, Query(pattern=r"^0\.[0-9]{1,3}$")] = "0.1",
+        cost: Annotated[str, Query(pattern=r"^[a-z]{4,10}$")] = "standard",
+        exit_rule: Annotated[str, Query(alias="exit", pattern=r"^[A-Z0-9]{2,10}$")] = "T60",
+        security: Annotated[str, Query(pattern=r"^[a-z]{4,12}$")] = "proven",
+        sample: Annotated[str, Query(pattern=r"^[a-z]{3,8}$")] = "all",
+        phase: Annotated[str, Query(pattern=r"^[a-z]{3,8}$")] = "all",
+        quality: Annotated[str, Query(pattern=r"^[a-z]{3,8}$")] = "all",
+        profile: Annotated[str, Query(pattern=r"^(any|[A-Z_]{2,24})$")] = "any",
+        age: Annotated[str, Query(pattern=r"^[a-z0-9]{3,8}$")] = "any",
+        liquidity: Annotated[str, Query(pattern=r"^[a-z0-9]{3,8}$")] = "any",
+        market_phase: Annotated[str, Query(pattern=r"^(any|[A-Z_]{4,12})$")] = "any",
+    ) -> Any:
+        from src.solana.wallets.research.views import Query as ResearchQuery
+
+        try:
+            return ResearchQuery(
+                period=period,
+                delay=delay,
+                size=int(Decimal(size) * 1_000_000_000),
+                cost=cost,
+                exit=exit_rule,
+                security=security,
+                sample=sample,
+                phase=phase,
+                quality=quality,
+                profile=profile,
+                age=age,
+                liquidity=liquidity,
+                market_phase=market_phase,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
+
+    research_query = Annotated[Any, Depends(research_filter)]
+
+    @app.get("/api/solana/strategy-research")
+    async def strategy_research(request: Request, query: research_query) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        found: dict[str, Any] = await wallets(request).research("overview", query, now=clock())
+        return found
+
+    @app.get("/api/solana/strategy-research/sensitivity")
+    async def strategy_sensitivity(request: Request, query: research_query) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        found: dict[str, Any] = await wallets(request).research("sensitivity", query, now=clock())
+        return found
+
+    @app.get("/api/solana/strategy-research/patterns")
+    async def strategy_patterns(request: Request, query: research_query) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        found: dict[str, Any] = await wallets(request).research("patterns", query, now=clock())
+        return found
+
+    @app.get("/api/solana/strategy-research/validation")
+    async def strategy_validation(request: Request) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        found: dict[str, Any] = await wallets(request).research("validation", now=clock())
+        return found
+
+    @app.get("/api/solana/strategy-research/methodology")
+    async def strategy_methodology(request: Request) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        found: dict[str, Any] = await wallets(request).research("methodology", now=clock())
+        return found
+
+    @app.get("/api/solana/strategy-research/signals")
+    async def strategy_signals(
+        request: Request,
+        query: research_query,
+        variant: Annotated[str, Query(pattern=r"^[A-Z0-9_]{1,24}$")] = "A2",
+        show: Annotated[str, Query(pattern=r"^[a-z]{3,8}$")] = "all",
+        token: Annotated[str, Query(max_length=44, pattern=r"^[1-9A-HJ-NP-Za-km-z]*$")] = "",
+        lead: Annotated[str, Query(max_length=44, pattern=r"^[1-9A-HJ-NP-Za-km-z]*$")] = "",
+        offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    ) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        try:
+            found: dict[str, Any] = await wallets(request).research(
+                "signals",
+                query,
+                now=clock(),
+                variant=variant,
+                show=show,
+                token=token,
+                wallet=lead,
+                offset=offset,
+                limit=limit,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
+        return found
+
+    @app.get("/api/solana/strategy-research/signal/{key}")
+    async def strategy_signal(
+        request: Request,
+        key: Annotated[str, PathParam(pattern=r"^[0-9a-f]{64}$")],
+        query: research_query,
+    ) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        found = await wallets(request).research("signal", key, query)
+        if found is None:
+            raise HTTPException(status_code=404, detail="Not found")
+        result: dict[str, Any] = found
+        return result
+
+    @app.get("/api/solana/strategy-research/strategy/{key}")
+    async def strategy_detail(
+        request: Request,
+        key: Annotated[str, PathParam(pattern=r"^[A-Z]$")],
+        query: research_query,
+    ) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        found = await wallets(request).research("strategy", key, query, now=clock())
+        if found is None:
+            raise HTTPException(status_code=404, detail="Not found")
+        result: dict[str, Any] = found
+        return result
+
+    @app.get("/api/solana/strategy-research/wallets")
+    async def strategy_wallets(
+        request: Request,
+        query: research_query,
+        offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    ) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        found: dict[str, Any] = await wallets(request).research(
+            "wallet_results", query, now=clock(), offset=offset, limit=limit
+        )
+        return found
+
+    @app.get("/api/solana/strategy-research/wallet/{address}")
+    async def strategy_wallet(
+        request: Request, address: str, query: research_query
+    ) -> dict[str, Any]:
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        found: dict[str, Any] = await wallets(request).research(
+            "wallet", _address(address), query, now=clock()
+        )
+        return found
 
     @app.get("/api/solana/wallets/trades/wallets")
     async def wallet_trader_list(

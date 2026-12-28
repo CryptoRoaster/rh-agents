@@ -18,6 +18,7 @@ console frame (sidebar, light theme) as tabs; see `docs/master-cockpit.md`.
 | Übersicht | `/solana` | `GET /api/solana/overview` |
 | Token Discovery | `/solana/token` | `GET /api/solana/quality`, `/launches`, `/launches/{id}`, `/outcomes` |
 | Wallet Intelligence | `/solana/wallets` | `GET /api/solana/wallets/*` (wallet memory, not per run) |
+| Strategy Research | `/solana/strategy-research` | `GET /api/solana/strategy-research/*` (wallet memory, not per run; see [strategy research](strategy-research.md)) |
 | Rug Intelligence | `/solana/rug` | `GET /api/solana/rug` |
 | Monitoring | `/solana/monitoring` | `GET /api/solana/monitoring`, `GET /api/solana/collection-plan` (prepared, disabled next collection; simulated) |
 | System & Budget | `/solana/system` | `GET /api/solana/budget` |
