@@ -184,6 +184,12 @@ class WalletViews:
 
         return await tradeviews.measurement(self.sessions)
 
+    async def intelligence(self, method: str, **query: Any) -> Any:
+        """The persisted wallet intelligence analytics (schema v10, read only)."""
+        from src.solana.wallets.analytics import views as analytics_views
+
+        return await getattr(analytics_views, method)(self.sessions, **query)
+
     async def operation(self) -> dict[str, Any]:
         from src.solana.wallets import operationviews
 

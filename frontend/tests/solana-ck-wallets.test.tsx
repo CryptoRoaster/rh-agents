@@ -773,6 +773,10 @@ function routes(
     ["solana/wallets/trades/wallets", options.traders ?? TRADERS],
     ["solana/wallets/trades/summary", options.trades ?? TRADE_SUMMARY],
     [`solana/wallets/${WALLET}/trades`, options.walletTrades ?? WALLET_TRADES],
+    [
+      "solana/wallets/intelligence",
+      { available: false, reason: "WALLET_SCHEMA_BELOW_10 (fixture)" },
+    ],
     ["solana/wallets/summary", options.summary ?? summary()],
     ["solana/wallets/analysis/queue", QUEUE],
     ["solana/wallets/analysis", options.analysis ?? ANALYSIS],

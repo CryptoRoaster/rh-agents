@@ -32,6 +32,7 @@ from sqlalchemy import (
     Column,
     Date,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -1025,6 +1026,210 @@ operation_windows = Table(
 
 V9_TABLES: Final = (operation_windows,)
 
+# Schema v10 (RH-WALLET-INTELLIGENCE-ANALYTICS-01): derived analytics, computed
+# locally from the recorded trades (no provider). Current figures per wallet,
+# the append-only watch-list history, relation hints, immutable ranking
+# snapshots with their forward validation, runs, a key-value state and day
+# figures for the dashboard's time series.
+wallet_analytics = Table(
+    "wi_wallet_analytics",
+    metadata,
+    Column("chain", String(20), primary_key=True),
+    Column("address", String(44), primary_key=True),
+    Column("rules_version", String(40), nullable=False),
+    Column("input_digest", String(64), nullable=False),
+    Column("stale", Boolean, nullable=False),  # inputs changed since the last computation
+    Column("computed_at", DateTime(timezone=True)),
+    Column("data_cutoff", DateTime(timezone=True)),
+    Column("trades", Integer, nullable=False),
+    Column("mints", Integer, nullable=False),
+    Column("positions_closed", Integer, nullable=False),
+    Column("positions_open", Integer, nullable=False),
+    Column("closed_mints", Integer, nullable=False),
+    Column("net_realized", Numeric(39, 0)),  # every matched sale (FIFO realized_observed)
+    Column("net_closed", Numeric(39, 0)),  # closed positions only (the ranking's base)
+    Column("roi", Float),
+    Column("hit_rate", Float),
+    Column("profit_factor", Float),
+    Column("max_drawdown", Numeric(39, 0)),
+    Column("net_without_top1", Numeric(39, 0)),
+    Column("ci_low", Numeric(39, 0)),
+    Column("ci_high", Numeric(39, 0)),
+    Column("p_value", Float),
+    Column("significant", Boolean, nullable=False),
+    Column("hold_median", Float),
+    Column("entry_age_median", Float),
+    Column("main_phase", String(20)),
+    Column("first_trade_at", DateTime(timezone=True)),
+    Column("last_trade_at", DateTime(timezone=True)),
+    Column("first_known_at", DateTime(timezone=True)),
+    Column("performance_level", String(24)),
+    Column("consistency_level", String(24)),
+    Column("risk_level", String(24)),
+    Column("reproducibility_level", String(24)),
+    Column("quality_level", String(24)),
+    Column("network_level", String(24)),
+    Column("activity_level", String(24)),
+    Column("repro_15", Numeric(39, 0)),
+    Column("repro_30", Numeric(39, 0)),
+    Column("repro_60", Numeric(39, 0)),
+    Column("qualified", Boolean, nullable=False),
+    Column("fifo_sufficient", Boolean, nullable=False),  # FIFO verdict OBSERVED_ONLY
+    Column("watch_state", String(24), nullable=False),
+    Column("watch_reason", String(60)),
+    Column("watch_since", DateTime(timezone=True)),
+    Column("profiles", Json, nullable=False),
+    Column("relation_kinds", Json, nullable=False),
+    Column("detail", Json),
+    Column("error", String(200)),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_wallet_analytics_stale", "stale"),
+    Index("ix_wi_wallet_analytics_watch", "watch_state", "ci_low"),
+    Index("ix_wi_wallet_analytics_net", "net_realized"),
+    Index("ix_wi_wallet_analytics_ci", "ci_low"),
+    Index("ix_wi_wallet_analytics_last", "last_trade_at"),
+    Index("ix_wi_wallet_analytics_closed", "positions_closed"),
+)
+
+watch_history = Table(
+    "wi_watch_history",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("chain", String(20), nullable=False),
+    Column("address", String(44), nullable=False),
+    Column("from_state", String(24)),
+    Column("to_state", String(24), nullable=False),
+    Column("reason", String(60)),
+    Column("changes", Json, nullable=False),  # detected changes (performance, size, ...)
+    Column("figures", Json, nullable=False),  # the key figures at that moment
+    Column("rules_version", String(40), nullable=False),
+    Column("at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_watch_history_address", "chain", "address", "at"),
+    Index("ix_wi_watch_history_at", "at"),
+)
+
+relation_hints = Table(
+    "wi_relation_hints",
+    metadata,
+    Column("hint_key", String(64), primary_key=True),
+    Column("kind", String(30), nullable=False),
+    Column("category", String(20), nullable=False),  # MEASURED / STATISTICAL / HYPOTHESIS
+    Column("members", Json, nullable=False),
+    Column("member_count", Integer, nullable=False),
+    Column("strength", Integer, nullable=False),
+    Column("evidence", Json, nullable=False),
+    Column("counter", String(400), nullable=False),
+    Column("first_seen_at", DateTime(timezone=True), nullable=False),
+    Column("last_seen_at", DateTime(timezone=True), nullable=False),
+    Column("current", Boolean, nullable=False),  # found by the latest relations pass
+    Column("rules_version", String(40), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_relation_hints_kind", "kind", "current"),
+)
+
+relation_members = Table(
+    "wi_relation_members",
+    metadata,
+    Column("hint_key", String(64), primary_key=True),
+    Column("address", String(44), primary_key=True),
+    Index("ix_wi_relation_members_address", "address"),
+)
+
+rank_snapshots = Table(
+    "wi_rank_snapshots",
+    metadata,
+    Column("snapshot_id", Uuid, primary_key=True),
+    Column("taken_at", DateTime(timezone=True), nullable=False),
+    Column("data_cutoff", DateTime(timezone=True)),  # newest known_at of the trades used
+    Column("rules_version", String(80), nullable=False),
+    Column("params", Json, nullable=False),
+    Column("params_digest", String(64), nullable=False),
+    Column("coverage", Json, nullable=False),
+    Column("counts", Json, nullable=False),
+    Column("exploratory", Boolean, nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_rank_snapshots_taken", "taken_at"),
+)
+
+rank_snapshot_members = Table(
+    "wi_rank_snapshot_members",
+    metadata,
+    Column("snapshot_id", Uuid, primary_key=True),
+    Column("group_name", String(20), primary_key=True),
+    Column("address", String(44), primary_key=True),
+    Column("rank", Integer),
+    Column("watch_state", String(24)),
+    Column("dimensions", Json, nullable=False),
+    Column("figures", Json, nullable=False),
+    Column("reasons", Json, nullable=False),
+)
+
+validation_results = Table(
+    "wi_validation_results",
+    metadata,
+    Column("snapshot_id", Uuid, primary_key=True),
+    Column("horizon_hours", Integer, primary_key=True),
+    Column("evaluated_at", DateTime(timezone=True), nullable=False),
+    Column("status", String(30), nullable=False),
+    Column("by_group", Json, nullable=False),
+    Column("comparison", Json, nullable=False),
+    Column("members", Json, nullable=False),
+    Column("rules_version", String(40), nullable=False),
+)
+
+analytics_runs = Table(
+    "wi_analytics_runs",
+    metadata,
+    Column("run_id", Uuid, primary_key=True),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("state", String(20), nullable=False),
+    Column("trigger", String(30), nullable=False),
+    Column("marked_stale", Integer, nullable=False),
+    Column("computed", Integer, nullable=False),
+    Column("failed", Integer, nullable=False),
+    Column("remaining_stale", Integer, nullable=False),
+    Column("seconds", Float),
+    Column("notes", Json, nullable=False),
+    Column("rules_version", String(80), nullable=False),
+    Index("ix_wi_analytics_runs_started", "started_at"),
+)
+
+analytics_state = Table(
+    "wi_analytics_state",
+    metadata,
+    Column("key", String(40), primary_key=True),
+    Column("value", Json, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+intel_days = Table(
+    "wi_intel_days",
+    metadata,
+    Column("day", Date, primary_key=True),
+    Column("figures", Json, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+V10_TABLES: Final = (
+    wallet_analytics,
+    watch_history,
+    relation_hints,
+    relation_members,
+    rank_snapshots,
+    rank_snapshot_members,
+    validation_results,
+    analytics_runs,
+    analytics_state,
+    intel_days,
+)
+# Indexes v10 adds to existing tables (the runner's incremental watermark).
+V10_INDEXES: Final = (
+    Index("ix_wi_trades_imported", trades.c.imported_at),
+    Index("ix_wi_trade_tx_fetched", trade_tx.c.fetched_at),
+)
+
 V1_TABLES: Final = (
     sources,
     import_runs,
@@ -1046,6 +1251,8 @@ V1_TABLES: Final = (
 )
 
 __all__ = [
+    "V10_INDEXES",
+    "V10_TABLES",
     "V8_TABLES",
     "operation_days",
     "wallet_lifecycle",

@@ -448,6 +448,11 @@
 
 .ck-table-wrap {
   overflow-x: auto;
+  /* a grid item: without this a wide table widens the panel and the page;
+     the containing block of visually hidden labels in its cells (so they
+     are clipped with the table instead of widening the page) */
+  min-width: 0;
+  position: relative;
   border: 1px solid var(--ck-line-soft);
   border-radius: var(--ck-radius-s);
 }
@@ -872,4 +877,27 @@
     text-align: left;
     color: var(--ck-muted, inherit);
   }
+}
+
+/* --- wallet intelligence ---------------------------------------------------- */
+.ck-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 13px;
+  min-width: 340px;
+}
+.ck-tags > span {
+  white-space: nowrap;
+}
+.ck-intel-toolbar select {
+  min-width: 11rem;
+}
+@media (max-width: 760px) {
+  .ck-tags {
+    min-width: 0;
+  }
+}
+.ck-intel-address {
+  word-break: break-all;
 }

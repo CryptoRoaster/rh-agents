@@ -39,6 +39,8 @@ from src.solana.wallets.sql import (
     V7_TABLES,
     V8_TABLES,
     V9_TABLES,
+    V10_INDEXES,
+    V10_TABLES,
     metadata,
     schema_versions,
 )
@@ -99,6 +101,12 @@ def _v9(sync: Connection) -> None:
     metadata.create_all(sync, tables=list(V9_TABLES))
 
 
+def _v10(sync: Connection) -> None:
+    metadata.create_all(sync, tables=list(V10_TABLES))
+    for index in V10_INDEXES:
+        index.create(sync, checkfirst=True)
+
+
 MIGRATIONS: Final = (
     WalletMigration(
         1,
@@ -154,6 +162,13 @@ MIGRATIONS: Final = (
         "Analysis windows from the shared ledger: requests and reserved credits per method "
         "and outcome, caps, pass counts (cache, reuse): additive",
         _v9,
+    ),
+    WalletMigration(
+        10,
+        "Wallet intelligence analytics (local, no provider): figures per wallet, watch-list "
+        "history, relation hints, immutable ranking snapshots and forward validation, runs, "
+        "state, day figures; trade import/fetch time indexes: additive",
+        _v10,
     ),
 )
 
