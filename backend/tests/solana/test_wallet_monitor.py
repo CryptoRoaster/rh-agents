@@ -409,6 +409,16 @@ async def test_the_database_readings_come_from_what_was_stored(wallet_sessions):
     assert found["validation_due"] == []
 
 
+def test_a_pool_that_stays_unread_is_reported():
+    base = healthy()
+    status = dict(base.status or {})
+    seen = {"enabled": True, "day_credits": 400, "reserved_today": 3, "reads": {}}
+    status["detail"] = {**status["detail"], "observation": {"observation": seen, "security": {}}}
+    for unread, state in ((0, checks.HEALTHY), (1, checks.DEGRADED)):
+        db = {**dict(base.wallet_db or {}), "pools": {"verified": 0, "unread": unread}}
+        assert states(healthy(status=status, wallet_db=db))["pumpswap"] == state
+
+
 def test_a_second_monitor_ends_quietly(tmp_path):
     with run._single(tmp_path) as first, run._single(tmp_path) as second:
         assert first and not second

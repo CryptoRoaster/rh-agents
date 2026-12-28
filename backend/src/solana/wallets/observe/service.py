@@ -20,7 +20,7 @@ from src.solana.programs import SPL_TOKEN_PROGRAM, TOKEN_2022_PROGRAM, WRAPPED_S
 from src.solana.wallets import sql as t
 from src.solana.wallets.observe import operate, policy, pools, security, states, store
 from src.solana.wallets.observe.budget import DayGate
-from src.solana.wallets.observe.reader import Reader, ReadFailed, helius_reader
+from src.solana.wallets.observe.reader import AnswerUnusable, Reader, ReadFailed, helius_reader
 from src.solana.wallets.store import insert_ignore
 
 if TYPE_CHECKING:
@@ -52,6 +52,7 @@ class Observer:
         )
         self.last_screen: datetime | None = None
         self.last_reading: dict[str, Any] | None = None
+        self.put_off: dict[str, datetime] = {}  # mints whose holders were not readable
         self.counts: dict[str, int] = {}
 
     # -- what is allowed now ------------------------------------------------------------
@@ -245,7 +246,8 @@ class Observer:
         async with self.sessions() as session:
             active = await store.active_markets(session, self.watching(), now, fixture=self.fixture)
             readings = await store.readings_today(session, [m.mint for m in active], now)
-        due = policy.security_list(active, readings, now)
+        self.put_off = {m: until for m, until in self.put_off.items() if until > now}
+        due = policy.security_list([m for m in active if m.mint not in self.put_off], readings, now)
         if not due:
             return 0
         # One read per market and one for all: a round that cannot be paid in full
@@ -253,7 +255,12 @@ class Observer:
         due = due[: max(0, await gate.room() - 1)]
         largest: dict[str, Mapping[str, Any]] = {}
         for market in due:
-            answer = await self.reader.largest(gate, market.mint)
+            try:
+                answer = await self.reader.largest(gate, market.mint)
+            except AnswerUnusable:
+                self.put_off[market.mint] = now + timedelta(seconds=policy.SCREEN_SECONDS)
+                await self._bump(security_reserved=1)
+                continue
             if answer is None:
                 break
             await self._bump(security_reserved=1)
@@ -312,7 +319,14 @@ class Observer:
         chosen = policy.screen_list(found, followed, now)
         if not chosen:
             return 0
-        answer = await self.reader.accounts(self.gates["observation"], [c.curve for c in chosen])
+        try:
+            answer = await self.reader.accounts(
+                self.gates["observation"], [c.curve for c in chosen]
+            )
+        except AnswerUnusable:
+            self.last_screen = now  # the next one is due as if this one had worked
+            await self._bump(observe_reserved=1)
+            return 0
         if answer is None:
             return 0
         self.last_screen = known = self.clock()
@@ -361,24 +375,43 @@ class Observer:
                 for program in (TOKEN_2022_PROGRAM, SPL_TOKEN_PROGRAM)
             ]
             quote = pools.token_account(row.pool, WRAPPED_SOL_MINT, SPL_TOKEN_PROGRAM)
-            answer = await self.reader.accounts(
-                self.gates["observation"], [row.pool, row.mint, pools.FEE_CONFIG, quote, *bases]
-            )
+            try:
+                answer = await self.reader.accounts(
+                    self.gates["observation"], [row.pool, row.mint, pools.FEE_CONFIG, quote, *bases]
+                )
+            except AnswerUnusable as unusable:
+                await self._bump(observe_reserved=1)
+                await self._pool_unread(row, str(unusable))
+                continue
             if answer is None:
                 return 0
             await self._bump(observe_reserved=1)
             await self._store_pool(row, answer)
         return len(due)
 
+    @staticmethod
+    def _pool_again(attempts: int, now: datetime) -> datetime | None:
+        if attempts > len(POOL_RETRY):
+            return None
+        return now + timedelta(seconds=POOL_RETRY[attempts - 1])
+
+    async def _pool_unread(self, row: Any, code: str) -> None:
+        now, attempts = self.clock(), int(row.attempts) + 1
+        async with self.sessions.begin() as session:
+            await store.set_pool(
+                session,
+                row.mint,
+                now,
+                attempts=attempts,
+                next_read_at=self._pool_again(attempts, now),
+                facts={"reason": f"NOT_READABLE:{code}"[:80]},
+            )
+
     async def _store_pool(self, row: Any, answer: Mapping[str, Any]) -> None:
         now, slot, by_address = self.clock(), int(answer["slot"]), answer["by_address"]
         attempts = int(row.attempts) + 1
         payload = security.raw(by_address.get(row.pool))
-        again = (
-            now + timedelta(seconds=POOL_RETRY[attempts - 1])
-            if attempts <= len(POOL_RETRY)
-            else None
-        )
+        again = self._pool_again(attempts, now)
         values: dict[str, Any] = {
             "attempts": attempts,
             "next_read_at": again,

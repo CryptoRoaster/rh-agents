@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
+from src.solana.wallets.analysis import ProviderUnavailable
 from src.solana.wallets.observe import policy
 from src.solana.wallets.observe.budget import OPERATOR, DayGate
 
@@ -31,11 +32,17 @@ class ReadFailed(RuntimeError):
     """A request was refused or not answered usably; the message is its code."""
 
 
+class AnswerUnusable(ReadFailed):
+    """The provider answered, but not with what was asked for. That says something
+    about this request, not about the provider: whoever asked waits, nobody else."""
+
+
 Closer = Callable[[], Awaitable[None]]
 
 
 class Reader:
-    """Every read goes through here. A failure pauses all reads (`RETRY_SECONDS`)."""
+    """Every read goes through here. A failure pauses all reads (`RETRY_SECONDS`),
+    except an `AnswerUnusable`: its caller has to put that request off."""
 
     def __init__(
         self,
@@ -119,6 +126,9 @@ class Reader:
             await gate.settle(handle, sent=sent, outcome=code if sent else f"NOT_SENT:{code}")
             if not isinstance(error, Exception):
                 raise
+            if code == "SENT_ANSWER_REFUSED" and isinstance(error, ProviderUnavailable):
+                self.last_error = str(error)[:60]
+                raise AnswerUnusable(self.last_error) from None
             self._pause(code)
             raise ReadFailed(code) from None
         await gate.settle(handle, sent=True, outcome="OK")

@@ -312,6 +312,10 @@ def _pumpswap(r: Readings, observation: Part) -> Part:
         return Part(key, name, DISABLED, "Nicht freigegeben")
     found = (r.wallet_db or {}).get("pools") or {}
     last = moment(found.get("last_state"))
+    unread = int(found.get("unread") or 0)
+    if unread and SEVERITY[observation.state] == 0:
+        return Part(key, name, DEGRADED, f"{unread} Pools seit der Migration nicht lesbar",
+                    last, "POOLS_UNREAD")  # fmt: skip
     return Part(key, name, observation.state, f"{int(found.get('verified') or 0)} Pools belegt",
                 last, observation.code)  # fmt: skip
 
