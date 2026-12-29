@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -907,5 +908,15 @@ describe("Market Intelligence", () => {
         expect(edge).toBeGreaterThanOrEqual(0);
         expect(edge + 230).toBeLessThanOrEqual(width);
       }
+  });
+
+  it("has a German word for every watch state of a wallet", () => {
+    const file = "../backend/src/solana/wallets/analytics/ranking.py";
+    const list = /WATCH_STATES: Final = \(([^)]*)\)/.exec(
+      readFileSync(file, "utf8"),
+    )![1];
+    const states = [...list.matchAll(/"([A-Z_]+)"/g)].map((m) => m[1]);
+    expect(states.length).toBeGreaterThan(9);
+    expect(states.filter((s) => word(s).startsWith("Kennung"))).toEqual([]);
   });
 });
