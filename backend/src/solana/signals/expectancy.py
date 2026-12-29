@@ -252,7 +252,14 @@ def positive(facts: Mapping[str, Any]) -> bool:
 
 
 LAST_LOOK: Final = str(max(research.HORIZONS_HOURS))
-DEGRADED: Final = "DEGRADED"
+
+
+def taken_back(looks: Mapping[str, str]) -> bool:
+    """Whether a look after the confirmation contradicted it."""
+    return looks.get(LAST_LOOK) == "SUPPORTED" and any(
+        int(hours) > int(LAST_LOOK) and verdict in ("NOT_SUPPORTED", "CONTRADICTED")
+        for hours, verdict in looks.items()
+    )
 
 
 def verdict(facts: Mapping[str, Any], against: Mapping[str, Any]) -> str:
@@ -277,7 +284,7 @@ def stage(
     sample confirms it, and a confirmation is a research result: it releases no trade."""
     if frozen:
         looks = verdicts or {}
-        if DEGRADED in looks:
+        if taken_back(looks):
             return "DEGRADED"
         return {
             "SUPPORTED": "VALIDATED",

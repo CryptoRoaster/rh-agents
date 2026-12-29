@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Final
 
-from sqlalchemy import delete, func, insert, select, text, update
+from sqlalchemy import delete, func, insert, or_, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
@@ -816,6 +816,10 @@ async def run(
         async with store.begin() as session:
             left = select(func.count()).where(s.mints.c.stale.is_(True))
             report.remaining = await session.scalar(left) or 0
+            faulty = or_(s.mints.c.error.is_not(None), s.mints.c.undecided.is_(True))
+            broken = (
+                await session.scalar(select(func.count()).select_from(s.mints).where(faulty)) or 0
+            )
             await set_state(session, "conspicuous_group", list(flagged), now)
             last = await get_state(session, evaluation.KEY)
             waiting = bool(touched) or bool(await get_state(session, UNEVALUATED))
@@ -823,7 +827,9 @@ async def run(
         due = last is None or now - datetime.fromisoformat(last["at"]) >= EVALUATE_EVERY
         changed = waiting or last is None or last.get("rules") != rules.VERSION
         if evaluate or (evaluate is None and due and changed and not report.remaining):
-            await evaluation.compute(store, source, now=now, settled=not report.remaining)
+            await evaluation.compute(
+                store, source, now=now, settled=not report.remaining, missing=broken
+            )
             async with store.begin() as session:
                 await set_state(session, UNEVALUATED, False, now)
             report.evaluated = True

@@ -253,12 +253,19 @@ def decide(
     moments = [c.available_at]
     moments += sorted({r.known_at for r in readings if c.available_at < r.known_at <= end})
     found: list[SignalDecision] = []
+
+    def recorded(moment: datetime) -> str:
+        """A decision written long after its moment is a reconstruction, also when the
+        signal itself was seen live: its outcome could already be known."""
+        late = (now - moment).total_seconds() > rules.LIVE_SECONDS
+        return "RECONSTRUCTED" if mode == "LIVE" and late else mode
+
     for moment in moments:
         if moment > now:
             break
         if after is not None and moment <= after:
             continue
-        found.append(_judge(c, readings, record, moment, valid_until, now, mode))
+        found.append(_judge(c, readings, record, moment, valid_until, now, recorded(moment)))
         if found[-1].state is State.PAPER_SIGNAL and moment > valid_until:
             # Known only when it was over: nobody could have acted on it in time.
             found[-1] = replace(found[-1], state=State.EXPIRED, reason=TOO_LATE)
@@ -272,6 +279,7 @@ def decide(
                 state=State.EXPIRED,
                 reason=f"VALIDITY_ENDED;{last.reason}",
                 decided_at=end,
+                mode=recorded(end),
             )
         )
     return found
@@ -322,12 +330,15 @@ def invalidated(
     c: SignalCandidate, readings: Sequence[Security], subject: Subject, start: datetime,
     until: datetime,
 ) -> tuple[datetime, str] | None:  # fmt: skip
-    """What ended a hypothetical signal before its entry."""
+    """What ended a hypothetical signal before its entry, from what was here by then. A
+    sale of the creator counts whenever it happened: between the trigger and a later
+    decision no check has seen it. One imported after the entry ends nothing: dropping
+    the case then would be a selection by its outcome."""
     found = [(r.known_at, "SECURITY_FAILED") for r in readings if r.verdict == "FAIL"]
     creator = c.features.get("creator")
     if creator is not None:
         found += [
-            (t.at, "CREATOR_SOLD")
+            (max(t.at, subject.known_at(t), start + timedelta(microseconds=1)), "CREATOR_SOLD")
             for t in subject.tape.trades
             if t.side == "SELL" and t.wallet == creator
         ]

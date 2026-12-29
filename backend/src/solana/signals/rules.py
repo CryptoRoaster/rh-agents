@@ -20,7 +20,7 @@ from src.solana.wallets.research import rules as research
 FAMILY: Final = "si-rules-1"
 # Raised whenever the meaning of a check, a moment or a sample changes in code without a
 # number changing: decisions of another revision are never mixed with these.
-REVISION: Final = 2
+REVISION: Final = 3
 CHAIN: Final = "solana"
 MINUTE: Final = 60
 HOUR: Final = 3_600
@@ -119,6 +119,7 @@ MAX_BUYER_SHARE: Final = 0.60  # one buyer above this share of the bought SOL ex
 MAX_ROUND_TRIPS: Final = 0.50  # share of wallets that bought and sold within the window
 MAX_IMPACT: Final = 0.05  # price impact of the primary size at the entry
 VALID_SECONDS: Final[dict[str, int]] = {"A": 120, "B": 120, "C": 120, "D": 600, "E": 900}
+FOLLOW_UP_HOURS: Final = 720  # after a confirmation: one check of each further 30 days
 LIVE_SECONDS: Final = 600  # a decision made later than this after the signal is a reconstruction
 
 # --- execution ---
@@ -346,8 +347,10 @@ def hypothesis(strategy: str) -> dict[str, Any]:
         "against": {"D": "B", "E": "RANDOM"}[strategy],
         "criterion": "Untergrenze über null und besser als die Vergleichsgruppe mit belegter "
         "Sicherheit im selben Zeitraum; jeder Termin wird genau einmal ausgewertet, nur der "
-        "letzte entscheidet",
+        "letzte entscheidet; nach einer Bestätigung prüft je ein Termin die nächsten 30 Tage "
+        "und kann sie nur zurücknehmen",
         "evaluated_after_hours": list(research.HORIZONS_HOURS),
+        "follow_up_hours": FOLLOW_UP_HOURS,
         "exclusions": "alle Pflichtprüfungen bestanden; ungeklärte Ausstiege höchstens "
         f"{MAX_UNRESOLVED:.0%}, auch als Totalverlust gerechnet noch positiv",
         "minimums": MINIMUMS,

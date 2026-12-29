@@ -111,7 +111,12 @@ token. The combined portfolio is its own simulation, never the sum.
   Research; D and E start theirs with `freeze`.
 - **Planned looks.** D and E are judged 24 h, 7 days and 30 days after the freeze,
   each time once and stored in `si_verdicts`. Only the last look decides. Only
-  signals that passed every mandatory check and were recorded live count.
+  signals that passed every mandatory check and were recorded live count. A decision
+  written more than ten minutes after its moment is a reconstruction, also when the
+  signal itself was seen live. A look waits up to a day for markets that failed to
+  compute, and stores how many it went without.
+- After a confirmation each further 30 days are looked at once. They can only take
+  the confirmation back.
 - A hypothesis is identified by the digest of everything that decides it, the rules
   version included. Changed rules are another hypothesis with its own sample.
 
@@ -136,7 +141,16 @@ had not passed the checks; it could be repeated until it fitted; security was ta
 from the signal instead of the entry; a live decision could use trades imported
 later; one broken market stopped all others; creator checks passed without proof;
 signals qualified after their validity. In the page: hidden filters, a search that
-swallowed characters, comparisons of mixed samples. `rules.REVISION` is 2 since.
+swallowed characters, comparisons of mixed samples.
+
+A third reader checked these corrections and found twelve more points, also
+corrected and tested: a creator who sold between the trigger and a later decision
+was overlooked; a creator sale imported after the entry removed the case from the
+sample, which selects by the outcome; a decision made up after an outage counted as
+live; a planned look could be taken without markets that had just failed; results of
+earlier rules were shown as current; a service started during a pass by hand stayed
+away. None of this changed a figure on the recorded copy. `rules.REVISION` is 3
+since.
 
 ## Differences from Strategy Research
 

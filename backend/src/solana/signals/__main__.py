@@ -102,7 +102,8 @@ async def main(arguments: argparse.Namespace) -> int:
         if reading is not None:
             await reading.dispose()
     print(json.dumps(plain(found), ensure_ascii=False, indent=2))
-    return 0
+    # A service kept out by a pass by hand is to be started again, not to stay away.
+    return 3 if found.get("ended") == "DUPLICATE" else 0
 
 
 def parse(values: list[str]) -> argparse.Namespace:

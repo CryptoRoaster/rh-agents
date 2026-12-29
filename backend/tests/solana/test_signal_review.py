@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from collections.abc import Mapping
 from dataclasses import replace
@@ -16,6 +17,9 @@ from sqlalchemy import insert, select, update
 from src.solana.api import create_app
 from src.solana.markets import persistence as market_schema
 from src.solana.markets import runner as market_runner
+from src.solana.signals import (
+    __main__ as command,
+)
 from src.solana.signals import (
     decide,
     evaluation,
@@ -37,6 +41,7 @@ from src.solana.signals import sql as s
 from src.solana.signals.contracts import State
 from src.solana.wallets import sql as t
 from tests.solana.signal_support import (
+    CREATOR,
     ESTABLISHED,
     LATER,
     NOTHING,
@@ -128,11 +133,19 @@ def test_a_planned_look_is_taken_once_and_only_the_last_one_settles():
 def test_a_confirmation_can_only_be_taken_back_and_belongs_to_one_hypothesis():
     identity = rules.hypothesis("D")["id"]
     seen = {identity: {"24": "x", "168": "x", "720": "SUPPORTED"}}
-    later = [replace(c, signal_at=c.signal_at + 31 * DAY) for c in forward("D", 0.7)]
-    taken = looks(later, [], MONTH + 40 * DAY, seen)
-    assert [(x.name, x.verdict) for x in taken] == [("DEGRADED", "NOT_SUPPORTED")]
+    later = [replace(c, signal_at=c.signal_at + 30 * DAY) for c in forward("D", 0.7)]
+    assert looks(later, [], MONTH + 20 * DAY, seen) == []  # only at its planned moment
+    taken = looks(later, [], MONTH + 30 * DAY, seen)
+    assert [(x.name, x.verdict) for x in taken] == [("1440", "NOT_SUPPORTED")]
+    good = [replace(c, signal_at=c.signal_at + 30 * DAY) for c in forward("D", 1.4)]
+    kept = looks(good, [], MONTH + 30 * DAY, seen)
+    assert [(x.name, x.verdict) for x in kept] == [("1440", "SUPPORTED")]
+    passed = {identity: {**seen[identity], "1440": "SUPPORTED"}}
+    assert looks(good + later, [], MONTH + 45 * DAY, passed) == []  # asked once, not again
     empty = {x: [] for x in rules.STRATEGIES}
-    seen[identity]["DEGRADED"] = "NOT_SUPPORTED"
+    assert evaluation._forward(empty, {"D": T0}, passed)["D"]["stage"] == "VALIDATED"
+    seen[identity]["1440"] = "NOT_SUPPORTED"
+    assert looks(later, [], MONTH + 90 * DAY, seen) == []
     assert evaluation._forward(empty, {"D": T0}, seen)["D"]["stage"] == "DEGRADED"
     other = {"si-d1:another": {"720": "SUPPORTED"}}
     assert evaluation._forward(empty, {"D": T0}, other)["D"]["stage"] == "FORWARD_TESTING"
@@ -555,3 +568,128 @@ async def test_the_wallet_profiles_of_today_stand_apart_from_the_decision(pair):
     assert found is not None and found["profiles_at"] is not None
     assert found["profiles"] == {named: {"address": named, "positions": 12}}
     assert "profiles" not in found["candidate"] and "profiles" not in (found["decision"] or {})
+
+
+# --- what the second review found ----------------------------------------------------------
+
+
+def creator_sale(sale: float, second: float, imported: timedelta | None = None) -> Any:
+    """A consensus whose safety becomes known `second` after it, with a sale of the creator
+    `sale` seconds after it: the candidate, its decisions and what ended it."""
+    plain_one = subject(consensus_market(), prior=winners(1, 2, 3, 4))
+    start = plain_one.tape.trades[measure.confirmed_consensus(plain_one)[0].index].at
+    offset = (start - T0).total_seconds()
+    s_ = subject(
+        consensus_market(after=[(CREATOR, "SELL", 10**11, offset + sale)]),
+        prior=winners(1, 2, 3, 4),
+    )
+    if imported is not None:
+        sold = next(x for x in s_.tape.trades if x.wallet == CREATOR and x.side == "SELL")
+        s_.known = {(sold.signature, sold.event_index): sold.at + imported}
+    readings = [reading(offset + second)]
+    c = decide.candidate(s_, measure.confirmed_consensus(s_)[0], readings, ESTABLISHED, now=LATER)
+    base, qualified = runner._start(c, readings, None, LATER)
+    until = base + timedelta(seconds=rules.PRIMARY["delay"])
+    return base, qualified, decide.invalidated(c, readings, s_, base, until)
+
+
+def test_a_creator_sale_before_the_decision_ends_the_signal():
+    base, qualified, broken = creator_sale(sale=60, second=200)
+    assert qualified and broken is not None and broken[1] == "CREATOR_SOLD"
+    assert broken[0] > base  # it follows the decision in the archive
+    assert creator_sale(sale=210, second=200)[2][1] == "CREATOR_SOLD"  # before the entry
+    assert creator_sale(sale=260, second=200)[2] is None  # after it
+
+
+def test_a_creator_sale_imported_after_the_entry_drops_no_case():
+    assert creator_sale(sale=210, second=200, imported=timedelta(hours=3))[2] is None
+    assert creator_sale(sale=60, second=200, imported=timedelta(hours=3))[2] is None
+
+
+def test_a_decision_written_long_after_its_moment_is_no_live_one():
+    c = d_case()[1]
+    start = c.available_at
+    late = reading((start - T0).total_seconds() + 200)
+    moment = late.known_at
+    wait = scoring.Record()
+    prompt = decide.decide(c, [late], wait, now=moment + timedelta(minutes=1), mode="LIVE")
+    after_outage = decide.decide(c, [late], wait, now=moment + 2 * DAY, mode="LIVE")
+    assert prompt[-1].decided_at == after_outage[-1].decided_at
+    assert prompt[-1].mode == "LIVE" and after_outage[-1].mode == "RECONSTRUCTED"
+
+
+def test_a_look_waits_a_day_for_a_market_that_failed_and_says_so_then():
+    own, rivals = forward("D", 1.4), forward("B", 0.8)
+    cases = {**{x: [] for x in rules.STRATEGIES}, "D": own, "B": rivals}
+    due = T0 + timedelta(hours=52)
+    assert evaluation.looks(cases, {}, {"D": T0}, {}, due, missing=1) == []
+    taken = evaluation.looks(cases, {}, {"D": T0}, {}, due + DAY, missing=1)
+    assert [(x.name, x.document["missing_markets"]) for x in taken] == [("24", 1)]
+
+
+async def test_failed_markets_are_counted_for_the_looks(pair, monkeypatch):  # noqa: F811
+    mints = await fill(pair, 2)
+    seen: list[int] = []
+
+    async def compute(*_: Any, missing: int, **__: Any) -> None:
+        seen.append(missing)
+
+    monkeypatch.setattr(evaluation, "compute", compute)
+    await go(pair, evaluate=True)
+    async with pair.store.begin() as session:
+        await session.execute(update(s.mints).where(s.mints.c.mint == mints[0]).values(error="X"))
+    await go(pair, WHEN + timedelta(minutes=1), evaluate=True)
+    assert seen == [0, 1]
+
+
+async def test_a_result_of_earlier_rules_is_not_shown(pair):  # noqa: F811
+    await fill(pair, 1)
+    await go(pair, evaluate=True)
+    async with pair.store.begin() as session:
+        assert await evaluation.get(session, "stages") is not None
+        await session.execute(update(s.results).values(rules_version="si-rules-1:earlier"))
+        assert await evaluation.get(session, "stages") is None
+    assert (await views.Views(pair.store).performance("all"))["result"] is None
+
+
+async def test_a_signal_not_decided_yet_has_no_page(pair):  # noqa: F811
+    await fill(pair, 1)
+    await go(pair)
+    key = (await signals_of(pair, s.current.c.key))[0].key
+    assert await views.Views(pair.store).detail(key) is not None
+    async with pair.store.begin() as session:
+        await session.execute(s.current.delete().where(s.current.c.key == key))
+    assert await views.Views(pair.store).detail(key) is None
+
+
+def test_qualified_signals_are_counted_once_per_opportunity():
+    twice = [case(1, 1.2, qualified=True), replace(case(1, 1.2, qualified=True), key="second")]
+    summary = evaluation._summary(twice, "t")
+    assert summary["signals"] == 1 and summary["qualified"] == 1
+
+
+@pytest.mark.parametrize(("ended", "code"), [("DUPLICATE", 3), ("STOPPED", 0)])
+async def test_a_service_kept_out_by_another_pass_is_started_again(monkeypatch, ended, code):
+    class Engine:
+        def connect(self) -> Any:
+            raise NotImplementedError
+
+        async def dispose(self) -> None: ...
+
+    @contextlib.asynccontextmanager
+    async def connected() -> Any:
+        yield None
+
+    async def nothing(*_: Any) -> None: ...
+
+    async def serve(*_: Any) -> str:
+        return ended
+
+    monkeypatch.setattr(Engine, "connect", lambda self: connected())
+    monkeypatch.setattr(command.persistence, "database_url", lambda: "")
+    monkeypatch.setattr(command.persistence, "create_engine", lambda _: Engine())
+    monkeypatch.setattr(command.persistence, "assert_signal_database", nothing)
+    monkeypatch.setattr(command.persistence, "source_engine", lambda _: Engine())
+    monkeypatch.setattr(command, "wallet_url", lambda: "")
+    monkeypatch.setattr(command, "_serve", serve)
+    assert await command.main(command.parse(["serve"])) == code

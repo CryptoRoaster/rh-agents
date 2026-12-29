@@ -65,7 +65,7 @@ verdicts = Table(
     "si_verdicts",
     metadata,
     Column("hypothesis", String(60), primary_key=True),
-    Column("look", String(12), primary_key=True),  # hours after the freeze, or DEGRADED
+    Column("look", String(12), primary_key=True),  # hours after the freeze
     Column("verdict", String(24), nullable=False),
     Column("until", Moment, nullable=False),
     Column("document", Json, nullable=False),

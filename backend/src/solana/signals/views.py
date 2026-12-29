@@ -384,6 +384,8 @@ class Views:
             row = (
                 await session.execute(select(s.current).where(s.current.c.key == key))
             ).one_or_none()
+            if row is None:  # stored a moment ago and not decided yet
+                return None
             decided = (
                 await session.execute(
                     select(s.decisions).where(s.decisions.c.key == key).order_by(s.decisions.c.seq)
@@ -443,7 +445,7 @@ class Views:
                 },
             }  # fmt: skip
         return {
-            "signal": None if row is None else item(row),
+            "signal": item(row),
             "candidate": document,
             "price_before": before,
             "computed_at": _iso(signal.recorded_at),

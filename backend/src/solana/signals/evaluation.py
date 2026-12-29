@@ -40,6 +40,7 @@ from src.solana.wallets.research.history import utc
 KEY: Final = "last_evaluation"
 MAX_PROFILES: Final = 2_000  # wallets whose own trading is described
 MAX_CASES: Final = 20_000  # the newest per strategy; more is said, not silently cut
+PATIENCE: Final = timedelta(days=1)  # how long a look waits for a market that failed
 SETTLED: Final = timedelta(hours=1)  # until the last outcome of a span is also stored
 PERIODS: Final[dict[str, timedelta | None]] = {
     "24h": timedelta(days=1),
@@ -192,7 +193,7 @@ def _summary(cases: Sequence[Case], seed: str) -> dict[str, Any]:
     facts = expectancy.evaluate(found, seed=seed)
     return {
         **facts,
-        "qualified": sum(1 for c in cases if c.qualified),
+        "qualified": sum(1 for c in expectancy.once(cases)[0] if c.qualified),
         "costs": expectancy.under_costs(cases, seed=seed),
         "curve": stats.curve(found.positions, limit=200),
         "distribution": _distribution(found.positions),
@@ -239,10 +240,13 @@ def _judge(
 def looks(
     cases: Mapping[str, Sequence[Case]], groups: Mapping[str, Sequence[Case]],
     frozen: Mapping[str, datetime], known: Mapping[str, Mapping[str, str]], now: datetime,
+    missing: int = 0,
 ) -> list[Look]:  # fmt: skip
     """The planned looks that are due and were not taken yet: 1, 7 and 30 days after the
     freeze, each over exactly its own span, once every exit in it had its time. After a
-    confirmation only one more thing can follow: that later cases take it back."""
+    confirmation each further 30 days are checked once and can only take it back. While
+    `missing` markets could not be computed a look waits for them, but not for ever; then
+    it says how many it went without."""
     out: list[Look] = []
     wait = timedelta(seconds=rules.FINAL_AFTER) + SETTLED
     for strategy, start in frozen.items():
@@ -252,18 +256,30 @@ def looks(
         rivals = cases[other] if other in cases else groups.get(other, [])
         for hours in research.HORIZONS_HOURS:
             until, look = start + timedelta(hours=hours), str(hours)
-            if look in taken or now < until + wait:
+            if look in taken or now < until + wait + (PATIENCE if missing else timedelta(0)):
                 continue
             found = _judge(own, rivals, start, until, f"{name}:{look}")
             verdict = expectancy.verdict(found["facts"], found["against"])
-            out.append(Look(name, strategy, look, verdict, until, {**found, "versus": other}))
-        look = expectancy.DEGRADED
-        if taken.get(expectancy.LAST_LOOK) == "SUPPORTED" and look not in taken:
-            last = start + timedelta(hours=max(research.HORIZONS_HOURS))
-            found = _judge(own, rivals, last, None, f"{name}:{look}")
-            if expectancy.enough(found["facts"]) and not expectancy.positive(found["facts"]):
-                document = {**found, "versus": other}
-                out.append(Look(name, strategy, look, "NOT_SUPPORTED", now, document))
+            about_look = {**found, "versus": other, "missing_markets": missing}
+            out.append(Look(name, strategy, look, verdict, until, about_look))
+        if taken.get(expectancy.LAST_LOOK) != "SUPPORTED" or expectancy.taken_back(taken):
+            continue
+        step = timedelta(hours=rules.FOLLOW_UP_HOURS)
+        until = start + timedelta(hours=int(expectancy.LAST_LOOK)) + step
+        while now >= until + wait + (PATIENCE if missing else timedelta(0)):
+            look = str(int((until - start) / timedelta(hours=1)))
+            if look not in taken:
+                found = _judge(own, rivals, until - step, until, f"{name}:{look}")
+                if not expectancy.enough(found["facts"]):
+                    verdict = "INSUFFICIENT_EVIDENCE"
+                else:
+                    good = expectancy.positive(found["facts"])
+                    verdict = "SUPPORTED" if good else "NOT_SUPPORTED"
+                about_look = {**found, "versus": other, "missing_markets": missing}
+                out.append(Look(name, strategy, look, verdict, until, about_look))
+                if verdict == "NOT_SUPPORTED":
+                    break
+            until += step
     return out
 
 
@@ -522,7 +538,10 @@ async def put(session: AsyncSession, name: str, value: Any, now: datetime) -> No
 
 
 async def get(session: AsyncSession, name: str) -> Any:
-    return (await session.execute(select(s.results).where(s.results.c.name == name))).one_or_none()
+    """A result of these rules. One of earlier rules is about other signals: not shown."""
+    r = s.results.c
+    query = select(s.results).where(r.name == name, r.rules_version == rules.VERSION)
+    return (await session.execute(query)).one_or_none()
 
 
 async def forward_rows(session: AsyncSession) -> tuple[list[Any], datetime | None]:
@@ -552,7 +571,7 @@ async def _taken(session: AsyncSession) -> dict[str, dict[str, str]]:
 
 async def compute(
     store: async_sessionmaker[AsyncSession], source: async_sessionmaker[AsyncSession], *,
-    now: datetime, settled: bool = True,
+    now: datetime, settled: bool = True, missing: int = 0,
 ) -> None:  # fmt: skip
     """Everything the pages show about many signals. `settled` says that no market waits:
     only then may a planned look be taken, for it is never repeated."""

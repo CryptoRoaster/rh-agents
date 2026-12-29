@@ -18,6 +18,7 @@ import {
   readWatchlist,
   signalPath,
   signalQuery,
+  STAGES,
   toggleWatched,
   WATCH_LIMIT,
   type Gate,
@@ -407,6 +408,53 @@ describe("Befunde der Prüfung", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("behält auch mit Zeitraumfilter den Stand derselben Frage, nie einer anderen", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const view = show("span=24h");
+      await screen.findByText("Signal-Radar");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response("", { status: 503 })),
+      );
+      // The start of the span has moved on: another path, but the same question.
+      await act(() => vi.advanceTimersByTimeAsync(121_000));
+      expect(screen.getByText("Signal-Radar")).toBeTruthy();
+      nav.query = "span=24h&strategy=B";
+      view.rerender(<SignalIntelligence />);
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(screen.queryByText("Signal-Radar")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("nennt jedes Urteil der Vorwärtsprüfung, auch ein abgeschlossenes", async () => {
+    const stages = Object.fromEntries(
+      Object.entries(recorded[""].stages).map(([id, value]) => [
+        id,
+        { ...value, stage: id === "A" ? "FAILED" : "VALIDATED" },
+      ]),
+    );
+    answers[""] = { ...DATA[""], stages };
+    show();
+    expect(
+      await screen.findByText(
+        `B, C, D, E ${STAGES.VALIDATED} · A ${STAGES.FAILED}`,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("zeigt unter Abgelehnt keinen Zustandsfilter, der dort nicht wirkt", async () => {
+    show("ansicht=rejected&column=SIGNAL");
+    await screen.findByRole("button", { name: "Abgelehnt" });
+    expect(screen.queryByLabelText("Zustand")).toBeNull();
+    expect(screen.queryByText(/^Zustand:/)).toBeNull();
+    cleanup();
+    show("column=SIGNAL");
+    expect(await screen.findByLabelText("Zustand")).toBeTruthy();
   });
 
   it("nennt den Kursverlauf vor dem Signal als Zahl mit Zeitraum", () => {

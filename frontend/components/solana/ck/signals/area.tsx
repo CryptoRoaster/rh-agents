@@ -179,16 +179,16 @@ export function SignalIntelligence() {
 // here and only signals recorded after their own freeze count for them.
 function forwardText(data: Overview): string {
   const ids = STRATEGIES.filter((id) => data.stages[id]);
-  const running = ids.filter(
-    (id) => data.stages[id].stage === "FORWARD_TESTING",
-  );
-  const waiting = ids.filter(
-    (id) => data.stages[id].stage === "INSUFFICIENT_DATA",
-  );
-  const parts = [
-    running.length ? `${running.join(", ")} läuft` : "",
-    waiting.length ? `${waiting.join(", ")} ohne ausreichende Daten` : "",
-  ].filter(Boolean);
+  const words: Record<string, string> = {
+    FORWARD_TESTING: "läuft",
+    INSUFFICIENT_DATA: "ohne ausreichende Daten",
+  };
+  const parts = Object.keys(STAGES).flatMap((stage) => {
+    const own = ids.filter((id) => data.stages[id].stage === stage);
+    return own.length
+      ? [`${own.join(", ")} ${words[stage] ?? STAGES[stage]}`]
+      : [];
+  });
   return parts.join(" · ") || "nicht begonnen";
 }
 
@@ -374,7 +374,11 @@ function FilterBar({ nav }: { nav: Nav }) {
     }, 300);
     return () => clearTimeout(id);
   }, [text, seen, sent, set]);
-  const active = FILTER_KEYS.filter((key) => filters[key]);
+  // The rejected view is one column already: a chosen state does not act there.
+  const fixed = nav.view === "rejected";
+  const active = FILTER_KEYS.filter(
+    (key) => filters[key] && !(fixed && key === "column"),
+  );
   const hidden = active.filter((key) => HIDDEN[key]);
   const select = (key: string) => (value: string) => set({ [key]: value });
   return (
@@ -434,15 +438,17 @@ function FilterBar({ nav }: { nav: Nav }) {
       <details>
         <summary>Weitere Filter</summary>
         <div>
-          <Select
-            label="Zustand"
-            all="Alle"
-            value={filters.column ?? ""}
-            options={Object.fromEntries(
-              COLUMNS.map((id) => [id, COLUMN[id].name]),
-            )}
-            onChange={select("column")}
-          />
+          {fixed ? null : (
+            <Select
+              label="Zustand"
+              all="Alle"
+              value={filters.column ?? ""}
+              options={Object.fromEntries(
+                COLUMNS.map((id) => [id, COLUMN[id].name]),
+              )}
+              onChange={select("column")}
+            />
+          )}
           <Select
             label="Marktphase"
             all="Alle"
@@ -531,6 +537,13 @@ function Signals({ nav, now }: { nav: Nav; now: number }) {
 }
 
 type PartProps = { nav: Nav; now: number; watched: string[] };
+// The question without its moment, see Kept.
+const asked = (nav: Nav, watched: string[]) =>
+  signalQuery(nav.filters, watched, 0, {
+    ...paged(nav),
+    sort: nav.sort,
+    descending: String(nav.descending),
+  });
 const paged = (nav: Nav) => ({
   limit: String(PAGE),
   offset: String((nav.page - 1) * PAGE),
@@ -552,10 +565,10 @@ function RadarPart({ nav, now, watched }: PartProps) {
   );
   return (
     <>
-      <Kept<Radar> polled={radar} what="Radar">
+      <Kept<Radar> polled={radar} what="Radar" of={asked(nav, watched)}>
         {(data) => <RadarView data={data} nav={nav} now={now} />}
       </Kept>
-      <Kept<Page> polled={list} what="Signaltabelle">
+      <Kept<Page> polled={list} what="Signaltabelle" of={asked(nav, watched)}>
         {(data) => <SignalTable data={data} nav={nav} now={now} />}
       </Kept>
     </>
@@ -567,7 +580,7 @@ function PipelinePart({ nav, now, watched }: PartProps) {
     signalPath("pipeline", signalQuery(nav.filters, watched, now)),
   );
   return (
-    <Kept<Pipeline> polled={polled} what="Pipeline">
+    <Kept<Pipeline> polled={polled} what="Pipeline" of={asked(nav, watched)}>
       {(data) => <PipelineView data={data} nav={nav} now={now} />}
     </Kept>
   );
@@ -582,7 +595,11 @@ function RejectedPart({ nav, now, watched }: PartProps) {
     ),
   );
   return (
-    <Kept<Rejected> polled={polled} what="Abgelehnte Signale">
+    <Kept<Rejected>
+      polled={polled}
+      what="Abgelehnte Signale"
+      of={asked(nav, watched)}
+    >
       {(data) => <RejectedView data={data} nav={nav} />}
     </Kept>
   );

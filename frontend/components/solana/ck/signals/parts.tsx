@@ -192,16 +192,25 @@ export function Amount({
 export function Kept<T>({
   polled,
   what,
+  of,
   children,
 }: {
   polled: Polled<Answer<T>>;
   what: string;
+  // What was asked for, without the moment: only an answer to the same question may
+  // stand in for one that failed.
+  of?: string;
   children: (data: T) => ReactNode;
 }) {
-  const [kept, setKept] = useState<Answer<T> | null>(null);
-  if (polled.state === "ready" && polled.data !== kept) setKept(polled.data);
+  const [last, setLast] = useState<{ of?: string; data: Answer<T> } | null>(
+    null,
+  );
+  if (polled.state === "ready" && polled.data !== last?.data)
+    setLast({ of, data: polled.data });
+  const kept = last?.data ?? null;
+  const same = of !== undefined && last?.of === of ? kept : null;
   // A repeated read that fails keeps the last answer, and says that it is old.
-  const old = polled.state === "error" ? polled.stale : null;
+  const old = polled.state === "error" ? (polled.stale ?? same) : null;
   if (polled.state === "error" && old === null)
     return <Failed what={what} message={polled.message} />;
   const data = polled.state === "ready" ? polled.data : (old ?? kept);
