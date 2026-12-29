@@ -757,3 +757,8 @@
     max-height: none;
   }
 }
+
+.si-filterbar button svg {
+  display: inline;
+  vertical-align: -2px;
+}

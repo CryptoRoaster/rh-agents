@@ -389,10 +389,12 @@ export function stamp(at: string | null | undefined): string {
 export function decimal(value: number | null | undefined, digits = 1): string {
   return value === null || value === undefined || !Number.isFinite(value)
     ? "–"
-    : value.toLocaleString("de-DE", {
-        minimumFractionDigits: digits,
-        maximumFractionDigits: digits,
-      });
+    : value
+        .toLocaleString("de-DE", {
+          minimumFractionDigits: digits,
+          maximumFractionDigits: digits,
+        })
+        .replace("-", "−");
 }
 
 export function tokenName(item: {

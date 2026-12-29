@@ -140,9 +140,11 @@ swallowed characters, comparisons of mixed samples. `rules.REVISION` is 2 since.
 
 ## Differences from Strategy Research
 
-The replay reproduces 433 of 433 entries and 263 of 264 exits of the research on
-the same data. The one difference: a state proven by a newer account reading is
-used here where the research protocol assumes observed silence.
+Over the 856 recorded research signals of A, B and C, the replay reproduces all 433
+entries the research had proven, and 263 of 264 exits. Here a recorded account
+reading may also prove a state, as in the exit research. That explains the one
+other exit, and why 46 entries and 56 exits the research leaves open are proven
+here.
 
 ## Limits
 
@@ -181,4 +183,5 @@ shows exactly that, with no sample values.
 
 ## Performance
 
-PERFORMANCE_TABLE
+Measured on the operator's computer; see the table in the pull request until it is
+added here.

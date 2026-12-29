@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { RotateCcw, Search, X } from "lucide-react";
-import { num } from "@/lib/cockpit";
+import { num, short } from "@/lib/cockpit";
 import {
   CHECKS,
   CLASSES,
@@ -502,7 +502,8 @@ function FilterBar({ nav }: { nav: Nav }) {
               title={filters[key]}
               onClick={() => set({ [key]: "" })}
             >
-              {HIDDEN[key][0]}: {HIDDEN[key][1]?.[filters[key]] ?? filters[key]}{" "}
+              {HIDDEN[key][0]}:{" "}
+              {HIDDEN[key][1]?.[filters[key]] ?? short(filters[key])}{" "}
               <X size={12} aria-hidden="true" />
             </button>
           ))}
