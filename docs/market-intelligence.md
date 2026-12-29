@@ -155,8 +155,10 @@ take. UNKNOWN stays UNKNOWN. Sizes are decimal (1 GB = 10^9 bytes).
 
 `--free-gb` and `--days` change the limits. Days left assume that every day grows like
 the last measured one, until the disk is full. They need two measurements a day or more
-apart, the newer one at most 36 hours old, and the sizes of all databases; otherwise
-they are UNKNOWN and only free space counts. In the first week they say too much. The
+apart, the newer one at most 36 hours old; otherwise they are UNKNOWN and only free
+space counts. If the role may not see the size of every other database, their growth is
+missing and the figure is an upper bound ("at most"). In the first week it says too
+much. What other programs write to the same disk is in no figure but free space. The
 scenarios never raise a level. A level informs; nothing acts on it.
 
 ### Why it grows

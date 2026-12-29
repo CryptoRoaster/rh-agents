@@ -49,7 +49,6 @@ const LEFT: Record<string, string> = {
   NO_DAY_MEASURED: "Noch kein voller Tag gemessen",
   NOT_GROWING: "Im gemessenen Zeitraum kein Wachstum",
   MEASUREMENT_TOO_OLD: "Letzte Messung älter als 36 Stunden",
-  OTHER_DATABASES_UNKNOWN: "Übrige Datenbanken nicht messbar",
   FREE_SPACE_UNKNOWN: "Freier Speicher unbekannt",
 };
 const FILE: Record<string, string> = {
@@ -150,13 +149,13 @@ function Now({ data }: { data: Report }) {
         hint={
           left.days === null
             ? (LEFT[left.reason ?? ""] ?? "Nicht bestimmbar")
-            : "geschätzt, falls jeder Tag wächst wie gemessen"
+            : `geschätzt, falls jeder Tag wächst wie gemessen${left.at_most ? "; Zuwachs anderer Datenbanken unbekannt" : ""}`
         }
         value={
           left.days === null ? (
             <None why={LEFT[left.reason ?? ""] ?? "Nicht bestimmbar"} />
           ) : (
-            until(left.days)
+            `${left.at_most ? "höchstens " : ""}${until(left.days)}`
           )
         }
       />

@@ -81,7 +81,12 @@ const report = (extra: Partial<Report> = {}): Report => ({
       expected: growth(150e6),
       high: growth(309e6),
     },
-    days_left: { status: "UNKNOWN", days: null, reason: "NO_DAY_MEASURED" },
+    days_left: {
+      status: "UNKNOWN",
+      days: null,
+      at_most: false,
+      reason: "NO_DAY_MEASURED",
+    },
     basis: { regular_hours: 3, quality: "THIN" },
   },
   file: { status: "READ", points: 0, skipped_lines: 0, last_at: null },
@@ -138,7 +143,12 @@ describe("Speicher", () => {
             total: 480e6,
             schema: 250e6,
           },
-          days_left: { status: "ESTIMATED", days: 71, reason: null },
+          days_left: {
+            status: "ESTIMATED",
+            days: 71,
+            at_most: true,
+            reason: null,
+          },
         },
         file: {
           status: "READ",
@@ -153,7 +163,7 @@ describe("Speicher", () => {
     expect(container.textContent).toContain(
       "geschätzt, aus sechs Stunden hochgerechnet",
     );
-    expect(container.textContent).toContain("71 Tage");
+    expect(container.textContent).toContain("höchstens 71 Tage");
     expect(container.textContent).toContain(
       "geschätzt, falls jeder Tag wächst wie gemessen",
     );

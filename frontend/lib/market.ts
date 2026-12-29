@@ -546,6 +546,7 @@ export type StorageReport =
         days_left: {
           status: StorageBasis;
           days: number | null;
+          at_most: boolean; // growth of other databases is not in it
           reason: string | null;
         };
         basis: { regular_hours: number; quality: "NONE" | "THIN" | "GOOD" };

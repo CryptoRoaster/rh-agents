@@ -264,7 +264,9 @@ def test_without_two_points_nothing_is_measured():
         found = ahead(points)
         assert {w["status"] for w in found["measured"].values()} == {"NOT_MEASURED"}
         assert found["daily"]["status"] == UNKNOWN
-        assert found["days_left"] == {"status": UNKNOWN, "days": None, "reason": "NO_DAY_MEASURED"}
+        left = found["days_left"]
+        assert (left["status"], left["days"]) == (UNKNOWN, None)
+        assert left["reason"] == "NO_DAY_MEASURED"
 
 
 def test_an_hour_is_drawn_out_but_proves_no_day():
@@ -283,16 +285,20 @@ def test_a_day_is_measured_with_its_own_length():
     assert found["daily"]["rest"] == found["daily"]["total"] - round(300 * MB * 24 / 25)
     # Growth was measured; that every later day grows alike is an assumption.
     left = {"status": ESTIMATED, "days": round(90 * GB / found["daily"]["total"], 1)}
-    assert found["days_left"] == {**left, "reason": None}
+    assert found["days_left"] == {**left, "at_most": False, "reason": None}
 
 
 def test_old_or_partial_measurements_give_no_days_left():
     points = [point(24, size=400), point(0)]
     late = ahead(points, now=NOW + timedelta(hours=37))["days_left"]
-    assert late == {"status": UNKNOWN, "days": None, "reason": "MEASUREMENT_TOO_OLD"}
+    assert (late["status"], late["days"]) == (UNKNOWN, None)
+    assert late["reason"] == "MEASUREMENT_TOO_OLD"
     alone = ahead([point(24, size=400, other_bytes=None), point(0, other_bytes=None)])
     assert alone["daily"]["complete"] is False and alone["daily"]["rest"] is None
-    assert alone["days_left"]["reason"] == "OTHER_DATABASES_UNKNOWN"
+    # What this database adds alone fills the disk by then: a bound, and it says so.
+    assert alone["days_left"] == {
+        "status": ESTIMATED, "days": 900.0, "at_most": True, "reason": None,
+    }  # fmt: skip
     assert ahead(points, free=None)["days_left"]["reason"] == "FREE_SPACE_UNKNOWN"
 
 
@@ -311,7 +317,7 @@ def test_points_too_far_from_a_window_do_not_stand_in_for_it():
 def test_a_shrinking_database_has_no_end_date():
     found = ahead([point(24, size=600), point(12, size=900), point(0, size=550)])
     assert found["daily"]["total"] == -50 * MB
-    assert found["days_left"] == {"status": UNKNOWN, "days": None, "reason": "NOT_GROWING"}
+    assert (found["days_left"]["days"], found["days_left"]["reason"]) == (None, "NOT_GROWING")
 
 
 def test_a_counter_that_was_reset_is_left_out():
@@ -480,14 +486,12 @@ async def test_missing_statistics_are_unknown_and_never_zero(db):
 
 @POSTGRES
 async def test_a_role_without_rights_costs_single_figures_only(db):
-    role = f"mi_reader_{uuid4().hex[:12]}"
     async with db() as session:
-        try:
-            await session.execute(text(f"CREATE ROLE {role}"))
-            await session.execute(text(f"SET LOCAL ROLE {role}"))
-            found = await storage.database(session)
-        finally:
-            await session.rollback()  # the role never becomes visible to anyone
+        # A superuser steps down to a role that may read tables but not the server's log
+        # directory; the ordinary user of the CI has no such right to begin with.
+        if (await session.execute(text("SHOW is_superuser"))).scalar() == "on":
+            await session.execute(text("SET LOCAL ROLE pg_read_all_data"))
+        found = await storage.database(session)
     assert "wal_bytes" in found["refused"] and found["wal_bytes"] is None
     assert found["database_bytes"] > 0 and found["tables"]
 

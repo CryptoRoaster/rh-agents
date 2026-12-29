@@ -239,14 +239,13 @@ def storage_text(v: Mapping[str, Any]) -> list[str]:
 def _left(found: Mapping[str, Any]) -> str:
     if found["days"] is not None:
         return (
-            f"{found['days']:,.0f} Tage, bis der Datenträger voll ist "
+            f"{'höchstens ' if found['at_most'] else ''}{found['days']:,.0f} Tage, bis der Datenträger voll ist "
             f"({found['status']} aus gemessenem Tageszuwachs)"
         )
     reasons = {
         "NO_DAY_MEASURED": "noch kein voller Tag gemessen",
         "NOT_GROWING": "im gemessenen Zeitraum kein Wachstum",
         "MEASUREMENT_TOO_OLD": "letzte Messung älter als 36 Stunden",
-        "OTHER_DATABASES_UNKNOWN": "Wachstum der übrigen Datenbanken nicht messbar",
         "FREE_SPACE_UNKNOWN": "freier Speicher unbekannt",
     }
     return f"{UNKNOWN}: {reasons.get(str(found['reason']), 'nicht bestimmbar')}"

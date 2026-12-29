@@ -142,21 +142,27 @@ def days_left(
     whole: Mapping[str, Any], free: int | None, last: Mapping[str, Any] | None, now: datetime
 ) -> dict[str, Any]:
     """Until the disk is full if the measured day repeated itself: an ESTIMATE on measured
-    growth. In the first week of observation growth still rises, so it says too much."""
+    growth. In the first week of observation growth still rises, so it says too much.
+
+    `at_most`: other databases grow by an amount this role may not see, so the disk is
+    full on that day or earlier. As a bound it can still raise a level."""
     reason = None
     if whole["status"] != MEASURED or last is None:
         reason = "NO_DAY_MEASURED"
     elif now - moment(last) > MAX_POINT_AGE:
         reason = "MEASUREMENT_TOO_OLD"
-    elif not whole["complete"]:
-        reason = "OTHER_DATABASES_UNKNOWN"
     elif free is None:
         reason = "FREE_SPACE_UNKNOWN"
     elif whole["total"] <= 0:
         reason = "NOT_GROWING"
     if reason is not None or free is None:
-        return {"status": UNKNOWN, "days": None, "reason": reason}
-    return {"status": ESTIMATED, "days": round(free / whole["total"], 1), "reason": None}
+        return {"status": UNKNOWN, "days": None, "at_most": False, "reason": reason}
+    return {
+        "status": ESTIMATED,
+        "days": round(free / whole["total"], 1),
+        "at_most": not whole["complete"],
+        "reason": None,
+    }
 
 
 # ----------------------------------------------------------------------------- estimated
