@@ -91,6 +91,24 @@ signal_wallets = Table(
     Index("ix_si_signal_wallets_address", "address"),
 )
 
+# How each wallet itself did in a market: derived, descriptive, replaced as a whole.
+wallet_positions = Table(
+    "si_wallet_positions",
+    metadata,
+    Column("address", Address, primary_key=True),
+    Column("mint", Address, primary_key=True),
+    Column("number", Integer, primary_key=True),
+    Column("opened_at", Moment, nullable=False),
+    Column("closed_at", Moment, nullable=False),
+    Column("net", BigInteger, nullable=False),
+    Column("phase", String(12), nullable=False),
+    Column("market_class", String(16), nullable=False),
+    Column("age_seconds", BigInteger),
+    Column("liquidity", BigInteger, nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_si_wallet_positions_mint", "mint"),
+)
+
 # One row per decision. A later one is another row, never a change.
 decisions = Table(
     "si_decisions",
@@ -260,6 +278,7 @@ TABLES: Final = (
     outcomes,
     current,
     comparisons,
+    wallet_positions,
     mints,
     runs,
     results,

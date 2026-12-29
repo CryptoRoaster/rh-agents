@@ -111,6 +111,7 @@ MIN_REAL_SOL: Final = research.MIN_REAL_SOL
 MAX_TOP10_SHARE: Final = research.MAX_TOP10_SHARE
 SUPPORTED_KINDS: Final = ("STANDARD", "PUMP_AMM_VERIFIED")
 MIN_RECENT_TRADES: Final = 3  # in the last five minutes
+MANIPULATION_WINDOW: Final = 300  # a shorter one would call every single buyer dominant
 MAX_BUYER_SHARE: Final = 0.60  # one buyer above this share of the bought SOL excludes
 MAX_ROUND_TRIPS: Final = 0.50  # share of wallets that bought and sold within the window
 MAX_IMPACT: Final = 0.05  # price impact of the primary size at the entry
@@ -290,6 +291,7 @@ def document() -> dict[str, Any]:
             "max_top10": MAX_TOP10_SHARE,
             "kinds": SUPPORTED_KINDS,
             "recent_trades": MIN_RECENT_TRADES,
+            "manipulation_window": MANIPULATION_WINDOW,
             "buyer_share": MAX_BUYER_SHARE,
             "round_trips": MAX_ROUND_TRIPS,
             "impact": MAX_IMPACT,

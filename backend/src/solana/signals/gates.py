@@ -181,7 +181,7 @@ def common(c: SignalCandidate) -> list[dict[str, Any]]:
     ]
     if c.strategy in ("B", "D", "E") and len(c.wallets) > 1 and len(c.groups) == 1:
         broken.append("ONE_GROUP")
-    clean = Status.REJECTED if broken else _tri(True if f.get("window_proven") else None)
+    clean = Status.REJECTED if broken else _tri(True if f.get("course_proven") else None)
     out.append(
         item(
             "manipulation",
@@ -191,7 +191,7 @@ def common(c: SignalCandidate) -> list[dict[str, Any]]:
             f"{rules.MAX_ROUND_TRIPS:.0%} Hin-und-her, Fenster lückenlos",
             at,
             trades,
-            ",".join(broken) or (None if f.get("window_proven") else "WINDOW_NOT_PROVEN"),
+            ",".join(broken) or (None if f.get("course_proven") else "WINDOW_NOT_PROVEN"),
         )
     )
     out.append(

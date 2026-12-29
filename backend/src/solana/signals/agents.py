@@ -59,10 +59,18 @@ def _verdict(own: Sequence[Mapping[str, Any]]) -> str:
     return "SUPPORTS"
 
 
-def _sol(value: int | None) -> str:
+def _sol(value: int | None, digits: int = 2) -> str:
     if value is None:
         return "unbekannt"
-    return f"{value / rules.SOL:.2f}".replace(".", ",") + " SOL"
+    return f"{value / rules.SOL:.{digits}f}".replace(".", ",") + " SOL"
+
+
+def _percent(value: float, digits: int = 1) -> str:
+    return f"{100 * value:.{digits}f}".replace(".", ",") + " %"
+
+
+def _count(number: int, one: str, many: str) -> str:
+    return f"{number} {one if number == 1 else many}"
 
 
 def judge(
@@ -120,7 +128,7 @@ def judge(
         "ATLAS",
         f"Sicherheitsprüfung {c.security.status}"
         + (f" ({c.security.reasons[0]})" if c.security.reasons else "")
-        + ("." if share is None else f", Top-10-Anteil {float(share):.1%}.".replace(".", ",", 1)),
+        + ("." if share is None else f", Top-10-Anteil {_percent(float(share))}."),
     )
     if c.strategy in rules.WALLET_FREE:
         add("SIGNAL", "NOT_INVOLVED", "Diese Strategie wertet nicht aus, wer handelt.", [])
@@ -128,7 +136,8 @@ def judge(
         own = [by_key[k] for k in GATES["SIGNAL"] if k in by_key]
         counts = [f"{w.address[:6]}…: {w.record}" for w in c.wallets[:8]]
         text = (
-            f"{len(c.wallets)} Wallets in {len(c.groups)} vermutlich unabhängigen Gruppen. "
+            f"{_count(len(c.wallets), 'Wallet', 'Wallets')} in "
+            f"{_count(len(c.groups), 'Gruppe', 'vermutlich unabhängigen Gruppen')}. "
             "Keine Social-Daten vorhanden."
         )
         blocking = [g for g in own if g["status"] != Status.PASS]
@@ -164,8 +173,8 @@ def judge(
         text = "Einstieg nicht rechenbar."
     else:
         text = (
-            f"Kauf und Verkauf von {_sol(e.size)} kosten zusammen {_sol(e.round_trip_cost)}, "
-            f"Preiswirkung {(e.impact or 0):.2%}.".replace("%", " %")
+            f"Kauf und Verkauf von {_sol(e.size)} kosten zusammen {_sol(e.round_trip_cost, 4)}, "
+            f"Preiswirkung {_percent(e.impact or 0, 2)}."
         )
     gated("ANCHOR", text)
     against = [g["name"] for g in checks if g["status"] == Status.REJECTED]

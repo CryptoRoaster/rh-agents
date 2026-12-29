@@ -18,7 +18,15 @@ from typing import Any, Final
 from sqlalchemy import func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from src.solana.signals import execution, expectancy, portfolio, rejections, rules, scoring
+from src.solana.signals import (
+    execution,
+    expectancy,
+    portfolio,
+    profiles,
+    rejections,
+    rules,
+    scoring,
+)
 from src.solana.signals import sql as s
 from src.solana.signals.contracts import plain
 from src.solana.signals.expectancy import Case
@@ -28,6 +36,7 @@ from src.solana.wallets.research import stats
 from src.solana.wallets.research.history import utc
 
 KEY: Final = "last_evaluation"
+MAX_PROFILES: Final = 2_000  # wallets whose own trading is described
 MAX_CASES: Final = 20_000  # the newest per strategy; more is said, not silently cut
 PERIODS: Final[dict[str, timedelta | None]] = {
     "24h": timedelta(days=1),
@@ -346,6 +355,29 @@ def _ablation(rows: Sequence[Any]) -> dict[str, Any]:
     }
 
 
+async def _own(session: AsyncSession) -> dict[str, list[dict[str, Any]]]:
+    """The own closed positions of the wallets with the most of them."""
+    c = s.wallet_positions.c
+    chosen = (
+        select(c.address)
+        .where(c.is_fixture.is_(False))
+        .group_by(c.address)
+        .order_by(func.count().desc(), c.address)
+        .limit(MAX_PROFILES)
+        .subquery()
+    )
+    found: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in await session.execute(
+        select(s.wallet_positions).where(
+            c.address.in_(select(chosen.c.address)), c.is_fixture.is_(False)
+        )
+    ):
+        row = dict(r._mapping)
+        row["opened_at"], row["closed_at"] = utc(row["opened_at"]), utc(row["closed_at"])
+        found[r.address].append(row)
+    return found
+
+
 def wallets(cases: Sequence[Case], leads: Mapping[str, str]) -> list[dict[str, Any]]:
     """Strategy A per followed wallet: what is left of it after the delay."""
     own: dict[str, list[Case]] = defaultdict(list)
@@ -423,6 +455,7 @@ async def compute(
         cases, total = await _cases(session)
         groups = await _comparisons(session)
         rejected, priced = await _judged(session)
+        own = await _own(session)
         leads = {
             r.key: r.lead
             for r in await session.execute(
@@ -470,6 +503,15 @@ async def compute(
         out["rejected"] = _rejected(rejected)
         out["ablation"] = _ablation(priced)
         out["wallets"] = wallets(cases["A"], leads)[:200]
+        found = {address: profiles.profile(rows) for address, rows in own.items()}
+        for row in out["wallets"]:
+            row["profile"] = found.get(row["address"])
+        out["profiles"] = [
+            {"address": address, **values}
+            for address, values in sorted(found.items(), key=lambda x: (-x[1]["positions"], x[0]))[
+                :200
+            ]
+        ]
         out["counts"] = {
             "signals": total,
             "evaluated": {k: len(v) for k, v in cases.items()},

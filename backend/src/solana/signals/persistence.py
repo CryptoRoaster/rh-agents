@@ -106,9 +106,12 @@ async def usable(session: AsyncSession) -> str | None:
 
 
 async def migrate(
-    connection: AsyncConnection, *, now: Callable[[], datetime] = lambda: datetime.now(UTC)
+    connection: AsyncConnection,
+    *,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    check: Callable[[AsyncConnection], Any] = assert_signal_database,
 ) -> int:
-    await assert_signal_database(connection)
+    await check(connection)
     found = await version(connection)
     if found is not None and found > VERSION:
         raise SignalIsolationError(f"Signal schema {found} is newer than this code ({VERSION})")

@@ -583,7 +583,7 @@ class Views:
         out: dict[str, Any] = {}
         async with self.store() as session:
             await self._ready(session)
-            for name in ("deep", "books", "ablation", "wallets", "counts"):
+            for name in ("deep", "books", "ablation", "wallets", "profiles", "counts"):
                 row = await evaluation.get(session, name)
                 out[name] = None if row is None else row.value
                 out["as_of"] = out.get("as_of") or (None if row is None else _iso(row.as_of))

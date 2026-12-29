@@ -149,20 +149,27 @@ def candidate(
     available_at = max(trade.at, *(subject.known_at(t) for t in used))
     earlier = sum(1 for t in tape.trades[:lo] if subject.known_at(t) > available_at)
     shape = measure.phase(subject, index)
+    wide = measure.window(subject, index, max(seconds, rules.MANIPULATION_WINDOW))
     age, basis = subject.age(trade.at)
     migrated = subject.migrated_at is not None and subject.migrated_at <= trade.at
     kind = measure.market_class(age, basis, migrated, market.classes)
     recent_proven = subject.view.proven(index, 300)
     creator = tape.creator
+    involved = {t.wallet for own in trigger.voices.values() for t in own}
     features = {
         **{k: v for k, v in facts.items() if k != "proven"},
         "window_proven": facts["proven"],
+        "top_buyer_share": wide["top_buyer_share"],
+        "round_trip_share": wide["round_trip_share"],
+        "course_proven": wide["proven"],
         "volume_ratio": measure.volume_ratio(subject, index, seconds, REFERENCES[trigger.strategy]),
         "recent_trades": subject.recent(trade.at, 300, available_at),
         "recent_proven": recent_proven,
         "creator": creator,
         "creator_sold": None if creator is None else subject.view.creator_sold(index),
         "creator_course_proven": bool(tape._starts_initial and tape.proven_since(index) == 0),
+        # Known at the signal: who of them had already sold again.
+        "wallets_out": len({t.wallet for t in used if t.side == "SELL"} & involved),
         "phase_flags": shape["flags"],
         "phase_reason": shape["reason"],
         "price": subject.view.price[index],

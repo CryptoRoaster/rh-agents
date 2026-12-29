@@ -34,6 +34,7 @@ from src.solana.signals import (
     marketport,
     measure,
     persistence,
+    profiles,
     rules,
     scoring,
     sources,
@@ -254,6 +255,7 @@ class Measured:
     candidates: list[tuple[SignalCandidate, str | None]]
     comparisons: list[dict[str, Any]]
     not_evaluable: int
+    own: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _comparison(
@@ -347,7 +349,8 @@ def measure_market(
         if seconds != rules.E["window"]:
             for trigger in measure.accumulation(subject, seconds):
                 compare(f"E_{seconds}", trigger.index)
-    return Measured(list(candidates.values()), list(comparisons.values()), loaded.amm[mint])
+    own = profiles.own_positions(subject, loaded.market, fixture)
+    return Measured(list(candidates.values()), list(comparisons.values()), loaded.amm[mint], own)
 
 
 def _start(
@@ -443,6 +446,9 @@ async def _store_market(
     rows = [{**row, "outcome": plain(row["outcome"])} for row in found.comparisons]
     for start in range(0, len(rows), 200):
         await session.execute(insert(s.comparisons), rows[start : start + 200])
+    await session.execute(delete(s.wallet_positions).where(s.wallet_positions.c.mint == mint))
+    if found.own:
+        await session.execute(insert(s.wallet_positions), found.own)
     if any(not row["resolved"] for row in found.comparisons):
         next_check.append(now + timedelta(minutes=5))
     await session.execute(
