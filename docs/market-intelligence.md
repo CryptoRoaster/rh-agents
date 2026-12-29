@@ -14,8 +14,8 @@ Nothing here trades, signs, or calls a provider by itself. `trade_release` stays
 | Rules, classes, score, risk, evaluation (pure) | `backend/src/solana/markets/` |
 | Tables, schema `solana_market_intel` v1 (additive, own version table) | `markets/sql.py`, `markets/persistence.py` |
 | Register of tokens and pools from existing data | `markets/register.py` |
-| One local pass, resumable, one lock | `markets/runner.py` |
-| Continuous service, own process | `markets/service.py`, `ops/market-intelligence/` |
+| One local pass, resumable, one lock; one unreadable market stops no other | `markets/runner.py` |
+| Continuous service, own process, own lifetime lock taken before anything is sent | `markets/service.py`, `ops/market-intelligence/` |
 | Read-only API, nine GET routes | `markets/views.py`, `solana/api.py` |
 | Market directory adapter and its only network port | `markets/adapters/geckoterminal.py`, `src/markets/geckoterminal/solana_port.py`, joined in `ops/market-intelligence/serve.py` |
 | Observation simulation and cost scenarios | `markets/simulate.py`, `measure.py`, `scenarios.py` |
@@ -39,6 +39,11 @@ that version. There are no foreign keys between the two.
 - USD needs an attested reference at most 15 minutes old. Without one USD liquidity is
   unknown and the page shows SOL.
 - A liquidity reading counts for 60 minutes, a passed security check for 15 minutes.
+  A market is judged again when such a value ends, also without new data.
+- A token traded in several pools is never silent because one of them is, and one
+  pool's directory volume is then a lower bound. Our own reading of a pool wins over a
+  directory's statement about it.
+- The page marks lower bounds with `≥` and unobserved values with `–`, never with zero.
 
 ## Classes (`mi-rules-1`)
 
