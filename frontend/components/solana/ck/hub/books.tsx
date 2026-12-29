@@ -110,13 +110,13 @@ function BookRow({ row, sample }: { row: StrategyRow; sample: Sample }) {
         {num(row.counts.qualified)}
       </td>
       <td data-label="Abgeschlossen" className="ck-num">
-        {num(book?.closed ?? 0)}
+        {num(book?.closed)}
       </td>
       <td data-label="Offen" className="ck-num">
-        {num(book?.pending ?? 0)}
+        {num(book?.pending)}
       </td>
       <td data-label="Unaufgelöst" className="ck-num">
-        {num(book?.unresolved ?? 0)}{" "}
+        {num(book?.unresolved)}{" "}
         <small>{share(book?.unresolved_share, 0)}</small>
       </td>
       <td data-label="Netto, SOL" className="ck-num">

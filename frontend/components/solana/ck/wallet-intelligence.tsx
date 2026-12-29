@@ -255,13 +255,27 @@ export function WalletIntelligence() {
   const [selected, setSelected] = useState<string | null>(
     isSolanaAddress(asked) ? asked : null,
   );
+  // A link to another wallet stays on this page: follow the address.
+  const [followed, setFollowed] = useState(asked);
+  if (followed !== asked) {
+    setFollowed(asked);
+    if (isSolanaAddress(asked)) setSelected(asked);
+  }
   const linked = selected !== null && selected === asked;
   const detail =
     selected !== null && isSolanaAddress(selected) ? (
       <DetailPanel
         key={selected}
         address={selected}
-        onClose={() => setSelected(null)}
+        onClose={() => {
+          setSelected(null);
+          // The address goes with the panel, so the same link opens it again.
+          const url = new URL(window.location.href);
+          if (url.searchParams.has("wallet")) {
+            url.searchParams.delete("wallet");
+            window.history.replaceState(null, "", url);
+          }
+        }}
       />
     ) : null;
   const [compare, setCompare] = useState<string[]>([]);

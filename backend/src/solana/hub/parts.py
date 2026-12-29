@@ -17,6 +17,7 @@ from src.solana.wallets.research.history import utc
 
 Sessions = async_sessionmaker[AsyncSession]
 PART_SECONDS: Final = 5.0  # below the proxy's own limit, so a slow part is named
+SUPPLEMENT_SECONDS: Final = 2.0  # what an answer can do without; well inside its part
 
 
 def iso(value: datetime | None) -> str | None:

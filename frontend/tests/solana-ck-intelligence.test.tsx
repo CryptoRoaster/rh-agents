@@ -9,10 +9,11 @@ import {
 import { WalletIntelligence } from "@/components/solana/ck/wallet-intelligence";
 import { intelComparePath, intelRankingPath, solanaTarget } from "@/lib/solana";
 
+const nav = vi.hoisted(() => ({ query: "" }));
 vi.mock("next/navigation", () => ({
   usePathname: () => "/solana/wallets",
   useRouter: () => ({ replace: vi.fn() }),
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(nav.query),
 }));
 
 // Labelled UI fixture: synthetic addresses and values for component tests only.
@@ -304,6 +305,23 @@ afterEach(() => {
 });
 
 describe("Wallet-Intelligence-Analyse (Cockpit)", () => {
+  it("opens the wallet a link on the same page asks for", async () => {
+    const one = "SyntheticWa11etAsked111111111111111111111";
+    const fetch = respond(routes());
+    vi.stubGlobal("fetch", fetch);
+    nav.query = "gruppe=1";
+    const view = render(<WalletIntelligence />);
+    await screen.findByText("Registrierte Wallets");
+    nav.query = `wallet=${one}`;
+    view.rerender(<WalletIntelligence />);
+    await vi.waitFor(() =>
+      expect(
+        fetch.mock.calls.some(([input]) => String(input).includes(one)),
+      ).toBe(true),
+    );
+    nav.query = "";
+  });
+
   it("zeigt Überblick, vier getrennte Auswertbarkeits-Begriffe und liest nur", async () => {
     const fetch = respond(routes());
     vi.stubGlobal("fetch", fetch);

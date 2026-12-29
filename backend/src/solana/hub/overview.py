@@ -6,6 +6,7 @@ sums the books of strategies that bet on the same tokens.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 from typing import Any, Final
 
@@ -22,11 +23,19 @@ from src.solana.signals import agents, evaluation, gates, rules
 from src.solana.signals import sql as s
 from src.solana.signals import views as signal_views
 from src.solana.signals.contracts import State
+from src.solana.signals.views import NotAvailable
 from src.solana.wallets import sql as t
 from src.solana.wallets.research.history import utc
 
 OPEN_STATES: Final = (State.PAPER_SIGNAL, State.PAPER_OPEN)
 MAX_REASONS: Final = 6
+# The checks only some strategies have (`gates.own`); all others apply to each.
+_ESTABLISHED: Final = ("age", "liquidity_usd", "hours", "steps", "groups")
+OWN_CHECKS: Final[dict[str, tuple[str, ...]]] = {
+    "A": ("history",), "B": (), "C": (), "D": (*_ESTABLISHED, "positive", "volume"),
+    "E": _ESTABLISHED,
+}  # fmt: skip
+OWNED: Final = {x for own in OWN_CHECKS.values() for x in own}
 EVALUATION_OLD: Final = timedelta(hours=2)
 
 
@@ -106,7 +115,7 @@ async def _markets(source: Sessions, now: datetime) -> dict[str, Any]:
     async with source() as session:
         missing = await market_views.ready(session)
         if missing is not None:
-            return {"schema": missing["reason"]}
+            raise NotAvailable(str(missing["reason"]))
         summary = dict(await market_store.get_state(session, market_runner.SUMMARY) or {})
         capture = await market_views.capture(session, now)
         service = await market_views._service(session, now)
@@ -188,13 +197,19 @@ async def _ahead(session: AsyncSession) -> dict[str, dict[str, Any]]:
     """What counts for the minimums: qualified signals after the freeze, nothing else."""
     c = s.current.c
     rows: dict[str, list[Any]] = {k: [] for k in rules.STRATEGIES}
+    seen: set[tuple[str, str, str]] = set()
     for r in await session.execute(
-        select(c.strategy, c.mint, c.signal_at, c.outcome).where(
+        select(c.strategy, c.mint, c.episode, c.signal_at, c.outcome).where(
             c.rules_version == rules.VERSION, c.is_fixture.is_(False), c.qualified.is_(True),
-            c.sample == "FORWARD", c.outcome.in_(("PROVEN", "UNRESOLVED")),
-        )
+            c.sample == "FORWARD",
+        ).order_by(c.signal_at, c.key)
     ):  # fmt: skip
-        rows[r.strategy].append(r)
+        # As in the verdict: the first signal of an opportunity, whatever became of it.
+        if (r.strategy, r.mint, r.episode) in seen:
+            continue
+        seen.add((r.strategy, r.mint, r.episode))
+        if r.outcome in ("PROVEN", "UNRESOLVED"):
+            rows[r.strategy].append(r)
     out = {}
     for key, own in rows.items():
         closed = [r for r in own if r.outcome == "PROVEN"]
@@ -282,6 +297,9 @@ async def _strategies(store: Sessions, now: datetime) -> dict[str, Any]:
             {
                 "key": key, "name": about["name"], "rule": about["rule"],
                 "counts": counts[key], "reasons": reasons[key],
+                "checks": [x for x in gates.NAMES if x in OWN_CHECKS[key] or x not in OWNED],
+                # Every criterion and the lower bound: only the stored verdict says so.
+                "confirmed": stage.get("stage") == "VALIDATED",
                 "stage": stage.get("stage"),
                 "stage_name": rules.STAGES.get(stage.get("stage") or ""),
                 "frozen_at": stage.get("frozen_at"), "source": stage.get("source"),
@@ -391,13 +409,12 @@ async def overview(
     async def strategies() -> dict[str, Any]:
         return await _strategies(await ready(store), now)
 
-    async def looks() -> dict[str, Any]:
-        return await forward.forward(source, store, now=now)
-
-    parts = await together(
-        signals=signals(), markets=markets(), wallets=wallets(), strategies=strategies(),
-        forward=looks(),
-    )  # fmt: skip
+    # The looks guard their own two sources: a second limit around them would take both.
+    parts, looks = await asyncio.gather(
+        together(signals=signals(), markets=markets(), wallets=wallets(), strategies=strategies()),
+        forward.forward(source, store, now=now),
+    )
+    parts["forward"] = {"available": True, **looks}
     return {
         "now": iso(now), "mode": "PASSIVE", "trade_release": "NOT_GRANTED",
         "register": agents.TASKS, "alerts": alerts(parts), **parts,

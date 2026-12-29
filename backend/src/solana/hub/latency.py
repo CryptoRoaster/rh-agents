@@ -14,7 +14,16 @@ from typing import Any, Final
 from sqlalchemy import func, select
 
 from src.solana.hub import flow
-from src.solana.hub.parts import Sessions, given, iso, ready, spread, together
+from src.solana.hub.parts import (
+    SUPPLEMENT_SECONDS,
+    Sessions,
+    given,
+    iso,
+    part,
+    ready,
+    spread,
+    together,
+)
 from src.solana.signals import rules
 from src.solana.signals import sql as s
 from src.solana.wallets import sql as t
@@ -56,11 +65,23 @@ async def _received(source: Sessions, start: datetime, now: datetime) -> dict[st
     return {
         "trades": len(rows), "truncated": len(rows) == MAX_TRADES,
         "receipt": spread([(utc(r.known_at) - utc(r.event_time)).total_seconds() for r in rows]),
-        "storage": spread([(utc(r.imported_at) - utc(r.known_at)).total_seconds() for r in rows]),
+        "storage": spread([(utc(r.imported_at) - utc(r.event_time)).total_seconds() for r in rows]),
         "research_every": spread(
             [(b - a).total_seconds() for a, b in zip(runs, runs[1:], strict=False)]
         ),
     }  # fmt: skip
+
+
+async def _researched(source: Sessions | None, keys: list[str]) -> dict[str, Any]:
+    rs = t.research_signals.c
+    at: dict[str, datetime] = {}
+    async with given(source)() as session:
+        for n in range(0, len(keys), 500):
+            for r in await session.execute(
+                select(rs.signal_key, rs.recorded_at).where(rs.signal_key.in_(keys[n : n + 500]))
+            ):
+                at[r.signal_key] = utc(r.recorded_at)
+    return {"at": at}
 
 
 async def _decided(
@@ -91,18 +112,10 @@ async def _decided(
                 .group_by(d.key)
             ):
                 decided[key] = utc(at)
-    found: dict[str, datetime] = {}
-    if source is not None:
-        rs = t.research_signals.c
-        keys = [r.source_key for r in rows if r.source_key]
-        async with source() as session:
-            for n in range(0, len(keys), 500):
-                for r in await session.execute(
-                    select(rs.signal_key, rs.recorded_at).where(
-                        rs.signal_key.in_(keys[n : n + 500])
-                    )
-                ):
-                    found[r.signal_key] = utc(r.recorded_at)
+    # When the research found it: a step more, without which the others still stand.
+    keys = [r.source_key for r in rows if r.source_key]
+    research = await part(_researched(source, keys), seconds=SUPPLEMENT_SECONDS)
+    found: dict[str, datetime] = research.get("at", {})
     steps: dict[tuple[str, str], dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     for r in rows:
         event, known, stored = utc(r.signal_at), utc(r.available_at), utc(r.recorded_at)
@@ -115,7 +128,7 @@ async def _decided(
         if at is not None:
             own["research"].append((at - known).total_seconds())
             own["taken_over"].append((stored - at).total_seconds())
-        else:
+        elif not r.source_key:
             own["detected"].append((stored - known).total_seconds())
         if r.key in decided:
             own["decision"].append((decided[r.key] - stored).total_seconds())
@@ -123,6 +136,7 @@ async def _decided(
     names = ("known", "research", "taken_over", "detected", "decision", "total")
     return {
         "signals": len(rows), "truncated": len(rows) == MAX_SIGNALS, "modes": MODES,
+        "research_missing": research.get("reason") if keys else None,
         "rows": [
             {
                 "strategy": strategy, "mode": mode, "signals": len(own["total"]),
@@ -150,6 +164,6 @@ async def latency(
         # Not measured: it happens in the reader's browser.
         "display": {"state": "NOT_MEASURED", "every_seconds": 30,
                     "text": "Die Seite fragt alle 30 Sekunden neu; die Schnittstelle hält "
-                            "Antworten höchstens 30 Sekunden."},
+                            "Antworten höchstens 60 Sekunden."},
         "live_seconds": rules.LIVE_SECONDS,
     }  # fmt: skip

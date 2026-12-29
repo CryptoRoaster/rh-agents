@@ -200,6 +200,34 @@ describe("Leitstelle", () => {
     expect(screen.queryByText(/Demo/i)).toBeNull();
   });
 
+  it("nennt nur ein gespeichertes Urteil bestanden, nie erfüllte Mindestzahlen", async () => {
+    const items = (data.hub.strategies as Json).items as Json[];
+    for (const item of items)
+      for (const row of (item.progress as { forward: Json[] }).forward)
+        row.met = true;
+    render(<IntelligenceHub />);
+    const card = await screen.findByRole("region", {
+      name: "Strategy Research",
+    });
+    expect(card.textContent).toContain("0 / 5Vorwärtsprüfung bestanden");
+    cleanup();
+    items[0].confirmed = true;
+    render(<IntelligenceHub />);
+    expect(
+      (await screen.findByRole("region", { name: "Strategy Research" }))
+        .textContent,
+    ).toContain("1 / 5Vorwärtsprüfung bestanden");
+  });
+
+  it("bleibt lesbar, wenn der Marktbestand einen anderen Schemastand hat", async () => {
+    data.hub.markets = {
+      available: false,
+      reason: "MARKET_SCHEMA_OTHER_VERSION",
+    };
+    render(<IntelligenceHub />);
+    expect(await screen.findByText(/Handel gesperrt/)).toBeTruthy();
+  });
+
   it("nennt einen ausgefallenen Speicher und zeigt die anderen weiter", async () => {
     data.hub.signals = { available: false, reason: "UNREACHABLE" };
     render(<IntelligenceHub />);
@@ -490,6 +518,28 @@ describe("Fünf Strategien", () => {
     for (const need of ["/ 150", "/ 60", "/ 20"])
       expect(ahead.textContent).toContain(need);
     expect(ahead.textContent).toContain("zählen nie");
+  });
+
+  it("nennt nur die Prüfungen, die für die Strategie gelten", async () => {
+    render(<FiveStrategies value="C" onChange={() => undefined} />);
+    const all = (await screen.findByText("Pflichtprüfungen")).closest(
+      "details",
+    )!;
+    await within(all).findByText("Handelsplatz");
+    expect(within(all).queryByText("Liquidität in USD")).toBeNull();
+    expect(within(all).queryByText("Wallet-Historie")).toBeNull();
+  });
+
+  it("zeigt ohne gespeicherte Auswertung keine Null", async () => {
+    const items = (data.hub.strategies as Json).items as Json[];
+    const books = items[0].books as Record<string, Json>;
+    for (const book of Object.values(books))
+      for (const key of Object.keys(book)) book[key] = null;
+    render(<FiveStrategies value="A" onChange={() => undefined} />);
+    const row = (await screen.findAllByText("Beobachtungstage"))
+      .map((x) => x.closest("tr"))
+      .find(Boolean)!;
+    expect(row.textContent).toBe("Beobachtungstageunbekanntunbekannt");
   });
 
   it("gibt jeder Strategie überall dieselbe Farbe", () => {

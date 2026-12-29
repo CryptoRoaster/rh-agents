@@ -12,7 +12,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Final
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, case, func, select
 
 from src.solana.hub import flow
 from src.solana.hub.parts import Sessions, given, iso, ready, share, tally, together
@@ -38,9 +38,16 @@ NEEDS: Final[dict[str, dict[str, Any]]] = {
     },
     "WINDOW": {
         "name": "Lückenlose Beobachtung vor dem Signal",
-        "gates": ("manipulation", "creator", "data", "activity"),
+        "gates": ("manipulation", "creator", "activity"),
         "how": "Märkte vom Start an und mindestens 300 Sekunden ohne Unterbrechung beobachten.",
         "cost": "Weniger, dafür längere Beobachtungen im vorhandenen Discovery-Anteil.",
+    },
+    "TIMELY": {
+        "name": "Auslöser rechtzeitig empfangen",
+        "gates": ("data",),
+        "how": "Der auslösende Trade muss live empfangen sein; nachgeladene Historie kommt "
+        "dafür immer zu spät.",
+        "cost": "Keine Einstellung hilft nachträglich; betroffene Signale bleiben Forschung.",
     },
     "HISTORY": {
         "name": "Wallet-Vorgeschichte zum Signalzeitpunkt",
@@ -156,11 +163,17 @@ async def _captured(source: Sessions, hours: int, now: datetime) -> dict[str, An
     spans = await flow.watched(source, start, now)
     running = await flow.discovery(source, now)
     async with source() as session:
+        # Whole minutes only: a span that starts within one touches a minute too many.
+        last = now.replace(second=0, microsecond=0)
+        first = last - timedelta(hours=hours)
+        whole_minutes = and_(dm.first_seen_at >= first, dm.first_seen_at < last)
         minute = flow._bucket(dm.first_seen_at, 60)
         minutes, launches = (
             await session.execute(
-                select(func.count(func.distinct(minute)), func.count()).where(
-                    dm.first_seen_at >= start, dm.first_seen_at < now, dm.source == flow.LAUNCHES,
+                select(
+                    func.count(func.distinct(case((whole_minutes, minute)))), func.count()
+                ).where(
+                    dm.first_seen_at >= first, dm.first_seen_at < now, dm.source == flow.LAUNCHES,
                     dm.is_fixture.is_(False),
                 )
             )
@@ -176,7 +189,7 @@ async def _captured(source: Sessions, hours: int, now: datetime) -> dict[str, An
         watched = {x[0] for x in watches}
         fresh = await session.scalar(
             select(func.count()).select_from(t.discovery_markets).where(
-                dm.first_seen_at >= start, dm.source == flow.LAUNCHES, dm.watches > 0,
+                dm.first_seen_at >= first, dm.source == flow.LAUNCHES, dm.watches > 0,
                 dm.is_fixture.is_(False),
             )
         )  # fmt: skip
@@ -192,10 +205,13 @@ async def _captured(source: Sessions, hours: int, now: datetime) -> dict[str, An
                 ).select_from(traders.outerjoin(t.wallet_lifecycle, wl.address == traders.c.wallet))
             )
         ).one()
+        hour = now.replace(minute=0, second=0, microsecond=0)
         prices = [
             utc(r.known_at)
             for r in await session.execute(
-                select(m.prices.c.known_at).where(m.prices.c.known_at >= start)
+                select(m.prices.c.known_at).where(
+                    m.prices.c.known_at >= hour - timedelta(hours=hours), m.prices.c.known_at < hour
+                )
             )
         ]
         migrated, pools = (
@@ -245,7 +261,7 @@ async def _captured(source: Sessions, hours: int, now: datetime) -> dict[str, An
     return {
         "metrics": [
             metric("launches", "Launch-Abdeckung", minutes, hours * 60, unit="Minuten",
-                   basis=f"Minuten mit mindestens einer Meldung im Kanal für neue Token; "
+                   basis=f"Volle Minuten mit mindestens einer Meldung im Kanal für neue Token; "
                          f"{launches} neue Token",
                    limits="Eine Minute ohne Meldung kann still oder ausgefallen sein. Wie viele "
                           "Token insgesamt entstanden, ist nicht bekannt."),
@@ -271,7 +287,7 @@ async def _captured(source: Sessions, hours: int, now: datetime) -> dict[str, An
                    limits="Wechsel zu PumpSwap, die nicht beobachtet wurden, fehlen im Nenner."),
             metric("usd", "SOL/USD-Verfügbarkeit",
                    len({int(x.timestamp()) // 3600 for x in prices}), hours, unit="Stunden",
-                   basis="Stunden mit mindestens einem belegten SOL/USD-Kurs",
+                   basis="Volle Stunden mit mindestens einem belegten SOL/USD-Kurs",
                    limits="Ohne Kurs bleiben alle USD-Werte unbekannt; nichts wird umgerechnet."),
         ],
         "interruptions": {
@@ -348,7 +364,7 @@ async def _judged(store: Sessions, hours: int, now: datetime) -> dict[str, Any]:
         ) if session.bind.dialect.name == "postgresql" else None  # fmt: skip
     total = sum(states.values())
     entered = outcomes.get("PROVEN", 0) + outcomes.get("UNRESOLVED", 0)
-    timely = total - security.get("UNKNOWN", 0) - security.get("STALE", 0)
+    timely = total - sum(security.get(x, 0) for x in OPEN)
     judged = needs(rows)
     data = next((x for x in judged["checks"] if x["key"] == "data"), None)
     return {

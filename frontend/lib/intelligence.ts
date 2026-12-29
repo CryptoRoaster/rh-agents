@@ -11,6 +11,15 @@ export type Part<T> = (T & { available: true }) | Away;
 
 const AWAY: Record<string, string> = {
   NOT_CONFIGURED: "Diese Quelle ist nicht eingerichtet.",
+  SIGNAL_STORE_NOT_CONFIGURED: "Der Signalspeicher ist nicht eingerichtet.",
+  WALLET_DATABASE_NOT_CONFIGURED:
+    "Die Wallet-Datenbank ist nicht eingerichtet.",
+  SIGNAL_SCHEMA_MISSING: "Der Signalspeicher hat noch keine Tabellen.",
+  SIGNAL_SCHEMA_OTHER_VERSION:
+    "Der Signalspeicher hat einen anderen Schemastand als diese Anzeige.",
+  MARKET_SCHEMA_MISSING: "Der Marktbestand hat noch keine Tabellen.",
+  MARKET_SCHEMA_OTHER_VERSION:
+    "Der Marktbestand hat einen anderen Schemastand als diese Anzeige.",
   TOO_SLOW: "Die Quelle hat nicht rechtzeitig geantwortet.",
   UNREACHABLE: "Die Quelle ist gerade nicht erreichbar.",
   NO_SCHEMA: "Die Quelle hat noch keine Tabellen.",
@@ -90,6 +99,8 @@ export interface StrategyRow {
   frozen_at: string | null;
   source: string | null;
   verdicts: Record<string, string>;
+  checks: string[]; // the mandatory checks that apply to this strategy
+  confirmed: boolean; // a stored verdict says so; the minimums alone do not
   forward_positions: number;
   books: { secure: Book | null; research: Book | null };
   // Only `forward` counts for a verdict; `explored` is the whole stored sample.
@@ -223,7 +234,6 @@ export interface Inflow {
   total: number;
   history_imported: number;
   mean: number | null;
-  mean_over: number;
   peak: { at: string; trades: number } | null;
   wallets_new: number;
   launches: number;
@@ -644,7 +654,7 @@ export type SignalMarkets = Part<{
   limit: number;
   offset: number;
   filter: MarketFilter;
-  market_schema: string | null;
+  market_missing: string | null; // the list stands, the market figures do not
   items: SignalMarket[];
 }>;
 

@@ -10,14 +10,14 @@ from __future__ import annotations
 import asyncio
 import os
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Final
 
 from sqlalchemy import func, select
 
-from src.solana.hub.parts import Sessions, away, given, iso, part, ready, together
+from src.solana.hub.parts import PART_SECONDS, Sessions, away, given, iso, part, ready, together
 from src.solana.markets import sql as m
 from src.solana.markets import views as market_views
 from src.solana.signals import rules as signal_rules
@@ -37,9 +37,16 @@ STATES: Final = {
     "DEGRADED": "Eingeschränkt",
     "STALE": "Veraltet",
     "DOWN": "Ausgefallen",
+    "WAITING_FOR_DATA": "Wartet auf Daten",
     "NOT_ACTIVATED": "Nicht freigegeben",
     "UNKNOWN": "Unbekannt",
 }
+# The monitor's words for the same conditions. One it adds later is unknown, not fine.
+MONITOR: Final = {
+    "HEALTHY": "HEALTHY", "WAITING_FOR_BUDGET": "WAITING_FOR_BUDGET",
+    "WAITING_FOR_DATA": "WAITING_FOR_DATA", "RECOVERING": "DEGRADED", "DEGRADED": "DEGRADED",
+    "STALE": "STALE", "STOPPED": "DOWN", "ERROR": "DOWN", "DISABLED": "NOT_ACTIVATED",
+}  # fmt: skip
 
 
 def service(
@@ -103,7 +110,9 @@ async def _wallet_services(source: Sessions, now: datetime) -> list[dict[str, An
         waiting = p["state"] == "WAITING_FOR_BUDGET"
         out.append(
             service(
-                p["key"], p["name"], "UNKNOWN" if seen["stale"] else p["state"], p["text"],
+                p["key"], p["name"],
+                "UNKNOWN" if seen["stale"] else MONITOR.get(p["state"], "UNKNOWN"),
+                p["text"],
                 module=MODULES.get(p["key"], "System"), now=now, success=p.get("last_success"),
                 heartbeat=beat if p["key"] in ("controller", "discovery", "enrichment") else None,
                 backlog=open_ if p["key"] == "enrichment" else None,
@@ -258,6 +267,11 @@ async def budget(source: Sessions | None, *, now: datetime) -> dict[str, Any]:
         own = controller.get("budget") or {}
         permanent = (operation.get("operation") or {}).get("budget") or {}
         month = own.get("used_this_month")
+        # The ledger is copied with the hourly cost model: before the first copy of a new
+        # day its credits are not known, which is not zero.
+        at = moment(found.get("computed_at"))
+        current = at is not None and datetime.fromisoformat(at).astimezone(UTC).date() == now.date()
+        today = today if current else {}
         reserved = today.get("reserved")
         return {
             "day": now.date().isoformat(), "resets_at": "00:00 UTC",
@@ -310,5 +324,10 @@ async def backup(now: datetime) -> dict[str, Any]:
         return away("NOT_CONFIGURED")
     from src.solana.backup import status as backup_status
 
-    found: dict[str, Any] = await asyncio.to_thread(backup_status.read_status, Path(directory), now)
+    try:
+        found: dict[str, Any] = await asyncio.wait_for(
+            asyncio.to_thread(backup_status.read_status, Path(directory), now), PART_SECONDS
+        )
+    except TimeoutError:  # a disk that does not answer
+        return away("TOO_SLOW")
     return found

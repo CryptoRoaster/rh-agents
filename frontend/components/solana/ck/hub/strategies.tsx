@@ -69,13 +69,9 @@ export function FiveStrategies({
   );
 }
 
-const DE = new Set(["age", "steps", "hours", "groups", "positive", "volume"]);
-
 function One({ row, forward }: { row: StrategyRow; forward: Forward }) {
   const method = useLive<Methodology>(signalPath("methodology"), null);
   const { counts } = row;
-  // Checks only the established-market strategies D and E have are named as such.
-  const own = row.key === "D" || row.key === "E";
   return (
     <div className="hb hb-strategy">
       <div>
@@ -122,13 +118,17 @@ function One({ row, forward }: { row: StrategyRow; forward: Forward }) {
             ))}
           </dl>
         )}
+        <p className="sr-muted">
+          Gezählt ist der ausschlaggebende Grund. Der Link zeigt alle Signale,
+          die diese Prüfung nicht bestanden haben.
+        </p>
         <details className="hb-table">
           <summary>Pflichtprüfungen</summary>
           <Shown polled={method} what="Pflichtprüfungen">
             {(data) => (
               <ul>
                 {Object.entries(data.gates)
-                  .filter(([key]) => own || !DE.has(key))
+                  .filter(([key]) => row.checks.includes(key))
                   .map(([key, name]) => (
                     <li key={key}>
                       <Link
@@ -163,13 +163,13 @@ function Fact({ name, value }: { name: string; value: number }) {
 }
 
 const LINES: [string, (book: Book) => React.ReactNode][] = [
-  ["Abgeschlossen", (b) => num(b.closed ?? 0)],
+  ["Abgeschlossen", (b) => num(b.closed)],
   [
     "Unaufgelöst",
-    (b) => `${num(b.unresolved ?? 0)} (${share(b.unresolved_share, 0)})`,
+    (b) => `${num(b.unresolved)} (${share(b.unresolved_share, 0)})`,
   ],
-  ["Unabhängige Token", (b) => num(b.tokens ?? 0)],
-  ["Beobachtungstage", (b) => num(b.days ?? 0)],
+  ["Unabhängige Token", (b) => num(b.tokens)],
+  ["Beobachtungstage", (b) => num(b.days)],
   ["Trefferquote", (b) => share(b.hit_rate, 0)],
   ["Netto, SOL", (b) => <Money value={b.net} digits={4} />],
   ["Je Position, SOL", (b) => <Money value={b.mean} digits={4} />],

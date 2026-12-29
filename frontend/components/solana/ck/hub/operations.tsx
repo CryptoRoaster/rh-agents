@@ -293,7 +293,11 @@ function Budget({
         </table>
       </div>
       <p className="sr-muted">
-        {data.basis} Der Tag beginnt um {data.resets_at}. Im Monat hat die
+        {data.basis}{" "}
+        {data.computed_at
+          ? `Stand der Buchungen ${dayTime(data.computed_at)}, stündlich erneuert. `
+          : ""}
+        Der Tag beginnt um {data.resets_at}. Im Monat hat die
         Wallet-Anreicherung {num(month.reserved_enrichment)} Credits reserviert.
         {enrichment.resume_at
           ? ` Sie läuft voraussichtlich ab ${dayTime(enrichment.resume_at)} weiter.`

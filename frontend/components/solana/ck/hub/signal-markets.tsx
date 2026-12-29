@@ -16,6 +16,7 @@ import {
   MARKET_FILTERS,
   type MarketFilter,
   type SignalMarkets as Answer,
+  awayText,
 } from "@/lib/intelligence";
 import { Pager, Segments } from "../strategy/parts";
 import { Select, StrategyMark, useLive } from "../signals/parts";
@@ -90,10 +91,10 @@ export function SignalMarketTable({
           <Source part={part} what="Signalmärkte">
             {(data) => (
               <>
-                {data.market_schema ? (
+                {data.market_missing ? (
                   <p className="sr-muted" role="status">
-                    Marktdaten fehlen: die Marktbewertung hat hier noch keine
-                    Tabellen. Nur „Alle“ ist beantwortbar.
+                    Marktdaten fehlen. {awayText(data.market_missing)} Nur
+                    „Alle“ ist beantwortbar.
                   </p>
                 ) : null}
                 {data.items.length === 0 ? (

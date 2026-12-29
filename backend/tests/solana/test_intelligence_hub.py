@@ -8,6 +8,7 @@ out of every figure, so the rows seeded here drop that mark; nothing else reads 
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from collections.abc import AsyncIterator
@@ -24,19 +25,20 @@ from asyncpg.exceptions import (
     InvalidAuthorizationSpecificationError,
     InvalidCatalogNameError,
 )
-from sqlalchemy import event, insert, update
+from sqlalchemy import delete, event, insert, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from src.solana.api import create_app
-from src.solana.hub import flow, operations, overview, quality
+from src.solana.hub import flow, forward, links, operations, overview, quality
 from src.solana.hub.api import BASE
 from src.solana.hub.parts import spread
 from src.solana.markets import persistence as market_store
-from src.solana.signals import evaluation, operate, rules, runner
+from src.solana.signals import evaluation, gates, operate, rules, runner
 from src.solana.signals import sql as s
 from src.solana.wallets import sql as t
 from src.solana.wallets.exits import runner as exit_runner
+from src.solana.wallets.monitor import checks
 from src.solana.wallets.research import rules as research
 from tests.solana.test_signal_store import (  # noqa: F401 (pair is a fixture)
     WHEN,
@@ -215,7 +217,7 @@ async def test_only_qualified_signals_after_the_freeze_count_ahead(pair):
         ):
             await session.execute(
                 update(s.current).where(c.key == key)
-                .values(qualified=qualified, sample=sample, outcome=outcome)
+                .values(qualified=qualified, sample=sample, outcome=outcome, episode=key[-20:])
             )  # fmt: skip
     async with client(pair) as http:
         items = (await get(http))["strategies"]["items"]
@@ -225,6 +227,55 @@ async def test_only_qualified_signals_after_the_freeze_count_ahead(pair):
     assert have["tokens"]["have"] == have["days"]["have"] == 1
     assert have["unresolved"]["have"] == 0.5 and not have["unresolved"]["met"]
     assert [x["need"] for x in own["progress"]["forward"]] == [150, 60, 20, rules.MAX_UNRESOLVED]
+
+
+async def test_one_opportunity_counts_ahead_once_as_in_the_verdict(pair):
+    await ready(pair)
+    async with pair.store.begin() as session:
+        c = s.current.c
+        keys = [r.key for r in await session.execute(s.current.select().order_by(c.key).limit(3))]
+        await session.execute(update(s.current).values(qualified=False))
+        await session.execute(
+            update(s.current).where(c.key.in_(keys)).values(
+                strategy="D", sample="FORWARD", qualified=True, outcome="PROVEN",
+                mint="SynthMintA".ljust(43, "1"), episode="one",
+            )
+        )  # fmt: skip
+    async with client(pair) as http:
+        items = (await get(http))["strategies"]["items"]
+    own = next(x for x in items if x["key"] == "D")
+    assert own["counts"]["qualified_forward"] == 3 and own["forward_positions"] == 1
+
+
+async def test_met_minimums_alone_confirm_nothing(pair, monkeypatch):
+    """150 positions with a clear loss are enough data and no success."""
+    await ready(pair)
+    monkeypatch.setattr(rules, "MINIMUMS", dict.fromkeys(rules.MINIMUMS, 0))
+    async with client(pair) as http:
+        items = (await get(http))["strategies"]["items"]
+    assert all(x["progress"]["forward"][0]["met"] for x in items)
+    assert not any(x["confirmed"] for x in items)
+
+
+async def test_each_strategy_names_exactly_the_checks_that_were_applied(pair):
+    await ready(pair)
+    applied: dict[str, set[str]] = {}
+    async with pair.store() as session:
+        for r in await session.execute(
+            select(s.current.c.strategy, s.decisions.c.document).join(
+                s.decisions, s.decisions.c.key == s.current.c.key
+            )
+        ):
+            applied.setdefault(r.strategy, set()).update(g["key"] for g in r.document["gates"])
+    async with client(pair) as http:
+        items = {x["key"]: x for x in (await get(http))["strategies"]["items"]}
+    assert len(applied) >= 3
+    for key, own in applied.items():
+        assert set(items[key]["checks"]) == own, key
+    # Which gates `gates.own` adds, read from its code: D and E have no seeded signal.
+    source = inspect.getsource(gates.own) + inspect.getsource(gates.established)
+    named = set(re.findall(r'item\(\s*"(\w+)"', source))
+    assert named == set(overview.OWNED)
 
 
 def test_a_minimum_that_is_met_never_stands_in_for_another():
@@ -263,8 +314,10 @@ async def test_one_missing_store_leaves_the_others_readable(pair):
     async with client(pair, source=False) as http:
         found = await get(http)
         assert found["signals"]["available"] and not found["wallets"]["available"]
+        # The list is the signal store's; only the market figures are missing.
         markets = await get(http, "/markets")
-        assert not markets["available"]
+        assert markets["available"] and markets["market_missing"].endswith("NOT_CONFIGURED")
+        assert not (await get(http, "/markets?filter=persistent"))["available"]
 
 
 @pytest.mark.parametrize(
@@ -288,6 +341,54 @@ async def test_an_unreadable_store_is_a_named_fault_not_an_error(pair, monkeypat
         found = await get(http)
     assert found["wallets"] == {"available": False, "reason": "UNREACHABLE"}
     assert found["signals"]["available"] and "secret" not in json.dumps(found)
+
+
+async def test_a_missing_market_schema_is_a_missing_part(pair):
+    await fill(pair)
+    async with client(pair) as http:
+        found = await get(http)
+        listed = await get(http, "/markets")
+        refused = await get(http, "/markets?filter=liquid")
+    assert not found["markets"]["available"] and "SCHEMA" in found["markets"]["reason"]
+    assert any(x["code"] == "SOURCE_AWAY" and x["view"] == "markets" for x in found["alerts"])
+    assert listed["available"] and "SCHEMA" in listed["market_missing"]
+    assert not refused["available"]
+
+
+async def test_a_source_that_is_away_takes_nothing_of_another_with_it(pair, monkeypatch):
+    await ready(pair)
+
+    async def slow(*_a: Any, **_k: Any) -> Any:
+        raise TimeoutError
+
+    async with client(pair, source=False, now=WHEN + timedelta(minutes=1)) as http:
+        listed = await get(http, "/markets")
+        delays = await get(http, "/latency?hours=168")
+    assert listed["available"] and listed["items"] and listed["market_missing"]
+    assert all(x["market"] is None for x in listed["items"])
+    assert delays["signals"]["available"] and delays["signals"]["signals"]
+    assert not delays["capture"]["available"]
+
+    monkeypatch.setattr(forward, "_research", slow)
+    async with client(pair) as http:
+        looks = (await get(http))["forward"]
+    assert looks["available"] and looks["missing"] == {"research": "TOO_SLOW"}
+
+    await put(pair.source, t.relation_hints, {
+        "hint_key": "h", "kind": "SAME_SLOT_BUYS", "category": "STATISTICAL",
+        "members": ["a", "b", "c"], "member_count": 3, "strength": 80, "evidence": {},
+        "counter": "x", "first_seen_at": WHEN, "last_seen_at": WHEN, "current": True,
+        "rules_version": "x", "is_fixture": False,
+    })  # fmt: skip
+
+    async def refused(*_a: Any, **_k: Any) -> Any:
+        raise InvalidCatalogNameError("gone")
+
+    monkeypatch.setattr(links, "ready", refused)
+    async with client(pair) as http:
+        group = await get(http, "/groups")
+    assert group["group"]["member_count"] == 3 and group["signals_missing"] == "UNREACHABLE"
+    assert all(x["signals"] is None for x in group["members"])
 
 
 # --- what came in ------------------------------------------------------------------------------
@@ -318,6 +419,37 @@ async def test_a_planned_pause_a_quiet_watch_and_a_gap_are_three_things(pair):
     assert causes == ["NO_RECORDING", "HOURLY_BUDGET"]
     # Windows are cut in UTC and their share is of the time that has passed.
     assert found["until"].endswith("+00:00") and found["observed_seconds"] == 80 * 60
+
+
+@pytest.mark.parametrize(
+    ("state", "cause"), [("WAITING_FOR_BUDGET", "HOURLY_BUDGET"), ("RECONNECTING", "NOT_WATCHED")]
+)
+def test_a_gap_still_open_has_the_cause_the_discovery_names(state, cause):
+    now = datetime(2026, 12, 10, 12, 20, tzinfo=UTC)
+    start = now - timedelta(minutes=20)
+    launches = {int(start.timestamp()) + 120 * n: 1 for n in range(11)}
+    running = {"fresh": True, "state": state}
+    assert flow._gap(start, now, launches, 120, now, running)["cause"] == cause
+    assert flow._gap(start, now, {}, 120, now, running)["cause"] == "NO_RECORDING"
+
+
+async def test_the_average_is_over_watched_time_and_a_share_never_above_one(pair):
+    await filled(pair)
+    now = datetime(2026, 12, 10, 12, 0, 30, tzinfo=UTC)
+    await put(pair.source, t.market_watches, watch(0, now - HOUR, now - timedelta(minutes=30)))
+    await put(
+        pair.source, t.discovery_markets,
+        *[launch(n, now - timedelta(minutes=5 * n)) for n in range(12)],
+        {**launch(0, now - HOUR), "mint": "SynthLaunchZ".ljust(43, "1")},
+    )  # fmt: skip
+    async with client(pair, now=now) as http:
+        flowed = await get(http, "/inflow?hours=2")
+        found = await get(http, "/quality?hours=1")
+    assert flowed["observed_seconds"] == 1800
+    assert flowed["mean"] == round(flowed["total"] / 1800 * 120, 1)
+    by = {x["key"]: x for x in found["capture"]["metrics"]}
+    # Twelve whole minutes; the one that has only begun is not one of them.
+    assert by["launches"]["denominator"] == 60 and by["launches"]["numerator"] == 12
 
 
 async def test_a_day_window_is_stable_over_the_change_of_the_day(pair):
@@ -547,7 +679,11 @@ async def test_a_running_service_without_a_heartbeat_is_down(pair, monkeypatch, 
     [
         ("WAITING_FOR_BUDGET", 0, "WAITING_FOR_BUDGET"),
         ("HEALTHY", 0, "HEALTHY"),
-        ("DOWN", 0, "DOWN"),
+        ("ERROR", 0, "DOWN"),
+        ("STOPPED", 0, "DOWN"),
+        ("RECOVERING", 0, "DEGRADED"),
+        ("DISABLED", 0, "NOT_ACTIVATED"),
+        ("A_LATER_WORD", 0, "UNKNOWN"),
         ("HEALTHY", 3600, "UNKNOWN"),  # an old report proves nothing about now
     ],
 )
@@ -569,6 +705,29 @@ async def test_a_planned_pause_is_no_fault_and_an_old_report_no_proof(
     own = next(x for x in found["services"]["items"] if x["key"] == "trades")
     assert own["state"] == shown
     assert (own["reason"] or "").startswith("Tages") == (state == "WAITING_FOR_BUDGET")
+
+
+def test_every_word_of_the_monitor_has_a_meaning_here():
+    assert set(operations.MONITOR) == set(checks.SEVERITY)
+    assert set(operations.MONITOR.values()) <= set(operations.STATES)
+
+
+async def test_credits_of_a_day_not_yet_copied_are_unknown_not_zero(pair):
+    await ready(pair)
+    model = {"by_consumer": [{"day": "2026-12-09", "consumer": "discovery", "reserved": 5,
+                              "requests": 1}]}  # fmt: skip
+    for at, known in ((WHEN - timedelta(days=1), False), (WHEN, True)):
+        async with pair.source.begin() as session:
+            await session.execute(delete(t.analytics_state).where(
+                t.analytics_state.c.key == "cost_model"))  # fmt: skip
+            await session.execute(
+                insert(t.analytics_state).values(key="cost_model", value=model, updated_at=at)
+            )
+        async with client(pair) as http:
+            found = (await get(http, "/operations"))["budget"]
+        assert found["available"]
+        assert (found["today"]["reserved"] is not None) == known
+        assert (found["today"]["free"] is not None) == known
 
 
 def test_versions_that_differ_are_said(tmp_path):

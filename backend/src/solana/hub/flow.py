@@ -155,33 +155,42 @@ async def inflow(source: Sessions | None, *, hours: int, now: datetime) -> dict[
     peak = max(known, key=lambda b: b["trades"] or 0, default=None)
     total = sum(b["trades"] or 0 for b in known)
     seen = seconds(clipped(spans, start, now))
+    # Per step of watched time: a step seen for ten seconds is no step without trades.
+    mean = round(total / seen * size, 1) if seen >= size else None
     return {
         "hours": hours, "bucket_seconds": size, "from": start.isoformat(), "until": iso(now),
         "buckets": buckets, "total": total, "history_imported": history,
-        "mean": round(total / len(known), 1) if known else None,
-        "mean_over": len(known),
+        "mean": mean,
         "peak": None if peak is None or not peak["trades"] else
         {"at": peak["at"], "trades": peak["trades"]},
         "wallets_new": sum(wallets.values()), "launches": sum(launches.values()),
         "last_trade_at": iso(last), "watching_now": bool(watching),
         "observed_seconds": round(seen),
         "observed_share": share(seen, (now - start).total_seconds()),
-        "gaps": [_gap(a, b, launches, size, now) for a, b in gaps(spans, start, now, 180)],
+        "gaps": [
+            _gap(a, b, launches, size, now, running) for a, b in gaps(spans, start, now, 180)
+        ],
     }  # fmt: skip
 
 
-def _gap(a: datetime, b: datetime, launches: dict[int, int], size: int, now: datetime) -> Any:
+def _gap(
+    a: datetime, b: datetime, launches: dict[int, int], size: int, now: datetime,
+    running: dict[str, Any],
+) -> Any:  # fmt: skip
     first, last = int(a.timestamp()) // size, -(-int(b.timestamp()) // size)
     # Only steps inside the gap tell what happened in it; the ones at its edges reach
     # into the watches before and after. A gap without an inner step has only those.
     inner = range(first + 1, last - 1) or range(first, last)
     alive = 2 * sum(1 for n in inner if launches.get(n * size)) >= len(inner)
-    after_hour = b >= now or b.timestamp() % 3600 <= RESUME_WITHIN
+    if b >= now:  # it has no end yet: only the discovery's own word tells the reason
+        paused = running["fresh"] and running.get("state") == "WAITING_FOR_BUDGET"
+    else:
+        paused = b.timestamp() % 3600 <= RESUME_WITHIN
     return {
         "from": a.isoformat(), "until": b.isoformat(), "open": b >= now,
         "seconds": round((b - a).total_seconds()),
         # Inferred from what was recorded, never from a log of the reason.
-        "cause": "NO_RECORDING" if not alive else "HOURLY_BUDGET" if after_hour else "NOT_WATCHED",
+        "cause": "NO_RECORDING" if not alive else "HOURLY_BUDGET" if paused else "NOT_WATCHED",
     }  # fmt: skip
 
 

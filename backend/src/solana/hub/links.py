@@ -11,12 +11,22 @@ from typing import Any, Final
 
 from sqlalchemy import case, func, select
 
-from src.solana.hub.parts import Sessions, given, iso, part, ready, tally, together
+from src.solana.hub.parts import (
+    SUPPLEMENT_SECONDS,
+    Sessions,
+    given,
+    iso,
+    part,
+    ready,
+    tally,
+    together,
+)
 from src.solana.markets import sql as m
 from src.solana.markets import views as market_views
 from src.solana.signals import agents, rules
 from src.solana.signals import sql as s
 from src.solana.signals import views as signal_views
+from src.solana.signals.views import NotAvailable
 from src.solana.wallets import sql as t
 
 SHOWN: Final = 20
@@ -54,7 +64,7 @@ async def signal_markets(
     """The markets that ever had a signal candidate, apart from the whole stock."""
 
     async def found() -> dict[str, Any]:
-        store_, source_ = await ready(store), given(source)
+        store_ = await ready(store)
         c, k = s.current.c, m.markets.c
         own = (c.rules_version == rules.VERSION, c.is_fixture.is_(False))
         text = q.strip().lower()
@@ -80,28 +90,40 @@ async def signal_markets(
             rows = {r.mint: r for r in await session.execute(figures)}
         mints = sorted(rows)
         names: dict[str, tuple[Any, ...]] = {}
-        passed: set[str] = set(mints) if chosen == "all" else set()
-        async with source_() as session:
-            missing = await market_views.ready(session)
-            for part_ in _parts(mints) if missing is None and not plain else []:
-                if text:
-                    for r in await session.execute(
-                        select(k.mint, k.symbol, k.name).where(
-                            k.chain == rules.CHAIN, k.mint.in_(part_)
-                        )
-                    ):
-                        names[r.mint] = (r.symbol, r.name)
-                if chosen != "all":
-                    query = market_views.Filter(scope="all", **MARKET_FILTER[chosen])
-                    passed |= set(
-                        (
-                            await session.execute(
-                                select(k.mint).where(
-                                    *market_views.conditions(query, now), k.mint.in_(part_)
-                                )
+        passed: set[str] = set(mints)
+
+        async def described() -> dict[str, Any]:
+            """The names to search and the markets a filter lets through."""
+            chosen_: set[str] = set()
+            async with given(source)() as session:
+                missing = await market_views.ready(session)
+                if missing is not None:
+                    raise NotAvailable(str(missing["reason"]))
+                for part_ in _parts(mints) if not plain else []:
+                    if text:
+                        for r in await session.execute(
+                            select(k.mint, k.symbol, k.name).where(
+                                k.chain == rules.CHAIN, k.mint.in_(part_)
                             )
-                        ).scalars()
-                    )
+                        ):
+                            names[r.mint] = (r.symbol, r.name)
+                    if chosen != "all":
+                        query = market_views.Filter(scope="all", **MARKET_FILTER[chosen])
+                        found = await session.execute(
+                            select(k.mint).where(
+                                *market_views.conditions(query, now), k.mint.in_(part_)
+                            )
+                        )
+                        chosen_ |= set(found.scalars())
+            return {"passed": chosen_}
+
+        # The list is the signal store's. Without the market figures it is still true;
+        # a filter on them is not.
+        stock_ = await part(described(), seconds=SUPPLEMENT_SECONDS)
+        if chosen != "all":
+            if not stock_["available"]:
+                raise NotAvailable(stock_["reason"])
+            passed = stock_["passed"]
 
         def hit(mint: str) -> bool:
             known = (rows[mint].symbol, *names.get(mint, ()))
@@ -131,19 +153,23 @@ async def signal_markets(
                 .group_by(c.mint, c.strategy)
             ):
                 strategies.setdefault(mint, {})[strategy] = int(n)
-        facts: dict[str, Any] = {}
-        if missing is None:
-            async with source_() as session:
-                for r in await session.execute(
+
+        async def shown() -> dict[str, Any]:
+            async with given(source)() as session:
+                rows = await session.execute(
                     select(*market_views.LIST_COLUMNS).where(
                         k.chain == rules.CHAIN, k.mint.in_(page)
                     )
-                ):
-                    facts[r.mint] = market_views.row_of(r, now)
+                )
+                return {"facts": {r.mint: market_views.row_of(r, now) for r in rows}}
+
+        if stock_["available"]:
+            stock_ = await part(shown(), seconds=SUPPLEMENT_SECONDS)
+        facts: dict[str, Any] = stock_.get("facts", {})
         return {
             "total": stock if plain else len(kept), "signal_markets": stock,
             "limit": limit, "offset": offset, "filter": chosen, "filters": FILTERS,
-            "market_schema": None if missing is None else missing["reason"],
+            "market_missing": stock_.get("reason"),
             "items": [
                 {
                     "mint": x, "symbol": (facts.get(x) or {}).get("symbol") or rows[x].symbol,
@@ -317,22 +343,17 @@ async def groups(source: Sessions | None, store: Sessions | None) -> dict[str, A
                            a.last_trade_at).where(a.address.in_(own))
                 )
             }  # fmt: skip
-        counts: dict[str, int] = {}
-        reason = None
-        try:
-            store_ = await ready(store)
+
+        async def signals() -> dict[str, Any]:
             w = s.signal_wallets.c
-            async with store_() as session:
-                counts = {
-                    x: int(n)
-                    for x, n in await session.execute(
-                        select(w.address, func.count())
-                        .where(w.address.in_(own))
-                        .group_by(w.address)
-                    )
-                }
-        except signal_views.NotAvailable as error:
-            reason = str(error)
+            async with (await ready(store))() as session:
+                rows = await session.execute(
+                    select(w.address, func.count()).where(w.address.in_(own)).group_by(w.address)
+                )
+                return {"counts": {x: int(n) for x, n in rows}}
+
+        said = await part(signals(), seconds=SUPPLEMENT_SECONDS)
+        counts, reason = said.get("counts", {}), said.get("reason")
         return {
             "group": _hint(newest),
             "members": [

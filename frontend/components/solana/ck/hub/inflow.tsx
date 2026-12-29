@@ -64,7 +64,7 @@ function told(bucket: Bucket): string {
     bucket.covered < bucket.seconds
       ? `, beobachtet ${span(bucket.covered)} von ${span(bucket.seconds)}`
       : "";
-  return `${num(bucket.trades)} Trades, ${num(bucket.wallets ?? 0)} Wallets${seen}`;
+  return `${num(bucket.trades)} Trades, ${num(bucket.wallets ?? 0)} neue Wallets${seen}`;
 }
 
 function Inflow({ data }: { data: InflowData }) {
@@ -170,8 +170,8 @@ function Inflow({ data }: { data: InflowData }) {
           <dd>{num(data.total)}</dd>
         </div>
         <div>
-          <dt>Durchschnitt je {minutes} min</dt>
-          <dd title={`über ${data.mean_over} voll beobachtete Intervalle`}>
+          <dt>Je {minutes} min Beobachtung</dt>
+          <dd title="Trades geteilt durch die beobachtete Zeit">
             {data.mean === null ? "nicht belegt" : num(Math.round(data.mean))}
           </dd>
         </div>

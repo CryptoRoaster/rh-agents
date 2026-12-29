@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Annotated, Any, Final, Literal
@@ -91,12 +92,12 @@ def register(app: FastAPI, clock: Callable[[], datetime]) -> None:
 
         async def build() -> dict[str, Any]:
             now = clock()
-            return {
-                "now": iso(now),
-                "services": await operations.services(source, store, now=now),
-                "budget": await operations.budget(source, now=now),
-                "backup": await operations.backup(now),
-            }
+            services, budget, backup = await asyncio.gather(
+                operations.services(source, store, now=now),
+                operations.budget(source, now=now),
+                operations.backup(now),
+            )
+            return {"now": iso(now), "services": services, "budget": budget, "backup": backup}
 
         return await kept.get("operations", 20, build)
 

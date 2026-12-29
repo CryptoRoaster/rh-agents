@@ -231,9 +231,7 @@ function Cards({ data }: { data: Hub }) {
   const m = markets.available ? markets : null;
   const w = wallets.available ? wallets : null;
   const books = strategies.available ? strategies.items : [];
-  const ready = books.filter((book) =>
-    book.progress.forward.every((item) => item.met),
-  ).length;
+  const ready = books.filter((book) => book.confirmed).length;
   const stock = s ? `Signalbestand seit ${dayTime(s.from)}` : "";
   return (
     <div className="hb-cards" role="group" aria-label="Kennzahlen der Module">
@@ -320,7 +318,7 @@ function Cards({ data }: { data: Hub }) {
             "Vorwärtsprüfung bestanden",
             `${ready} / ${books.length}`,
             `${HREF.strategies}#strategien`,
-            "alle Mindestkriterien erfüllt",
+            "gespeichertes Urteil, alle Kriterien",
           ],
         ]}
       />
@@ -336,7 +334,7 @@ function Cards({ data }: { data: Hub }) {
                 [
                   "Qualifizierte Paper-Signale",
                   num(s.qualified),
-                  signalsHref({ column: "SIGNAL" }),
+                  signalsHref({ ansicht: "pipeline" }),
                   `von ${num(s.signals)} Kandidaten`,
                 ],
                 [

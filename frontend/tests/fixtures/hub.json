@@ -1,6 +1,6 @@
 {
   "hub": {
-    "now": "2026-12-29T09:13:51.034389+00:00",
+    "now": "2026-12-29T09:13:20.344518+00:00",
     "mode": "PASSIVE",
     "trade_release": "NOT_GRANTED",
     "register": {
@@ -280,7 +280,7 @@
           "credits_reserved": 779,
           "connected_seconds": 10451,
           "outage_seconds": 5,
-          "day_seconds": 33231,
+          "day_seconds": 33200,
           "trades": 1999
         },
         "budget": {
@@ -297,7 +297,7 @@
         "last_run_at": "2026-12-29T10:19:15.867021+00:00",
         "last_run_state": "PARTIAL",
         "last_run_failed": 0,
-        "age_seconds": -3925,
+        "age_seconds": -3956,
         "stale": false,
         "remaining": 919,
         "directory": "NOT_ACTIVATED"
@@ -371,6 +371,22 @@
               "text": "Liquidität nicht bestanden"
             }
           ],
+          "checks": [
+            "security",
+            "creator",
+            "program",
+            "venue",
+            "liquidity",
+            "activity",
+            "data",
+            "manipulation",
+            "entry",
+            "exit",
+            "costs",
+            "limits",
+            "history"
+          ],
+          "confirmed": false,
           "stage": "FORWARD_TESTING",
           "stage_name": "Vorwärtsprüfung läuft",
           "frozen_at": "2026-12-28T08:31:07.568886+00:00",
@@ -529,6 +545,21 @@
               "text": "Gültigkeit abgelaufen, offen: Token-Programm unvollständig"
             }
           ],
+          "checks": [
+            "security",
+            "creator",
+            "program",
+            "venue",
+            "liquidity",
+            "activity",
+            "data",
+            "manipulation",
+            "entry",
+            "exit",
+            "costs",
+            "limits"
+          ],
+          "confirmed": false,
           "stage": "FORWARD_TESTING",
           "stage_name": "Vorwärtsprüfung läuft",
           "frozen_at": "2026-12-28T08:31:07.568886+00:00",
@@ -687,6 +718,21 @@
               "text": "Liquidität nicht bestanden"
             }
           ],
+          "checks": [
+            "security",
+            "creator",
+            "program",
+            "venue",
+            "liquidity",
+            "activity",
+            "data",
+            "manipulation",
+            "entry",
+            "exit",
+            "costs",
+            "limits"
+          ],
+          "confirmed": false,
           "stage": "FORWARD_TESTING",
           "stage_name": "Vorwärtsprüfung läuft",
           "frozen_at": "2026-12-28T08:31:07.568886+00:00",
@@ -845,6 +891,28 @@
               "text": "Sicherheitsprüfung nicht bestanden"
             }
           ],
+          "checks": [
+            "security",
+            "creator",
+            "program",
+            "venue",
+            "liquidity",
+            "activity",
+            "data",
+            "manipulation",
+            "entry",
+            "exit",
+            "costs",
+            "limits",
+            "age",
+            "liquidity_usd",
+            "hours",
+            "steps",
+            "groups",
+            "positive",
+            "volume"
+          ],
+          "confirmed": false,
           "stage": "INSUFFICIENT_DATA",
           "stage_name": "Datenbasis reicht nicht",
           "frozen_at": null,
@@ -972,6 +1040,26 @@
             "expired": 0
           },
           "reasons": [],
+          "checks": [
+            "security",
+            "creator",
+            "program",
+            "venue",
+            "liquidity",
+            "activity",
+            "data",
+            "manipulation",
+            "entry",
+            "exit",
+            "costs",
+            "limits",
+            "age",
+            "liquidity_usd",
+            "hours",
+            "steps",
+            "groups"
+          ],
+          "confirmed": false,
           "stage": "INSUFFICIENT_DATA",
           "stage_name": "Datenbasis reicht nicht",
           "frozen_at": null,
@@ -1211,7 +1299,7 @@
     "hours": 2,
     "bucket_seconds": 120,
     "from": "2026-12-29T07:14:00+00:00",
-    "until": "2026-12-29T09:13:51.122041+00:00",
+    "until": "2026-12-29T09:13:20.426436+00:00",
     "buckets": [
       {
         "at": "2026-12-29T07:14:00+00:00",
@@ -1750,14 +1838,13 @@
         "trades": 0,
         "wallets": 0,
         "launches": 12,
-        "covered": 111,
-        "seconds": 111
+        "covered": 80,
+        "seconds": 80
       }
     ],
     "total": 107,
     "history_imported": 258,
-    "mean": 5.9,
-    "mean_over": 18,
+    "mean": 6.5,
     "peak": {
       "at": "2026-12-29T08:08:00+00:00",
       "trades": 26
@@ -1766,8 +1853,8 @@
     "launches": 1489,
     "last_trade_at": "2026-12-29T09:07:05+00:00",
     "watching_now": true,
-    "observed_seconds": 2003,
-    "observed_share": 0.2785,
+    "observed_seconds": 1972,
+    "observed_share": 0.2754,
     "gaps": [
       {
         "from": "2026-12-29T07:14:00+00:00",
@@ -2256,19 +2343,19 @@
   "quality": {
     "hours": 24,
     "windows": [1, 6, 24, 168],
-    "until": "2026-12-29T09:13:51.181323+00:00",
-    "from": "2026-12-28T09:13:51.181323+00:00",
+    "until": "2026-12-29T09:13:20.583536+00:00",
+    "from": "2026-12-28T09:13:20.583536+00:00",
     "capture": {
       "available": true,
       "metrics": [
         {
           "key": "launches",
           "name": "Launch-Abdeckung",
-          "numerator": 1429,
+          "numerator": 1428,
           "denominator": 1440,
-          "share": 0.9924,
+          "share": 0.9917,
           "unit": "Minuten",
-          "basis": "Minuten mit mindestens einer Meldung im Kanal für neue Token; 20023 neue Token",
+          "basis": "Volle Minuten mit mindestens einer Meldung im Kanal für neue Token; 20032 neue Token",
           "limits": "Eine Minute ohne Meldung kann still oder ausgefallen sein. Wie viele Token insgesamt entstanden, ist nicht bekannt.",
           "state": "KNOWN",
           "reason": null
@@ -2288,9 +2375,9 @@
         {
           "key": "markets",
           "name": "Trade-Abdeckung (neue Märkte)",
-          "numerator": 501,
-          "denominator": 20023,
-          "share": 0.025,
+          "numerator": 502,
+          "denominator": 20032,
+          "share": 0.0251,
           "unit": "Märkte",
           "basis": "Neue Token des Zeitraums, die mindestens einmal beobachtet wurden",
           "limits": "Die Auswahl ist nicht zufällig; Ergebnisse gelten nur für die Auswahl.",
@@ -2313,8 +2400,8 @@
           "key": "window300",
           "name": "300-Sekunden-Fenster vollständig",
           "numerator": 13,
-          "denominator": 600,
-          "share": 0.0217,
+          "denominator": 601,
+          "share": 0.0216,
           "unit": "Märkte",
           "basis": "Beobachtete Märkte mit mindestens einer Beobachtung von 300 Sekunden am Stück",
           "limits": "Ruhige Märkte werden vorher beendet; das ist kein Fehler.",
@@ -2340,7 +2427,7 @@
           "denominator": 24,
           "share": 0.0,
           "unit": "Stunden",
-          "basis": "Stunden mit mindestens einem belegten SOL/USD-Kurs",
+          "basis": "Volle Stunden mit mindestens einem belegten SOL/USD-Kurs",
           "limits": "Ohne Kurs bleiben alle USD-Werte unbekannt; nichts wird umgerechnet.",
           "state": "KNOWN",
           "reason": null
@@ -2533,7 +2620,7 @@
         "until_day": "2026-12-29",
         "basis": "ganze UTC-Tage, die den Zeitraum berühren",
         "ends": {
-          "QUIET": 602,
+          "QUIET": 603,
           "CONNECTION_ENDED": 183,
           "STORM_CAP": 35,
           "FIRST_LOOK_DONE": 12
@@ -2714,7 +2801,7 @@
             "name": "Lückenlose Beobachtung vor dem Signal",
             "how": "Märkte vom Start an und mindestens 300 Sekunden ohne Unterbrechung beobachten.",
             "cost": "Weniger, dafür längere Beobachtungen im vorhandenen Discovery-Anteil.",
-            "affected": 328,
+            "affected": 320,
             "alone": 14,
             "among_undecided": 74
           },
@@ -2726,6 +2813,15 @@
             "affected": 323,
             "alone": 0,
             "among_undecided": 57
+          },
+          {
+            "key": "TIMELY",
+            "name": "Auslöser rechtzeitig empfangen",
+            "how": "Der auslösende Trade muss live empfangen sein; nachgeladene Historie kommt dafür immer zu spät.",
+            "cost": "Keine Einstellung hilft nachträglich; betroffene Signale bleiben Forschung.",
+            "affected": 50,
+            "alone": 0,
+            "among_undecided": 22
           },
           {
             "key": "HISTORY",
@@ -2770,15 +2866,7 @@
               "Lückenlose Beobachtung vor dem Signal",
               "Sicherheitsprüfung vor dem Signal"
             ],
-            "signals": 39
-          },
-          {
-            "needs": [
-              "Lückenlose Beobachtung vor dem Signal",
-              "Sicherheitsprüfung vor dem Signal",
-              "Wallet-Vorgeschichte zum Signalzeitpunkt"
-            ],
-            "signals": 18
+            "signals": 28
           },
           {
             "needs": ["Lückenlose Beobachtung vor dem Signal"],
@@ -2786,10 +2874,28 @@
           },
           {
             "needs": [
+              "Auslöser rechtzeitig empfangen",
               "Lückenlose Beobachtung vor dem Signal",
+              "Sicherheitsprüfung vor dem Signal",
               "Wallet-Vorgeschichte zum Signalzeitpunkt"
             ],
-            "signals": 3
+            "signals": 11
+          },
+          {
+            "needs": [
+              "Auslöser rechtzeitig empfangen",
+              "Lückenlose Beobachtung vor dem Signal",
+              "Sicherheitsprüfung vor dem Signal"
+            ],
+            "signals": 11
+          },
+          {
+            "needs": [
+              "Lückenlose Beobachtung vor dem Signal",
+              "Sicherheitsprüfung vor dem Signal",
+              "Wallet-Vorgeschichte zum Signalzeitpunkt"
+            ],
+            "signals": 7
           }
         ]
       },
@@ -2875,49 +2981,49 @@
           "key": "trades",
           "name": "Trades (Datenstrom)",
           "at": "2026-12-29T09:07:05.568605+00:00",
-          "age_seconds": 406
+          "age_seconds": 375
         },
         {
           "key": "launches",
           "name": "Neue Token",
           "at": "2026-12-29T09:13:07.332121+00:00",
-          "age_seconds": 44
+          "age_seconds": 13
         },
         {
           "key": "security",
           "name": "Sicherheitsprüfungen",
           "at": "2026-12-29T09:05:53.295455+00:00",
-          "age_seconds": 478
+          "age_seconds": 447
         },
         {
           "key": "states",
           "name": "Marktzustände",
           "at": "2026-12-29T09:00:39.115165+00:00",
-          "age_seconds": 792
+          "age_seconds": 761
         },
         {
           "key": "pools",
           "name": "PumpSwap-Pools",
           "at": "2026-12-29T09:00:39.115165+00:00",
-          "age_seconds": 792
+          "age_seconds": 761
         },
         {
           "key": "wallets",
           "name": "Wallet-Anreicherung",
           "at": "2026-12-29T08:07:25.251100+00:00",
-          "age_seconds": 3986
+          "age_seconds": 3955
         },
         {
           "key": "research",
           "name": "Strategieforschung",
           "at": "2026-12-29T09:06:04.304828+00:00",
-          "age_seconds": 467
+          "age_seconds": 436
         },
         {
           "key": "markets",
           "name": "Marktbewertung",
           "at": "2026-12-29T10:19:51.817021+00:00",
-          "age_seconds": -3961
+          "age_seconds": -3991
         },
         {
           "key": "prices",
@@ -2930,8 +3036,8 @@
   },
   "latency": {
     "hours": 24,
-    "from": "2026-12-28T09:13:51.262458+00:00",
-    "until": "2026-12-29T09:13:51.262458+00:00",
+    "from": "2026-12-28T09:13:20.680624+00:00",
+    "until": "2026-12-29T09:13:20.680624+00:00",
     "capture": {
       "available": true,
       "trades": 5000,
@@ -2944,9 +3050,9 @@
       },
       "storage": {
         "n": 5000,
-        "median": 1.1,
-        "p95": 2.2,
-        "max": 2.9
+        "median": 2.1,
+        "p95": 3.3,
+        "max": 4.2
       },
       "research_every": {
         "n": 95,
@@ -2964,12 +3070,13 @@
         "LATE": "live empfangen, verspätet entschieden (RECONSTRUCTED)",
         "HISTORY": "aus importierter Historie (RECONSTRUCTED)"
       },
+      "research_missing": null,
       "rows": []
     },
     "display": {
       "state": "NOT_MEASURED",
       "every_seconds": 30,
-      "text": "Die Seite fragt alle 30 Sekunden neu; die Schnittstelle hält Antworten höchstens 30 Sekunden."
+      "text": "Die Seite fragt alle 30 Sekunden neu; die Schnittstelle hält Antworten höchstens 60 Sekunden."
     },
     "live_seconds": 600
   },
@@ -3075,7 +3182,7 @@
     }
   },
   "operations": {
-    "now": "2026-12-29T09:13:51.278467+00:00",
+    "now": "2026-12-29T09:13:20.738399+00:00",
     "services": {
       "items": [
         {
@@ -3085,8 +3192,8 @@
           "state": "HEALTHY",
           "state_name": "Arbeitet",
           "text": "Prüft jede Minute",
-          "last_success_at": "2026-12-29T18:37:30.326448+00:00",
-          "age_seconds": -33819,
+          "last_success_at": "2026-12-29T19:06:34.653605+00:00",
+          "age_seconds": -35594,
           "heartbeat_at": null,
           "backlog": null,
           "version": null,
@@ -3101,8 +3208,8 @@
           "state": "HEALTHY",
           "state_name": "Arbeitet",
           "text": "Läuft; Analyse wartet auf die nächste Budgetfreigabe",
-          "last_success_at": "2026-12-29T18:37:24.983679+00:00",
-          "age_seconds": -33814,
+          "last_success_at": "2026-12-29T19:06:34.199005+00:00",
+          "age_seconds": -35593,
           "heartbeat_at": "2026-12-29T09:13:12.017640+00:00",
           "backlog": null,
           "version": "b0f1e71b27237fa4658cbf57e19d32f9cd45023d",
@@ -3117,8 +3224,8 @@
           "state": "HEALTHY",
           "state_name": "Arbeitet",
           "text": "Antwortet",
-          "last_success_at": "2026-12-29T18:37:30.326448+00:00",
-          "age_seconds": -33819,
+          "last_success_at": "2026-12-29T19:06:34.653605+00:00",
+          "age_seconds": -35594,
           "heartbeat_at": null,
           "backlog": null,
           "version": null,
@@ -3133,8 +3240,8 @@
           "state": "HEALTHY",
           "state_name": "Arbeitet",
           "text": "Antwortet",
-          "last_success_at": "2026-12-29T18:37:30.326448+00:00",
-          "age_seconds": -33819,
+          "last_success_at": "2026-12-29T19:06:34.653605+00:00",
+          "age_seconds": -35594,
           "heartbeat_at": null,
           "backlog": null,
           "version": null,
@@ -3146,15 +3253,15 @@
           "key": "discovery",
           "name": "Discovery-Verbindung",
           "module": "Markt",
-          "state": "WAITING_FOR_BUDGET",
-          "state_name": "Planmäßige Budgetpause",
-          "text": "Wartet auf die nächste Budgetfreigabe",
-          "last_success_at": "2026-12-29T18:17:44.180740+00:00",
-          "age_seconds": -32633,
+          "state": "HEALTHY",
+          "state_name": "Arbeitet",
+          "text": "Beobachtet 4 Märkte",
+          "last_success_at": "2026-12-29T19:05:56.091263+00:00",
+          "age_seconds": -35555,
           "heartbeat_at": "2026-12-29T09:13:12.017640+00:00",
           "backlog": null,
           "version": null,
-          "reason": "Tages- oder Stundenanteil verbraucht",
+          "reason": null,
           "resume_at": null,
           "run_seconds": null
         },
@@ -3165,8 +3272,8 @@
           "state": "HEALTHY",
           "state_name": "Arbeitet",
           "text": "Meldungen treffen ein",
-          "last_success_at": "2026-12-29T18:37:23.604655+00:00",
-          "age_seconds": -33812,
+          "last_success_at": "2026-12-29T19:06:11.779826+00:00",
+          "age_seconds": -35571,
           "heartbeat_at": null,
           "backlog": null,
           "version": null,
@@ -3178,15 +3285,15 @@
           "key": "trades",
           "name": "Trades",
           "module": "Markt",
-          "state": "WAITING_FOR_BUDGET",
-          "state_name": "Planmäßige Budgetpause",
-          "text": "Pause bis zum Budget",
-          "last_success_at": "2026-12-29T18:17:43+00:00",
-          "age_seconds": -32632,
+          "state": "HEALTHY",
+          "state_name": "Arbeitet",
+          "text": "Neue Trades werden gespeichert",
+          "last_success_at": "2026-12-29T19:05:55+00:00",
+          "age_seconds": -35554,
           "heartbeat_at": null,
           "backlog": null,
           "version": null,
-          "reason": "Tages- oder Stundenanteil verbraucht",
+          "reason": null,
           "resume_at": null,
           "run_seconds": null
         },
@@ -3197,8 +3304,8 @@
           "state": "HEALTHY",
           "state_name": "Arbeitet",
           "text": "Schreibt",
-          "last_success_at": "2026-12-29T18:37:24.983679+00:00",
-          "age_seconds": -33814,
+          "last_success_at": "2026-12-29T19:06:34.199005+00:00",
+          "age_seconds": -35593,
           "heartbeat_at": null,
           "backlog": null,
           "version": null,
@@ -3214,7 +3321,7 @@
           "state_name": "Planmäßige Budgetpause",
           "text": "Planmäßige Pause bis zum nächsten Budget",
           "last_success_at": "2026-12-29T16:04:21.016458+00:00",
-          "age_seconds": -24630,
+          "age_seconds": -24660,
           "heartbeat_at": "2026-12-29T09:13:12.017640+00:00",
           "backlog": 781,
           "version": null,
@@ -3229,8 +3336,8 @@
           "state": "HEALTHY",
           "state_name": "Arbeitet",
           "text": "Aktuell",
-          "last_success_at": "2026-12-29T18:33:25.970589+00:00",
-          "age_seconds": -33575,
+          "last_success_at": "2026-12-29T19:03:27.728996+00:00",
+          "age_seconds": -35407,
           "heartbeat_at": null,
           "backlog": null,
           "version": null,
@@ -3245,8 +3352,8 @@
           "state": "HEALTHY",
           "state_name": "Arbeitet",
           "text": "Aktuell",
-          "last_success_at": "2026-12-29T18:37:26.113835+00:00",
-          "age_seconds": -33815,
+          "last_success_at": "2026-12-29T18:52:27.007965+00:00",
+          "age_seconds": -34746,
           "heartbeat_at": null,
           "backlog": null,
           "version": null,
@@ -3261,8 +3368,8 @@
           "state": "HEALTHY",
           "state_name": "Arbeitet",
           "text": "Aktuell",
-          "last_success_at": "2026-12-29T18:29:25.421554+00:00",
-          "age_seconds": -33334,
+          "last_success_at": "2026-12-29T18:59:27.127809+00:00",
+          "age_seconds": -35166,
           "heartbeat_at": null,
           "backlog": null,
           "version": null,
@@ -3277,8 +3384,8 @@
           "state": "WAITING_FOR_BUDGET",
           "state_name": "Planmäßige Budgetpause",
           "text": "Tagesanteil verbraucht",
-          "last_success_at": "2026-12-29T18:00:59.697260+00:00",
-          "age_seconds": -31628,
+          "last_success_at": "2026-12-29T19:05:18.564297+00:00",
+          "age_seconds": -35518,
           "heartbeat_at": null,
           "backlog": null,
           "version": null,
@@ -3290,15 +3397,15 @@
           "key": "observation",
           "name": "Vertiefte Beobachtung",
           "module": "Markt",
-          "state": "WAITING_FOR_BUDGET",
-          "state_name": "Planmäßige Budgetpause",
-          "text": "Tagesanteil verbraucht",
-          "last_success_at": "2026-12-29T18:18:30.339570+00:00",
-          "age_seconds": -32679,
+          "state": "HEALTHY",
+          "state_name": "Arbeitet",
+          "text": "361 von 400 Credits heute",
+          "last_success_at": "2026-12-29T19:06:30.194036+00:00",
+          "age_seconds": -35589,
           "heartbeat_at": null,
           "backlog": null,
           "version": null,
-          "reason": "Tages- oder Stundenanteil verbraucht",
+          "reason": null,
           "resume_at": null,
           "run_seconds": null
         },
@@ -3306,15 +3413,15 @@
           "key": "pumpswap",
           "name": "PumpSwap-Erfassung",
           "module": "Markt",
-          "state": "WAITING_FOR_BUDGET",
-          "state_name": "Planmäßige Budgetpause",
+          "state": "HEALTHY",
+          "state_name": "Arbeitet",
           "text": "16 Pools belegt",
-          "last_success_at": "2026-12-29T18:18:26.350621+00:00",
-          "age_seconds": -32675,
+          "last_success_at": "2026-12-29T19:06:24.178245+00:00",
+          "age_seconds": -35583,
           "heartbeat_at": null,
           "backlog": null,
           "version": null,
-          "reason": "Tages- oder Stundenanteil verbraucht",
+          "reason": null,
           "resume_at": null,
           "run_seconds": null
         },
@@ -3324,9 +3431,9 @@
           "module": "Budget",
           "state": "HEALTHY",
           "state_name": "Arbeitet",
-          "text": "6703 von 20000 Credits heute reserviert",
-          "last_success_at": "2026-12-29T18:37:30.326448+00:00",
-          "age_seconds": -33819,
+          "text": "6766 von 20000 Credits heute reserviert",
+          "last_success_at": "2026-12-29T19:06:34.653605+00:00",
+          "age_seconds": -35594,
           "heartbeat_at": null,
           "backlog": null,
           "version": null,
@@ -3342,7 +3449,7 @@
           "state_name": "Arbeitet",
           "text": "Nächste Prüfung geplant",
           "last_success_at": "2026-12-29T15:44:06.219447+00:00",
-          "age_seconds": -23415,
+          "age_seconds": -23445,
           "heartbeat_at": null,
           "backlog": null,
           "version": null,
@@ -3356,9 +3463,9 @@
           "module": "System",
           "state": "HEALTHY",
           "state_name": "Arbeitet",
-          "text": "91 GB frei",
-          "last_success_at": "2026-12-29T18:37:30.326448+00:00",
-          "age_seconds": -33819,
+          "text": "88 GB frei",
+          "last_success_at": "2026-12-29T19:06:34.653605+00:00",
+          "age_seconds": -35594,
           "heartbeat_at": null,
           "backlog": null,
           "version": null,
@@ -3374,7 +3481,7 @@
           "state_name": "Arbeitet",
           "text": "Versand freigegeben",
           "last_success_at": "2026-12-28T14:29:06.689022+00:00",
-          "age_seconds": 67485,
+          "age_seconds": 67454,
           "heartbeat_at": null,
           "backlog": null,
           "version": null,
@@ -3406,7 +3513,7 @@
           "state_name": "Nicht freigegeben",
           "text": "Nicht freigegeben",
           "last_success_at": "2026-12-29T10:55:33.451186+00:00",
-          "age_seconds": -6102,
+          "age_seconds": -6133,
           "heartbeat_at": null,
           "backlog": 0,
           "version": null,
@@ -3421,11 +3528,11 @@
           "state": "HEALTHY",
           "state_name": "Arbeitet",
           "text": "Beantwortet diese Abfrage",
-          "last_success_at": "2026-12-29T09:13:51.278467+00:00",
+          "last_success_at": "2026-12-29T09:13:20.738399+00:00",
           "age_seconds": 0,
           "heartbeat_at": null,
           "backlog": null,
-          "version": "31010f0b3c4864982975b4e6c474b03c62e3499f",
+          "version": "cbb631c1362cfda3e241896b1e27c6e08a677d9e",
           "reason": null,
           "resume_at": null,
           "run_seconds": null
@@ -3437,14 +3544,15 @@
         "DEGRADED": "Eingeschränkt",
         "STALE": "Veraltet",
         "DOWN": "Ausgefallen",
+        "WAITING_FOR_DATA": "Wartet auf Daten",
         "NOT_ACTIVATED": "Nicht freigegeben",
         "UNKNOWN": "Unbekannt"
       },
       "missing": {},
       "versions": {
         "known": [
-          "31010f0b3c4864982975b4e6c474b03c62e3499f",
-          "b0f1e71b27237fa4658cbf57e19d32f9cd45023d"
+          "b0f1e71b27237fa4658cbf57e19d32f9cd45023d",
+          "cbb631c1362cfda3e241896b1e27c6e08a677d9e"
         ],
         "differ": true,
         "silent": ["Marktbewertung", "Signalauswertung"],
@@ -3848,7 +3956,7 @@
       "liquid": "Liquidität ab 250.000 USD",
       "open": "Prüfung offen"
     },
-    "market_schema": null,
+    "market_missing": null,
     "items": [
       {
         "mint": "SynthudBdyfVMhXjXJ5fR178DQB1u5Dx7vwST97uD95",
@@ -3875,11 +3983,11 @@
           "quote": null,
           "origin": "LAUNCH_FEED",
           "in_sample": false,
-          "token_age_seconds": 4513,
+          "token_age_seconds": 4483,
           "token_age_basis": "LAUNCH_FEED_RECEIVED",
           "age_band": "1to6h",
           "pool_age_seconds": null,
-          "known_for_seconds": 4513,
+          "known_for_seconds": 4483,
           "last_observed_at": null,
           "last_trade_at": null,
           "evaluated_at": null,
@@ -3961,11 +4069,11 @@
           "quote": "SOL",
           "origin": "LAUNCH_FEED",
           "in_sample": false,
-          "token_age_seconds": 7388,
+          "token_age_seconds": 7358,
           "token_age_basis": "LAUNCH_FEED_RECEIVED",
           "age_band": "1to6h",
           "pool_age_seconds": null,
-          "known_for_seconds": 7388,
+          "known_for_seconds": 7358,
           "last_observed_at": "2026-12-29T07:13:26.202984+00:00",
           "last_trade_at": "2026-12-29T07:13:25+00:00",
           "evaluated_at": "2026-12-29T10:19:15.867021+00:00",
@@ -4072,11 +4180,11 @@
           "quote": "SOL",
           "origin": "LAUNCH_FEED",
           "in_sample": false,
-          "token_age_seconds": 7690,
+          "token_age_seconds": 7660,
           "token_age_basis": "LAUNCH_FEED_RECEIVED",
           "age_band": "1to6h",
           "pool_age_seconds": null,
-          "known_for_seconds": 7690,
+          "known_for_seconds": 7660,
           "last_observed_at": "2026-12-29T09:05:48.109826+00:00",
           "last_trade_at": "2026-12-29T07:08:35+00:00",
           "evaluated_at": "2026-12-29T10:19:15.867021+00:00",

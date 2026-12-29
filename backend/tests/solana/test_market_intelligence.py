@@ -852,10 +852,22 @@ def _imports(path: Path) -> set[str]:
 
 
 def test_25_the_capture_does_not_know_the_market_intelligence():
+    # Two packages read every store and belong to no capture; the capture knows neither.
+    readers = {
+        SRC / "solana" / "hub": {"sql", "store", "views", "runner"},
+        SRC / "solana" / "backup": {"sql", "persistence"},
+    }
     for path in (SRC / "solana").rglob("*.py"):
         if (SRC / "solana" / "markets") in path.parents or path.name == "api.py":
             continue
-        assert not any(n.startswith("src.solana.markets") for n in _imports(path)), path
+        known = _imports(path)
+        reader = next((x for x in readers if x in path.parents), None)
+        if reader is not None:
+            used = {n.split(".")[3] for n in known if n.startswith("src.solana.markets.")}
+            assert used <= readers[reader], path
+            continue
+        assert not any(n.startswith("src.solana.markets") for n in known), path
+        assert not any(n.startswith(("src.solana.hub", "src.solana.backup")) for n in known), path
     sql = (SRC / "solana" / "markets" / "sql.py").read_text()
     assert "ForeignKey" not in sql
     assert {x.schema for x in m.metadata.tables.values()} == {m.SCHEMA} != {t.SCHEMA}

@@ -68,6 +68,8 @@ const TONES: Record<string, Tone> = {
   WAITING_FOR_BUDGET: "wait",
   DEGRADED: "warn",
   STALE: "warn",
+  UNKNOWN: "warn",
+  WAITING_FOR_DATA: "wait",
   OVERDUE: "warn",
   SUSPENDED_LOW_SPACE: "bad",
   FAILED: "bad",

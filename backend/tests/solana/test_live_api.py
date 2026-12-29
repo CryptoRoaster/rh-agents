@@ -105,6 +105,18 @@ def test_every_route_is_a_get():
         "/api/solana/signal-intelligence/methodology",
         "/api/solana/signal-intelligence/signals/{key}",
         "/api/solana/signal-intelligence/signals/{key}/scenario",
+        "/api/solana/intelligence",
+        "/api/solana/intelligence/inflow",
+        "/api/solana/intelligence/activity",
+        "/api/solana/intelligence/agents",
+        "/api/solana/intelligence/quality",
+        "/api/solana/intelligence/latency",
+        "/api/solana/intelligence/forward",
+        "/api/solana/intelligence/operations",
+        "/api/solana/intelligence/groups",
+        "/api/solana/intelligence/markets",
+        "/api/solana/intelligence/market/{mint}",
+        "/api/solana/intelligence/wallet/{address}",
     }
     assert all(route.methods == {"GET"} for route in routes)
     assert app.openapi_url is None and app.docs_url is None
