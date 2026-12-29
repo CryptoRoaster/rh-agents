@@ -15,6 +15,7 @@ import {
   FlaskConical,
   Gauge,
   LayoutDashboard,
+  Radar,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -39,6 +40,7 @@ export const AREAS = [
     title: "Strategy Research",
     icon: FlaskConical,
   },
+  { href: "/solana/signal-intelligence", title: "Signale", icon: Radar },
   { href: "/solana/rug", title: "Rug Intelligence", icon: ShieldAlert },
   { href: "/solana/monitoring", title: "Monitoring", icon: Activity },
   { href: "/solana/system", title: "System & Budget", icon: Coins },
@@ -103,9 +105,10 @@ export function CockpitShell({ children }: { children: ReactNode }) {
       (item) => item.href !== "/solana" && pathname.startsWith(item.href),
     ) ??
     AREAS[0];
-  // The research reads the wallet memory, never an observation run: no run
+  // The research and the signals read the wallet memory, never an observation run: no run
   // selection and no observer mode; the page names its own data state.
-  const research = area.href === "/solana/strategy-research";
+  const signals = area.href === "/solana/signal-intelligence";
+  const research = signals || area.href === "/solana/strategy-research";
   const value = useMemo(
     () => ({ run, version, reload, catalog: ready }),
     [run, version, reload, ready],
@@ -135,7 +138,10 @@ export function CockpitShell({ children }: { children: ReactNode }) {
                 </p>
                 {research ? (
                   <p className="ck-crumb">
-                    <strong>Wallet Intelligence</strong> › Strategieanalyse
+                    <strong>
+                      {signals ? "Solana" : "Wallet Intelligence"}
+                    </strong>{" "}
+                    › {signals ? "Signal Intelligence" : "Strategieanalyse"}
                   </p>
                 ) : (
                   <h1>{paper ? PAPER.title : area.title}</h1>

@@ -1,0 +1,756 @@
+/* Signal Intelligence: built on the research page's surface (strategy.css, .sr);
+   this file adds the radar, the pipeline, the side panel's parts and states. */
+
+.si-kpis {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+.sr .si-kpi {
+  display: grid;
+  gap: 2px;
+  padding: 14px 16px;
+  border-radius: 15px;
+  text-align: left;
+  font-weight: 500;
+}
+.si-kpi > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #40536f;
+}
+.si-kpi b {
+  font-size: 27px;
+  line-height: 1.2;
+  letter-spacing: -0.8px;
+  color: #142340;
+}
+.sr .si-kpi[aria-pressed="true"],
+.sr .si-chips button[aria-pressed="true"],
+.sr .si-filterbar > button[aria-pressed="true"] {
+  border-color: #255fe8;
+  box-shadow: inset 0 0 0 1px #255fe8;
+  background: #f3f7ff;
+}
+.si-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+}
+.si-status dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 0;
+}
+.si-status dt {
+  font-size: 12px;
+  color: var(--sr-mute);
+}
+.si-status dd {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.si-status > p {
+  flex-basis: 100%;
+  margin: 0;
+}
+.si-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* --- filters --------------------------------------------------------------- */
+
+.si-filterbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+.si-filterbar label,
+.si-assume label,
+.si .sr-box > header label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--sr-mute);
+}
+.si input {
+  border: 1px solid var(--sr-line);
+  border-radius: 8px;
+  background: #fff;
+  color: #1e3558;
+  padding: 8px;
+  font: inherit;
+  font-size: 13px;
+  min-width: 0;
+}
+.si-search {
+  position: relative;
+  flex: 1 1 220px;
+}
+.si-search svg {
+  position: absolute;
+  left: 10px;
+  pointer-events: none;
+}
+.si-search input {
+  width: 100%;
+  padding-left: 31px;
+}
+.si-filterbar details {
+  font-size: 13px;
+}
+.si-filterbar summary {
+  cursor: pointer;
+  color: var(--info-text);
+}
+.si-filterbar details[open] {
+  flex-basis: 100%;
+}
+.si-filterbar details > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-top: 10px;
+}
+.si-filterbar > p {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+/* --- marks ----------------------------------------------------------------- */
+
+.si-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 6px;
+  padding: 3px 8px;
+  background: #eef2f9;
+  color: #40536f;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.si-badge[data-kind="ok"] {
+  background: #dcf7ee;
+  color: #08664f;
+}
+.si-badge[data-kind="open"] {
+  background: #fff2d8;
+  color: #7d510a;
+}
+.si-badge[data-kind="bad"] {
+  background: #fff0f2;
+  color: #ad2f49;
+}
+.si-badge[data-kind="later"] {
+  background: #e6efff;
+  color: #1f50bf;
+}
+.si-strategy,
+.si-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.sr .si-star {
+  width: 30px;
+  height: 30px;
+}
+.sr .si-star[aria-pressed="true"] {
+  color: #b06a00;
+}
+.si-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 12px;
+  color: #40536f;
+}
+.si-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.si-row-value {
+  text-align: right;
+  overflow-wrap: anywhere;
+  color: #142340;
+}
+
+/* --- radar ----------------------------------------------------------------- */
+
+.si-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.si-pair > *,
+.si-two > * {
+  min-width: 0;
+}
+.si-radar {
+  display: block;
+  width: 100%;
+  max-height: 620px;
+  margin: 12px 0;
+}
+.si-radar-ground {
+  fill: #0f2450;
+}
+.si-radar-ring {
+  fill: none;
+  stroke: #34508a;
+}
+.si-radar-axis {
+  stroke: #1f3a70;
+}
+.si-radar-centre {
+  fill: #fff;
+}
+.si-radar-centre-ring {
+  fill: none;
+  stroke: #ffffff80;
+}
+.si-point {
+  cursor: pointer;
+  outline: none;
+}
+.si-point text {
+  fill: #eaf1ff;
+  font-size: 11px;
+  paint-order: stroke;
+  stroke: #0f2450;
+  stroke-width: 3px;
+}
+.si-hit {
+  fill: transparent;
+}
+.si-point:hover .si-hit,
+.si-point:focus-visible .si-hit {
+  fill: #ffffff26;
+  stroke: #fff;
+}
+.si-chosen {
+  fill: #ffffff1f;
+  stroke: #fff;
+  stroke-width: 2;
+}
+.si-key {
+  border-radius: 4px;
+  background: #0f2450;
+}
+.si-preview {
+  display: grid;
+  gap: 2px;
+}
+.si-preview .sr-metric,
+.si-drawer .sr-metric {
+  margin: 5px 0;
+  align-items: baseline;
+}
+.si-reason {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #f1f5fd;
+  color: #34496b;
+  font-size: 13px;
+}
+.sr .si-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin: 4px 0 8px;
+  border-color: #255fe8;
+  background: #255fe8;
+  color: #fff;
+}
+.sr .si-primary:hover:not(:disabled) {
+  background: #1d4fc7;
+  color: #fff;
+}
+
+/* --- recorded course -------------------------------------------------------- */
+
+.si-course {
+  margin: 0 0 8px;
+}
+.si-course svg {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+.si-course text {
+  fill: #5b6b86;
+  font-size: 11px;
+}
+.si-course figcaption {
+  min-height: 18px;
+  color: var(--sr-mute);
+  font-size: 12px;
+}
+.si-after {
+  fill: #e9f0ff;
+}
+.si-grid {
+  stroke: #e3e8f1;
+}
+.si-line-before,
+.si-line-after {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.si-line-before {
+  stroke: #40536f;
+}
+.si-line-after {
+  stroke: #255fe8;
+}
+.si-signal-line {
+  stroke: #142340;
+}
+.si-signal-dot {
+  fill: #142340;
+  stroke: #fff;
+  stroke-width: 2;
+}
+.si-trade-mark line {
+  stroke: #7a45c9;
+  stroke-dasharray: 3 3;
+}
+.si-course .si-trade-mark text {
+  fill: #5a2fa0;
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: #fff;
+  stroke-width: 4px;
+}
+.si-hair {
+  stroke: #8396af;
+  stroke-dasharray: 2 3;
+}
+.si-hover {
+  fill: #fff;
+  stroke: #142340;
+  stroke-width: 2;
+}
+
+/* --- table and pipeline ------------------------------------------------------ */
+
+.si-table tbody tr {
+  cursor: pointer;
+}
+.si-table tbody tr:hover {
+  background: #f6faff;
+}
+.sr .si-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+.si-pipeline {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+.si-pipeline section {
+  min-width: 0;
+  padding: 10px;
+  border-radius: 11px;
+  background: #f4f7fc;
+}
+.si-pipeline section > header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.si-pipeline h3 {
+  margin: 0;
+  font-size: 13px;
+}
+.si-pipeline section > header b {
+  margin-left: auto;
+}
+.si-pipeline ul {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0;
+  padding: 0;
+  list-style: none;
+}
+.sr .si-card {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  padding: 10px;
+  text-align: left;
+  font-size: 12px;
+  font-weight: 500;
+}
+.si-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.si-card-head b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.si-card-head > span:last-child {
+  margin-left: auto;
+}
+.si-card-reason {
+  overflow-wrap: anywhere;
+}
+.si-none {
+  color: var(--sr-mute);
+  font-size: 12px;
+}
+
+/* --- side panel -------------------------------------------------------------- */
+
+.si-drawer .sr-drawer-body {
+  padding-top: 16px;
+}
+.sr .si-close {
+  position: absolute;
+  z-index: 3;
+  top: 12px;
+  right: 14px;
+}
+.si-detail-head {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+.si-detail-head p {
+  margin: 0;
+}
+.si-detail-head .si-title {
+  flex-wrap: wrap;
+  padding-right: 40px;
+}
+.si-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+}
+.sr-drawer .si-stats .sr-stat b {
+  font-size: 14px;
+}
+.si-tabs {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--sr-line);
+  background: #f4f7fc;
+}
+.sr .si-tabs button {
+  flex: 1;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background: none;
+  padding: 11px 4px;
+}
+.sr .si-tabs button[aria-selected="true"] {
+  border-bottom-color: #255fe8;
+  color: #1f50bf;
+}
+.si-tabpanel {
+  display: grid;
+  gap: 14px;
+}
+.si-tabpanel > * {
+  min-width: 0;
+}
+.si-drawer .sr-box[data-time="after"] {
+  border-left: 4px solid #8fb0f7;
+}
+.si-drawer .sr-box[data-time="before"] {
+  border-left: 4px solid #9ed9c7;
+}
+.si-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+}
+.si-history {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding-left: 20px;
+  font-size: 13px;
+}
+.si-gates,
+.si-agents,
+.si-bars {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.si-gates li {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #edf0f6;
+}
+.si-gates small {
+  overflow-wrap: anywhere;
+}
+.si-component summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 110px 84px;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  cursor: pointer;
+}
+.si-component summary b {
+  text-align: right;
+}
+.si-meter {
+  height: 8px;
+  border-radius: 5px;
+  background: #e6ebf4;
+  overflow: hidden;
+}
+.si-meter i {
+  display: block;
+  height: 100%;
+  border-radius: 5px;
+  background: #255fe8;
+}
+.si-assume {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 8px 0;
+  font-size: 13px;
+}
+.si-big b {
+  font-size: 25px;
+}
+.si-agents > li[data-idle] {
+  opacity: 0.75;
+}
+
+/* --- performance and method --------------------------------------------------- */
+
+.si-two {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.si-plot {
+  height: 230px;
+  margin-top: 10px;
+}
+.si-plot[data-small] {
+  height: 190px;
+}
+.si-compare th[scope="row"] {
+  text-align: left;
+  font-weight: 500;
+}
+.si-bars li {
+  display: grid;
+  grid-template-columns: minmax(130px, 1.1fr) minmax(80px, 2fr) 74px minmax(
+      110px,
+      0.9fr
+    );
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+.si-bars b {
+  text-align: right;
+}
+.si-bar {
+  position: relative;
+  height: 14px;
+  background: linear-gradient(#9eadc3, #9eadc3) center / 1px 100% no-repeat;
+}
+.si-bar i {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+}
+.si-bar i[data-tone="up"] {
+  left: calc(50% + 1px);
+  border-radius: 0 4px 4px 0;
+  background: #067a63;
+}
+.si-bar i[data-tone="down"] {
+  right: calc(50% + 1px);
+  border-radius: 4px 0 0 4px;
+  background: #c23d55;
+}
+.si-method {
+  display: grid;
+  grid-template-columns: minmax(180px, 0.8fr) minmax(0, 3fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid #edf0f6;
+}
+.si-method p,
+.si-term {
+  margin: 6px 0;
+  font-size: 13px;
+}
+.si .sr-box > p {
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+
+@media (max-width: 1180px) {
+  .si-pipeline {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 950px) {
+  .si-pair,
+  .si-two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 760px) {
+  .si-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .si-kpis > :last-child {
+    grid-column: 1 / -1;
+  }
+  .sr .si-kpi {
+    padding: 10px 12px;
+  }
+  .si-kpi b {
+    font-size: 22px;
+  }
+  .si-pipeline {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .si-filterbar label {
+    flex: 1 1 100%;
+    justify-content: space-between;
+  }
+  .si-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .si-bars li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .si-bar {
+    grid-column: 1 / -1;
+    order: 3;
+  }
+  .si-method {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+}
+
+/* Text reads from the left, numbers line up on the right. */
+@media (min-width: 761px) {
+  .ck .si td,
+  .ck .si thead th {
+    text-align: left;
+  }
+  .ck .si td.ck-num,
+  .ck .si thead th.ck-num {
+    text-align: right;
+  }
+  .ck .si .si-wrap td {
+    white-space: normal;
+  }
+  .ck .si .si-wrap td.ck-num {
+    white-space: nowrap;
+  }
+}
+.si-table td small {
+  display: block;
+}
+.ck .si-search input {
+  width: 100%;
+  padding-left: 31px;
+}
+.si-pipeline ul {
+  max-height: 640px;
+  overflow-y: auto;
+}
+
+/* On a phone a signal is a card of two columns, the name above its value. */
+@media (max-width: 760px) {
+  .ck .si-table.ck-stacked tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 14px;
+    padding: 12px;
+  }
+  .ck .si-table.ck-stacked td {
+    display: block;
+    padding: 0;
+    text-align: left;
+    white-space: normal;
+  }
+  .ck .si .si-table.ck-stacked td {
+    border: 0;
+  }
+  .si-strategy {
+    overflow-wrap: break-word;
+    hyphens: auto;
+  }
+  .ck .si .si-compare th[scope="row"] {
+    min-width: 96px;
+    white-space: normal;
+  }
+  .ck .si .si-compare thead small {
+    display: none;
+  }
+  .si-radar .si-point text {
+    display: none;
+  }
+  .si-course text {
+    font-size: 18px;
+  }
+  .ck .si-table.ck-stacked td[data-label]::before {
+    display: block;
+    max-width: none;
+    font-size: 12px;
+  }
+  .ck .si-table.ck-stacked td[data-wide] {
+    grid-column: 1 / -1;
+  }
+  .si-pipeline ul {
+    max-height: none;
+  }
+}

@@ -1,0 +1,435 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { SignalIntelligence } from "@/components/solana/ck/signals/area";
+import { measured } from "@/components/solana/ck/signals/detail";
+import { berlinDay } from "@/components/solana/ck/signals/performance";
+import {
+  filtersOf,
+  onWatchlist,
+  place,
+  readWatchlist,
+  signalPath,
+  signalQuery,
+  toggleWatched,
+  WATCH_LIMIT,
+  type Gate,
+} from "@/lib/signals";
+import { solanaTarget } from "@/lib/solana";
+import recorded from "./fixtures/signals.json";
+
+// The answers' shapes were recorded from an isolated copy; every address and
+// signature in the fixture is synthetic.
+const nav = vi.hoisted(() => ({
+  query: "",
+  push: vi.fn(),
+  replace: vi.fn(),
+}));
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/solana/signal-intelligence",
+  useRouter: () => ({ push: nav.push, replace: nav.replace }),
+  useSearchParams: () => new URLSearchParams(nav.query),
+}));
+
+const DATA = recorded as unknown as Record<string, Record<string, unknown>>;
+const FIRST = (recorded.signals.items as { key: string; mint: string }[])[0];
+const MINT = FIRST.mint;
+const BASE = "http://127.0.0.1:1";
+const NOW = Date.parse("2026-12-29T10:00:00Z");
+
+let asked: string[] = [];
+let answers: Record<string, unknown> = {};
+// This jsdom has no working storage of its own.
+const kept = new Map<string, string>();
+beforeEach(() => {
+  asked = [];
+  answers = { ...DATA };
+  kept.clear();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, value: string) => void kept.set(key, value),
+    removeItem: (key: string) => void kept.delete(key),
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string) => {
+      asked.push(input);
+      const path = input
+        .replace("/api/solana/signal-intelligence", "")
+        .replace(/^\//, "")
+        .split("?")[0];
+      const name = path.endsWith("/scenario")
+        ? "scenario"
+        : path.startsWith("signals/")
+          ? "detail"
+          : path;
+      return new Response(JSON.stringify(answers[name]), { status: 200 });
+    }),
+  );
+});
+afterEach(() => {
+  cleanup();
+  nav.query = "";
+  nav.push.mockReset();
+  nav.replace.mockReset();
+  vi.unstubAllGlobals();
+});
+const target = (path: string) => {
+  const [route, query] = path.replace("/api/solana/", "").split("?");
+  return solanaTarget(route.split("/"), new URLSearchParams(query), BASE);
+};
+const show = (query = "") => {
+  nav.query = query;
+  return render(<SignalIntelligence />);
+};
+const lastUrl = (mock: typeof nav.push) =>
+  new URLSearchParams(String(mock.mock.lastCall?.[0]).split("?")[1]);
+
+describe("Proxy der Signalrouten", () => {
+  it("lässt jede Route des Backends durch und nichts daneben", () => {
+    const key = "ab".repeat(32);
+    for (const route of [
+      "",
+      "/signals",
+      "/radar",
+      "/pipeline",
+      "/rejected",
+      "/performance",
+      "/research",
+      "/methodology",
+      `/signals/${key}`,
+      `/signals/${key}/scenario`,
+    ])
+      expect(target(`signal-intelligence${route}`), route).not.toBeNull();
+    for (const route of [
+      "/run",
+      "/activate",
+      "/signals/12",
+      `/signals/${key}/delete`,
+      "/../wallets",
+      "/performance/x",
+    ])
+      expect(target(`signal-intelligence${route}`), route).toBeNull();
+  });
+
+  it("verwirft eine unlesbare Auswahl ganz, statt sie still wegzulassen", () => {
+    expect(target("signal-intelligence/signals?strategy=B")).not.toBeNull();
+    for (const query of ["strategy=Z", "limit=-1", "mints=x", "sql=1"])
+      expect(target(`signal-intelligence/signals?${query}`), query).toBeNull();
+  });
+
+  it("nimmt jeden Filter an, den die Seite anbietet", () => {
+    const filters = filtersOf(
+      new URLSearchParams(
+        "strategy=D&column=REJECTED&market_class=NEW&phase=UPTREND&priority=HIGH" +
+          "&security=PASS&quality=COMPLETE&sample=FORWARD&span=7d&q=abc&watched=1",
+      ),
+    );
+    expect(Object.keys(filters)).toHaveLength(11);
+    const path = signalPath(
+      "signals",
+      signalQuery(filters, [MINT], NOW, { limit: "25", sort: "score" }),
+    );
+    const url = target(path);
+    expect(url).not.toBeNull();
+    expect(url?.searchParams.get("mints")).toBe(MINT);
+    expect(url?.searchParams.get("since")).toMatch(/^2026-12-22T/);
+  });
+
+  it("übernimmt aus der Adresse keine unbekannten Werte", () => {
+    expect(
+      filtersOf(new URLSearchParams("strategy=Z&state=BOOM&span=9y&x=1")),
+    ).toEqual({});
+  });
+});
+
+describe("Merkliste", () => {
+  it("bleibt im Browser, meldet Änderungen und fragt niemanden", () => {
+    const heard = vi.fn();
+    const stop = onWatchlist(heard);
+    toggleWatched(MINT);
+    expect(readWatchlist()).toEqual([MINT]);
+    expect(heard).toHaveBeenCalled();
+    toggleWatched(MINT);
+    expect(readWatchlist()).toEqual([]);
+    expect(asked).toEqual([]);
+    stop();
+  });
+
+  it("übersteht beschädigte Einträge und hält ihre Grenze", () => {
+    for (const [key] of kept) kept.delete(key);
+    toggleWatched(MINT);
+    const [key] = [...kept.keys()];
+    kept.set(key, "{kaputt");
+    expect(readWatchlist()).toEqual([]);
+    kept.set(key, JSON.stringify([MINT, 5, "../x"]));
+    expect(readWatchlist()).toEqual([MINT]);
+    expect(WATCH_LIMIT).toBeLessThanOrEqual(100);
+  });
+
+  it("fragt bei leerer Liste nicht nach allen Signalen", async () => {
+    show("watched=1");
+    expect(await screen.findByText("Die Merkliste ist leer.")).toBeTruthy();
+    expect(asked.some((url) => /\/(signals|radar)/.test(url))).toBe(false);
+  });
+});
+
+describe("Radar", () => {
+  it("setzt höhere Priorität näher an die Mitte und ist wiederholbar", () => {
+    const items = [90, 50, 5].map((priority, i) => ({
+      key: `${i}`.repeat(64),
+      priority,
+    }));
+    const far = (points: ReturnType<typeof place<(typeof items)[number]>>) =>
+      points.map((point) => Math.hypot(point.x, point.y));
+    const once = place(items, 250, 12);
+    const [near, middle, outer] = far(once);
+    expect(near).toBeLessThan(middle);
+    expect(middle).toBeLessThan(outer);
+    expect(place(items, 250, 12)).toEqual(once);
+  });
+
+  it("wählt einen Punkt per Klick und per Tastatur", async () => {
+    const { container } = show();
+    await screen.findByText("Signal-Radar");
+    const points = container.querySelectorAll(".si-point");
+    expect(points).toHaveLength(3);
+    fireEvent.click(points[1]);
+    const chosen = lastUrl(nav.replace).get("punkt");
+    expect(chosen).toMatch(/^[0-9a-f]{64}$/);
+    fireEvent.keyDown(points[0], { key: "Enter" });
+    expect(lastUrl(nav.replace).get("punkt")).not.toBe(chosen);
+  });
+});
+
+describe("Seite", () => {
+  it("zeigt den Bestand ehrlich: nichts qualifiziert, nichts läuft", async () => {
+    show();
+    expect(
+      await screen.findByText(/Kein Signal hat alle Pflichtprüfungen/),
+    ).toBeTruthy();
+    expect(screen.getByText("Nicht freigegeben")).toBeTruthy();
+    expect(screen.getByText(/nachträglich aus aufgezeichneten/)).toBeTruthy();
+    expect(screen.getByText(/A, B, C läuft/)).toBeTruthy();
+  });
+
+  it("nutzt jede Karte als Filter und nimmt ihn beim zweiten Klick zurück", async () => {
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: /^Offen/ }));
+    expect(lastUrl(nav.replace).get("column")).toBe("OPEN");
+    cleanup();
+    show("column=OPEN&seite=3");
+    const card = await screen.findByRole("button", { name: /^Offen/ });
+    expect(card.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(card);
+    expect(lastUrl(nav.replace).get("column")).toBeNull();
+    expect(lastUrl(nav.replace).get("seite")).toBeNull();
+  });
+
+  it("sucht erst nach einer Tippause", async () => {
+    show();
+    const box = await screen.findByRole("searchbox");
+    fireEvent.change(box, { target: { value: "PEP" } });
+    fireEvent.change(box, { target: { value: "PEPE" } });
+    expect(nav.replace).not.toHaveBeenCalled();
+    await act(() => new Promise((done) => setTimeout(done, 350)));
+    expect(nav.replace).toHaveBeenCalledTimes(1);
+    expect(lastUrl(nav.replace).get("q")).toBe("PEPE");
+  });
+
+  it("sortiert über den Spaltenkopf und kehrt um", async () => {
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: /^Score/ }));
+    expect(lastUrl(nav.replace).get("sort")).toBe("score");
+    cleanup();
+    show("sort=score");
+    fireEvent.click(await screen.findByRole("button", { name: /^Score/ }));
+    expect(lastUrl(nav.replace).get("richtung")).toBe("auf");
+  });
+
+  it("sagt, wenn der Speicher fehlt, und erfindet nichts", async () => {
+    answers = Object.fromEntries(
+      Object.keys(DATA).map((key) => [
+        key,
+        {
+          available: false,
+          reason: "SIGNAL_STORE_NOT_CONFIGURED",
+          text: "Der Signalspeicher ist noch nicht eingerichtet.",
+        },
+      ]),
+    );
+    const { container } = show();
+    expect(
+      await screen.findAllByText(/Signalspeicher ist noch nicht eingerichtet/),
+    ).toHaveLength(1);
+    expect(container.querySelector(".si-kpi")).toBeNull();
+    expect(container.querySelector(".si-point")).toBeNull();
+  });
+
+  it("zeigt eine leere Auswahl als leer", async () => {
+    answers.signals = { ...DATA.signals, items: [], total: 0 };
+    answers.radar = { ...DATA.radar, items: [], total: 0, hidden: 0 };
+    show("strategy=E");
+    expect(
+      (await screen.findAllByText(/Kein Signal passt/)).length,
+    ).toBeGreaterThan(0);
+  });
+});
+
+describe("Pipeline und Ablehnungen", () => {
+  it("hat sechs Spalten in fester Reihenfolge", async () => {
+    const { container } = show("ansicht=pipeline");
+    await screen.findByText("Signal-Pipeline");
+    expect(
+      [...container.querySelectorAll(".si-pipeline h3")].map(
+        (x) => x.textContent,
+      ),
+    ).toEqual([
+      "Beobachtung",
+      "In Prüfung",
+      "Paper-Signal",
+      "Offen",
+      "Beendet",
+      "Abgelehnt",
+    ]);
+  });
+
+  it("nennt je Ablehnung Grund, Prüfungen und Ergebnis", async () => {
+    const { container } = show("ansicht=rejected&column=OPEN");
+    await screen.findByText("Abgelehnte und abgelaufene Signale");
+    const row = container.querySelector<HTMLElement>(".si-table tbody tr")!;
+    const cell = (label: string) =>
+      row.querySelector(`[data-label="${label}"]`)?.textContent ?? "";
+    expect(cell("Grund").length).toBeGreaterThan(5);
+    expect(cell("Nicht erfüllt").length).toBeGreaterThan(5);
+    expect(cell("Ergebnis netto")).toContain("−");
+    expect(cell("Einordnung")).toBe("Verlust vermieden");
+    // A column chosen elsewhere must not silently empty this view.
+    const url = asked.find((x) => x.includes("/rejected"));
+    expect(url).not.toContain("column=");
+  });
+});
+
+describe("Signaldetail", () => {
+  const open = (tab = "") => show(`signal=${FIRST.key}&reiter=${tab}`);
+
+  it("trennt, was beim Signal bekannt war, von dem, was danach kam", async () => {
+    open();
+    const dialog = await screen.findByRole("dialog", { hidden: true });
+    await within(dialog).findByText("Entscheidung");
+    const box = (title: string) =>
+      within(dialog).getByText(title).closest("[data-time]");
+    expect(box("Entscheidung")?.getAttribute("data-time")).toBe("before");
+    expect(box("Hypothetisches Ergebnis")?.getAttribute("data-time")).toBe(
+      "after",
+    );
+  });
+
+  it("hat vier Reiter mit Pfeiltasten", async () => {
+    open();
+    const tabs = await screen.findAllByRole("tab", { hidden: true });
+    expect(tabs.map((x) => x.textContent)).toEqual([
+      "Übersicht",
+      "Belege",
+      "Szenario",
+      "Agenten",
+    ]);
+    fireEvent.keyDown(tabs[0], { key: "ArrowRight" });
+    expect(lastUrl(nav.replace).get("reiter")).toBe("evidence");
+  });
+
+  it("zeigt Belege und Agenten ohne rohe Kennungen", async () => {
+    for (const tab of ["evidence", "agents"]) {
+      const { container } = open(tab);
+      await screen.findByText(
+        tab === "agents" ? "SENTINEL" : "Pflichtprüfungen",
+      );
+      const text = container.querySelector(".si-tabpanel")?.textContent ?? "";
+      expect(text.replace("NOT_GRANTED", "")).not.toMatch(
+        /\b(PASS|REJECTED|INCOMPLETE|STALE|[A-Z]{3,}_[A-Z_]+)\b/,
+      );
+      cleanup();
+    }
+  });
+
+  it("rechnet ein Szenario neu, ohne das Signal zu ändern", async () => {
+    open("scenario");
+    await screen.findByText("Annahmen");
+    const before = asked.length;
+    fireEvent.change(screen.getByLabelText("Kosten"), {
+      target: { value: "stress" },
+    });
+    await screen.findByText("Erwartung aus früheren Fällen");
+    const fresh = asked.slice(before);
+    expect(fresh.length).toBeGreaterThan(0);
+    for (const url of fresh) expect(url).toContain("/scenario?");
+    expect(fresh.at(-1)).toContain("cost=stress");
+    expect(nav.replace).not.toHaveBeenCalled();
+    for (const call of vi.mocked(fetch).mock.calls)
+      expect(call[1]?.method ?? "GET").toBe("GET");
+  });
+
+  it("zeigt Messwerte in der Einheit ihrer Bedingung", () => {
+    const gate = (key: string, value: unknown) =>
+      measured({ key, value } as unknown as Gate);
+    expect(gate("liquidity", 3_254_270_950)).toBe("3,25 SOL");
+    expect(gate("limits", "0.197202")).toMatch(/^19,7/);
+    expect(gate("creator", { sold: true, among_top: null })).toBe(
+      "Verkauf aufgezeichnet",
+    );
+    expect(gate("program", null)).toBeNull();
+  });
+});
+
+describe("Performance und Methodik", () => {
+  it("stellt fünf Strategien nebeneinander und addiert sie nicht", async () => {
+    const { container } = show("ansicht=performance");
+    await screen.findByText("Fünf Strategien im Vergleich");
+    expect(container.querySelectorAll(".si-compare thead th")).toHaveLength(6);
+    expect(screen.getByText(/werden nicht addiert/)).toBeTruthy();
+    expect(
+      await screen.findByText(/eigene Rechnung, nicht die Summe/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Summe aller Strategien/)).toBeNull();
+  });
+
+  it("fragt einen eigenen Zeitraum erst mit gültigen Tagen ab", async () => {
+    show("ansicht=performance&zeitraum=custom&von=2026-12-28&bis=2026-12-20");
+    await screen.findByText(/Das Ende muss nach dem Beginn liegen/);
+    expect(asked.some((x) => x.includes("/performance"))).toBe(false);
+    cleanup();
+    show("ansicht=performance&zeitraum=custom&von=2026-12-28&bis=2026-12-28");
+    await screen.findByText("Fünf Strategien im Vergleich");
+    const url = asked.find((x) => x.includes("/performance"))!;
+    expect(target(url)?.searchParams.get("since")).toBe("2026-12-27T23:00:00Z");
+    expect(target(url)?.searchParams.get("until")).toBe("2026-12-28T23:00:00Z");
+  });
+
+  it("rechnet Berliner Tage auch über die Zeitumstellung", () => {
+    expect(berlinDay("2026-07-01")).toBe("2026-06-30T22:00:00Z");
+    expect(berlinDay("2026-03-29")).toBe("2026-03-28T23:00:00Z");
+    expect(berlinDay("2026-03-29", true)).toBe("2026-03-29T22:00:00Z");
+    expect(berlinDay("2026-10-25", true)).toBe("2026-10-25T23:00:00Z");
+    expect(berlinDay("morgen")).toBeNull();
+  });
+
+  it("erklärt Strategien, Zustände, Score und Grenzen", async () => {
+    show("ansicht=method");
+    for (const title of [
+      "Fünf Strategien",
+      "Zustände eines Signals",
+      "Score, höchstens 100 Punkte",
+      "Erwartungswert und Unsicherheit",
+      "Kosten und Ausführung",
+      "Datenqualität und Grenzen",
+      "Validierungsstufen",
+    ])
+      expect(await screen.findByText(title)).toBeTruthy();
+  });
+});
