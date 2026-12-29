@@ -255,11 +255,7 @@ export function MarketMap({
           <div
             className="mi-tip"
             role="status"
-            data-side={current.cx > width / 2 ? "left" : "right"}
-            style={{
-              left: current.cx,
-              top: Math.min(Math.max(current.cy, 60), height - 60),
-            }}
+            {...tipPlace(current.cx, current.cy, current.r, width, height)}
           >
             <b>{title(current.p)}</b>
             <span>
@@ -316,6 +312,35 @@ export function MarketMap({
       </div>
     </>
   );
+}
+
+const TIP_WIDTH = 230; // as in market.css
+const TIP_GAP = 18;
+
+// Beside the point where there is room, otherwise above or below it: never outside
+// the map, which would widen the page on a phone.
+export function tipPlace(
+  cx: number,
+  cy: number,
+  r: number,
+  width: number,
+  height: number,
+): { "data-side": string; style: { left: number; top: number } } {
+  const room = TIP_WIDTH + TIP_GAP;
+  const left = cx > width / 2;
+  if (left ? cx >= room : cx + room <= width)
+    return {
+      "data-side": left ? "left" : "right",
+      style: { left: cx, top: Math.min(Math.max(cy, 60), height - 60) },
+    };
+  const below = cy < height / 2;
+  return {
+    "data-side": below ? "below" : "above",
+    style: {
+      left: Math.max(0, Math.min(cx - TIP_WIDTH / 2, width - TIP_WIDTH)),
+      top: below ? cy + r + 10 : cy - r - 10,
+    },
+  };
 }
 
 export function MapFacts({ data }: { data: Ready }) {

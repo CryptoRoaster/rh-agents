@@ -327,6 +327,12 @@
 .mi-tip[data-side="left"] {
   transform: translate(calc(-100% - 18px), -50%);
 }
+.mi-tip[data-side="below"] {
+  transform: none;
+}
+.mi-tip[data-side="above"] {
+  transform: translateY(-100%);
+}
 .mi-tip b,
 .mi-tip strong {
   color: #142340;

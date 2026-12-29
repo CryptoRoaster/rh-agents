@@ -10,7 +10,7 @@ import {
 } from "@testing-library/react";
 import { MarketIntelligence } from "@/components/solana/ck/market/area";
 import { gapsOf } from "@/components/solana/ck/market/charts";
-import { domainOf, ticksOf } from "@/components/solana/ck/market/map";
+import { domainOf, ticksOf, tipPlace } from "@/components/solana/ck/market/map";
 import { AREAS } from "@/components/solana/ck/shell";
 import {
   age,
@@ -896,5 +896,16 @@ describe("Market Intelligence", () => {
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Zur ersten Seite" }));
     expect(last().has("seite")).toBe(false);
+  });
+
+  it("keeps the map tooltip inside a narrow map", () => {
+    for (const width of [260, 300, 480, 900])
+      for (const cx of [0, 60, width / 2, width - 60, width]) {
+        const { "data-side": side, style } = tipPlace(cx, 100, 8, width, 240);
+        const start = { left: style.left - 248, right: style.left + 18 }[side];
+        const edge = start ?? style.left;
+        expect(edge).toBeGreaterThanOrEqual(0);
+        expect(edge + 230).toBeLessThanOrEqual(width);
+      }
   });
 });
