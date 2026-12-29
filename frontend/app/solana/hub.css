@@ -731,4 +731,15 @@ i[data-group="DATA_ONLY"] {
   .ck .hb .ck-stacked td .si-strategy {
     white-space: normal;
   }
+  /* A state and its reason share a cell: the reason takes the next line. */
+  .ck .hb .ck-stacked td {
+    flex-wrap: wrap;
+    gap: 0 8px;
+    white-space: normal;
+  }
+  .ck .hb .ck-stacked td:not([data-label]) {
+    justify-content: flex-start;
+    font-weight: 600;
+    text-align: left;
+  }
 }

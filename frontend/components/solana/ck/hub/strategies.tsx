@@ -201,7 +201,7 @@ function Explored({ row }: { row: StrategyRow }) {
   return (
     <div>
       <h3>Explorativ: gesamter Bestand</h3>
-      <div className="ck-table-wrap">
+      <div className="ck-table-wrap ck-stacked">
         <table>
           <thead>
             <tr>
@@ -218,8 +218,12 @@ function Explored({ row }: { row: StrategyRow }) {
             {LINES.map(([name, cell]) => (
               <tr key={name}>
                 <td>{name}</td>
-                <td className="ck-num">{secure ? cell(secure) : "–"}</td>
-                <td className="ck-num">{every ? cell(every) : "–"}</td>
+                <td data-label="Sicherheit belegt" className="ck-num">
+                  {secure ? cell(secure) : "–"}
+                </td>
+                <td data-label="Alle Kandidaten" className="ck-num">
+                  {every ? cell(every) : "–"}
+                </td>
               </tr>
             ))}
           </tbody>
