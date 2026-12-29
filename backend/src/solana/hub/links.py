@@ -1,0 +1,371 @@
+"""What belongs to one market or one wallet across the areas, by address only.
+
+A symbol names nothing: many tokens carry the same one. Every link is the mint, the
+wallet's address or the signal's key.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Final
+
+from sqlalchemy import case, func, select
+
+from src.solana.hub.parts import Sessions, given, iso, part, ready, tally
+from src.solana.markets import sql as m
+from src.solana.markets import views as market_views
+from src.solana.signals import agents, rules
+from src.solana.signals import sql as s
+from src.solana.signals import views as signal_views
+from src.solana.wallets import sql as t
+
+SHOWN: Final = 20
+FILTERS: Final = {
+    "all": "Alle", "persistent": "Dauerhaft aktiv", "liquid": "Liquidität ab 250.000 USD",
+    "open": "Prüfung offen",
+}  # fmt: skip
+SORTS: Final = ("signals", "newest", "score", "wallets")
+
+
+async def signal_markets(
+    source: Sessions | None, store: Sessions | None, *, chosen: str, q: str, sort: str,
+    limit: int, offset: int, now: datetime,
+) -> dict[str, Any]:  # fmt: skip
+    """The markets that ever had a signal candidate, apart from the whole stock."""
+
+    async def found() -> dict[str, Any]:
+        store_, source_ = await ready(store), given(source)
+        c, w, k = s.current.c, s.signal_wallets.c, m.markets.c
+        own = (c.rules_version == rules.VERSION, c.is_fixture.is_(False))
+        async with store_() as session:
+            rows = {
+                r.mint: r
+                for r in await session.execute(
+                    select(
+                        c.mint, func.count().label("signals"),
+                        func.max(c.signal_at).label("newest"),
+                        func.max(c.score).label("score"), func.max(c.symbol).label("symbol"),
+                        tally(c.qualified.is_(True)).label("qualified"),
+                    )
+                    .where(*own)
+                    .group_by(c.mint)
+                )
+            }  # fmt: skip
+            wallets = {
+                mint: (int(n), int(g))
+                for mint, n, g in await session.execute(
+                    select(
+                        c.mint, func.count(func.distinct(w.address)),
+                        func.count(func.distinct(w["group"])),
+                    )
+                    .join(s.signal_wallets, w.key == c.key)
+                    .where(*own)
+                    .group_by(c.mint)
+                )
+            }  # fmt: skip
+            strategies: dict[str, dict[str, int]] = {}
+            for mint, strategy, n in await session.execute(
+                select(c.mint, c.strategy, func.count()).where(*own).group_by(c.mint, c.strategy)
+            ):
+                strategies.setdefault(mint, {})[strategy] = int(n)
+        facts: dict[str, Any] = {}
+        mints = sorted(rows)
+        async with source_() as session:
+            missing = await market_views.ready(session)
+            for n in range(0, len(mints) if missing is None else 0, 1_000):
+                for r in await session.execute(
+                    select(*market_views.LIST_COLUMNS).where(
+                        k.chain == rules.CHAIN, k.mint.in_(mints[n : n + 1_000])
+                    )
+                ):
+                    facts[r.mint] = market_views.row_of(r, now)
+        if chosen in ("persistent", "liquid", "open") and missing is None:
+            async with source_() as session:
+                passed: set[str] = set()
+                query = market_views.Filter(scope="all", **MARKET_FILTER[chosen])
+                for n in range(0, len(mints), 1_000):
+                    passed |= set(
+                        (
+                            await session.execute(
+                                select(k.mint).where(
+                                    *market_views.conditions(query, now),
+                                    k.mint.in_(mints[n : n + 1_000]),
+                                )
+                            )
+                        ).scalars()
+                    )
+        else:
+            passed = set(mints) if chosen == "all" else set()
+        text = q.strip().lower()
+
+        def hit(mint: str) -> bool:
+            fact = facts.get(mint) or {}
+            names = (rows[mint].symbol, fact.get("symbol"), fact.get("name"))
+            return mint.lower().startswith(text) or any(text in str(x or "").lower() for x in names)
+
+        kept = [x for x in mints if x in passed and (not text or hit(x))]
+
+        def order(mint: str) -> Any:
+            own = rows[mint]
+            if sort == "wallets":
+                return wallets.get(mint, (0, 0))[0]
+            if sort == "score":
+                return own.score or 0
+            return own.signals if sort == "signals" else own.newest
+
+        kept.sort(key=lambda x: (order(x), x), reverse=True)
+        return {
+            "total": len(kept), "signal_markets": len(mints), "limit": limit, "offset": offset,
+            "filter": chosen, "filters": FILTERS,
+            "market_schema": None if missing is None else missing["reason"],
+            "items": [
+                {
+                    "mint": x, "symbol": (facts.get(x) or {}).get("symbol") or rows[x].symbol,
+                    "signals": int(rows[x].signals), "qualified": int(rows[x].qualified),
+                    "newest_at": iso(rows[x].newest), "best_score": rows[x].score,
+                    "strategies": dict(sorted(strategies.get(x, {}).items())),
+                    "wallets": wallets.get(x, (0, 0))[0], "groups": wallets.get(x, (0, 0))[1],
+                    "market": facts.get(x),
+                }
+                for x in kept[offset : offset + limit]
+            ],
+        }  # fmt: skip
+
+    return await part(found())
+
+
+MARKET_FILTER: Final[dict[str, dict[str, Any]]] = {
+    "persistent": {"quick": "persistent"},
+    "liquid": {"liquidity": "ge250k"},
+    "open": {"check": "OPEN"},
+}
+
+
+async def _signals_where(store: Sessions, condition: Any) -> dict[str, Any]:
+    c = s.current.c
+    own = (c.rules_version == rules.VERSION, condition)
+    async with store() as session:
+        rows = await session.execute(
+            select(s.current).where(*own).order_by(c.signal_at.desc(), c.key).limit(SHOWN)
+        )
+        items = [signal_views.item(r) for r in rows]
+        by: dict[str, dict[str, int]] = {}
+        for strategy, state, n in await session.execute(
+            select(c.strategy, c.state, func.count()).where(*own).group_by(c.strategy, c.state)
+        ):
+            by.setdefault(strategy, {})[state] = int(n)
+        qualified = await session.scalar(
+            select(func.count()).select_from(s.current).where(*own, c.qualified.is_(True))
+        )
+        mints = await session.scalar(select(func.count(func.distinct(c.mint))).where(*own))
+    return {
+        "total": sum(n for x in by.values() for n in x.values()), "by": dict(sorted(by.items())),
+        "qualified": qualified or 0, "markets": mints or 0, "items": items,
+    }  # fmt: skip
+
+
+async def market(
+    source: Sessions | None, store: Sessions | None, mint: str, *, now: datetime
+) -> dict[str, Any]:
+    async def signals() -> dict[str, Any]:
+        own = await ready(store)
+        found = await _signals_where(own, s.current.c.mint == mint)
+        w, c = s.signal_wallets.c, s.current.c
+        async with own() as session:
+            rows = await session.execute(
+                select(w.address, func.count(func.distinct(w.key)).label("n"))
+                .join(s.current, c.key == w.key)
+                .where(c.mint == mint, c.rules_version == rules.VERSION)
+                .group_by(w.address)
+                .order_by(func.count(func.distinct(w.key)).desc(), w.address)
+                .limit(50)
+            )
+            wallets = [{"address": r.address, "signals": int(r.n)} for r in rows]
+        return {**found, "wallets": wallets}
+
+    return {"mint": mint, "signals": await part(signals())}
+
+
+async def wallet(
+    source: Sessions | None, store: Sessions | None, address: str, *, now: datetime
+) -> dict[str, Any]:
+    async def signals() -> dict[str, Any]:
+        w = s.signal_wallets.c
+        keys = select(w.key).where(w.address == address)
+        return await _signals_where(await ready(store), s.current.c.key.in_(keys))
+
+    async def markets() -> dict[str, Any]:
+        tr, k = t.trades.c, m.markets.c
+        async with given(source)() as session:
+            rows = (
+                await session.execute(
+                    select(
+                        tr.mint, func.count().label("trades"),
+                        func.sum(case((tr.side == "BUY", 1), else_=0)).label("buys"),
+                        func.sum(case((tr.side == "SELL", 1), else_=0)).label("sells"),
+                        func.min(tr.event_time).label("first"),
+                        func.max(tr.event_time).label("last"),
+                    )
+                    .where(tr.wallet == address, tr.is_fixture.is_(False))
+                    .group_by(tr.mint)
+                    .order_by(func.max(tr.event_time).desc())
+                )
+            ).all()  # fmt: skip
+            shown = rows[:SHOWN]
+            names = {
+                r.mint: r.symbol
+                for r in await session.execute(
+                    select(k.mint, k.symbol).where(k.mint.in_([r.mint for r in shown]))
+                )
+            }
+        return {
+            "total": len(rows),
+            "items": [
+                {
+                    "mint": r.mint, "symbol": names.get(r.mint), "trades": int(r.trades),
+                    "buys": int(r.buys), "sells": int(r.sells), "first_at": iso(r.first),
+                    "last_at": iso(r.last),
+                }
+                for r in shown
+            ],
+        }  # fmt: skip
+
+    async def relations() -> dict[str, Any]:
+        rh, rm = t.relation_hints.c, t.relation_members.c
+        async with given(source)() as session:
+            rows = await session.execute(
+                select(t.relation_hints).join(t.relation_members, rm.hint_key == rh.hint_key)
+                .where(rm.address == address, rh.current.is_(True))
+                .order_by(rh.member_count.desc(), rh.hint_key)
+                .limit(SHOWN)
+            )  # fmt: skip
+            return {"items": [_hint(r) for r in rows]}
+
+    return {
+        "address": address, "signals": await part(signals()), "markets": await part(markets()),
+        "relations": await part(relations()),
+    }  # fmt: skip
+
+
+def _hint(r: Any) -> dict[str, Any]:
+    evidence = dict(r.evidence or {})
+    return {
+        "key": r.hint_key, "kind": r.kind, "category": r.category,
+        "members": sorted(str(x) for x in r.members), "member_count": r.member_count,
+        "strength": r.strength, "rule": evidence.get("rule"), "mints": evidence.get("mints") or [],
+        "counter": r.counter, "first_seen_at": iso(r.first_seen_at),
+        "last_seen_at": iso(r.last_seen_at), "current": r.current,
+    }  # fmt: skip
+
+
+async def groups(source: Sessions | None, store: Sessions | None) -> dict[str, Any]:
+    """The largest group of wallets that repeatedly bought in the same slots, how it
+    grew, and what the signals they are in were worth with and without them."""
+
+    async def found() -> dict[str, Any]:
+        rh, a = t.relation_hints.c, t.wallet_activity.c
+        async with given(source)() as session:
+            newest = (
+                await session.execute(
+                    select(t.relation_hints)
+                    .where(rh.kind == "SAME_SLOT_BUYS", rh.current.is_(True))
+                    .order_by(rh.member_count.desc(), rh.hint_key).limit(1)
+                )
+            ).one_or_none()  # fmt: skip
+            if newest is None:
+                return {"group": None, "members": [], "history": []}
+            own = set(newest.members)
+            history = [
+                r
+                for r in await session.execute(
+                    select(rh.members, rh.member_count, rh.first_seen_at, rh.last_seen_at,
+                           rh.strength)
+                    .where(rh.kind == "SAME_SLOT_BUYS").order_by(rh.first_seen_at)
+                )
+                if len(own & set(r.members)) >= 3
+            ]  # fmt: skip
+            activity = {
+                r.address: r
+                for r in await session.execute(
+                    select(a.address, a.trades, a.buys, a.sells, a.mints, a.first_trade_at,
+                           a.last_trade_at).where(a.address.in_(own))
+                )
+            }  # fmt: skip
+        counts: dict[str, int] = {}
+        reason = None
+        try:
+            store_ = await ready(store)
+            w = s.signal_wallets.c
+            async with store_() as session:
+                counts = {
+                    x: int(n)
+                    for x, n in await session.execute(
+                        select(w.address, func.count())
+                        .where(w.address.in_(own))
+                        .group_by(w.address)
+                    )
+                }
+        except signal_views.NotAvailable as error:
+            reason = str(error)
+        return {
+            "group": _hint(newest),
+            "members": [
+                {
+                    "address": x,
+                    "trades": None if x not in activity else activity[x].trades,
+                    "buys": None if x not in activity else activity[x].buys,
+                    "sells": None if x not in activity else activity[x].sells,
+                    "markets": None if x not in activity else activity[x].mints,
+                    "last_trade_at": None if x not in activity else iso(activity[x].last_trade_at),
+                    "signals": counts.get(x, 0) if reason is None else None,
+                }
+                for x in sorted(own)
+            ],
+            "history": [
+                {
+                    "members": r.member_count, "shared": len(own & set(r.members)),
+                    "first_seen_at": iso(r.first_seen_at), "last_seen_at": iso(r.last_seen_at),
+                    "markets": r.strength,
+                }
+                for r in history
+            ],
+            "signals_missing": reason,
+        }  # fmt: skip
+
+    return await part(found())
+
+
+async def protocol(store: Sessions | None, *, limit: int) -> dict[str, Any]:
+    """What each role said about the newest decisions, as stored with them."""
+
+    async def found() -> dict[str, Any]:
+        c, d = s.current.c, s.decisions.c
+        async with (await ready(store))() as session:
+            newest = (
+                await session.execute(
+                    select(s.current)
+                    .where(c.rules_version == rules.VERSION)
+                    .order_by(c.signal_at.desc(), c.key)
+                    .limit(limit)
+                )
+            ).all()
+            said: dict[str, Any] = {}
+            for r in await session.execute(
+                select(d.key, d.document["agents"].label("agents"), d.recorded_at)
+                .where(d.key.in_([x.key for x in newest]))
+                .order_by(d.seq)
+            ):
+                said[r.key] = r
+        return {
+            "register": agents.TASKS, "verdicts": agents.VERDICTS,
+            "items": [
+                {
+                    "signal": signal_views.item(x),
+                    "recorded_at": iso(said[x.key].recorded_at) if x.key in said else None,
+                    "agents": (said[x.key].agents or []) if x.key in said else [],
+                }
+                for x in newest
+            ],
+        }  # fmt: skip
+
+    return await part(found())
