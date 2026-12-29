@@ -763,6 +763,9 @@
   max-width: 150px;
   vertical-align: bottom;
 }
+.mi .mi-wide th.mi-text {
+  text-align: left;
+}
 .mi .mi-wide td.mi-text {
   min-width: 220px;
   text-align: left;

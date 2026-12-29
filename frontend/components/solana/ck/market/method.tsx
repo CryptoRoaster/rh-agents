@@ -18,15 +18,17 @@ import { Metric, Segments } from "../strategy/parts";
 import type { MarketNavigation } from "./area";
 import { Drawer } from "./detail";
 import { Live, None } from "./parts";
+import { Storage } from "./storage";
 import { useKept } from "./use-kept";
 
-// The three wide panels behind the page: how the score is built, what the strategies
-// did in each market class, and what observation costs.
+// The wide panels behind the page: how the score is built, what the strategies did in
+// each market class, what observation costs, and what the stored data takes.
 
 export const VIEWS = [
   ["methodik", "Bewertungsmodell"],
   ["segmente", "Strategien je Marktklasse"],
   ["beobachtung", "Beobachtung und Kosten"],
+  ["speicher", "Speicher"],
 ] as const;
 export type View = (typeof VIEWS)[number][0];
 
@@ -53,6 +55,7 @@ export function MethodPanel({
       {view === "methodik" ? <Method /> : null}
       {view === "segmente" ? <SegmentTable /> : null}
       {view === "beobachtung" ? <Observation /> : null}
+      {view === "speicher" ? <Storage /> : null}
     </Drawer>
   );
 }

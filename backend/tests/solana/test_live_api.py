@@ -78,6 +78,7 @@ def test_every_route_is_a_get():
         "/api/solana/market-intelligence/methodology",
         "/api/solana/market-intelligence/segments",
         "/api/solana/market-intelligence/efficiency",
+        "/api/solana/market-intelligence/storage",
         "/api/solana/market-intelligence/market/{mint}",
         "/api/solana/market-intelligence/market/{mint}/series",
         "/api/solana/market-intelligence/market/{mint}/wallets",

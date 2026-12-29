@@ -1095,6 +1095,10 @@ def create_app(
     async def market_efficiency(request: Request) -> Any:
         return await markets_view(request, "efficiency")
 
+    @app.get("/api/solana/market-intelligence/storage")
+    async def market_storage(request: Request) -> Any:
+        return await markets_view(request, "storage_view")
+
     @app.get("/api/solana/market-intelligence/market/{mint}")
     async def market_detail(request: Request, mint: mint_path) -> Any:
         return await markets_view(request, "market", mint)

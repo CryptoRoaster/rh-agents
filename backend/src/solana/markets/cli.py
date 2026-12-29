@@ -10,6 +10,8 @@
     price        enters an attested USD reference of SOL
     freeze       fixes the segment hypotheses before any forward signal counts
     enable / disable   service | directory
+    storage, storage-measure, storage-forecast, retention-simulate
+                 sizes, growth and savings; read-only connections (`storagectl.py`)
     serve        the continuous evaluation; does nothing without its activation
 
 `serve` started from here has no way to a directory. Only
@@ -32,6 +34,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
 from src.solana.markets import (
@@ -46,6 +49,8 @@ from src.solana.markets import (
     runner,
     segments,
     service,
+    storage,
+    storagectl,
     store,
 )
 from src.solana.programs import WRAPPED_SOL_MINT
@@ -107,6 +112,7 @@ def parser() -> argparse.ArgumentParser:
     disable.add_argument("part", choices=operate.PARTS)
     disable.add_argument("--operator", required=True)
     disable.add_argument("--reason", default="")
+    storagectl.add_commands(commands)
     serve = commands.add_parser("serve")
     serve.add_argument("--stop-file", type=Path)
     return found
@@ -149,6 +155,16 @@ async def run(
             }
         )
         return 0
+    if args.command in storagectl.COMMANDS:
+        try:
+            return await storagectl.run(args, environ)
+        except (storage.StorageRefused, persistence.MarketSchemaError) as refused:
+            _print({"refused": str(refused)})
+            return 3
+        except (OSError, SQLAlchemyError) as error:
+            # The driver's own text may name the server: only the kind of fault is shown.
+            _print({"failed": type(error).__name__})
+            return 5
     engine = engine_for(wallet_url(environ))
     budget_engine: AsyncEngine | None = None
     try:

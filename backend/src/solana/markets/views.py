@@ -7,13 +7,15 @@ moment of the request, so an old green never stays green on the screen.
 
 from __future__ import annotations
 
+import os
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, Final
 
-from sqlalchemy import and_, case, false, func, null, or_, select
+from sqlalchemy import and_, case, false, func, null, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.markets import (
@@ -33,6 +35,8 @@ from src.solana.markets import (
     segments,
     service,
     stages,
+    storage,
+    storagectl,
     store,
 )
 from src.solana.markets import sql as m
@@ -1205,3 +1209,26 @@ __all__ = [
     "segment_view",
     "series",
 ]
+
+
+async def storage_view(
+    sessions: async_sessionmaker[AsyncSession], *, now: datetime
+) -> dict[str, Any]:
+    """Sizes, free space and growth. The simulation shown is the one an operator ran and
+    kept in the measuring file; a page view never starts one."""
+    file = os.environ.get(storage.FILE_ENV, "").strip()
+    async with sessions() as session:
+        missing = await ready(session)
+        if missing is not None:
+            return missing
+        if session.get_bind().dialect.name == "postgresql":
+            await session.execute(text("SET LOCAL lock_timeout = 500"))
+        found = await storagectl.collect(
+            session,
+            now=now,
+            file=Path(file) if file else None,
+            disk_path=storage.disk_path(session.get_bind().engine.url),
+            disk_basis="SOCKET_DIRECTORY",
+            limits=storage.Limits(),
+        )
+    return {"available": True, **storagectl.overview(found, now)}

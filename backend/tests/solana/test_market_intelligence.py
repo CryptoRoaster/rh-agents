@@ -798,6 +798,7 @@ PATHS = (
     f"{BASE}/methodology",
     f"{BASE}/segments",
     f"{BASE}/efficiency",
+    f"{BASE}/storage",
     f"{BASE}/market/{TOKEN}",
     f"{BASE}/market/{TOKEN}/series",
     f"{BASE}/market/{TOKEN}/wallets",
