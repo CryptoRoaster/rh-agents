@@ -14,6 +14,7 @@ import { berlinDay } from "@/components/solana/ck/signals/performance";
 import {
   filtersOf,
   onWatchlist,
+  captions,
   place,
   readWatchlist,
   signalPath,
@@ -202,11 +203,32 @@ describe("Radar", () => {
     }));
     const far = (points: ReturnType<typeof place<(typeof items)[number]>>) =>
       points.map((point) => Math.hypot(point.x, point.y));
-    const once = place(items, 250, 12);
+    const once = place(items, 250);
     const [near, middle, outer] = far(once);
     expect(near).toBeLessThan(middle);
     expect(middle).toBeLessThan(outer);
-    expect(place(items, 250, 12)).toEqual(once);
+    expect(place(items, 250)).toEqual(once);
+  });
+
+  it("legt keinen Namen über eine andere Marke oder einen anderen Namen", () => {
+    const at = (key: string, x: number, y: number) => ({
+      item: { key },
+      x,
+      y,
+    });
+    const name = () => "AAAA…BBBB";
+    const sides = (...points: ReturnType<typeof at>[]) =>
+      Object.fromEntries(captions(points, name, 12, 244));
+    expect(sides(at("a", 0, 0))).toEqual({ a: "start" });
+    // A mark to the right moves the name to the left; one on each side drops it.
+    expect(sides(at("a", 0, 0), at("b", 40, 3)).a).toBe("end");
+    expect(
+      sides(at("a", 0, 0), at("b", 40, 3), at("c", -40, 3)).a,
+    ).toBeUndefined();
+    expect(sides(at("a", 230, 0))).toEqual({ a: "end" });
+    // The same point asked twice keeps its side.
+    const twice = at("a", 0, 0);
+    expect(sides(twice, twice)).toEqual({ a: "start" });
   });
 
   it("wählt einen Punkt per Klick und per Tastatur", async () => {

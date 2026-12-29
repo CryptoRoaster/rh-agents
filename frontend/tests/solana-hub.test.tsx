@@ -20,7 +20,9 @@ import { SignalMarketTable } from "@/components/solana/ck/hub/signal-markets";
 import { FiveStrategies } from "@/components/solana/ck/hub/strategies";
 import { CockpitShell, MAIN } from "@/components/solana/ck/shell";
 import { hubPath, LIFECYCLE } from "@/lib/intelligence";
+import { STRATEGY } from "@/lib/signals";
 import { solanaTarget } from "@/lib/solana";
+import { SERIES } from "@/lib/strategy";
 import recorded from "./fixtures/hub.json";
 import signals from "./fixtures/signals.json";
 
@@ -488,6 +490,11 @@ describe("Fünf Strategien", () => {
     for (const need of ["/ 150", "/ 60", "/ 20"])
       expect(ahead.textContent).toContain(need);
     expect(ahead.textContent).toContain("zählen nie");
+  });
+
+  it("gibt jeder Strategie überall dieselbe Farbe", () => {
+    for (const id of ["A", "B", "C"] as const)
+      expect(STRATEGY[id].color).toBe(SERIES[id].color);
   });
 
   it("meldet die gewählte Strategie", async () => {
