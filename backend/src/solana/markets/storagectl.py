@@ -239,7 +239,8 @@ def storage_text(v: Mapping[str, Any]) -> list[str]:
 def _left(found: Mapping[str, Any]) -> str:
     if found["days"] is not None:
         return (
-            f"{'höchstens ' if found['at_most'] else ''}{found['days']:,.0f} Tage, bis der Datenträger voll ist "
+            f"{'höchstens ' if found['at_most'] else ''}{found['days']:,.0f} Tage, "
+            "bis der Datenträger voll ist "
             f"({found['status']} aus gemessenem Tageszuwachs)"
         )
     reasons = {
