@@ -1058,7 +1058,7 @@ const ALLOWED = [
   /^signal-intelligence\/signals\/[0-9a-f]{64}(\/scenario)?$/,
   // The Market Intelligence (its own schema, stored evaluations, read only).
   /^market-intelligence$/,
-  /^market-intelligence\/(markets|map|methodology|segments|efficiency)$/,
+  /^market-intelligence\/(markets|map|methodology|segments|efficiency|storage)$/,
   new RegExp(`^market-intelligence/market/${BASE58}$`),
   new RegExp(`^market-intelligence/market/${BASE58}/(series|wallets)$`),
   /^wallet-incidents$/,

@@ -480,6 +480,99 @@ export interface Methodology {
   trade_release: string;
 }
 
+// --- storage ----------------------------------------------------------------------------
+
+export type StorageBasis = "MEASURED" | "ESTIMATED" | "SIMULATED" | "UNKNOWN";
+export type StorageLevel =
+  "NORMAL" | "WARNING" | "CRITICAL" | "EMERGENCY" | "UNKNOWN";
+export interface StorageSize {
+  bytes: number;
+  saved: number;
+  share: number;
+}
+export interface StorageSizes {
+  status: StorageBasis;
+  now: StorageSize | null;
+  horizons: Record<string, StorageSize>;
+}
+export interface StorageScenario {
+  key: string;
+  name: string;
+  grade: "LOSSLESS" | "POTENTIALLY_LOSSY" | "LOSSY" | "NOT_VERIFIED";
+  recommended: boolean;
+  sizes: StorageSizes;
+  risk: string;
+  recovery: string;
+  periods?: { days: number; grade: string; sizes: StorageSizes }[];
+}
+export interface StorageGrowth {
+  status: StorageBasis;
+  meaning: string;
+  per_day_now: number | null;
+  per_day_settled: number | null;
+  added: Record<string, number | null>;
+  days_until: Record<"warning" | "critical" | "emergency", number | null>;
+  includes_rest: boolean;
+}
+export type StorageReport =
+  | Missing
+  | {
+      available: true;
+      at: string;
+      disk: { status: StorageBasis; total: number | null; free: number | null };
+      level: { level: StorageLevel; text: string };
+      limits: Record<string, { free_gb: number; days: number }>;
+      database: {
+        database_bytes: number | null;
+        schema_bytes: number | null;
+      };
+      tables: {
+        name: string;
+        rows: number | null;
+        heap: number | null;
+        toast: number | null;
+        indexes: number | null;
+        total: number | null;
+      }[];
+      forecast: {
+        daily: {
+          status: StorageBasis;
+          window: string | null;
+          total: number | null;
+          schema: number | null;
+        };
+        scenarios: Record<"low" | "expected" | "high", StorageGrowth>;
+        days_left: {
+          status: StorageBasis;
+          days: number | null;
+          reason: string | null;
+        };
+        basis: { regular_hours: number; quality: "NONE" | "THIN" | "GOOD" };
+      };
+      file: {
+        status: string;
+        points: number;
+        skipped_lines: number;
+        last_at: string | null;
+      };
+      simulation: {
+        at: string;
+        sample: { rows: number; of_rows: number | null; markets: number };
+        scenarios: StorageScenario[];
+      } | null;
+    };
+
+// Decimal units, as disks are sold.
+export function bytes(value: number | null | undefined): string {
+  if (value === null || value === undefined) return "–";
+  if (value > 0 && value < 1e5) return "< 0,1 MB";
+  const large = Math.abs(value) >= 1e9;
+  const text = (value / (large ? 1e9 : 1e6)).toLocaleString("de-DE", {
+    maximumFractionDigits: 1,
+  });
+  return `${text} ${large ? "GB" : "MB"}`;
+}
+
 // --- filters ----------------------------------------------------------------------------
 
 export const PERIODS = ["1h", "6h", "24h", "7d", "30d"] as const;

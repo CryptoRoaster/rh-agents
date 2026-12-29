@@ -517,7 +517,7 @@ describe("requests", () => {
       );
     check(`market-intelligence/market/${A}/series?period=30d&anchor=seen`);
     check(`market-intelligence/market/${A}/wallets`);
-    for (const name of ["methodology", "segments", "efficiency"])
+    for (const name of ["methodology", "segments", "efficiency", "storage"])
       check(`market-intelligence/${name}`);
   });
 
