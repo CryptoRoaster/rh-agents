@@ -269,6 +269,20 @@ def test_completing_never_rewrites_what_was_proven():
     assert merged["x"]["T60"][str(DELAY)] == new["x"]["T60"][str(DELAY)]
 
 
+def test_a_kept_entry_keeps_its_exits_and_path_when_its_evidence_is_withdrawn():
+    """A later read can end the proof before an entry that was already proven."""
+    old = engine.evaluate(market(WAVE, until=ENTRY + 45), signal(), [passed()])
+    new = engine.evaluate(market([], until=SIGNAL + 10), signal(), [passed()])
+    key = str(DELAY)
+    assert not old["p"][key]["complete"] and new["e"][key]["s"] != "PROVEN"
+    assert key not in new["p"] and key not in new["x"]["T60"]
+    merged = engine.complete(old, new)
+    assert merged["e"][key] == old["e"][key] and merged["p"][key] == old["p"][key]
+    assert {c: v[key] for c, v in merged["x"].items()} == {c: v[key] for c, v in old["x"].items()}
+    assert engine.stage(merged) == engine.stage(old)
+    assert not engine.resolved(merged)
+
+
 def test_the_protocol_names_few_hypotheses_and_its_digest_is_pinned():
     assert set(rules.PRIMARY) == {"A2", "B3_60", "C", "M"}
     assert rules.PROTOCOL == "wi-exit-1:a643a096daed"  # changed rules are another protocol
@@ -381,6 +395,30 @@ async def test_time_alone_supports_no_exit(sessions):  # noqa: F811
         )
     verdicts = {r["verdict"] for basis in found["bases"].values() for r in basis.values()}
     assert verdicts == {"INSUFFICIENT_EVIDENCE"}
+
+
+async def test_a_market_that_cannot_be_stored_fails_alone(sessions, monkeypatch):  # noqa: F811
+    await _filled(sessions, markets=3)
+    await runner.freeze(sessions, operator="op", now=NOW)
+    bad = sorted(r["mint"] for r in await _table(sessions, t.research_mints))[0]
+    store = runner._store
+
+    async def broken(session: Any, mint: str, *args: Any, **kw: Any) -> tuple[int, int]:
+        found = await store(session, mint, *args, **kw)
+        if mint == bad:
+            raise KeyError("30")
+        return found
+
+    monkeypatch.setattr(runner, "_store", broken)
+    done = await runner.run(sessions, now=NOW + timedelta(hours=25), fixture=True)
+    assert (done.mints_done, done.mints_failed, done.remaining) == (2, 1, 1)
+    assert (done.state, done.validations) == ("PARTIAL", [24])
+    mints = {r["mint"]: r for r in await _table(sessions, t.exit_mints)}
+    assert mints[bad]["stale"] and mints[bad]["error"] == "KeyError: '30'"
+    assert bad not in {r["mint"] for r in await _table(sessions, t.exit_outcomes)}  # undone
+    monkeypatch.setattr(runner, "_store", store)
+    again = await runner.run(sessions, now=NOW + timedelta(hours=32), fixture=True)
+    assert (again.mints_failed, again.remaining) == (0, 0)
 
 
 async def test_the_controllers_cycle_refreezes_changed_rules_and_waits_its_interval(

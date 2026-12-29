@@ -24,6 +24,7 @@ CAUSES: Final[dict[str, str]] = {
     "NO_TRADES": "Keine neuen Trades",
     "NOTHING_WRITTEN": "Es wird nichts gespeichert",
     "CYCLE_STALE": "Auswertung läuft nicht",
+    "RUN_FAILED": "Auswertung bricht ab",
     "NO_PERIOD": "Kein laufender Abrechnungszeitraum",
     "PERIOD_ENDING": "Abrechnungszeitraum endet ohne Folgezeitraum",
     "OVERDUE": "Fällige Vorwärtsprüfung fehlt",

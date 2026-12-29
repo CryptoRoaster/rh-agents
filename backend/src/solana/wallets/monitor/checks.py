@@ -221,6 +221,8 @@ def _cycle(key: str, name: str, found: Mapping[str, Any] | None, now: datetime) 
     pending = int(found.get("pending") or 0)
     if age is None or age > CYCLE_STALE * interval + 300:
         return Part(key, name, STALE, "Rechnet nicht mehr", last, "CYCLE_STALE")
+    if found.get("broken"):  # it starts on time and breaks off: recent, yet useless
+        return Part(key, name, DEGRADED, "Letzter Lauf abgebrochen", last, "RUN_FAILED")
     if found.get("failed"):
         return Part(key, name, DEGRADED, f"{found['failed']} Märkte mit Rechenfehler", last,
                     "MARKETS_FAILED")  # fmt: skip
