@@ -1,0 +1,228 @@
+"""The Market Intelligence as a process: recovery, revocation, STOP, port, commands. SYNTHETIC."""
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from datetime import timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from sqlalchemy.exc import OperationalError
+
+from src.markets.geckoterminal import solana_port
+from src.markets.geckoterminal.errors import RateLimitError
+from src.solana.markets import cli, measure, money, operate, runner, service, store, views
+from src.solana.markets import sql as m
+from src.solana.wallets import sql as t
+from tests.solana import market_support as ms
+from tests.solana.market_support import NOW, POOL, TOKEN
+
+
+@pytest.fixture
+async def db(tmp_path: Path) -> AsyncIterator[Any]:
+    async with ms.database(tmp_path) as sessions:
+        yield sessions
+
+
+async def allow(db: Any, enabled: bool = True) -> None:
+    await operate.switch(
+        db, "service", enabled=enabled, operator="test", now=NOW, confirm=operate.DIGEST
+    )
+
+
+async def memory(db: Any) -> dict[str, Any]:
+    async with db() as session:
+        return dict(await store.get_state(session, service.KEY) or {})
+
+
+def make(db: Any, stop: asyncio.Event, **values: Any) -> service.Service:
+    base = {"clock": lambda: NOW, "interval": 0.01, "backoff": (0.01, 0.01)}
+    return service.Service(db, stop=stop, **{**base, **values})
+
+
+async def test_the_service_recovers_from_an_outage_and_says_so(db, monkeypatch):
+    await allow(db)
+    stop, calls, states = asyncio.Event(), 0, []
+    real = runner.run
+
+    async def flaky(*args: Any, **values: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls <= 2:
+            raise OperationalError("SELECT 1", {}, Exception("connection refused"))
+        if calls == 4:
+            stop.set()
+        return await real(*args, **values)
+
+    monkeypatch.setattr(runner, "run", flaky)
+    found = make(db, stop)
+    beat = found._beat
+
+    async def noted(state: str, **more: Any) -> None:
+        states.append((state, found.failures, found.last_error))
+        await beat(state, **more)
+
+    monkeypatch.setattr(found, "_beat", noted)
+    assert await asyncio.wait_for(found.run(), 20) == "STOPPED"
+    assert states[0] == ("RECOVERING", 1, "TRANSIENT:OperationalError")
+    assert states[1][:2] == ("RECOVERING", 2) and states[2] == ("RUNNING", 0, None)
+    assert (await memory(db))["state"] == "STOPPED"
+
+
+async def test_a_revocation_ends_the_service_by_itself(db):
+    await allow(db)
+    stop = asyncio.Event()
+    found = make(db, stop)
+
+    async def revoke() -> None:
+        while (await memory(db)).get("state") != "RUNNING":  # noqa: ASYNC110 - polls the DB
+            await asyncio.sleep(0.01)
+        await allow(db, enabled=False)
+
+    ended, _ = await asyncio.wait_for(asyncio.gather(found.run(), revoke()), 20)
+    assert ended == "NOT_ACTIVATED" and not stop.is_set()
+
+
+async def test_a_stop_file_keeps_it_down(db, tmp_path):
+    await allow(db)
+    file = tmp_path / "STOP"
+    file.touch()
+    assert await make(db, asyncio.Event(), stop_file=file).run() == "STOPPED"
+    async with db() as session:
+        assert (await session.execute(m.runs.select())).first() is None
+
+
+async def test_the_second_service_leaves_without_touching_the_first(db, monkeypatch):
+    await allow(db)
+
+    async def taken(*_: Any, **__: Any) -> Any:
+        raise runner.AlreadyRunning
+
+    monkeypatch.setattr(runner, "run", taken)
+    assert await make(db, asyncio.Event()).run() == "DUPLICATE"
+    assert await memory(db) == {}
+
+
+# --- what the dashboard says about the capture --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("beat", "discovery", "state"),
+    [
+        (None, {}, "UNKNOWN"),
+        (600, {"state": "WATCHING"}, "NO_HEARTBEAT"),
+        (10, None, "NOT_APPROVED"),
+        (10, {"state": "WATCHING", "last_trade_at": 30}, "ACTIVE"),
+        (10, {"state": "WATCHING", "last_trade_at": 1_200}, "SILENT"),
+        (10, {"state": "WATCHING"}, "SILENT"),  # a running process alone is not "active"
+        (10, {"state": "WAITING_FOR_BUDGET", "reason": "PACED"}, "BUDGET_PAUSE"),
+        (10, {"state": "WAITING_FOR_BUDGET", "reason": "NO_APPROVAL"}, "NOT_APPROVED"),
+        (10, {"state": "RECONNECTING", "reason": "DISCONNECTED:WsClosed"}, "RECOVERING"),
+        (10, {"state": "RECONNECTING", "reason": "HANDSHAKE_503"}, "SOURCE_UNAVAILABLE"),
+        (10, {"state": "IDLE", "reason": "NO_MARKET_READY"}, "NO_MARKET"),
+    ],
+)
+def test_the_capture_state_is_named_from_evidence(beat, discovery, state):
+    found = None if discovery is None else dict(discovery)
+    if found and "last_trade_at" in found:
+        found["last_trade_at"] = (NOW - timedelta(seconds=found["last_trade_at"])).isoformat()
+    heartbeat = None if beat is None else NOW - timedelta(seconds=beat)
+    assert views.capture_state(heartbeat=heartbeat, discovery=found, now=NOW) == state
+    assert views.CAPTURE_STATES[state]
+
+
+# --- the only port to a network ------------------------------------------------------------------
+
+
+async def test_the_port_makes_one_attempt_and_only_the_documented_reads():
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(429 if len(seen) == 2 else 200, json={"data": []})
+
+    async with solana_port.open_port(httpx.MockTransport(answer)) as port:
+        assert await port.get("networks/solana/pools", {"page": 1}) == {"data": []}
+        with pytest.raises(RateLimitError):  # one counted request is one attempt: no retry
+            await port.get(f"networks/solana/pools/{POOL}/ohlcv/minute", {"limit": 5})
+        for path in ("networks/eth/pools", "networks/solana/pools/x/ohlcv/minute", "../v3/x"):
+            with pytest.raises(solana_port.PathRefused):
+                await port.get(path, {})
+    assert len(seen) == 2
+    assert {r.url.host for r in seen} == {"api.geckoterminal.com"}
+    assert all(r.method == "GET" and "authorization" not in r.headers for r in seen)
+    assert "@" not in str(seen[0].headers.get("user-agent"))
+
+
+# --- the operator's commands -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("values", "reason"),
+    [
+        ({"usd": "abc"}, "UNREADABLE"),
+        ({"usd": "0"}, "NOT_POSITIVE"),
+        ({"usd": "NaN"}, "NOT_POSITIVE"),
+        ({"at": "2026-12-29T12:00:00"}, "WITHOUT_ZONE"),
+        ({"at": "2026-12-29T11:00:00Z"}, "NOT_CURRENT"),
+        ({"at": "2026-12-29T12:30:00Z"}, "NOT_CURRENT"),
+        ({"operator": " "}, "REQUIRED"),
+    ],
+)
+def test_an_attested_price_needs_a_source_and_a_current_time(values, reason):
+    base = {"usd": "200", "at": "2026-12-29T12:00:00Z", "source": "exchange", "operator": "test"}
+    args = [x for k, v in {**base, **values}.items() for x in (f"--{k}", v)]
+    with pytest.raises(cli.Refused, match=reason):
+        cli.attested_price(cli.parser().parse_args(["price", *args]), NOW)
+    good = [x for k, v in base.items() for x in (f"--{k}", v)]
+    price = cli.attested_price(cli.parser().parse_args(["price", *good]), NOW)
+    assert price.usd == Decimal(200) and price.source_key == "operator:test:exchange"
+
+
+async def test_policy_and_rules_need_no_database(capsys):
+    assert await cli.run(["policy"], {}) == 0
+    assert json.loads(capsys.readouterr().out)["digest"] == operate.DIGEST
+    assert await cli.run(["rules"], {}) == 0
+    assert operate.document()["trade_release"] == "NOT_GRANTED"
+
+
+# --- the observation comparison from recorded rows -----------------------------------------------
+
+
+async def test_the_comparison_reports_what_was_measured_and_what_was_not(db):
+    await ms.add(db, t.discovery_markets, ms.discovery_row(TOKEN, seen=NOW - timedelta(days=2)))
+    await runner.run(db, now=NOW)
+    start = NOW - timedelta(hours=1)
+    await ms.add(
+        db, t.market_watches, ms.watch_row(TOKEN, start, start + timedelta(minutes=2), n=5)
+    )
+    found = await measure.report(db, None, now=NOW, runs=2)
+    assert found["measured"] == {"status": "NOT_MEASURED"} and found["variants"] is None
+    assert found["reason"] == "BYTES_PER_MESSAGE_NOT_MEASURED"
+    assert found["inputs"]["pool_bytes_per_hour"] is None
+    plan = {item["key"]: item for item in found["scenarios"]}
+    assert plan["A"]["credits_per_month"] == plan["B"]["credits_per_month"] == 0
+    assert plan["B"]["markets"] == 63 and plan["B"]["requests_per_day"] == 2_000
+    # Nothing was read by account here: the paid plans promise no market hours.
+    assert plan["C"]["market_hours_per_day"] is None and plan["C"]["credits_proven"] is None
+    assert plan["D"]["credits_per_month"] == 150_000
+    items = [
+        {"start": start, "end": start + timedelta(seconds=s), "outcome": o, "reserved": 41}
+        for s, o in ((900, "SESSION_BYTES"), (121, "IDLE"))
+    ]
+    actual = measure.actual(items, 3_600.0)
+    assert actual["idle_share"] == 0.5 and actual["credits_reserved_idle"] == 41
+    assert actual["credits_per_market_hour"] == 82.0
+
+
+def test_a_later_price_is_never_used_for_an_earlier_moment():
+    early = money.Price(money.USDC_MINT, Decimal(1), NOW, NOW, "a")
+    late = money.Price(
+        money.USDC_MINT, Decimal(2), NOW + timedelta(minutes=1), NOW + timedelta(minutes=1), "b"
+    )
+    prices = money.Prices([late, early])
+    assert prices.convert(10**6, money.USDC_MINT, NOW).usd == 1
+    assert prices.convert(10**6, money.USDC_MINT, NOW - timedelta(seconds=1)).usd is None
