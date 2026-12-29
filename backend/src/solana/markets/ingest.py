@@ -75,23 +75,6 @@ async def pools_page(
     }
     async with sessions.begin() as session:
         for item in page.listings:
-            report["new_tokens"] += await store.insert_new(
-                session,
-                m.markets,
-                [
-                    store.market_row(
-                        item.mint,
-                        origin="DIRECTORY",
-                        seen_at=received_at,
-                        now=now,
-                        fixture=fixture,
-                        venue=item.venue,
-                        pool=item.pool,
-                    )
-                ],
-                ["chain", "mint"],
-            )
-            await store.add_origin(session, item.mint, "DIRECTORY", received_at)
             known = (
                 await session.execute(
                     select(m.pools).where(
@@ -109,6 +92,23 @@ async def pools_page(
                     ["decision_key"],
                 )
                 continue
+            report["new_tokens"] += await store.insert_new(
+                session,
+                m.markets,
+                [
+                    store.market_row(
+                        item.mint,
+                        origin="DIRECTORY",
+                        seen_at=received_at,
+                        now=now,
+                        fixture=fixture,
+                        venue=item.venue,
+                        pool=item.pool,
+                    )
+                ],
+                ["chain", "mint"],
+            )
+            await store.add_origin(session, item.mint, "DIRECTORY", received_at)
             report["new_pools"] += known is None
             verified = known is not None and known.status == "VERIFIED"
             await store.upsert(
@@ -176,7 +176,7 @@ async def pools_page(
         )
         mints = [x.mint for x in page.listings]
         await register._count_pools(session, mints)
-        await _main_pool(session, mints)
+        await register.main_pool(session, mints)
         await register.mark_due(session, mints, now)
     return report
 
@@ -206,30 +206,6 @@ async def _identity(session: AsyncSession, item: Listing) -> None:
         .where(m.markets.c.chain == rules.CHAIN, m.markets.c.mint == item.mint)
         .values(symbol=item.symbol, name=item.name, identity_basis="DIRECTORY")
     )
-
-
-async def _main_pool(session: AsyncSession, mints: Sequence[str]) -> None:
-    """The token's market is its most liquid pool; the pool age is that pool's age."""
-    for mint in sorted(set(mints)):
-        rows = (
-            await session.execute(
-                select(m.pools).where(m.pools.c.chain == rules.CHAIN, m.pools.c.mint == mint)
-            )
-        ).all()
-        stated = [r for r in rows if r.liquidity_usd is not None]
-        if not stated:
-            continue
-        best = max(stated, key=lambda r: (r.liquidity_usd, r.pool))
-        await session.execute(
-            update(m.markets)
-            .where(m.markets.c.chain == rules.CHAIN, m.markets.c.mint == mint)
-            .values(
-                pool=best.pool,
-                venue=best.venue,
-                pool_created_at=best.created_at,
-                pool_created_basis=best.created_basis,
-            )
-        )
 
 
 async def candles(

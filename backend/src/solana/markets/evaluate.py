@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Final
 
@@ -31,6 +31,7 @@ class Reading:
     venue: str
     value: int
     basis: str
+    quote_mint: str = WRAPPED_SOL_MINT  # what `value` counts; every pool read here is in SOL
 
 
 @dataclass(frozen=True)
@@ -158,12 +159,18 @@ def evaluate(facts: Facts, context: Context, as_of: datetime) -> Evaluation:
     # A trade in another quote asset proves activity; its amount and price are
     # in another unit and are left out of every sum.
     foreign = [
-        Trade(t.at, t.side, 0, t.tokens, t.trader, t.known_at, t.quote_mint, None, t.slot)
-        for t in trades
-        if t.quote_mint != quote_mint
+        replace(t, quote=0, price=None, counted=False) for t in trades if t.quote_mint != quote_mint
     ]
+    bars = [b for b in facts.bars if b.known_at <= as_of and b.start + rules.STEP <= as_of]
+    readings = [r for r in facts.readings if r.known_at <= as_of]
     grid = activity.build(
-        [*own, *foreign], coverage, changes, facts.bars, as_of=as_of, created_at=facts.created_at
+        [*own, *foreign],
+        coverage,
+        changes,
+        bars,
+        as_of=as_of,
+        created_at=facts.created_at,
+        one_market=facts.pools <= 1,
     )
     known_quote = quote_mint in money.QUOTES
     unit = 10 ** money.QUOTES[quote_mint][1] if known_quote else None
@@ -172,7 +179,7 @@ def evaluate(facts: Facts, context: Context, as_of: datetime) -> Evaluation:
         return None if raw is None or unit is None else raw / unit
 
     # --- liquidity ---------------------------------------------------------------------
-    pool_only = [r for r in facts.readings if r.venue != "CURVE"] or facts.readings
+    pool_only = [r for r in readings if r.venue != "CURVE"] or readings
     reading = _latest(pool_only, as_of, "at")
     snapshot = _latest(facts.snapshots, as_of, "observed_at")
     fresh_snapshot = (
@@ -189,7 +196,7 @@ def evaluate(facts: Facts, context: Context, as_of: datetime) -> Evaluation:
         if (as_of - reading.at).total_seconds() > rules.LIQUIDITY_MAX_AGE:
             reason = "READING_TOO_OLD"
         else:
-            converted = context.prices.convert(reading.value, quote_mint, as_of)
+            converted = context.prices.convert(reading.value, reading.quote_mint, as_of)
             reason = converted.reason
             liquidity_usd = None if converted.usd is None else float(converted.usd)
     if liquidity_usd is None and snapshot is not None and snapshot.liquidity_usd is not None:
@@ -197,7 +204,8 @@ def evaluate(facts: Facts, context: Context, as_of: datetime) -> Evaluation:
             liquidity_usd, reason = snapshot.liquidity_usd, "DIRECTORY"
             liquidity_at = snapshot.observed_at
     day = as_of - timedelta(days=1)
-    history = sorted((r for r in pool_only if r.known_at <= as_of), key=lambda r: r.at)
+    # Only readings in the unit of the volume are shown and compared with it.
+    history = sorted((r for r in pool_only if r.quote_mint == quote_mint), key=lambda r: r.at)
     fallen = _drop([float(r.value) for r in history if r.at > day])
 
     # --- activity ----------------------------------------------------------------------
@@ -216,24 +224,28 @@ def evaluate(facts: Facts, context: Context, as_of: datetime) -> Evaluation:
     volume_24h_usd = None if usd_24h is None else float(usd_24h)
     counted = activity.windows(trades, as_of)
     volume_1h_known, volume_24h_known = complete_1h, complete_24h
-    if fresh_snapshot is not None:
-        stated_1h = fresh_snapshot.windows.get("h1", {}).get("volume_usd")
-        stated_24h = fresh_snapshot.windows.get("h24", {}).get("volume_usd")
-        if not complete_1h and stated_1h is not None:
-            volume_1h_usd, volume_1h_known = float(stated_1h), True
-        if not complete_24h and stated_24h is not None:
-            volume_24h_usd, volume_24h_known = float(stated_24h), True
-    times = [t.at for t in trades] + [c.at for c in changes]
+    # A directory speaks for one pool: with more of them its volume is "at least".
+    whole = facts.pools <= 1
+    stated = {} if fresh_snapshot is None else fresh_snapshot.windows
+    bars_1h, bars_1h_complete = activity.bar_volume_of(hour_slots)
+    bars_24h, bars_24h_complete = activity.bar_volume_of(day_slots)
+    stated_1h = bars_1h if bars_1h_complete else stated.get("h1", {}).get("volume_usd")
+    stated_24h = bars_24h if bars_24h_complete else stated.get("h24", {}).get("volume_usd")
+    if not complete_1h and stated_1h is not None:
+        volume_1h_usd, volume_1h_known = float(stated_1h), whole
+    if not complete_24h and stated_24h is not None:
+        volume_24h_usd, volume_24h_known = float(stated_24h), whole
+    # A bar proves a trade somewhere inside it: for a pause its end is the safe side.
+    times = [t.at for t in trades] + [c.at for c in changes] + [b.start + rules.STEP for b in bars]
     rediscovered, trade_gap = _rediscovered(times, as_of)
     ends = [min(c.end, as_of) for c in coverage]
-    bar_times = [b.start for b in facts.bars if b.known_at <= as_of]
     looked = [
         *(t for t in facts.looks if t <= as_of),
-        *(r.at for r in facts.readings if r.known_at <= as_of),
+        *(r.at for r in readings),
         *(s.observed_at for s in facts.snapshots if s.known_at <= as_of),
     ]
-    last_seen = max([*times, *ends, *bar_times], default=None)
-    last_observed = max([*times, *ends, *bar_times, *looked], default=None)
+    last_seen = max([*times, *ends], default=None)
+    last_observed = max([*times, *ends, *looked], default=None)
     seen_end = None
     seen_slots: list[Slot] = []
     if last_seen is not None:
@@ -248,7 +260,14 @@ def evaluate(facts: Facts, context: Context, as_of: datetime) -> Evaluation:
         seen_end = min(seen_end, grid.end)
         seen_slots = grid.last(rules.STEPS_PER_HOUR, seen_end)
     seen = activity.tally([s.state for s in seen_slots])
-    top3 = activity.strongest_share(hour_slots)
+    seen_volume, seen_complete = activity.volume_of(seen_slots)
+    # The development of the volume: own trades, or the directory's bars, never a mix.
+    by_bars = not complete_1h and bars_1h_complete
+    top3 = activity.strongest_share(
+        [s.bar.volume_usd if s.bar else 0 for s in hour_slots]
+        if by_bars
+        else [s.quote for s in hour_slots]
+    )
 
     # --- people -------------------------------------------------------------------------
     recent = [t for t in trades if t.at > as_of - timedelta(hours=1)]
@@ -261,9 +280,9 @@ def evaluate(facts: Facts, context: Context, as_of: datetime) -> Evaluation:
     participants, independent = len(traders_1h), groups.independent(traders_1h, merged)
     if fresh_snapshot is not None and not complete_1h:
         window = fresh_snapshot.windows.get("h1", {})
-        stated = max(int(window.get("buyers") or 0), int(window.get("sellers") or 0))
-        if stated > participants:  # a directory counts, but names no one: no groups to merge
-            participants = independent = stated
+        counted_there = max(int(window.get("buyers") or 0), int(window.get("sellers") or 0))
+        if counted_there > participants:  # a directory names no one: no groups to merge
+            participants = independent = counted_there
 
     # --- age ----------------------------------------------------------------------------
     created = facts.created_at if facts.created_at and facts.created_at <= as_of else None
@@ -286,13 +305,13 @@ def evaluate(facts: Facts, context: Context, as_of: datetime) -> Evaluation:
     found = classes.classify(figures)
 
     # --- score --------------------------------------------------------------------------
-    reference = []
+    reference: list[float] = []
     for index in range(1, rules.VOLUME_REFERENCE_HOURS + 1):
         slots = grid.last(rules.STEPS_PER_HOUR, grid.end - timedelta(hours=index))
-        volume, complete = activity.volume_of(slots)
+        volume, complete = (activity.bar_volume_of if by_bars else activity.volume_of)(slots)
         if complete and not all(s.state is State.BEFORE_START for s in slots):
             reference.append(volume)
-    use_bars = not own and bool(facts.bars)
+    use_bars = not own and bool(bars)
     priced = [s for s in hour_slots if s.close is not None]
     if use_bars:
         shown = [s.bar for s in hour_slots if s.bar is not None]
@@ -314,8 +333,8 @@ def evaluate(facts: Facts, context: Context, as_of: datetime) -> Evaluation:
         liquidity_age=None if liquidity_at is None else (as_of - liquidity_at).total_seconds(),
         steps=steps,
         hours=hours,
-        volume_1h=volume_1h,
-        volume_1h_complete=complete_1h,
+        volume_1h=bars_1h if by_bars else volume_1h,
+        volume_1h_complete=complete_1h or by_bars,
         reference_hours=reference,
         top3_share=top3,
         participants=participants,
@@ -353,7 +372,7 @@ def evaluate(facts: Facts, context: Context, as_of: datetime) -> Evaluation:
         pools=facts.pools,
         main_pool_share=facts.main_pool_share,
         turnover=turnover,
-        on_curve=pool_only is facts.readings,
+        on_curve=pool_only is readings,
     )
     shape = classes.pattern(
         figures,
@@ -363,11 +382,17 @@ def evaluate(facts: Facts, context: Context, as_of: datetime) -> Evaluation:
     )
 
     # --- stage and need -------------------------------------------------------------------
-    liquidity_quote = None if reading is None else quote_units(reading.value)
+    liquidity_quote = (
+        quote_units(reading.value)
+        if reading is not None and reading.quote_mint == quote_mint
+        else None
+    )
+    # Only the own observation ends a slot; a directory's quiet interval does not.
+    watched = [c for c in coverage if c.basis != "DIRECTORY"]
     last_trade = max(times, default=None)
     silent_looks = sum(
         1
-        for start, _ in activity.merged((c.start, c.end) for c in coverage)
+        for start, _ in activity.merged((c.start, c.end) for c in watched)
         if last_trade is None or start > last_trade
     )
     first_look = min([*(c.start for c in coverage), *looked, *times], default=None)
@@ -382,7 +407,7 @@ def evaluate(facts: Facts, context: Context, as_of: datetime) -> Evaluation:
             seconds_since_first_look=None
             if first_look is None
             else (as_of - first_look).total_seconds(),
-            ended_silent_seconds=_silent_end(coverage, times),
+            ended_silent_seconds=_silent_end(watched, times),
             liquidity_quote=liquidity_quote,
             active_steps=seen.active,
             rediscovered=rediscovered,
@@ -417,7 +442,7 @@ def evaluate(facts: Facts, context: Context, as_of: datetime) -> Evaluation:
     values: dict[str, Any] = {
         "last_observed_at": last_observed,
         "last_trade_at": last_trade,
-        "quote_mint": quote_mint if trades or facts.readings else None,
+        "quote_mint": quote_mint if trades or readings else None,
         "liquidity_raw": None if reading is None else reading.value,
         "liquidity_quote": liquidity_quote,
         "liquidity_usd": liquidity_usd,
@@ -442,12 +467,17 @@ def evaluate(facts: Facts, context: Context, as_of: datetime) -> Evaluation:
         "seen_end": seen_end,
         "seen_active": seen.active if seen_slots else None,
         "seen_unknown": seen.unknown if seen_slots else None,
-        "seen_volume": quote_units(sum(s.quote for s in seen_slots)) if seen_slots else None,
+        "seen_volume": quote_units(seen_volume)
+        if seen_slots and (seen_complete or seen_volume)
+        else None,
         "seen_change": _change(seen_slots),
-        "traders_1h": participants,
-        "traders_24h": len(traders_24h),
-        "observed_wallets": len(observed),
-        "observed_independent": groups.independent(observed, merged),
+        # Nobody recorded in a window without any complete look is unknown, not zero.
+        "traders_1h": participants if participants or complete_1h else None,
+        "traders_24h": len(traders_24h) if traders_24h or complete_24h else None,
+        "observed_wallets": len(observed) if traders_24h or complete_24h else None,
+        "observed_independent": groups.independent(observed, merged)
+        if traders_24h or complete_24h
+        else None,
         "security_verdict": None if newest is None else newest.verdict,
         "security_at": None if newest is None else newest.known_at,
         "risk_level": assessed["level"],
@@ -475,7 +505,13 @@ def evaluate(facts: Facts, context: Context, as_of: datetime) -> Evaluation:
                 "seen": seen.as_dict() if seen_slots else None,
             },
             "windows": counted,
-            "pauses": activity.pauses(trades, coverage, as_of),
+            "pauses": activity.pauses(
+                trades,
+                coverage if whole else [],  # one quiet pool is no pause of the token
+                as_of,
+                [c.at for c in changes]
+                + [t for b in bars for t in (b.start, b.start + rules.STEP)],
+            ),
             "rediscovery_gap_seconds": trade_gap,
             "groups": here,
             "independent_24h": groups.independent(traders_24h, merged),
@@ -490,7 +526,32 @@ def evaluate(facts: Facts, context: Context, as_of: datetime) -> Evaluation:
             "risk": assessed,
             "signals": {"total": facts.signals, "priced": facts.signals_priced},
         },
-        "next_evaluation_at": next_evaluation(last_seen, as_of),
+        "next_evaluation_at": next_evaluation(
+            last_seen,
+            as_of,
+            [
+                # A value with a bounded life is judged again when that ends …
+                *(
+                    [liquidity_at + timedelta(seconds=rules.LIQUIDITY_MAX_AGE)]
+                    if liquidity_usd is not None and liquidity_at is not None
+                    else []
+                ),
+                *(
+                    [fresh_snapshot.observed_at + timedelta(seconds=rules.PRICE_MAX_AGE)]
+                    if fresh_snapshot is not None
+                    else []
+                ),
+                # … and a class with a minimum age when the token reaches it.
+                *(
+                    [
+                        created + timedelta(seconds=limit)
+                        for limit in (rules.OLDER_MIN_AGE, rules.ESTABLISHED_MIN_AGE)
+                    ]
+                    if created is not None and stage != "INDEXED"
+                    else []
+                ),
+            ],
+        ),
     }
     digest = hashlib.sha256(
         json.dumps(
@@ -507,15 +568,17 @@ def evaluate(facts: Facts, context: Context, as_of: datetime) -> Evaluation:
     return Evaluation(values, parts, found, secured, assessed, grid, quote_mint, liquidity, digest)
 
 
-def next_evaluation(last_seen: datetime | None, as_of: datetime) -> datetime | None:
+def next_evaluation(
+    last_seen: datetime | None, as_of: datetime, turns: Sequence[datetime] = ()
+) -> datetime | None:
     """Windows move with the clock: a market observed today is looked at again
-    soon, one of this week hourly, an older one only when something new arrives."""
-    if last_seen is None:
-        return None
-    age = as_of - last_seen
-    if age <= timedelta(hours=26):
-        return as_of + rules.STEP
-    return as_of + timedelta(hours=1) if age <= timedelta(days=8) else None
+    soon, one of this week hourly, an older one when something new arrives or
+    when a stored value turns by time alone (`turns`)."""
+    ahead = [t + timedelta(seconds=1) for t in turns if t >= as_of]
+    age = None if last_seen is None else as_of - last_seen
+    if age is not None and age <= timedelta(days=8):
+        ahead.append(as_of + (rules.STEP if age <= timedelta(hours=26) else timedelta(hours=1)))
+    return min(ahead, default=None)
 
 
 def evaluability(facts: Facts) -> str:

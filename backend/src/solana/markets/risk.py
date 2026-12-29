@@ -27,6 +27,9 @@ ROUND_TRIP_SECONDS: Final = 60
 ROUND_TRIP_TOLERANCE: Final = 0.02
 EQUAL_AMOUNT_MIN: Final = 5
 
+# What the token itself allows. Unread, nothing about its risk can be called "none".
+CRITICAL: Final = frozenset({"MINT_AUTHORITY", "FREEZE_AUTHORITY", "EXTENSIONS"})
+
 NAMES: Final[dict[str, str]] = {
     "MINT_AUTHORITY": "Mint-Berechtigung",
     "FREEZE_AUTHORITY": "Einfrier-Berechtigung",
@@ -343,7 +346,8 @@ def assess(
     strong = [i["key"] for i in found if i["level"] == STRONG]
     hints = [i["key"] for i in found if i["level"] == HINT]
     unknown = [i["key"] for i in found if i["level"] == UNKNOWN]
-    level = STRONG if strong else HINT if hints else UNKNOWN if len(unknown) > 8 else NONE
+    unread = bool(CRITICAL & set(unknown)) or len(unknown) > 8
+    level = STRONG if strong else HINT if hints else UNKNOWN if unread else NONE
     return {
         "level": level,
         "strong": strong,

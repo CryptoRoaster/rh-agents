@@ -16,5 +16,5 @@ exec /usr/bin/env -i HOME="$HOME" PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/
     set -a; source "$0"; set +a
     exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" \
       SOLANA_WALLET_DATABASE_URL="$SOLANA_WALLET_DATABASE_URL" \
-      uv run --locked --offline python -m src.markets.geckoterminal.solana_port serve --stop-file "$1"
+      uv run --locked --offline python ../ops/market-intelligence/serve.py serve --stop-file "$1"
   ' "$1" "$stop"

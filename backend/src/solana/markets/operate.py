@@ -107,6 +107,7 @@ async def switch(
             "terms_confirmed": terms_confirmed,
         }
     async with sessions.begin() as session:
+        await store.lock_state(session, KEY, {}, now)
         before = await activation(session)
         log = await store.get_state(session, LOG_KEY) or []
         await store.set_state(session, LOG_KEY, [*log, {"part": part, **entry}][-50:], now)
@@ -126,6 +127,7 @@ async def take_request(sessions: async_sessionmaker[AsyncSession], now: datetime
         if state_of(document, "directory") != "ACTIVE":
             return False
         limit = min(int(document["directory"].get("day_requests") or 0), MAX_DAY_REQUESTS)
+        await store.lock_state(session, DAYS_KEY, {}, now)  # two callers count one by one
         days = dict(await store.get_state(session, DAYS_KEY) or {})
         today = now.date().isoformat()
         used = int(days.get(today, 0))

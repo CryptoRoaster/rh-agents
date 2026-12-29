@@ -16,7 +16,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.markets import rules, store
@@ -184,6 +184,13 @@ async def from_pools(sessions: async_sessionmaker[AsyncSession], now: datetime) 
                     "is_fixture": r.is_fixture,
                 },
                 ["chain", "pool"],
+                keep=(
+                    "created_at",
+                    "created_basis",
+                    "quote_symbol",
+                    "source_key",
+                    "first_known_at",
+                ),
             )
             await store.insert_new(
                 session,
@@ -211,10 +218,35 @@ async def from_pools(sessions: async_sessionmaker[AsyncSession], now: datetime) 
             touched.append(r.mint)
         if touched:
             await _count_pools(session, touched)
+            await main_pool(session, touched)  # a larger pool a directory knows stays the market
             await mark_due(session, touched, now)
             newest = max(utc(r.updated_at) for r in rows)
             await store.set_checkpoint(session, "pools", newest, now)
     return touched
+
+
+async def main_pool(session: AsyncSession, mints: Iterable[str]) -> None:
+    """The token's market is its most liquid pool; the pool age is that pool's age."""
+    for mint in sorted(set(mints)):
+        rows = (
+            await session.execute(
+                select(m.pools).where(m.pools.c.chain == rules.CHAIN, m.pools.c.mint == mint)
+            )
+        ).all()
+        stated = [r for r in rows if r.liquidity_usd is not None]
+        if not stated:
+            continue
+        best = max(stated, key=lambda r: (r.liquidity_usd, r.pool))
+        await session.execute(
+            update(m.markets)
+            .where(m.markets.c.chain == rules.CHAIN, m.markets.c.mint == mint)
+            .values(
+                pool=best.pool,
+                venue=best.venue,
+                pool_created_at=best.created_at,
+                pool_created_basis=best.created_basis,
+            )
+        )
 
 
 async def _count_pools(session: AsyncSession, mints: Iterable[str]) -> None:
@@ -241,7 +273,13 @@ async def mark_due(session: AsyncSession, mints: Iterable[str], now: datetime) -
             .where(
                 m.markets.c.chain == rules.CHAIN, m.markets.c.mint.in_(names[start : start + 500])
             )
-            .values(next_evaluation_at=now)
+            # One that waits longer keeps its place in the queue.
+            .values(
+                next_evaluation_at=case(
+                    (m.markets.c.next_evaluation_at < now, m.markets.c.next_evaluation_at),
+                    else_=now,
+                )
+            )
         )
 
 

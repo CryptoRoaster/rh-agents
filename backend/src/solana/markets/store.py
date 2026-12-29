@@ -42,15 +42,26 @@ async def insert_new(
 
 
 async def upsert(
-    session: AsyncSession, table: Any, row: Mapping[str, Any], keys: Sequence[str]
+    session: AsyncSession,
+    table: Any,
+    row: Mapping[str, Any],
+    keys: Sequence[str],
+    keep: Sequence[str] = (),
 ) -> None:
+    """`keep`: columns a known row keeps, because this source says less about them."""
     statement = _insert(session, table).values(**row)
-    changed = {k: statement.excluded[k] for k in row if k not in keys}
+    changed = {k: statement.excluded[k] for k in row if k not in keys and k not in keep}
     await session.execute(statement.on_conflict_do_update(index_elements=list(keys), set_=changed))
 
 
 async def get_state(session: AsyncSession, key: str) -> Any:
     return (await session.execute(select(m.state.c.value).where(m.state.c.key == key))).scalar()
+
+
+async def lock_state(session: AsyncSession, key: str, empty: Any, now: datetime) -> None:
+    """Holds one state row until the transaction ends: read, change and write are one step."""
+    await insert_new(session, m.state, [{"key": key, "value": empty, "updated_at": now}], ["key"])
+    await session.execute(select(m.state.c.key).where(m.state.c.key == key).with_for_update())
 
 
 async def set_state(session: AsyncSession, key: str, value: Any, now: datetime) -> None:

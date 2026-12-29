@@ -1,7 +1,9 @@
 """The Market Intelligence as a process: recovery, revocation, STOP, port, commands. SYNTHETIC."""
 
 import asyncio
+import contextlib
 import json
+import os
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from decimal import Decimal
@@ -14,7 +16,17 @@ from sqlalchemy.exc import OperationalError
 
 from src.markets.geckoterminal import solana_port
 from src.markets.geckoterminal.errors import RateLimitError
-from src.solana.markets import cli, measure, money, operate, runner, service, store, views
+from src.solana.markets import (
+    cli,
+    directory,
+    measure,
+    money,
+    operate,
+    runner,
+    service,
+    store,
+    views,
+)
 from src.solana.markets import sql as m
 from src.solana.wallets import sql as t
 from tests.solana import market_support as ms
@@ -27,9 +39,16 @@ async def db(tmp_path: Path) -> AsyncIterator[Any]:
         yield sessions
 
 
-async def allow(db: Any, enabled: bool = True) -> None:
+async def allow(db: Any, enabled: bool = True, part: str = "service", **values: Any) -> None:
     await operate.switch(
-        db, "service", enabled=enabled, operator="test", now=NOW, confirm=operate.DIGEST
+        db,
+        part,
+        enabled=enabled,
+        operator="test",
+        now=NOW,
+        confirm=operate.DIGEST,
+        terms_confirmed=True,
+        **values,
     )
 
 
@@ -95,15 +114,84 @@ async def test_a_stop_file_keeps_it_down(db, tmp_path):
         assert (await session.execute(m.runs.select())).first() is None
 
 
-async def test_the_second_service_leaves_without_touching_the_first(db, monkeypatch):
-    await allow(db)
+async def test_the_second_service_leaves_before_it_sends_or_evaluates_anything(db, monkeypatch):
+    for part in operate.PARTS:
+        await allow(db, part=part)
+    seen: list[int] = []
 
-    async def taken(*_: Any, **__: Any) -> Any:
+    @contextlib.asynccontextmanager
+    async def taken(_: Any, key: int = runner.LOCK_KEY) -> AsyncIterator[Any]:
+        seen.append(key)
         raise runner.AlreadyRunning
+        yield
 
-    monkeypatch.setattr(runner, "run", taken)
+    async def never(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the second service worked")
+
+    monkeypatch.setattr(runner, "single", taken)
+    monkeypatch.setattr(runner, "run", never)
+    monkeypatch.setattr(directory, "cycle", never)
     assert await make(db, asyncio.Event()).run() == "DUPLICATE"
+    assert seen == [service.LOCK_KEY] != [runner.LOCK_KEY]
     assert await memory(db) == {}
+
+
+async def test_an_operator_s_sync_only_delays_the_service(db, monkeypatch):
+    await allow(db)
+    stop, calls = asyncio.Event(), []
+
+    async def busy_once(*_: Any, **__: Any) -> runner.Report:
+        calls.append(1)
+        if len(calls) == 1:
+            raise runner.AlreadyRunning
+        stop.set()
+        return runner.Report()
+
+    monkeypatch.setattr(runner, "run", busy_once)
+    assert await asyncio.wait_for(make(db, stop).run(), 20) == "STOPPED"
+    assert len(calls) == 2
+
+
+async def test_a_service_that_loses_its_lock_takes_it_again_before_it_works(db, monkeypatch):
+    await allow(db)
+    stop, order = asyncio.Event(), []
+
+    @contextlib.asynccontextmanager
+    async def fragile(_: Any, key: int = runner.LOCK_KEY) -> AsyncIterator[Any]:
+        order.append("lock")
+
+        async def held() -> None:
+            if order.count("lock") == 1 and "run" in order:
+                raise OperationalError("SELECT 1", {}, Exception("gone"))
+
+        yield held
+
+    async def once(*_: Any, **__: Any) -> runner.Report:
+        order.append("run")
+        if order.count("run") == 2:
+            stop.set()
+        return runner.Report()
+
+    monkeypatch.setattr(runner, "single", fragile)
+    monkeypatch.setattr(runner, "run", once)
+    assert await asyncio.wait_for(make(db, stop).run(), 20) == "STOPPED"
+    assert order == ["lock", "run", "lock", "run"]
+
+
+@pytest.mark.skipif(not os.environ.get("TEST_DATABASE_URL"), reason="needs PostgreSQL locking")
+async def test_two_services_and_two_callers_are_kept_apart_by_the_database(db):
+    async with runner.single(db, service.LOCK_KEY) as held:
+        await held()
+        with pytest.raises(runner.AlreadyRunning):
+            async with runner.single(db, service.LOCK_KEY):
+                pass
+        async with runner.single(db):  # a pass has its own lock
+            pass
+    await allow(db, part="directory", day_requests=12)
+    granted = await asyncio.gather(*(operate.take_request(db, NOW) for _ in range(20)))
+    assert sum(granted) == 12
+    async with db() as session:
+        assert await operate.requests_today(session, NOW) == 12
 
 
 # --- what the dashboard says about the capture --------------------------------------------------

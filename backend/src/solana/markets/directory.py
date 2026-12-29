@@ -26,6 +26,7 @@ KEY: Final = "directory"
 PAGES_EVERY: Final = timedelta(hours=1)
 BARS_EVERY: Final = timedelta(hours=1)
 REFUSED_REST: Final = timedelta(days=1)
+MISMATCH_REST: Final = timedelta(days=365)  # which token is the base does not change
 BACKOFF: Final = (60, 300, 900, 3_600)
 MIN_BAR_LIQUIDITY: Final = 50_000
 CYCLE_REQUESTS: Final = 4
@@ -97,6 +98,7 @@ async def cycle(
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     requests: int = CYCLE_REQUESTS,
     fixture: bool = False,
+    halted: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
     now = clock()
     async with sessions() as session:
@@ -120,6 +122,9 @@ async def cycle(
                     break
                 if number:
                     await sleep(SPACING_SECONDS)
+                if halted():
+                    report["state"] = "STOPPED"
+                    break
                 if not await operate.take_request(sessions, clock()):
                     report["state"] = "DAY_LIMIT"
                     break
@@ -148,9 +153,13 @@ async def cycle(
                         )
                     except gt.DirectoryContractError as refusal:
                         # This pool alone: it rests a day instead of being asked first forever.
+                        lasting = "BASE_TOKEN_MISMATCH" in str(refusal)
+                        rested = received + (
+                            MISMATCH_REST - REFUSED_REST if lasting else timedelta()
+                        )
                         memory["refused"] = {
                             **{p: memory["refused"][p] for p in _refused(memory, received)},
-                            pool: received.isoformat(),
+                            pool: rested.isoformat(),
                         }
                         report["refused"] = str(refusal)
                         continue

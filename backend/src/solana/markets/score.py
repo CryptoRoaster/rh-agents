@@ -77,9 +77,9 @@ class Inputs:
     liquidity_age: float | None
     steps: Tally
     hours: Tally
-    volume_1h: int
+    volume_1h: float
     volume_1h_complete: bool
-    reference_hours: Sequence[int]  # volumes of the fully observed hours before
+    reference_hours: Sequence[float]  # volumes of the fully observed hours before
     top3_share: float | None
     participants: int  # distinct wallets, 1 h
     independent: int  # after merging conspicuous groups

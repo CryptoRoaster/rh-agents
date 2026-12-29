@@ -1,19 +1,15 @@
 """The one way from the Solana Market Intelligence to a network: GeckoTerminal, bounded.
 
-`src.solana` imports no network module. This entry point hands its command line a
-port factory; the collector calls it only while the operator's `directory`
-activation is in force and counts every request before it is sent. There is no
-retry inside a request, so one counted request is one HTTP attempt.
-
-    python -m src.markets.geckoterminal.solana_port serve
+`src.solana` imports no network module and nothing here imports `src.solana`;
+`ops/market-intelligence/serve.py` joins the two. The collector calls it only
+while the operator's `directory` activation is in force and counts every request
+before it is sent. There is no retry inside a request, so one counted request is
+one HTTP attempt.
 """
 
 from __future__ import annotations
 
-import asyncio
-import os
 import re
-import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Final
@@ -68,13 +64,3 @@ async def open_port(
 ) -> AsyncIterator[SolanaPort]:
     async with GeckoTerminalTransport(settings(), transport=transport) as bounded:
         yield SolanaPort(bounded)
-
-
-def main() -> None:
-    from src.solana.markets import cli
-
-    raise SystemExit(asyncio.run(cli.run(sys.argv[1:], os.environ, port_factory=open_port)))
-
-
-if __name__ == "__main__":
-    main()

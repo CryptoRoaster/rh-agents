@@ -74,7 +74,30 @@ async def context(session: AsyncSession, as_of: datetime) -> Context:
     return Context(money.Prices(prices), hints, frozenset(observed), frozenset(bots))
 
 
+async def parts(session: AsyncSession, mints: Sequence[str], as_of: datetime) -> list[list[str]]:
+    """The batch in parts of at most `MAX_TRADES` trades; a larger market is read alone."""
+    tt = t.trades
+    rows = await session.execute(
+        select(tt.c.mint, func.count().label("trades"))
+        .where(tt.c.chain == CHAIN, tt.c.mint.in_(mints), tt.c.event_time > as_of - rules.HISTORY)
+        .group_by(tt.c.mint)
+    )
+    sizes = {r.mint: int(r.trades) for r in rows}
+    found: list[list[str]] = []
+    room = 0
+    for mint in mints:
+        size = sizes.get(mint, 0)
+        if not found or size > room:
+            found.append([])
+            room = MAX_TRADES
+        found[-1].append(mint)
+        room -= size
+    return found
+
+
 async def facts(session: AsyncSession, mints: Sequence[str], as_of: datetime) -> dict[str, Facts]:
+    """What is known now. `as_of` is the present: the register's own fields (pools,
+    watch state, wallet lists) keep no history, so this never rebuilds a past moment."""
     since = as_of - rules.HISTORY
     found: dict[str, Facts] = {}
     for r in await session.execute(

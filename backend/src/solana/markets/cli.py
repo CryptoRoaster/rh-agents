@@ -13,7 +13,7 @@
     serve        the continuous evaluation; does nothing without its activation
 
 `serve` started from here has no way to a directory. Only
-`python -m src.markets.geckoterminal.solana_port serve` brings one, and it is used
+`ops/market-intelligence/serve.py serve` brings one, and it is used
 only while the `directory` activation is in force.
 """
 
@@ -235,6 +235,8 @@ async def run(
                 stop_file=args.stop_file,
             ).run()
             _print({"ended": ended})
+            if ended == "DUPLICATE":
+                return 4  # no success: launchd tries again once the other one is gone
     except (
         Refused,
         operate.ActivationRefused,

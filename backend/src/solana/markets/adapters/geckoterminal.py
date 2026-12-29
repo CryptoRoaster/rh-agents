@@ -188,9 +188,9 @@ def parse_pools(payload: Any, *, received_at: datetime) -> Page:
     if not isinstance(items, list) or len(items) > PAGE_SIZE:
         raise DirectoryContractError("POOL_LIST_EXPECTED")
     included = {
-        (str(i.get("type")), str(i.get("id"))): _mapping(i.get("attributes") or {})
+        (str(i.get("type")), str(i.get("id"))): i["attributes"]
         for i in body.get("included") or []
-        if isinstance(i, Mapping)
+        if isinstance(i, Mapping) and isinstance(i.get("attributes"), Mapping)
     }
     found: list[Listing] = []
     rejected: list[Rejected] = []
@@ -246,12 +246,12 @@ def _listing(
     if created is not None and created > received_at + CLOCK_TOLERANCE:
         raise _Refused("CREATED_IN_THE_FUTURE", base_mint)
     dex = _related(item, "dex")
-    volumes = attributes.get("volume_usd") or {}
-    counts = attributes.get("transactions") or {}
-    changes = attributes.get("price_change_percentage") or {}
+    volumes = _mapping(attributes.get("volume_usd") or {})
+    counts = _mapping(attributes.get("transactions") or {})
+    changes = _mapping(attributes.get("price_change_percentage") or {})
     windows: dict[str, dict[str, Any]] = {}
     for name in WINDOWS:
-        volume, count = _decimal(volumes.get(name)), counts.get(name) or {}
+        volume, count = _decimal(volumes.get(name)), _mapping(counts.get(name) or {})
         buys, sells = _count(count.get("buys")), _count(count.get("sells"))
         buyers, sellers = _count(count.get("buyers")), _count(count.get("sellers"))
         if flipped:  # the directory counts from its own base token's side

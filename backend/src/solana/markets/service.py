@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from src.solana.markets import directory, integration, operate, runner, segments, store
 
 KEY: Final = "service"
+LOCK_KEY: Final = runner.LOCK_KEY + 1  # one service at a time, held for its whole life
 BACKOFF: Final = (5, 15, 60, 300)
 SEGMENTS_EVERY: Final = timedelta(hours=1)
 HEARTBEAT_STALE: Final = timedelta(minutes=5)
@@ -38,8 +39,6 @@ STATES: Final[dict[str, str]] = {
 
 
 def classify(error: BaseException) -> str:
-    if isinstance(error, runner.AlreadyRunning):
-        return "DUPLICATE"
     return "TRANSIENT" if isinstance(error, TRANSIENT) else "DEFECT"
 
 
@@ -90,7 +89,9 @@ class Service:
     async def cycle(self) -> dict[str, Any]:
         """One round. The directory comes first and fails alone; what it stored is
         evaluated in the same round."""
-        found = await directory.cycle(self.sessions, self.port_factory, clock=self.clock)
+        found = await directory.cycle(
+            self.sessions, self.port_factory, clock=self.clock, halted=self._halted
+        )
         now = self.clock()
         report = await runner.run(
             self.sessions,
@@ -108,16 +109,43 @@ class Service:
             await integration.note_wallets(self.sessions, now=now)
         return {"directory": found, "run": report.as_dict()}
 
+    def _halted(self) -> bool:
+        return self.stop.is_set() or (self.stop_file is not None and self.stop_file.exists())
+
     async def _wait(self, seconds: float) -> None:
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self.stop.wait(), seconds)
 
     async def run(self) -> str:
-        """Until stopped or revoked; returns why it ended."""
+        """Until stopped or revoked; returns why it ended. The lock comes first: a second
+        service sends no request and evaluates nothing. Losing its connection loses the
+        lock, so it is taken again before anything else happens."""
+        while True:
+            try:
+                async with runner.single(self.sessions, LOCK_KEY) as held:
+                    end = await self._serve(held)
+            except runner.AlreadyRunning:
+                return "DUPLICATE"  # the other one keeps its own heartbeat
+            except Exception as error:
+                await self._wait(await self._failed(error))
+                end = None
+            if end is not None:
+                return end
+            if self._halted():
+                return "STOPPED"
+
+    async def _failed(self, error: Exception) -> float:
+        self.failures += 1
+        self.last_error = f"{classify(error)}:{type(error).__name__}"
+        wait = self.backoff[min(self.failures, len(self.backoff)) - 1]
+        with contextlib.suppress(Exception):
+            await self._beat("RECOVERING", retry_in_seconds=wait)
+        return wait
+
+    async def _serve(self, held: Callable[[], Awaitable[None]]) -> str:
         end = "STOPPED"
-        while not self.stop.is_set():
-            if self.stop_file is not None and self.stop_file.exists():
-                break
+        while not self._halted():
+            await held()  # outside the try: without the lock this loop ends
             try:
                 permitted = await self._permitted()
                 if permitted != "ACTIVE":
@@ -129,13 +157,9 @@ class Service:
                 await self._beat("RUNNING", last_cycle=report)
                 wait = self.interval
             except runner.AlreadyRunning:
-                return "DUPLICATE"  # the other one keeps its own heartbeat
+                wait = self.backoff[0]  # an operator's `sync` is at work: next round
             except Exception as error:
-                self.failures += 1
-                self.last_error = f"{classify(error)}:{type(error).__name__}"
-                wait = self.backoff[min(self.failures, len(self.backoff)) - 1]
-                with contextlib.suppress(Exception):
-                    await self._beat("RECOVERING", retry_in_seconds=wait)
+                wait = await self._failed(error)
             await self._wait(wait)
         with contextlib.suppress(Exception):
             await self._beat(end if end in STATES else "STOPPED")

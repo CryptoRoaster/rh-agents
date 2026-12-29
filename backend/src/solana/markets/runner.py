@@ -11,13 +11,13 @@ from __future__ import annotations
 import contextlib
 import time
 import uuid
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Final
 
 from sqlalchemy import and_, case, delete, func, insert, select, text, update
-from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from src.solana.markets import evaluate, load, money, register, risk, rules, score, store
@@ -26,6 +26,7 @@ from src.solana.markets.activity import State
 from src.solana.wallets.research.history import utc
 
 LOCK_KEY: Final = 7_402_026_122_901  # the market runner's own; no other code uses it
+TIMEOUT_STATE: Final = "57014"  # the statement took too long: this data, not the connection
 BATCH: Final = 100
 RETRY: Final = timedelta(minutes=15)
 LAST_RUN: Final = "last_run"
@@ -34,6 +35,10 @@ SUMMARY: Final = "summary"
 
 class AlreadyRunning(RuntimeError):
     """Another pass holds the lock: this one does nothing."""
+
+
+class Unreadable(RuntimeError):
+    """This market's stored data cannot be read; the message is the error's name."""
 
 
 @dataclass
@@ -52,27 +57,40 @@ class Report:
 
 
 @contextlib.asynccontextmanager
-async def single(sessions: async_sessionmaker[AsyncSession]) -> AsyncIterator[None]:
-    """The runner's lock, held on one connection for the whole pass. A session would
-    give its connection back to the pool at the commit, and the lock with it."""
+async def single(
+    sessions: async_sessionmaker[AsyncSession], key: int = LOCK_KEY
+) -> AsyncIterator[Callable[[], Awaitable[None]]]:
+    """A lock of this package, held on one connection: the runner's for a pass, the
+    service's for its whole life. A session would give its connection back to the pool
+    at the commit, and the lock with it. Yields a check that raises once it is lost."""
+
+    async def held() -> None:
+        return None
+
     async with sessions() as session:
         engine = session.bind
     assert isinstance(engine, AsyncEngine)
     if engine.dialect.name != "postgresql":
-        yield  # the light suite's SQLite has one process by construction
+        yield held  # the light suite's SQLite has one process by construction
         return
     async with engine.connect() as connection:
         got = (
-            await connection.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": LOCK_KEY})
+            await connection.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": key})
         ).scalar_one()
         await connection.commit()
         if not got:
             raise AlreadyRunning("MARKET_RUNNER_ALREADY_RUNNING")
-        try:
-            yield
-        finally:
-            await connection.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": LOCK_KEY})
+
+        async def alive() -> None:
+            await connection.execute(text("SELECT 1"))  # fails with the connection, and its lock
             await connection.commit()
+
+        try:
+            yield alive
+        finally:
+            with contextlib.suppress(DBAPIError):  # a lost connection has released it already
+                await connection.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": key})
+                await connection.commit()
 
 
 async def due(session: AsyncSession, now: datetime, limit: int) -> list[str]:
@@ -251,6 +269,33 @@ async def write(
         await store.add_origin(session, mint, "REACTIVATED", as_of)
 
 
+def _of_the_database(error: Exception) -> bool:
+    """A fault every market would meet, so the pass ends instead of blaming them all."""
+    if not isinstance(error, DBAPIError):
+        return False
+    if getattr(error.orig, "sqlstate", None) == TIMEOUT_STATE:
+        return False
+    return error.connection_invalidated or isinstance(error, (OperationalError, InterfaceError))
+
+
+async def _load(
+    sessions: async_sessionmaker[AsyncSession], mints: Sequence[str], as_of: datetime
+) -> tuple[dict[str, evaluate.Facts], dict[str, str]]:
+    """The facts, and the markets whose own data cannot be read: found by halving."""
+    try:
+        async with sessions() as session:
+            return await load.facts(session, mints, as_of), {}
+    except Exception as error:
+        if _of_the_database(error):
+            raise
+        if len(mints) == 1:
+            return {}, {mints[0]: type(error).__name__}
+    half = len(mints) // 2
+    left, broken = await _load(sessions, mints[:half], as_of)
+    right, more = await _load(sessions, mints[half:], as_of)
+    return {**left, **right}, {**broken, **more}
+
+
 async def evaluate_batch(
     sessions: async_sessionmaker[AsyncSession],
     mints: Sequence[str],
@@ -260,8 +305,8 @@ async def evaluate_batch(
     now: datetime,
     report: Report,
 ) -> None:
+    known, unread = await _load(sessions, mints, as_of)
     async with sessions() as session:
-        known = await load.facts(session, mints, as_of)
         table = m.markets
         before = {
             r.mint: dict(r._mapping)
@@ -281,14 +326,16 @@ async def evaluate_batch(
     async with sessions.begin() as session:
         for mint in mints:
             try:
+                if mint in unread:
+                    raise Unreadable(unread[mint])
                 result = evaluate.evaluate(known[mint], context, as_of)
                 async with session.begin_nested():
                     await write(session, mint, result, as_of=as_of, now=now, before=before[mint])
                 done += 1
-            except (OperationalError, InterfaceError):
-                raise  # the database, not the market
             except Exception as error:  # one market never stops the others
-                name = type(error).__name__
+                if _of_the_database(error):
+                    raise
+                name = str(error) if isinstance(error, Unreadable) else type(error).__name__
                 failures.append(name)
                 await session.execute(
                     update(m.markets)
@@ -434,7 +481,10 @@ async def run(
                     mints = await due(session, now, min(BATCH, room))
                 if not mints:
                     break
-                await evaluate_batch(sessions, mints, context, as_of=now, now=now, report=report)
+                async with sessions() as session:
+                    parts = await load.parts(session, mints, now)
+                for part in parts:
+                    await evaluate_batch(sessions, part, context, as_of=now, now=now, report=report)
         except BaseException as failure:
             error, report.state = type(failure).__name__, "FAILED"
             raise

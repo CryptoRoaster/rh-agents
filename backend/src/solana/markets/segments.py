@@ -74,14 +74,16 @@ def segment(age: int | None, past: Past | None, signal_at: datetime) -> str:
 
 
 async def assignments(session: AsyncSession, protocol: str) -> dict[str, tuple[str, str]]:
-    """signal key -> (segment, mint)."""
+    """signal key -> (segment, mint), by evaluations of the rules in force alone."""
     history: dict[str, list[Past]] = defaultdict(list)
-    sh = m.score_history
+    sh, rs = m.score_history, t.research_signals
+    signalled = select(rs.c.mint).where(rs.c.protocol == protocol, rs.c.variant.in_(VARIANTS))
     for r in await session.execute(
-        select(sh.c.mint, sh.c.as_of, sh.c.confirmed_at, sh.c.classes).order_by(sh.c.as_of)
+        select(sh.c.mint, sh.c.as_of, sh.c.confirmed_at, sh.c.classes)
+        .where(sh.c.rules_version == rules.VERSION, sh.c.mint.in_(signalled))
+        .order_by(sh.c.as_of)
     ):
         history[r.mint].append(Past(utc(r.as_of), utc(r.confirmed_at), dict(r.classes)))
-    rs = t.research_signals
     found = {}
     for r in await session.execute(
         select(rs.c.signal_key, rs.c.mint, rs.c.signal_at, rs.c.token_age).where(

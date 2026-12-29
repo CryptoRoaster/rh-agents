@@ -51,6 +51,7 @@ class Trade:
     price: float | None = None  # quote per token after the trade
     slot: int = 0
     signature: str = ""
+    counted: bool = True  # False: in another unit, so its amount is in no sum
 
 
 @dataclass(frozen=True)
@@ -94,7 +95,9 @@ class Slot:
     quote: int = 0
     traders: set[str] = field(default_factory=set)
     covered: float = 0.0
-    trade_covered: float = 0.0
+    trade_covered: float = 0.0  # observed for trades themselves, not only for account states
+    bar_covered: float = 0.0  # a directory's answer speaks for it
+    uncounted: int = 0
     state: State = State.UNOBSERVED
     first: float | None = None
     high: float | None = None
@@ -104,7 +107,12 @@ class Slot:
 
     @property
     def volume_complete(self) -> bool:
-        return self.trade_covered >= rules.STEP.total_seconds() - TOLERANCE
+        full = rules.STEP.total_seconds() - TOLERANCE
+        return self.trade_covered >= full and not self.uncounted
+
+    @property
+    def bar_complete(self) -> bool:
+        return self.bar is not None or self.bar_covered >= rules.STEP.total_seconds() - TOLERANCE
 
 
 @dataclass(frozen=True)
@@ -270,8 +278,12 @@ def build(
     as_of: datetime,
     created_at: datetime | None = None,
     since: datetime | None = None,
+    one_market: bool = True,
 ) -> Grid:
-    """The grid as it could be known at `as_of`: later knowledge is left out."""
+    """The grid as it could be known at `as_of`: later knowledge is left out.
+
+    Every observation follows one curve or one pool. `one_market=False`: the token
+    has more of them, so silence in the observed one is no silence of the token."""
     start_limit = since or as_of - rules.HISTORY
     slots: dict[datetime, Slot] = {}
     prices: list[tuple[datetime, int, float]] = []
@@ -282,7 +294,8 @@ def build(
         slot.trades += 1
         slot.buys += trade.side == "BUY"
         slot.sells += trade.side == "SELL"
-        slot.quote += trade.quote
+        slot.quote += trade.quote if trade.counted else 0
+        slot.uncounted += not trade.counted
         slot.traders.add(trade.trader)
         if trade.price is not None:
             prices.append((trade.at, trade.slot, trade.price))
@@ -296,7 +309,8 @@ def build(
     known = [c for c in coverage if c.known_at <= as_of and c.end > start_limit]
     clipped = [(max(c.start, start_limit), min(c.end, as_of), c.basis) for c in known]
     _spread(slots, merged((a, b) for a, b, _ in clipped), "covered")
-    _spread(slots, merged((a, b) for a, b, basis in clipped if basis != "STATES"), "trade_covered")
+    for basis, name in (("TRADES", "trade_covered"), ("DIRECTORY", "bar_covered")):
+        _spread(slots, merged((a, b) for a, b, kind in clipped if kind == basis), name)
     for bar in bars:
         if bar.known_at > as_of or bar.start < start_limit or bar.start + rules.STEP > as_of:
             continue
@@ -311,7 +325,7 @@ def build(
     for slot in slots.values():
         if slot.trades or slot.changes or slot.bar is not None:
             slot.state = State.ACTIVE
-        elif slot.covered >= full:
+        elif slot.covered >= full and one_market:
             slot.state = State.SILENT
         elif slot.covered > 0:
             slot.state = State.PARTIAL
@@ -319,20 +333,28 @@ def build(
 
 
 def pauses(
-    trades: Sequence[Trade], coverage: Sequence[Coverage], as_of: datetime
+    trades: Sequence[Trade],
+    coverage: Sequence[Coverage],
+    as_of: datetime,
+    signs: Sequence[datetime] = (),
 ) -> dict[str, Any]:
-    """Pauses inside observation (proven) and between recorded trades (an upper bound)."""
+    """Pauses inside observation (proven) and between recorded trades (an upper bound).
+
+    `signs`: moments of proven trading without a recorded trade (account changes,
+    both ends of a directory's bar). They end a pause; they are no trade times."""
     times = sorted(t.at for t in trades if t.known_at <= as_of and t.at <= as_of)
-    periods = merged((c.start, min(c.end, as_of)) for c in coverage if c.known_at <= as_of)
+    known = [c for c in coverage if c.known_at <= as_of]
+    periods = merged((c.start, min(c.end, as_of)) for c in known)
     proven = 0.0
     gaps: list[float] = []
     for start, end in periods:
-        inside = [t for t in times if start <= t <= end]
-        points = [start, *inside, end]
+        points = [start, *sorted(t for t in [*times, *signs] if start <= t <= end), end]
         proven = max(
             proven,
             *(b.timestamp() - a.timestamp() for a, b in zip(points, points[1:], strict=False)),
         )
+    for start, end in merged((c.start, min(c.end, as_of)) for c in known if c.basis == "TRADES"):
+        inside = [t for t in times if start <= t <= end]
         gaps.extend((b - a).total_seconds() for a, b in zip(inside, inside[1:], strict=False))
     between = [(b - a).total_seconds() for a, b in zip(times, times[1:], strict=False)]
     return {
@@ -350,8 +372,15 @@ def volume_of(slots: Sequence[Slot]) -> tuple[int, bool]:
     )
 
 
-def strongest_share(slots: Sequence[Slot], count: int = 3) -> float | None:
-    volumes = sorted((s.quote for s in slots), reverse=True)
+def bar_volume_of(slots: Sequence[Slot]) -> tuple[float, bool]:
+    """The same from a directory's bars, in USD: its largest pool alone."""
+    return sum(s.bar.volume_usd for s in slots if s.bar is not None), all(
+        s.bar_complete or s.state is State.BEFORE_START for s in slots
+    )
+
+
+def strongest_share(volumes: Sequence[float], count: int = 3) -> float | None:
+    volumes = sorted(volumes, reverse=True)
     total = sum(volumes)
     return round(sum(volumes[:count]) / total, 4) if total else None
 

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
-from sqlalchemy import and_, case, false, func, or_, select
+from sqlalchemy import and_, case, false, func, null, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.markets import (
@@ -72,10 +72,15 @@ SORTS: Final[dict[str, Any]] = {
     "age": k.token_created_at,  # reversed below: the older the token, the smaller the date
     "liquidity": k.liquidity_usd,
     "liquidity_quote": k.liquidity_quote,
-    "volume_1h": k.volume_1h,
+    # As the table shows them: where the last hour was not observed, the last observed one.
+    "volume_1h": func.coalesce(k.volume_1h, k.seen_volume),
     "volume_24h": k.volume_24h,
-    "change": k.price_change_1h,
-    "active_1h": k.active_1h,
+    "change": func.coalesce(k.price_change_1h, k.seen_change),
+    "active_1h": case(
+        (k.unknown_1h < rules.STEPS_PER_HOUR, k.active_1h),
+        (k.seen_unknown < rules.STEPS_PER_HOUR, k.seen_active),
+        else_=None,
+    ),
     "active_24h": k.active_24h,
     "seen_active": k.seen_active,
     "wallets": k.observed_wallets,
@@ -448,7 +453,7 @@ async def market_map(
         ("usd", "now"): k.volume_1h_usd,
         ("sol", "now"): k.volume_1h,
         ("sol", "seen"): k.seen_volume,
-        ("usd", "seen"): k.volume_1h_usd,
+        ("usd", "seen"): null(),  # that hour has no dollar value of its own
     }[(unit, basis)]
     async with sessions() as session:
         missing = await ready(session)
@@ -979,6 +984,8 @@ async def series(
                 "volume": volume if volume or whole else None,
                 "volume_complete": whole,
                 "volume_usd": sum(volume_usd) if volume_usd else None,
+                "volume_usd_complete": len(items) == len(found)
+                and all(i.volume_usd is not None or i.state == "SILENT" for i in items),
                 "price": priced[-1].close if priced else None,
                 "price_usd": in_usd[-1].close_usd if in_usd else None,
                 "liquidity": liquid[-1] if liquid else None,
