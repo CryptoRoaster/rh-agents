@@ -15,6 +15,7 @@ import {
 } from "recharts";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { signalsHref } from "@/lib/signals";
 import { apiNote, duration, num, plain, short, when } from "@/lib/cockpit";
 import {
   INTEL_PAGE,
@@ -265,6 +266,10 @@ export function WalletIntelligence() {
             ) : back.startsWith("/solana/market-intelligence") ? (
               <p className="ck-note">
                 <Link href={back}>← Zurück zu Market Intelligence</Link>
+              </p>
+            ) : back.startsWith("/solana/signal-intelligence") ? (
+              <p className="ck-note">
+                <Link href={back}>← Zurück zu Signal Intelligence</Link>
               </p>
             ) : (
               <p className="ck-note">
@@ -889,6 +894,9 @@ function DetailPanel({
                   </Link>{" "}
                   <Link href={`/solana/market-intelligence?wallet=${address}`}>
                     Gehandelte Token in Market Intelligence →
+                  </Link>{" "}
+                  <Link href={signalsHref({ wallet: address })}>
+                    Signale mit dieser Wallet →
                   </Link>
                 </p>
                 <div className="sr">

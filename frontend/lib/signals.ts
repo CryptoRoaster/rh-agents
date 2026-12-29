@@ -53,14 +53,14 @@ export const COLUMN: Record<
   },
   OPEN: {
     name: "Offen",
-    hint: "hypothetische Position",
+    hint: "Ausstieg offen oder ungeklärt",
     color: "#067a63",
     radar: "#35d6b0",
     shape: "square",
   },
   CLOSED: {
     name: "Beendet",
-    hint: "belegt oder ungeklärt",
+    hint: "Ausstieg belegt",
     color: "#7a45c9",
     radar: "#c9a5ff",
     shape: "ring",
@@ -174,6 +174,39 @@ export const REJECTIONS: Record<string, string> = {
   PENDING: "Noch offen",
 };
 
+export const CHECKS: Record<string, string> = {
+  security: "Sicherheitsprüfung",
+  creator: "Creator-Verhalten",
+  program: "Token-Programm",
+  venue: "Handelsplatz",
+  liquidity: "Liquidität",
+  activity: "Handelsaktivität",
+  data: "Datenqualität",
+  manipulation: "Manipulationshinweise",
+  entry: "Einstieg belegbar",
+  exit: "Ausstieg modellierbar",
+  costs: "Kostenrechnung",
+  limits: "Risikogrenzen",
+  history: "Wallet-Vorgeschichte",
+  age: "Token-Alter",
+  liquidity_usd: "Liquidität in USD",
+  hours: "Aktive Stunden",
+  steps: "Aktive Intervalle",
+  groups: "Unabhängige Gruppen",
+  positive: "Positive Vorgeschichte",
+  volume: "Volumenanstieg",
+};
+// The level belongs to a strategy: the filter shows the signals of the strategies on it.
+export const STAGES: Record<string, string> = {
+  INSUFFICIENT_DATA: "Datenbasis reicht nicht",
+  EXPLORATORY: "Explorativ ausgewertet",
+  CANDIDATE: "Kandidat für die Vorwärtsprüfung",
+  FORWARD_TESTING: "Vorwärtsprüfung läuft",
+  VALIDATED: "Vorwärts bestätigt",
+  FAILED: "Nicht bestätigt",
+  DEGRADED: "Nach Bestätigung verschlechtert",
+};
+
 const named = (values: Record<string, string>) => Object.keys(values);
 const KNOWN: Record<string, readonly string[]> = {
   strategy: STRATEGIES,
@@ -187,6 +220,7 @@ const KNOWN: Record<string, readonly string[]> = {
   sample: named(SAMPLE),
   span: named(SPANS),
   rejection: named(REJECTIONS),
+  stage: named(STAGES),
 };
 const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 export const FILTER_KEYS = [
@@ -198,6 +232,23 @@ export const FILTER_KEYS = [
 ];
 export type Filters = Record<string, string>;
 
+// A link to "the signals of X" shows exactly those: every other filter and the
+// open panel go, so no leftover choice silently narrows the result.
+export function only(values: Filters): Record<string, string> {
+  return {
+    ...Object.fromEntries(FILTER_KEYS.map((key) => [key, ""])),
+    signal: "",
+    reiter: "",
+    punkt: "",
+    ansicht: "",
+    ...values,
+  };
+}
+
+export function signalsHref(values: Filters): string {
+  return `/solana/signal-intelligence?${new URLSearchParams(values)}`;
+}
+
 // Only known values count: an edited link never asks for something else.
 export function filtersOf(search: URLSearchParams): Filters {
   const found: Filters = {};
@@ -208,7 +259,8 @@ export function filtersOf(search: URLSearchParams): Filters {
     if (key === "wallet" && !BASE58.test(value)) continue;
     if (key === "reason" && !/^[a-z_]{1,30}$/.test(value)) continue;
     if (key === "watched" && value !== "1") continue;
-    found[key] = key === "q" ? value.slice(0, 44) : value;
+    if (key === "q" && !/^[^\p{C}]+$/u.test(value)) continue;
+    found[key] = key === "q" ? [...value].slice(0, 60).join("") : value;
   }
   return found;
 }
@@ -277,11 +329,12 @@ export function readWatchlist(): string[] {
   return value;
 }
 
-export function toggleWatched(mint: string): void {
+// False when the list is full: nothing the user marked is dropped silently.
+export function toggleWatched(mint: string): boolean {
   const current = readWatchlist();
-  const next = current.includes(mint)
-    ? current.filter((x) => x !== mint)
-    : [mint, ...current].slice(0, WATCH_LIMIT);
+  const on = current.includes(mint);
+  if (!on && current.length >= WATCH_LIMIT) return false;
+  const next = on ? current.filter((x) => x !== mint) : [mint, ...current];
   const text = JSON.stringify(next);
   try {
     window.localStorage.setItem(STORE, text);
@@ -290,6 +343,7 @@ export function toggleWatched(mint: string): void {
     cached = { text: cached.text, value: next };
   }
   listeners.forEach((notify) => notify());
+  return true;
 }
 
 export function onWatchlist(notify: () => void): () => void {
@@ -431,6 +485,8 @@ export interface Item {
   mode: string;
   sample: string;
   is_fixture: boolean;
+  failed: string[]; // the names of the checks not passed
+  qualified: boolean | null;
   signal_at: string;
   valid_until: string | null;
   decided_at: string | null;
@@ -484,6 +540,7 @@ export interface Stage {
   forward?: number;
   development?: number;
   horizons_evaluated?: number;
+  verdicts?: Record<string, string>;
 }
 
 export interface Pipeline {
@@ -648,6 +705,8 @@ export interface Detail {
       status: string;
       mean: number | null;
       low: number | null;
+      high?: number | null;
+      as_of?: string | null;
       cases: number;
       tokens: number;
       unresolved: number;
@@ -686,6 +745,8 @@ export interface Detail {
   };
   same_opportunity: Item[];
   signals_of_token: number;
+  profiles: Record<string, Profile>;
+  profiles_at: string | null;
 }
 
 export interface Scenario {
@@ -706,6 +767,7 @@ export interface Scenario {
   high: number | null;
   conservative: number | null;
   basis: string;
+  scope: string;
   own: Settled;
   options: {
     delays: number[];
@@ -715,7 +777,7 @@ export interface Scenario {
   };
 }
 
-export type RejectedItem = Item & {
+export type RejectedItem = Omit<Item, "failed"> & {
   failed: { key: string; name: string; status: string }[];
   horizons: Record<string, Horizon>;
   result: Settled | null;
@@ -727,6 +789,8 @@ export type Rejected = Omit<Page, "items"> & {
   summary: {
     total: number;
     classes: Record<string, number>;
+    avoided: number;
+    missed: number;
     reasons: { key: string; name: string; count: number }[];
     filters: {
       key: string;
@@ -792,6 +856,7 @@ export interface Performance {
   result: {
     from: string | null;
     until: string | null;
+    truncated?: boolean;
     strategies: Record<StrategyId, Record<SampleId, Summary>>;
   } | null;
   stages: Record<string, Stage>;
@@ -887,6 +952,7 @@ export interface Research {
       >
     >;
     comparisons: {
+      sample: SampleId;
       left: string;
       right: string;
       status: string;
@@ -951,6 +1017,9 @@ export interface Methodology {
     id: string;
     strategy: string;
     rule: string;
+    criterion: string;
+    exclusions: string;
+    evaluated_after_hours: number[];
     minimums: { positions: number; tokens: number; days: number };
   }[];
 }

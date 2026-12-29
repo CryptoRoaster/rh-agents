@@ -7,6 +7,7 @@ import { signed, share, sol } from "@/lib/strategy";
 import {
   CLASSES,
   decimal,
+  only,
   PHASES,
   SAMPLE,
   SECURITY,
@@ -24,7 +25,6 @@ import {
   type Tab,
   type Tally,
 } from "@/lib/signals";
-import { useRead } from "../shell";
 import { Segments } from "../strategy/parts";
 import { Course } from "./charts";
 import {
@@ -35,22 +35,28 @@ import {
   StateBadge,
   StatusBadge,
   StrategyText,
+  useLive,
   WatchButton,
   type Nav,
 } from "./parts";
+import { PREFER, prefer } from "./performance";
 import { VENUE } from "./radar";
 
 // The side panel of one signal: a modal dialog, closed by Escape, the backdrop
 // or the button. Its state is the URL, so a link opens the same signal and tab.
 export function SignalPanel({ signal, nav }: { signal: string; nav: Nav }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const polled = useRead<Answer<Detail>>(signalPath(`signals/${signal}`));
+  const polled = useLive<Answer<Detail>>(signalPath(`signals/${signal}`));
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog || dialog.open) return;
     // jsdom has no showModal; the attribute keeps the content reachable there.
     if (typeof dialog.showModal === "function") dialog.showModal();
     else dialog.setAttribute("open", "");
+    // Closing gives the focus back to the row or point that opened the panel.
+    return () => {
+      if (typeof dialog.close === "function") dialog.close();
+    };
   }, []);
   const close = () => nav.set({ signal: "", reiter: "" });
   return (
@@ -133,13 +139,20 @@ function Content({ tab, detail, nav }: { tab: Tab; detail: Detail; nav: Nav }) {
   return <OverviewTab detail={detail} nav={nav} />;
 }
 
+// When the content of a card was known.
+const KNOWN = {
+  before: ["beim Signal bekannt", "ok"],
+  decided: ["bis zur Entscheidung bekannt", "ok"],
+  after: ["erst danach bekannt", "later"],
+} as const;
+
 function Card({
   title,
   kind,
   children,
 }: {
   title: ReactNode;
-  kind?: "before" | "after";
+  kind?: keyof typeof KNOWN;
   children: ReactNode;
 }) {
   return (
@@ -147,11 +160,8 @@ function Card({
       <header>
         <h2>{title}</h2>
         {kind ? (
-          <span
-            className="si-badge"
-            data-kind={kind === "before" ? "ok" : "later"}
-          >
-            {kind === "before" ? "beim Signal bekannt" : "erst danach bekannt"}
+          <span className="si-badge" data-kind={KNOWN[kind][1]}>
+            {KNOWN[kind][0]}
           </span>
         ) : null}
       </header>
@@ -190,10 +200,10 @@ function Head({ detail }: { detail: Detail }) {
         <Stat label="Erwartung netto">
           <Amount value={signal.expected} />
         </Stat>
-        <Stat label="Untergrenze (90 %)">
+        <Stat label="Unsicherheit (90 %), SOL">
           {expected?.low === null || expected?.low === undefined
             ? "nicht berechenbar"
-            : `${signed(expected.low, 4)} SOL`}
+            : `${signed(expected.low, 4)} bis ${signed(expected.high, 4)}`}
         </Stat>
         <Stat label="Signal">{stamp(signal.signal_at)}</Stat>
         <Stat label="Berechnet">{stamp(detail.computed_at)}</Stat>
@@ -236,7 +246,7 @@ function OverviewTab({ detail, nav }: { detail: Detail; nav: Nav }) {
   const qualified = detail.history.some((x) => x.state === "PAPER_SIGNAL");
   return (
     <>
-      <Card title="Entscheidung" kind="before">
+      <Card title="Entscheidung" kind="decided">
         <p className="si-verdict">
           {decided ? (
             <>
@@ -271,6 +281,7 @@ function OverviewTab({ detail, nav }: { detail: Detail; nav: Nav }) {
         <Row label="Preiswirkung beim Einstieg">
           {share(candidate.execution.impact, 2)}
         </Row>
+        <Row label="Grundlage der Erwartung">{expectedScope(detail)}</Row>
         <Row label="Gültig bis">{stamp(signal.valid_until)}</Row>
         <Row label="Entschieden">
           {stamp(signal.decided_at)}
@@ -282,6 +293,13 @@ function OverviewTab({ detail, nav }: { detail: Detail; nav: Nav }) {
             <li key={text}>{text}</li>
           ))}
         </ul>
+        <button
+          type="button"
+          className="sr-link"
+          onClick={() => nav.set(only({ strategy: signal.strategy }), true)}
+        >
+          Alle Signale der Strategie {signal.strategy}
+        </button>
       </Card>
       <Card title="Kurs vor und nach dem Signal">
         <Course
@@ -362,8 +380,8 @@ function OverviewTab({ detail, nav }: { detail: Detail; nav: Nav }) {
       </Card>
       <Card title="Verlauf der Zustände">
         <ol className="si-history">
-          {detail.history.map((step) => (
-            <li key={step.state}>
+          {detail.history.map((step, index) => (
+            <li key={index}>
               <b>{step.state_name}</b> <span>{stamp(step.at)}</span>
               <small>{step.reason}</small>
             </li>
@@ -395,6 +413,14 @@ function OverviewTab({ detail, nav }: { detail: Detail; nav: Nav }) {
     </>
   );
 }
+
+function expectedScope(detail: Detail): string {
+  const found = detail.decision?.expected;
+  if (!found || found.cases === 0) return "keine früheren Fälle";
+  return `${found.cases} Fälle in ${found.tokens} Token, ${scopeText(found.scope)}`;
+}
+const scopeText = (scope: string) =>
+  scope === "ALL" ? "alle Marktklassen" : (CLASSES[scope] ?? scope);
 
 const EXIT_NAMES: Record<string, string> = {
   T30: "nach 30 s",
@@ -443,6 +469,14 @@ const REASON: Record<string, string> = {
   NONE: "keine Vorgeschichte",
 };
 
+const KIND: Record<string, string> = {
+  ...VENUE,
+  STANDARD: "Standardkurve",
+  MAYHEM: "Mayhem-Kurve",
+  PUMP_AMM_VERIFIED: "belegter PumpSwap-Pool",
+  UNKNOWN: "unbekannt",
+};
+
 // What a check measured, in the unit of its own condition.
 export function measured(gate: Gate): string | null {
   const { key, value } = gate;
@@ -483,7 +517,7 @@ export function measured(gate: Gate): string | null {
     return String(value);
   }
   if (key === "limits") return share(Number(value));
-  if (key === "venue") return VENUE[String(value)] ?? String(value);
+  if (key === "venue") return KIND[String(value)] ?? String(value);
   if (key === "history")
     return value === "POSITIVE" ? "positive Vorgeschichte" : null;
   if (key === "security") return null; // its reason says it
@@ -504,6 +538,10 @@ function Evidence({ detail, nav }: { detail: Detail; nav: Nav }) {
   const number = (key: string) =>
     typeof features[key] === "number" ? (features[key] as number) : null;
   const known = market.market_intelligence?.status;
+  // The group carries the address of one member; alone, that is the wallet itself.
+  const grouped = (group: string) =>
+    candidate.wallets.filter((x) => x.group === group).length > 1;
+  const own = candidate.wallets.filter((x) => detail.profiles[x.address]);
   const back = `/solana/signal-intelligence?signal=${signal.key}&reiter=evidence`;
   return (
     <>
@@ -527,31 +565,21 @@ function Evidence({ detail, nav }: { detail: Detail; nav: Nav }) {
             : `${decimal(number("volume_ratio"), 2)}-fach`}
         </Row>
         <Row label="Größter Käufer">{share(number("top_buyer_share"))}</Row>
-        {known === undefined || known === "UNAVAILABLE" ? (
+        {known === "AVAILABLE" ? null : (
           <p className="sr-muted">
-            Market Intelligence ist hier nicht verfügbar. Ihre Werte fehlen und
-            werden nicht ersetzt.
+            Vor diesem Signal lag keine aktuelle Bewertung aus Market
+            Intelligence vor. Sie fehlt und wird nicht ersetzt.
           </p>
-        ) : (
-          <Link href={`/solana/market-intelligence?token=${signal.mint}`}>
-            Token in Market Intelligence ansehen →
-          </Link>
         )}
+        <p>
+          <Link href={`/solana/market-intelligence?token=${signal.mint}`}>
+            Token in Market Intelligence ansehen (heutiger Stand) →
+          </Link>
+        </p>
         <button
           type="button"
           className="sr-link"
-          onClick={() =>
-            nav.set(
-              {
-                signal: "",
-                reiter: "",
-                ansicht: "",
-                q: signal.mint,
-                column: "",
-              },
-              true,
-            )
-          }
+          onClick={() => nav.set(only({ q: signal.mint }), true)}
         >
           Alle Signale dieses Tokens ({detail.signals_of_token})
         </button>
@@ -593,38 +621,38 @@ function Evidence({ detail, nav }: { detail: Detail; nav: Nav }) {
                       </Link>
                     </td>
                     <td data-label="Vermutete Gruppe" className="sr-mono">
-                      {wallet.group === wallet.address
-                        ? "allein"
-                        : short(wallet.group)}
+                      {!grouped(wallet.group) ? (
+                        "allein"
+                      ) : BASE58.test(wallet.group) ? (
+                        <Link
+                          title={`Bezugswallet der Gruppe: ${wallet.group}`}
+                          href={`/solana/wallets?wallet=${wallet.group}&zurueck=${encodeURIComponent(back)}`}
+                        >
+                          {short(wallet.group)}
+                        </Link>
+                      ) : (
+                        short(wallet.group)
+                      )}
                     </td>
                     <td data-label="Gekauft" className="ck-num">
                       {sol(wallet.bought_lamports, 3)}
                     </td>
                     <td data-label="Fälle davor" className="ck-num">
-                      {wallet.prior_closed}
+                      {wallet.known_then
+                        ? wallet.prior_closed
+                        : "erst später bekannt"}
                     </td>
                     <td data-label="Netto davor" className="ck-num">
-                      {wallet.prior_closed === 0
+                      {wallet.prior_closed === 0 || !wallet.known_then
                         ? "–"
-                        : wallet.known_then
-                          ? signed(wallet.prior_net, 3)
-                          : "erst später bekannt"}
+                        : signed(wallet.prior_net, 3)}
                     </td>
                     <td data-label="Signale">
                       <button
                         type="button"
                         className="sr-link"
                         onClick={() =>
-                          nav.set(
-                            {
-                              signal: "",
-                              reiter: "",
-                              ansicht: "",
-                              wallet: wallet.address,
-                              column: "",
-                            },
-                            true,
-                          )
+                          nav.set(only({ wallet: wallet.address }), true)
                         }
                       >
                         anzeigen
@@ -641,7 +669,60 @@ function Evidence({ detail, nav }: { detail: Detail; nav: Nav }) {
           dokumentierte Hinweise. Sie beweisen keine gemeinsame Person.
         </p>
       </Card>
-      <Card title="Pflichtprüfungen" kind="before">
+      {own.length > 0 ? (
+        <Card title="Profile der Wallets" kind="after">
+          <div className="ck-table-wrap ck-stacked">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Wallet</th>
+                  <th scope="col" className="ck-num">
+                    Positionen
+                  </th>
+                  <th scope="col">Bevorzugt Alter</th>
+                  <th scope="col">Bevorzugt Liquidität</th>
+                  <th scope="col" className="ck-num">
+                    Hält typisch
+                  </th>
+                  <th scope="col">Eigene Ergebnisse</th>
+                </tr>
+              </thead>
+              <tbody>
+                {own.map(({ address }) => {
+                  const profile = detail.profiles[address];
+                  return (
+                    <tr key={address}>
+                      <td data-label="Wallet" className="sr-mono">
+                        {short(address)}
+                      </td>
+                      <td data-label="Positionen" className="ck-num">
+                        {profile.positions}
+                      </td>
+                      <td data-label="Bevorzugt Alter">
+                        {prefer(profile.age)}
+                      </td>
+                      <td data-label="Bevorzugt Liquidität">
+                        {prefer(profile.liquidity)}
+                      </td>
+                      <td data-label="Hält typisch" className="ck-num">
+                        {span(profile.hold)}
+                      </td>
+                      <td data-label="Eigene Ergebnisse">
+                        {PREFER[profile.stability] ?? "unbekannt"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <p className="sr-muted">
+            Stand {stamp(detail.profiles_at)}, über alle aufgezeichneten
+            Positionen. Nicht Teil der Entscheidung.
+          </p>
+        </Card>
+      ) : null}
+      <Card title="Pflichtprüfungen" kind="decided">
         <ul className="si-gates">
           {(decision?.gates ?? []).map((gate) => (
             <li key={gate.key}>
@@ -661,7 +742,7 @@ function Evidence({ detail, nav }: { detail: Detail; nav: Nav }) {
           ))}
         </ul>
       </Card>
-      <Card title="Zusammensetzung des Scores" kind="before">
+      <Card title="Zusammensetzung des Scores" kind="decided">
         {(decision?.components ?? []).map((part) => (
           <details key={part.key} className="si-component">
             <summary>
@@ -721,6 +802,7 @@ function Evidence({ detail, nav }: { detail: Detail; nav: Nav }) {
   );
 }
 
+const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const DELAYS = [5, 15, 30, 60, 120] as const;
 const SIZES = [50_000_000, 100_000_000, 250_000_000, 500_000_000] as const;
 
@@ -729,11 +811,12 @@ function ScenarioTab({ detail }: { detail: Detail }) {
   const [size, setSize] = useState("100000000");
   const [cost, setCost] = useState("standard");
   const [exit, setExit] = useState("T60");
-  const polled = useRead<Answer<Scenario>>(
+  const polled = useLive<Answer<Scenario>>(
     signalPath(
       `signals/${detail.signal.key}/scenario`,
       new URLSearchParams({ delay, size, cost, exit }).toString(),
     ),
+    null,
   );
   return (
     <>
@@ -821,6 +904,7 @@ function ScenarioTab({ detail }: { detail: Detail }) {
               <Row label="Belegte Vergleichsfälle">
                 {data.cases} in {data.tokens} Token
               </Row>
+              <Row label="Vergleichsgruppe">{scopeText(data.scope)}</Row>
               <Row label="Ausstieg ungeklärt / kein Einstieg">
                 {data.unresolved} / {data.no_entry}
               </Row>

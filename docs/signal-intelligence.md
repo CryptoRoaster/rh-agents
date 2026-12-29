@@ -25,9 +25,10 @@ Market Intelligence (contract 1, optional) --------+
 - The store is its own database. No migration of the wallet memory, no lock a
   capture uses, no write to a source. If this part fails, the captures go on.
 - **Market Intelligence** is read through `rh-market-intel-contract/1`
-  (`marketport.py`). It is developed separately. While its tables are missing,
-  another version, or older than 15 minutes, its values are `UNAVAILABLE` and
-  every check that needs them stays `UNKNOWN`. There is no second registry here.
+  (`marketport.py`), as merged with PR #198. Where its tables are missing, have
+  another version, hold no evaluation from before the signal, or one older than 15
+  minutes, the checks that need them stay `UNKNOWN`. There is no second registry
+  here.
 - Every candidate carries its provenance: source, block time, moment it became
   available, moment it was computed.
 
@@ -48,6 +49,9 @@ not false.
 B is also computed on a grid (2, 3, 5 groups; 60 to 900 s), and with the
 conspicuous group counted once, by wallet, or left out. The grid is exploratory.
 
+The grid groups wallets by the relation hints known **today**, not by those known
+at the signal. It compares ways of counting; it proves nothing.
+
 ## From trigger to state
 
 `OBSERVED → UNDER_REVIEW → WAITING_FOR_EVIDENCE → PAPER_SIGNAL → PAPER_OPEN →
@@ -62,6 +66,11 @@ PAPER_CLOSED`, or `REJECTED`, `EXPIRED`, `INVALIDATED`, `UNRESOLVED`.
 - **Expected value** (`expectancy.py`): the mean net result of earlier cases of
   the same strategy that had *ended* before the decision, winners and losers
   alike, with a 90 % interval resampled by token.
+- **Known at the time.** A decision reads only what had become available by then:
+  trades, launch, creator, security readings. Something imported later cannot
+  improve it, and cannot move the entry of a signal that was already decided.
+- **In time.** A signal whose evidence is complete only after `valid_until` is
+  `EXPIRED`, not a paper signal.
 - **Decisions are immutable.** Later evidence adds a row; it never edits one.
 - **Ten agents** (`agents.py`) are fixed rules over the same evidence, not a
   language model. SENTINEL blocks; COMMANDER decides; none of them can release.
@@ -89,14 +98,22 @@ token. The combined portfolio is its own simulation, never the sum.
 ## Statistics
 
 - One case per token and 15 minutes; intervals resample tokens, not signals.
-- Two samples that are never mixed: `secure` (security proven at the signal) and
-  `research` (all).
+- Overlapping cases (shared wallets or groups) form one cluster, however they are
+  connected.
+- Two samples that are never mixed: `secure` (security proven at the moment the
+  entry counts from) and `research` (all).
 - Baselines: no entry, random entry, momentum, unfiltered copying, weak wallets,
   first secure moment. Benjamini-Hochberg over everything looked at.
 - Stages: insufficient data, exploratory, candidate, forward testing, validated,
   failed, degraded. Only the forward sample can validate: 150 positions in 60
-  tokens on 20 days, at most 20 % unresolved, interval above zero. A to C keep the
-  forward sample of Strategy Research; D and E start theirs with `freeze`.
+  tokens on 20 days, at most 20 % unresolved, interval above zero and better than
+  the comparison group of the same span. A to C keep the forward sample of Strategy
+  Research; D and E start theirs with `freeze`.
+- **Planned looks.** D and E are judged 24 h, 7 days and 30 days after the freeze,
+  each time once and stored in `si_verdicts`. Only the last look decides. Only
+  signals that passed every mandatory check and were recorded live count.
+- A hypothesis is identified by the digest of everything that decides it, the rules
+  version included. Changed rules are another hypothesis with its own sample.
 
 ## A change that was made after looking at data
 
@@ -109,6 +126,17 @@ On the recorded copy this changed the picture: with the short window four signal
 had qualified (A 2, B 1, C 1), all four with a loss; with 300 s none qualifies,
 because the five minutes before a signal are rarely proven without a gap. The rule
 was not chosen for its result, but whoever reads the zero should know this.
+
+## Findings of the independent review
+
+Two reviewers read the code without the author's conclusions. What they found and
+what was corrected before the first deployment, each with a regression test in
+`test_signal_review.py` or `solana-signals.test.tsx`: validation counted cases that
+had not passed the checks; it could be repeated until it fitted; security was taken
+from the signal instead of the entry; a live decision could use trades imported
+later; one broken market stopped all others; creator checks passed without proof;
+signals qualified after their validity. In the page: hidden filters, a search that
+swallowed characters, comparisons of mixed samples. `rules.REVISION` is 2 since.
 
 ## Differences from Strategy Research
 

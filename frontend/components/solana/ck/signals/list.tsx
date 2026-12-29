@@ -63,7 +63,22 @@ export function SignalTable({
       aside={<span className="sr-muted">{data.total} Treffer</span>}
     >
       {data.items.length === 0 ? (
-        <div className="sr-empty">Kein Signal passt zu dieser Auswahl.</div>
+        <div className="sr-empty">
+          {data.total === 0 ? (
+            "Kein Signal passt zu dieser Auswahl."
+          ) : (
+            <>
+              Diese Seite gibt es in der Auswahl nicht mehr.{" "}
+              <button
+                type="button"
+                className="sr-link"
+                onClick={() => nav.set({ seite: "" })}
+              >
+                Zur ersten Seite
+              </button>
+            </>
+          )}
+        </div>
       ) : (
         <div className="ck-table-wrap ck-stacked si-table">
           <table>
@@ -238,6 +253,15 @@ export function PipelineView({
                         vor {since(item.signal_at, now)}
                       </span>
                       <span className="si-card-reason">{item.reason_text}</span>
+                      {item.failed.length > 0 ? (
+                        <span className="sr-muted">
+                          Nicht belegt oder nicht bestanden:{" "}
+                          {item.failed.slice(0, 3).join(", ")}
+                          {item.failed.length > 3
+                            ? ` +${item.failed.length - 3}`
+                            : ""}
+                        </span>
+                      ) : null}
                     </button>
                   </li>
                 ))}
@@ -259,7 +283,8 @@ export function PipelineView({
       </div>
       <p className="sr-muted">
         Karten lassen sich nicht verschieben: Der Zustand folgt nur aus den
-        Belegen. Den Verlauf der Zustände zeigt das Signaldetail.
+        Belegen. Den Verlauf der Zustände zeigt das Signaldetail. „Offen“
+        enthält auch Positionen mit ungeklärtem Ausstieg.
       </p>
     </Box>
   );

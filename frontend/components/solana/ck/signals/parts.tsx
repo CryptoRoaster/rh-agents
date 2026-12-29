@@ -9,6 +9,7 @@ import {
   readWatchlist,
   STRATEGY,
   toggleWatched,
+  WATCH_LIMIT,
   type Answer,
   type ColumnId,
   type Filters,
@@ -17,7 +18,8 @@ import {
   type Tab,
   type View,
 } from "@/lib/signals";
-import type { Polled } from "../../use-poll";
+import { useCockpit } from "../shell";
+import { usePoll, type Polled } from "../../use-poll";
 import { Failed, Loading } from "../ui";
 
 export interface Nav {
@@ -32,6 +34,12 @@ export interface Nav {
   get: (key: string) => string;
   // `push` adds a step to the browser history (a panel or view that opens).
   set: (values: Record<string, string>, push?: boolean) => void;
+}
+
+// Read again with the overview, so the lists never contradict the cards above.
+export function useLive<T>(path: string | null, every: number | null = 60_000) {
+  const { version } = useCockpit();
+  return usePoll<T>(path, every, version);
 }
 
 export function useWatchlist(): string[] {
@@ -49,7 +57,10 @@ export function WatchButton({ mint, name }: { mint: string; name: string }) {
       title={on ? "Auf der Merkliste" : "Merken (nur in diesem Browser)"}
       onClick={(event) => {
         event.stopPropagation();
-        toggleWatched(mint);
+        if (!toggleWatched(mint))
+          window.alert(
+            `Die Merkliste ist voll (${WATCH_LIMIT} Token). Bitte zuerst einen Eintrag entfernen.`,
+          );
       }}
     >
       <Star size={17} fill={on ? "currentColor" : "none"} aria-hidden="true" />
@@ -189,20 +200,28 @@ export function Kept<T>({
 }) {
   const [kept, setKept] = useState<Answer<T> | null>(null);
   if (polled.state === "ready" && polled.data !== kept) setKept(polled.data);
-  if (polled.state === "error")
+  // A repeated read that fails keeps the last answer, and says that it is old.
+  const old = polled.state === "error" ? polled.stale : null;
+  if (polled.state === "error" && old === null)
     return <Failed what={what} message={polled.message} />;
-  const data = polled.state === "ready" ? polled.data : kept;
+  const data = polled.state === "ready" ? polled.data : (old ?? kept);
   if (data === null) return <Loading what={what} />;
   if (!data.available)
     return (
       <div className="ck-state" role="status">
-        <strong>Noch keine Signale.</strong> {data.text} Es werden keine
+        <strong>{what} nicht verfügbar.</strong> {data.text} Es werden keine
         Beispielwerte gezeigt.
       </div>
     );
   const busy = polled.state === "loading";
   return (
     <div className="sr-kept" aria-busy={busy} data-busy={busy ? "" : undefined}>
+      {old !== null ? (
+        <p className="sr-muted" role="status">
+          {what}: Aktualisierung fehlgeschlagen. Gezeigt wird der letzte
+          geladene Stand.
+        </p>
+      ) : null}
       {children(data)}
     </div>
   );

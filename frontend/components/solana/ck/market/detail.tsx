@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Check as Tick, Copy, X } from "lucide-react";
+import { signalsHref } from "@/lib/signals";
 import {
   age,
   amount,
@@ -970,6 +971,9 @@ function Priority({ data }: { data: Ready }) {
             href={`/solana/strategy-research?panel=signals:A2&token=${row.mint}`}
           >
             Signale in Strategy Research öffnen →
+          </Link>{" "}
+          <Link href={signalsHref({ q: row.mint })}>
+            Signale in Signal Intelligence öffnen →
           </Link>
         </p>
       </section>

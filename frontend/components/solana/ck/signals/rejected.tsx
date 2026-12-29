@@ -1,5 +1,6 @@
 "use client";
 import { signed, signedShare } from "@/lib/strategy";
+import { num } from "@/lib/cockpit";
 import {
   decimal,
   QUALITY,
@@ -7,6 +8,7 @@ import {
   stamp,
   STATUS,
   tokenName,
+  type Horizon,
   type Rejected,
 } from "@/lib/signals";
 import { Box, Pager } from "../strategy/parts";
@@ -15,16 +17,32 @@ import { Amount, Select, StatusBadge, StrategyText, type Nav } from "./parts";
 const CARDS = [
   ["LOSS_AVOIDED", "Verlust vermieden", "Ergebnis wäre negativ gewesen"],
   ["MISSED", "Möglicherweise verpasst", "positiv, Sicherheit war belegt"],
-  ["REQUIRED", "Fachlich erforderlich", "Sicherheit nicht bestanden"],
+  ["REQUIRED", "Fachlich erforderlich", "Ausschlusskriterium verletzt"],
   ["UNDECIDABLE", "Unentscheidbar", "Ausstieg oder Sicherheit fehlt"],
   ["NO_DATA", "Fehlende Daten", "kein belegter Einstieg"],
 ] as const;
+
+const LATER = [
+  ["300", "5 min"],
+  ["3600", "1 h"],
+  ["86400", "24 h"],
+] as const;
+
+function later(horizons: Record<string, Horizon>): string {
+  const proven = LATER.filter(([key]) => horizons[key]?.status === "PROVEN");
+  return proven.length === 0
+    ? "nicht belegt"
+    : proven
+        .map(([key, text]) => `${text}: ${signedShare(horizons[key].change)}`)
+        .join(" · ");
+}
 
 export function RejectedView({ data, nav }: { data: Rejected; nav: Nav }) {
   const { summary } = data;
   const reasons = Object.fromEntries(
     (summary?.reasons ?? []).map((x) => [x.key, `${x.name} (${x.count})`]),
   );
+  const pending = summary?.classes.PENDING ?? 0;
   return (
     <>
       <div
@@ -42,7 +60,6 @@ export function RejectedView({ data, nav }: { data: Rejected; nav: Nav }) {
             onClick={() =>
               nav.set({
                 rejection: nav.filters.rejection === key ? "" : key,
-                seite: "",
               })
             }
           >
@@ -52,6 +69,62 @@ export function RejectedView({ data, nav }: { data: Rejected; nav: Nav }) {
           </button>
         ))}
       </div>
+      {summary ? (
+        <div className="sr-box si-status">
+          <dl>
+            <div>
+              <dt>Vermiedene Verluste, Summe</dt>
+              <dd>
+                <Amount value={summary.avoided} />
+              </dd>
+            </div>
+            <div>
+              <dt>Möglicherweise verpasst, Summe</dt>
+              <dd>
+                <Amount value={summary.missed} />
+              </dd>
+            </div>
+            <div>
+              <dt>Ergebnis noch offen</dt>
+              <dd>
+                {pending === 0 ? (
+                  "0"
+                ) : (
+                  <button
+                    type="button"
+                    className="sr-link"
+                    onClick={() => nav.set({ rejection: "PENDING" })}
+                  >
+                    {num(pending)}
+                  </button>
+                )}
+              </dd>
+            </div>
+          </dl>
+          <div className="si-chips" role="group" aria-label="Häufigste Gründe">
+            <span className="sr-muted">Häufigste Gründe</span>
+            {summary.reasons.slice(0, 5).map((x) => (
+              <button
+                key={x.key}
+                type="button"
+                aria-pressed={nav.filters.reason === x.key}
+                onClick={() =>
+                  nav.set({
+                    reason: nav.filters.reason === x.key ? "" : x.key,
+                  })
+                }
+              >
+                {x.name} <b>{num(x.count)}</b>
+              </button>
+            ))}
+          </div>
+          <p className="sr-muted">
+            Zählung über den gesamten Bestand, nicht über die Auswahl. Summen:
+            hypothetisches Netto der belegten Fälle bei 0,10 SOL Einsatz.
+            Überlappende Signale eines Tokens zählen einzeln.
+          </p>
+        </div>
+      ) : null}
       <Box
         title="Abgelehnte und abgelaufene Signale"
         aside={
@@ -60,13 +133,15 @@ export function RejectedView({ data, nav }: { data: Rejected; nav: Nav }) {
             all="Alle Gründe"
             value={nav.filters.reason ?? ""}
             options={reasons}
-            onChange={(reason) => nav.set({ reason, seite: "" })}
+            onChange={(reason) => nav.set({ reason })}
           />
         }
       >
         {data.items.length === 0 ? (
           <div className="sr-empty">
-            Keine Ablehnung passt zu dieser Auswahl.
+            {data.total === 0
+              ? "Keine Ablehnung passt zu dieser Auswahl."
+              : "Diese Seite gibt es in der Auswahl nicht mehr. Bitte zurückblättern."}
           </div>
         ) : (
           <div className="ck-table-wrap ck-stacked si-table si-wrap">
@@ -85,7 +160,7 @@ export function RejectedView({ data, nav }: { data: Rejected; nav: Nav }) {
                     Score damals
                   </th>
                   <th scope="col" className="ck-num">
-                    Kurs nach 5 min
+                    Späterer Kurs
                   </th>
                   <th scope="col" className="ck-num">
                     Ergebnis netto
@@ -140,10 +215,8 @@ export function RejectedView({ data, nav }: { data: Rejected; nav: Nav }) {
                     <td data-label="Score damals" className="ck-num">
                       {decimal(item.score)} / {item.possible ?? "–"}
                     </td>
-                    <td data-label="Kurs nach 5 min" className="ck-num">
-                      {item.horizons["300"]?.status === "PROVEN"
-                        ? signedShare(item.horizons["300"].change)
-                        : "nicht belegt"}
+                    <td data-label="Späterer Kurs" className="ck-num">
+                      {later(item.horizons)}
                     </td>
                     <td data-label="Ergebnis netto" className="ck-num">
                       {item.result?.parts ? (

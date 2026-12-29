@@ -1,5 +1,6 @@
 "use client";
 import {
+  only,
   PHASES,
   signalPath,
   STRATEGIES,
@@ -33,6 +34,17 @@ const STATE: Record<string, string> = {
   INVALIDATED: "Vor dem Einstieg trat ein Ausschlussgrund ein.",
 };
 
+const STAGE: Record<string, string> = {
+  INSUFFICIENT_DATA: "Zu wenige belegte Fälle für eine Aussage.",
+  EXPLORATORY: "Ausgewertet, aber nur an bereits bekannten Daten.",
+  CANDIDATE: "An bekannten Daten positiv. Noch kein Beweis.",
+  FORWARD_TESTING: "Die Regel ist eingefroren, neue Fälle werden gesammelt.",
+  VALIDATED:
+    "Der letzte Termin war positiv und besser als die Vergleichsregel. Keine Handelsfreigabe.",
+  FAILED: "Der letzte Termin hat die Regel nicht bestätigt.",
+  DEGRADED: "Nach der Bestätigung wurden die Ergebnisse schlechter.",
+};
+
 const sentence = (text: string) =>
   `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 
@@ -57,7 +69,7 @@ export function MethodView({ nav }: { nav: Nav }) {
                 <button
                   type="button"
                   className="sr-link"
-                  onClick={() => nav.set({ ansicht: "", strategy: id }, true)}
+                  onClick={() => nav.set(only({ strategy: id }), true)}
                 >
                   Zugehörige Signale
                 </button>
@@ -120,9 +132,11 @@ export function MethodView({ nav }: { nav: Nav }) {
             </Box>
             <Box title="Datenqualität und Grenzen">
               <p>
-                „Vollständig“: Das Fenster vor dem Signal ist lückenlos belegt.
-                „Lückenhaft“: Es fehlen Nachrichten oder die Beobachtung begann
-                zu spät. „Nachträglich“: Ein Teil wurde erst später geladen.
+                „Vollständig“: Das Fenster vor dem Signal und, sobald er fällig
+                ist, der Ausstieg sind lückenlos belegt. „Lückenhaft“: Es fehlen
+                Nachrichten, die Beobachtung begann zu spät oder der Ausstieg
+                ist ungeklärt. „Nachträglich“: Ein Teil wurde erst später
+                geladen.
               </p>
               <p>
                 Beobachtet wird eine Auswahl von Märkten, überwiegend neue
@@ -135,18 +149,27 @@ export function MethodView({ nav }: { nav: Nav }) {
               </p>
             </Box>
             <Box title="Validierungsstufen">
-              {Object.values(data.stages).map((name) => (
-                <p key={name} className="si-term">
-                  <b>{name}</b>
+              {Object.entries(data.stages).map(([key, name]) => (
+                <p key={key} className="si-term">
+                  <b>{name}</b> {STAGE[key]}
                 </p>
               ))}
-              <p className="sr-muted">
-                Bestätigen kann nur die Vorwärtsprüfung: Fälle nach dem
-                Einfrieren der Regeln, mindestens{" "}
-                {data.hypotheses[0]?.minimums.positions} Positionen in{" "}
-                {data.hypotheses[0]?.minimums.tokens} Token an{" "}
-                {data.hypotheses[0]?.minimums.days} Tagen.
-              </p>
+              {data.hypotheses[0] ? (
+                <p className="sr-muted">
+                  D und E werden {data.hypotheses[0].evaluated_after_hours[0]}{" "}
+                  Stunden, dann{" "}
+                  {data.hypotheses[0].evaluated_after_hours
+                    .slice(1)
+                    .map((x) => x / 24)
+                    .join(" und ")}{" "}
+                  Tage nach dem Einfrieren je einmal beurteilt. Nur der letzte
+                  Termin entscheidet, mit mindestens{" "}
+                  {data.hypotheses[0].minimums.positions} Positionen in{" "}
+                  {data.hypotheses[0].minimums.tokens} Token an{" "}
+                  {data.hypotheses[0].minimums.days} Tagen. Es zählen nur
+                  Signale, die alle Pflichtprüfungen bestanden haben.
+                </p>
+              ) : null}
             </Box>
           </div>
           <Box title="Pflichtprüfungen und Vergleichsregeln">

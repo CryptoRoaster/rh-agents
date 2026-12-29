@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react";
 import { ratio, share, signed, sol } from "@/lib/strategy";
 import {
   CLASSES,
+  decimal,
   signalPath,
   span,
   stamp,
@@ -19,10 +20,16 @@ import {
 } from "@/lib/signals";
 import { short } from "@/lib/cockpit";
 import Link from "next/link";
-import { useRead } from "../shell";
 import { Box, Segments } from "../strategy/parts";
 import { Curves, Distribution } from "./charts";
-import { Amount, Kept, StrategyMark, StrategyText, type Nav } from "./parts";
+import {
+  Amount,
+  Kept,
+  StrategyMark,
+  StrategyText,
+  useLive,
+  type Nav,
+} from "./parts";
 
 const PERIODS = [
   ["24h", "24 Stunden"],
@@ -76,8 +83,10 @@ export function PerformanceView({ nav }: { nav: Nav }) {
     query.set("since", start);
     query.set("until", end);
   }
-  const polled = useRead<Answer<Performance>>(
+  const polled = useLive<Answer<Performance>>(
     valid ? signalPath("performance", query.toString()) : null,
+    // A stored period is one row; an own period is computed for each request.
+    period === "custom" ? null : 60_000,
   );
   return (
     <>
@@ -194,6 +203,13 @@ function Results({ data, sample }: { data: Performance; sample: SampleId }) {
   ];
   return (
     <>
+      {data.result.truncated ? (
+        <div className="ck-state" role="status">
+          <strong>Nicht vollständig.</strong> Der gewählte Zeitraum enthält mehr
+          Signale, als hier auf einmal gerechnet werden. Bitte einen kürzeren
+          Zeitraum oder „Gesamt“ wählen.
+        </div>
+      ) : null}
       <Box
         title="Fünf Strategien im Vergleich"
         aside={
@@ -339,7 +355,7 @@ const LABELS: Record<string, string> = {
   FOLLOWING_LOSES: "Nachahmen verlor",
   NOT_CONFIRMED: "nicht bestätigt",
 };
-const PREFER: Record<string, string> = {
+export const PREFER: Record<string, string> = {
   UNDER_1H: "unter 1 h",
   UNDER_24H: "unter 24 h",
   OLDER: "ab 24 h",
@@ -353,11 +369,173 @@ const PREFER: Record<string, string> = {
   STABLE_NEGATIVE: "beide Hälften negativ",
   CHANGING: "wechselnd",
 };
-const prefer = (value: Preference | undefined) =>
+export const prefer = (value: Preference | undefined) =>
   value ? (PREFER[value.value] ?? value.value) : "unbekannt";
 
+const MINUTES: Record<string, string> = {
+  "60": "1 min",
+  "180": "3 min",
+  "300": "5 min",
+  "600": "10 min",
+  "900": "15 min",
+};
+const grid = /^B(\d+)_(\d+)_(\w+)$/;
+
+// The rules of B with every required number of buyers, window and way to count the
+// conspicuous group. Looking at all of them is why none may be picked afterwards.
+function Consensus({
+  rows,
+  modes,
+}: {
+  rows: NonNullable<Research["deep"]>["grid"];
+  modes: Record<string, string>;
+}) {
+  return (
+    <Box title="Konsensregeln der Strategie B im Raster">
+      <details>
+        <summary>
+          {rows.length} Varianten,{" "}
+          {rows.filter((x) => (x.low ?? -1) > 0).length} mit Untergrenze über
+          null
+        </summary>
+        <div className="ck-table-wrap ck-stacked">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Käufer</th>
+                <th scope="col">Fenster</th>
+                <th scope="col">Zählweise</th>
+                <th scope="col" className="ck-num">
+                  Signale
+                </th>
+                <th scope="col" className="ck-num">
+                  Belegt
+                </th>
+                <th scope="col" className="ck-num">
+                  Netto je Position
+                </th>
+                <th scope="col" className="ck-num">
+                  Untergrenze (90 %)
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => {
+                const [, buyers, window, mode] = grid.exec(row.variant) ?? [];
+                return (
+                  <tr key={row.variant}>
+                    <td data-label="Käufer">{buyers ?? row.variant}</td>
+                    <td data-label="Fenster">
+                      {MINUTES[window ?? ""] ?? window ?? "–"}
+                    </td>
+                    <td data-label="Zählweise">
+                      {modes[mode ?? ""] ?? mode ?? "–"}
+                    </td>
+                    <td data-label="Signale" className="ck-num">
+                      {row.signals}
+                    </td>
+                    <td data-label="Belegt" className="ck-num">
+                      {row.positions}
+                    </td>
+                    <td data-label="Netto je Position" className="ck-num">
+                      <Amount value={row.mean} />
+                    </td>
+                    <td data-label="Untergrenze" className="ck-num">
+                      {signed(row.low, 4)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </details>
+      <p className="sr-muted">
+        Explorativ, Forschungsreihe ohne Sicherheitsnachweis. Welche Wallets
+        zusammengehören, folgt hier aus den heute bekannten Hinweisen, nicht aus
+        denen zum Zeitpunkt des Signals. Das Raster taugt deshalb zum Vergleich
+        der Zählweisen, nicht als Nachweis.
+      </p>
+    </Box>
+  );
+}
+
+const PART: Record<string, string> = {
+  market: "Marktqualität",
+  wallets: "Wallet-Qualität",
+  consensus: "Unabhängiger Konsens",
+  confirmation: "Marktbestätigung",
+  history: "Strategiehistorie",
+  reward: "Chance und Risiko",
+  execution: "Kosten und Ausführung",
+};
+
+// Does the score order results at all, and which part adds to it?
+function Ablation({ rows }: { rows: NonNullable<Research["ablation"]> }) {
+  const [shown, setShown] = useState<StrategyId>("A");
+  const own = rows[shown];
+  return (
+    <Box
+      title="Trennt der Score gute von schlechten Fällen?"
+      aside={<Pick value={shown} onChange={setShown} />}
+    >
+      {!own || own.score === null ? (
+        <div className="sr-empty">
+          Zu wenige belegte Fälle für diese Strategie.
+        </div>
+      ) : (
+        <>
+          <p>
+            Zusammenhang zwischen Score und späterem Netto:{" "}
+            <b>{decimal(own.score, 2)}</b> aus {own.cases} Fällen. 1 wäre eine
+            perfekte Ordnung, 0 keine, negativ eine verkehrte.
+          </p>
+          <div className="ck-table-wrap ck-stacked">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Komponente</th>
+                  <th scope="col" className="ck-num">
+                    Allein
+                  </th>
+                  <th scope="col" className="ck-num">
+                    Score ohne sie
+                  </th>
+                  <th scope="col" className="ck-num">
+                    Beitrag
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {Object.entries(own.components).map(([key, row]) => (
+                  <tr key={key}>
+                    <td data-label="Komponente">{PART[key] ?? key}</td>
+                    <td data-label="Allein" className="ck-num">
+                      {decimal(row.alone, 2)}
+                    </td>
+                    <td data-label="Score ohne sie" className="ck-num">
+                      {decimal(row.without, 2)}
+                    </td>
+                    <td data-label="Beitrag" className="ck-num">
+                      {decimal(row.gain, 2)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+      <p className="sr-muted">
+        Explorativ. Die Gewichte des Scores werden daraus nicht nachträglich
+        angepasst.
+      </p>
+    </Box>
+  );
+}
+
 function ResearchPart({ sample }: { sample: SampleId }) {
-  const polled = useRead<Answer<Research>>(signalPath("research"));
+  const polled = useLive<Answer<Research>>(signalPath("research"));
   const [shown, setShown] = useState<StrategyId>("A");
   const [factor, setFactor] = useState<(typeof FACTORS)[number][0]>("delay");
   return (
@@ -464,7 +642,10 @@ function ResearchPart({ sample }: { sample: SampleId }) {
                 </table>
               </div>
               <details>
-                <summary>Direkte Unterschiede (Forschungsreihe)</summary>
+                <summary>
+                  Direkte Unterschiede (
+                  {sample === "secure" ? "Sicherheit belegt" : "Forschung"})
+                </summary>
                 <div className="ck-table-wrap">
                   <table>
                     <thead>
@@ -480,27 +661,29 @@ function ResearchPart({ sample }: { sample: SampleId }) {
                       </tr>
                     </thead>
                     <tbody>
-                      {data.deep.comparisons.map((row) => (
-                        <tr key={`${row.left}-${row.right}`}>
-                          <td>
-                            {names[row.left] ?? row.left} gegen{" "}
-                            {names[row.right] ?? row.right}
-                          </td>
-                          <td className="ck-num">
-                            {signed(row.observed ?? null, 4)}
-                          </td>
-                          <td className="ck-num">
-                            {row.status === "COMPUTED"
-                              ? `${signed(row.low, 4)} bis ${signed(row.high, 4)}`
-                              : "nicht berechenbar"}
-                          </td>
-                          <td>
-                            {row.survives_correction
-                              ? "bleibt auffällig"
-                              : "nicht gesichert"}
-                          </td>
-                        </tr>
-                      ))}
+                      {data.deep.comparisons
+                        .filter((row) => row.sample === sample)
+                        .map((row) => (
+                          <tr key={`${row.left}-${row.right}`}>
+                            <td>
+                              {names[row.left] ?? row.left} gegen{" "}
+                              {names[row.right] ?? row.right}
+                            </td>
+                            <td className="ck-num">
+                              {signed(row.observed ?? null, 4)}
+                            </td>
+                            <td className="ck-num">
+                              {row.status === "COMPUTED"
+                                ? `${signed(row.low, 4)} bis ${signed(row.high, 4)}`
+                                : "nicht berechenbar"}
+                            </td>
+                            <td>
+                              {row.survives_correction
+                                ? "bleibt auffällig"
+                                : "nicht gesichert"}
+                            </td>
+                          </tr>
+                        ))}
                     </tbody>
                   </table>
                 </div>
@@ -508,7 +691,12 @@ function ResearchPart({ sample }: { sample: SampleId }) {
                   Besser als eine schlechte Regel heißt nicht profitabel.
                 </p>
               </details>
+              <p className="sr-muted">
+                Gesamter Bestand, unabhängig vom Zeitraum oben.
+              </p>
             </Box>
+            <Consensus rows={data.deep.grid} modes={data.modes} />
+            {data.ablation ? <Ablation rows={data.ablation} /> : null}
             {books ? (
               <Box title="Virtuelle Bücher">
                 <div className="ck-table-wrap ck-stacked">
@@ -574,7 +762,8 @@ function ResearchPart({ sample }: { sample: SampleId }) {
                   </table>
                 </div>
                 <p className="sr-muted">
-                  Je Buch 1 SOL Startkapital und höchstens 10 offene Positionen.
+                  Gesamter Bestand, unabhängig vom Zeitraum oben. Je Buch 1 SOL
+                  Startkapital und höchstens 10 offene Positionen.
                   {sample === "secure"
                     ? " In dieser Reihe zählen nur Signale, die alle Prüfungen bestanden haben."
                     : ""}{" "}

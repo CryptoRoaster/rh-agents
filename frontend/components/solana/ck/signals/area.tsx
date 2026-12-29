@@ -1,9 +1,10 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { RotateCcw, Search } from "lucide-react";
+import { RotateCcw, Search, X } from "lucide-react";
 import { num } from "@/lib/cockpit";
 import {
+  CHECKS,
   CLASSES,
   COLUMN,
   COLUMNS,
@@ -12,13 +13,16 @@ import {
   PHASES,
   PRIORITY,
   QUALITY,
+  REJECTIONS,
   SAMPLE,
   SECURITY,
   signalPath,
   signalQuery,
   since,
   SPANS,
+  STAGES,
   stamp,
+  STATES,
   STRATEGIES,
   STRATEGY,
   TABS,
@@ -31,13 +35,18 @@ import {
   type Rejected,
   type View,
 } from "@/lib/signals";
-import { useCockpit, useRead } from "../shell";
-import { usePoll } from "../../use-poll";
 import { Segments } from "../strategy/parts";
 import { SignalPanel } from "./detail";
 import { PipelineView, SignalTable } from "./list";
 import { MethodView } from "./method";
-import { ColumnMark, Kept, Select, useWatchlist, type Nav } from "./parts";
+import {
+  ColumnMark,
+  Kept,
+  Select,
+  useLive,
+  useWatchlist,
+  type Nav,
+} from "./parts";
 import { PerformanceView } from "./performance";
 import { RadarView } from "./radar";
 import { RejectedView } from "./rejected";
@@ -61,8 +70,13 @@ function useNav(): Nav {
       for (const [key, value] of Object.entries(values))
         if (value) query.set(key, value);
         else query.delete(key);
-      // Another selection starts on its first page.
-      if (Object.keys(values).some((key) => FILTER_KEYS.includes(key)))
+      // Another selection or view starts on its first page.
+      if (
+        !("seite" in values) &&
+        Object.keys(values).some(
+          (key) => key === "ansicht" || FILTER_KEYS.includes(key),
+        )
+      )
         query.delete("seite");
       const next = query.toString();
       const href = next ? `${pathname}?${next}` : pathname;
@@ -107,8 +121,7 @@ function useNow(): number | null {
 export function SignalIntelligence() {
   const nav = useNav();
   const now = useNow();
-  const { version } = useCockpit();
-  const overview = usePoll<Answer<Overview>>(signalPath(""), 60_000, version);
+  const overview = useLive<Answer<Overview>>(signalPath(""));
   // Without a store there is one message, not one per view; the rules can still
   // be read.
   const empty = overview.state === "ready" && !overview.data.available;
@@ -127,7 +140,16 @@ export function SignalIntelligence() {
           options={VIEWS}
           value={nav.view}
           onChange={(view: View) =>
-            nav.set({ ansicht: view === "radar" ? "" : view }, true)
+            nav.set(
+              {
+                ansicht: view === "radar" ? "" : view,
+                // What only one view offers does not act unseen in another.
+                ...(view === "rejected"
+                  ? { column: "", state: "" }
+                  : { rejection: "", reason: "" }),
+              },
+              true,
+            )
           }
         />
       </header>
@@ -170,13 +192,43 @@ function forwardText(data: Overview): string {
   return parts.join(" · ") || "nicht begonnen";
 }
 
+const day = (at: string | null) => stamp(at).slice(0, 10);
+
+// A to C are judged on what came after their own freeze; D and E have none before
+// the permanent recording is released.
+function researchText(data: Overview): string {
+  const starts = new Map<string, string[]>();
+  for (const id of STRATEGIES) {
+    const at = data.stages[id]?.frozen_at;
+    const text = at ? `seit ${day(at)}` : "nicht begonnen";
+    starts.set(text, [...(starts.get(text) ?? []), id]);
+  }
+  return [...starts]
+    .map(([text, ids]) => `${ids.join(", ")} ${text}`)
+    .join(" · ");
+}
+
+function paperText(states: Record<string, number>): string {
+  const n = (key: string) => states[key] ?? 0;
+  const all =
+    n("PAPER_SIGNAL") + n("PAPER_OPEN") + n("PAPER_CLOSED") + n("UNRESOLVED");
+  return all === 0
+    ? "keine Position"
+    : `${num(n("PAPER_OPEN"))} offen, ${num(n("PAPER_CLOSED"))} beendet, ${num(n("UNRESOLVED"))} ungeklärt`;
+}
+
 function Cards({ data, nav, now }: { data: Overview; nav: Nav; now: number }) {
   const count = Object.fromEntries(data.columns.map((x) => [x.key, x.count]));
   const choose = (values: Record<string, string>) => {
     const on = Object.entries(values).every(
       ([k, v]) => (nav.filters[k] ?? "") === v,
     );
-    const cleared: Record<string, string> = { column: "", state: "" };
+    const cleared: Record<string, string> = {
+      column: "",
+      state: "",
+      rejection: "",
+      reason: "",
+    };
     const view: Record<string, string> =
       nav.view === "radar" || nav.view === "pipeline" ? {} : { ansicht: "" };
     nav.set({ ...cleared, ...(on ? {} : values), ...view });
@@ -222,34 +274,42 @@ function Cards({ data, nav, now }: { data: Overview; nav: Nav; now: number }) {
         </div>
         <dl>
           <div>
-            <dt>Laufende Erfassung</dt>
+            <dt>Historischer Bestand</dt>
+            <dd>
+              {num(data.total)} Signale
+              {data.period.from
+                ? `, ${day(data.period.from)} bis ${day(data.period.until)}`
+                : ""}
+            </dd>
+          </div>
+          <div>
+            <dt>Laufende Beobachtung</dt>
             <dd data-tone={running ? "up" : undefined}>{data.service.name}</dd>
+          </div>
+          <div>
+            <dt>Forschungszeitraum</dt>
+            <dd>{researchText(data)}</dd>
+          </div>
+          <div>
+            <dt>Paper-Simulation</dt>
+            <dd>{paperText(data.states)}</dd>
+          </div>
+          <div>
+            <dt>Vorwärtsprüfung</dt>
+            <dd>{forwardText(data)}</dd>
           </div>
           <div>
             <dt>Letzte Berechnung</dt>
             <dd>{stamp(data.last_run?.finished_at)}</dd>
           </div>
           <div>
-            <dt>Neuester Trade der Quelle</dt>
+            <dt>Neuester Trade beim letzten Lauf</dt>
             <dd>
               {data.source?.trade
                 ? `vor ${since(data.source.trade, now)}`
                 : "unbekannt"}
               {data.source?.stale ? " · nicht aktuell" : ""}
             </dd>
-          </div>
-          <div>
-            <dt>Bestand</dt>
-            <dd>
-              {num(data.total)} Signale
-              {data.period.from
-                ? `, ${stamp(data.period.from).slice(0, 10)} bis ${stamp(data.period.until).slice(0, 10)}`
-                : ""}
-            </dd>
-          </div>
-          <div>
-            <dt>Vorwärtsprüfung</dt>
-            <dd>{forwardText(data)}</dd>
           </div>
           <div>
             <dt>Regelversion</dt>
@@ -273,24 +333,49 @@ function Cards({ data, nav, now }: { data: Overview; nav: Nav; now: number }) {
   );
 }
 
+// Filters without an always visible control: whatever acts is also shown.
+const HIDDEN: Record<string, [string, Record<string, string>?]> = {
+  column: [
+    "Zustand",
+    Object.fromEntries(COLUMNS.map((id) => [id, COLUMN[id].name])),
+  ],
+  state: ["Zustand", STATES],
+  phase: ["Marktphase", PHASES],
+  market_class: ["Marktklasse", CLASSES],
+  quality: ["Datenqualität", QUALITY],
+  sample: ["Datenreihe", SAMPLE],
+  stage: ["Validierung", STAGES],
+  rejection: ["Einordnung", REJECTIONS],
+  reason: ["Prüfung nicht bestanden", CHECKS],
+  wallet: ["Wallet"],
+};
+
 function FilterBar({ nav }: { nav: Nav }) {
   const watched = useWatchlist();
   const { filters } = nav;
-  const [text, setText] = useState(filters.q ?? "");
-  const [seen, setSeen] = useState(filters.q ?? "");
-  if ((filters.q ?? "") !== seen) {
-    // The search changed elsewhere (a link, the back button): show that one.
-    setSeen(filters.q ?? "");
-    setText(filters.q ?? "");
+  const query = filters.q ?? "";
+  const [text, setText] = useState(query);
+  const [seen, setSeen] = useState(query);
+  const [sent, setSent] = useState<string | null>(null);
+  if (query !== seen) {
+    setSeen(query);
+    // Our own search arrived: what was typed since then stays. Any other change
+    // (a link, the back button) is shown.
+    if (query === sent) setSent(null);
+    else setText(query);
   }
   const { set } = nav;
   useEffect(() => {
     const wanted = text.trim();
-    if (wanted === seen) return;
-    const id = setTimeout(() => set({ q: wanted }), 300);
+    if (wanted === seen || wanted === sent) return;
+    const id = setTimeout(() => {
+      setSent(wanted);
+      set({ q: wanted });
+    }, 300);
     return () => clearTimeout(id);
-  }, [text, seen, set]);
+  }, [text, seen, sent, set]);
   const active = FILTER_KEYS.filter((key) => filters[key]);
+  const hidden = active.filter((key) => HIDDEN[key]);
   const select = (key: string) => (value: string) => set({ [key]: value });
   return (
     <div
@@ -303,7 +388,7 @@ function FilterBar({ nav }: { nav: Nav }) {
         <input
           type="search"
           value={text}
-          maxLength={44}
+          maxLength={60}
           placeholder="Token oder Mint suchen"
           aria-label="Token oder Mint suchen"
           onChange={(event) => setText(event.target.value)}
@@ -386,6 +471,13 @@ function FilterBar({ nav }: { nav: Nav }) {
             options={SAMPLE}
             onChange={select("sample")}
           />
+          <Select
+            label="Validierung"
+            all="Alle"
+            value={filters.stage ?? ""}
+            options={STAGES}
+            onChange={select("stage")}
+          />
         </div>
       </details>
       {active.length > 0 ? (
@@ -400,10 +492,21 @@ function FilterBar({ nav }: { nav: Nav }) {
           {active.length})
         </button>
       ) : null}
-      {filters.wallet ? (
-        <p className="sr-muted sr-break">
-          Nur Signale mit Wallet {filters.wallet}
-        </p>
+      {hidden.length > 0 ? (
+        <div className="si-chips" role="group" aria-label="Aktive Filter">
+          {hidden.map((key) => (
+            <button
+              key={key}
+              type="button"
+              aria-label={`Filter ${HIDDEN[key][0]} entfernen`}
+              title={filters[key]}
+              onClick={() => set({ [key]: "" })}
+            >
+              {HIDDEN[key][0]}: {HIDDEN[key][1]?.[filters[key]] ?? filters[key]}{" "}
+              <X size={12} aria-hidden="true" />
+            </button>
+          ))}
+        </div>
       ) : null}
     </div>
   );
@@ -433,10 +536,10 @@ const paged = (nav: Nav) => ({
 });
 
 function RadarPart({ nav, now, watched }: PartProps) {
-  const radar = useRead<Answer<Radar>>(
+  const radar = useLive<Answer<Radar>>(
     signalPath("radar", signalQuery(nav.filters, watched, now)),
   );
-  const list = useRead<Answer<Page>>(
+  const list = useLive<Answer<Page>>(
     signalPath(
       "signals",
       signalQuery(nav.filters, watched, now, {
@@ -459,7 +562,7 @@ function RadarPart({ nav, now, watched }: PartProps) {
 }
 
 function PipelinePart({ nav, now, watched }: PartProps) {
-  const polled = useRead<Answer<Pipeline>>(
+  const polled = useLive<Answer<Pipeline>>(
     signalPath("pipeline", signalQuery(nav.filters, watched, now)),
   );
   return (
@@ -470,7 +573,7 @@ function PipelinePart({ nav, now, watched }: PartProps) {
 }
 
 function RejectedPart({ nav, now, watched }: PartProps) {
-  const polled = useRead<Answer<Rejected>>(
+  const polled = useLive<Answer<Rejected>>(
     signalPath(
       "rejected",
       // This view is one column already; a chosen state would only empty it.

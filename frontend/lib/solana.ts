@@ -1154,7 +1154,9 @@ const RESEARCH_QUERY: Record<string, RegExp> = {
 const TIMESTAMP =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/;
 const SIGNAL_QUERY: Record<string, RegExp> = {
-  q: /^[\p{L}\p{N} ._$-]{1,60}$/u,
+  // A token may be called anything; the backend compares it as plain text.
+  q: /^[^\p{C}]{1,60}$/u,
+  stage: /^[A-Z_]{1,30}$/,
   strategy: /^[A-E]$/,
   column: /^(WATCH|REVIEW|SIGNAL|OPEN|CLOSED|REJECTED)$/,
   state: /^[A-Z_]{1,30}$/,

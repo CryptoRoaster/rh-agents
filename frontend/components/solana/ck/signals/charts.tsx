@@ -93,7 +93,7 @@ export function Course({
       <svg
         viewBox={`0 0 ${width} ${height}`}
         role="img"
-        aria-label={`Aufgezeichneter Kursverlauf relativ zum Signal: ${before.length} Trades davor${compact ? "" : `, ${after.length} danach`}`}
+        aria-label={`Aufgezeichneter Kursverlauf relativ zum Signal: ${before.length} Kurspunkte davor${compact ? "" : `, ${after.length} danach`}`}
         onPointerLeave={() => setAt(null)}
         onPointerMove={(event) => {
           const box = event.currentTarget.getBoundingClientRect();
@@ -202,7 +202,7 @@ export function Course({
               : `${span(hover[0])} danach`}
           </>
         ) : compact ? (
-          `Stunde vor dem Signal, ${before.length} aufgezeichnete Trades`
+          `Vor dem Signal, ${before.length} dargestellte Kurspunkte`
         ) : (
           "Weiß: vor dem Signal bekannt. Blau hinterlegt: danach, für die Entscheidung nicht verwendet."
         )}

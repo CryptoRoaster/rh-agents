@@ -6,6 +6,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -30,6 +31,7 @@ from src.solana.signals import (
     scoring,
     service,
     sources,
+    views,
 )
 from src.solana.signals import sql as s
 from src.solana.signals.contracts import State
@@ -339,26 +341,33 @@ async def test_test_data_is_no_evidence_for_a_recorded_signal(pair):  # noqa: F8
     assert not real.rows and not real.open and (marked.rows or marked.open)
 
 
-async def test_a_reading_imported_afterwards_moves_no_entry(pair):  # noqa: F811
-    await fill(pair)
-    async with pair.source.begin() as session:
-        await session.execute(t.market_security.delete())
-    await go(pair)
-    before = await signals_of(pair, s.outcomes.c.key, s.outcomes.c.base_at, s.current.c.state)
-    async with pair.source() as session:
-        mints = (await session.execute(select(t.trades.c.mint).distinct())).scalars().all()
-    from tests.solana.test_strategy_research import _secure
+def test_a_reading_imported_afterwards_moves_no_entry():
+    """The decision had already expired without it: it stays the one that counts."""
+    _, c, _ = d_case()
+    imported = [reading(120)]
+    base = execution.base_moment(c.signal_at, c.available_at)
+    assert runner._start(c, imported, None, LATER) == (at(120), True)  # in time it completes it
+    made = SimpleNamespace(state="EXPIRED", decided_at=c.signal_at + timedelta(seconds=600))
+    assert runner._start(c, imported, made, LATER) == (base, False)
+    signal = SimpleNamespace(state="PAPER_SIGNAL", decided_at=at(120))
+    assert runner._start(c, [], signal, LATER) == (at(120), True)
 
-    await _secure(pair.source, list(mints), T0 + timedelta(seconds=30))
-    async with pair.source.begin() as session:
-        await session.execute(
-            update(t.market_security).values(recorded_at=WHEN + timedelta(hours=1))
-        )
-    later = await go(pair, WHEN + timedelta(hours=2))
-    assert later.changed > 0
-    assert await signals_of(pair, s.outcomes.c.key, s.outcomes.c.base_at, s.current.c.state) == (
-        before
-    )
+
+async def test_a_stored_final_decision_is_not_probed_again(pair, monkeypatch):  # noqa: F811
+    await fill(pair)
+    await go(pair)
+    before = await signals_of(pair, s.outcomes.c.key, s.outcomes.c.base_at)
+    async with pair.store.begin() as session:
+        await session.execute(update(s.outcomes).values(resolved=False))
+        await session.execute(update(s.mints).values(stale=True))
+
+    def never(*_: Any, **__: Any) -> Any:
+        raise AssertionError("decided again")
+
+    monkeypatch.setattr(decide, "decide", never)
+    later = await go(pair, WHEN + timedelta(hours=1))
+    assert later.failed == 0 and later.outcomes > 0
+    assert await signals_of(pair, s.outcomes.c.key, s.outcomes.c.base_at) == before
 
 
 async def test_a_pool_found_later_is_a_change(pair):  # noqa: F811
@@ -527,3 +536,22 @@ def test_without_a_market_record_a_signal_says_so():
 
 
 __all__ = ["NOW", "SOL", "after", "climb", "lead_trigger"]
+
+
+async def test_the_wallet_profiles_of_today_stand_apart_from_the_decision(pair):  # noqa: F811
+    await fill(pair)
+    await go(pair)
+    async with pair.store() as session:
+        rows = (await session.execute(select(s.signals.c.key, s.signals.c.document))).all()
+    key, document = next((k, d) for k, d in rows if d["wallets"])
+    named = document["wallets"][0]["address"]
+    async with pair.store.begin() as session:
+        await session.execute(
+            update(s.results)
+            .where(s.results.c.name == "profiles")
+            .values(value=[{"address": a, "positions": 12} for a in (named, "someone else")])
+        )
+    found = await views.Views(pair.store).detail(key)
+    assert found is not None and found["profiles_at"] is not None
+    assert found["profiles"] == {named: {"address": named, "positions": 12}}
+    assert "profiles" not in found["candidate"] and "profiles" not in (found["decision"] or {})

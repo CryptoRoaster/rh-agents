@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { SignalIntelligence } from "@/components/solana/ck/signals/area";
 import { measured } from "@/components/solana/ck/signals/detail";
+import { priceChange } from "@/components/solana/ck/signals/radar";
 import { berlinDay } from "@/components/solana/ck/signals/performance";
 import {
   filtersOf,
@@ -128,10 +129,11 @@ describe("Proxy der Signalrouten", () => {
     const filters = filtersOf(
       new URLSearchParams(
         "strategy=D&column=REJECTED&market_class=NEW&phase=UPTREND&priority=HIGH" +
-          "&security=PASS&quality=COMPLETE&sample=FORWARD&span=7d&q=abc&watched=1",
+          "&security=PASS&quality=COMPLETE&sample=FORWARD&span=7d&q=abc&watched=1" +
+          "&stage=FORWARD_TESTING",
       ),
     );
-    expect(Object.keys(filters)).toHaveLength(11);
+    expect(Object.keys(filters)).toHaveLength(12);
     const path = signalPath(
       "signals",
       signalQuery(filters, [MINT], NOW, { limit: "25", sort: "score" }),
@@ -171,6 +173,17 @@ describe("Merkliste", () => {
     kept.set(key, JSON.stringify([MINT, 5, "../x"]));
     expect(readWatchlist()).toEqual([MINT]);
     expect(WATCH_LIMIT).toBeLessThanOrEqual(100);
+    const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+    const full = Array.from(
+      { length: WATCH_LIMIT },
+      (_, i) => letters[i % 24] + letters[Math.floor(i / 24)] + "1".repeat(40),
+    );
+    kept.set(key, JSON.stringify(full));
+    // A full list refuses the next token instead of dropping the oldest.
+    expect(toggleWatched(MINT)).toBe(false);
+    expect(readWatchlist()).toEqual(full);
+    expect(toggleWatched(full[0])).toBe(true);
+    expect(toggleWatched(MINT)).toBe(true);
   });
 
   it("fragt bei leerer Liste nicht nach allen Signalen", async () => {
@@ -203,8 +216,13 @@ describe("Radar", () => {
     fireEvent.click(points[1]);
     const chosen = lastUrl(nav.replace).get("punkt");
     expect(chosen).toMatch(/^[0-9a-f]{64}$/);
-    fireEvent.keyDown(points[0], { key: "Enter" });
+    fireEvent.keyDown(points[2], { key: "Enter" });
     expect(lastUrl(nav.replace).get("punkt")).not.toBe(chosen);
+    // The Tab key meets the highest priority first; Enter on the chosen point opens it.
+    const items = recorded.radar.items as { key: string }[];
+    expect(points[0].getAttribute("aria-pressed")).toBe("true");
+    fireEvent.keyDown(points[0], { key: "Enter" });
+    expect(lastUrl(nav.push).get("signal")).toBe(items[0].key);
   });
 });
 
@@ -282,6 +300,133 @@ describe("Seite", () => {
   });
 });
 
+describe("Befunde der Prüfung", () => {
+  const type = (value: string) =>
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value } });
+  const box = () => screen.getByRole<HTMLInputElement>("searchbox").value;
+  const wait = (ms: number) =>
+    act(() => new Promise((done) => setTimeout(done, ms)));
+
+  it("verschluckt beim Tippen keine Leerzeichen und keine Zeichen", async () => {
+    const { rerender } = show();
+    await screen.findByRole("searchbox");
+    type("moon ");
+    await wait(350);
+    nav.query = lastUrl(nav.replace).toString();
+    type("moon c");
+    rerender(<SignalIntelligence />);
+    expect(box()).toBe("moon c");
+    await wait(350);
+    expect(lastUrl(nav.replace).get("q")).toBe("moon c");
+    // The back button shows the search of the address again.
+    nav.query = "q=other";
+    rerender(<SignalIntelligence />);
+    expect(box()).toBe("other");
+  });
+
+  it("sucht auch nach Sonderzeichen", () => {
+    for (const q of ["$PEPE!", "50% + 1", "🚀", "a/b & c"]) {
+      const filters = filtersOf(new URLSearchParams({ q }));
+      const url = target(signalPath("signals", signalQuery(filters, [], NOW)));
+      expect(url?.searchParams.get("q"), q).toBe(q);
+    }
+    expect(filtersOf(new URLSearchParams({ q: "a\u0000b" })).q).toBeUndefined();
+  });
+
+  it("zeigt jeden wirkenden Filter und nimmt ihn einzeln weg", async () => {
+    show("reason=creator&state=UNRESOLVED&stage=FORWARD_TESTING");
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Filter Prüfung nicht bestanden entfernen",
+      }),
+    );
+    const url = lastUrl(nav.replace);
+    expect(url.get("reason")).toBeNull();
+    expect(url.get("state")).toBe("UNRESOLVED");
+    expect(screen.getByText(/Validierung: Vorwärtsprüfung läuft/)).toBeTruthy();
+  });
+
+  it("nimmt beim Wechsel der Ansicht nur dort sichtbare Filter nicht mit", async () => {
+    show("ansicht=rejected&reason=creator&rejection=REQUIRED&seite=4");
+    fireEvent.click(await screen.findByRole("button", { name: "Radar" }));
+    expect(nav.push.mock.lastCall?.[0]).toBe("/solana/signal-intelligence");
+    cleanup();
+    show("state=UNRESOLVED&strategy=B");
+    fireEvent.click(await screen.findByRole("button", { name: "Abgelehnt" }));
+    expect(lastUrl(nav.push).toString()).toBe("strategy=B&ansicht=rejected");
+  });
+
+  it("öffnet die Signale eines Tokens ohne übrig gebliebene Filter", async () => {
+    show(
+      `signal=${FIRST.key}&reiter=evidence&strategy=A&security=PASS&seite=2`,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /Alle Signale dieses Tokens/,
+        hidden: true,
+      }),
+    );
+    expect(lastUrl(nav.push).toString()).toBe(`q=${MINT}`);
+  });
+
+  it("vergleicht Strategien nur innerhalb der gewählten Datenreihe", async () => {
+    const all = recorded.research.deep.comparisons;
+    for (const sample of ["secure", "research"]) {
+      show(`ansicht=performance&reihe=${sample}`);
+      const text = await screen.findByText(/^Direkte Unterschiede/);
+      expect(
+        text.closest("details")!.querySelectorAll("tbody tr"),
+      ).toHaveLength(all.filter((x) => x.sample === sample).length);
+      cleanup();
+    }
+  });
+
+  it("sagt, wenn ein eigener Zeitraum nicht vollständig gerechnet ist", async () => {
+    answers.performance = {
+      ...DATA.performance,
+      result: { ...recorded.performance.result, truncated: true },
+    };
+    show("ansicht=performance&zeitraum=custom&von=2026-12-20&bis=2026-12-28");
+    expect(await screen.findByText("Nicht vollständig.")).toBeTruthy();
+  });
+
+  it("behält bei einem Ausfall den letzten Stand und sagt es", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      show();
+      await screen.findByText("Signal-Radar");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response("", { status: 503 })),
+      );
+      await act(() => vi.advanceTimersByTimeAsync(61_000));
+      expect(
+        screen.getAllByText(/Aktualisierung fehlgeschlagen/).length,
+      ).toBeGreaterThan(1);
+      expect(screen.getByText("Signal-Radar")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("nennt den Kursverlauf vor dem Signal als Zahl mit Zeitraum", () => {
+    expect(
+      priceChange([
+        [-60, -0.5],
+        [0, 0],
+      ]),
+    ).toMatch(/^\+100,0.*in 60 s$/);
+    expect(priceChange([])).toBe("nicht belegt");
+    expect(priceChange([[0, 0]])).toBe("nicht belegt");
+  });
+
+  it("nennt Raster und Score-Probe als explorativ", async () => {
+    show("ansicht=performance");
+    expect(await screen.findByText(/heute bekannten Hinweisen/)).toBeTruthy();
+    expect(screen.getByText(/nicht nachträglich\s+angepasst/)).toBeTruthy();
+  });
+});
+
 describe("Pipeline und Ablehnungen", () => {
   it("hat sechs Spalten in fester Reihenfolge", async () => {
     const { container } = show("ansicht=pipeline");
@@ -325,7 +470,7 @@ describe("Signaldetail", () => {
     await within(dialog).findByText("Entscheidung");
     const box = (title: string) =>
       within(dialog).getByText(title).closest("[data-time]");
-    expect(box("Entscheidung")?.getAttribute("data-time")).toBe("before");
+    expect(box("Entscheidung")?.getAttribute("data-time")).toBe("decided");
     expect(box("Hypothetisches Ergebnis")?.getAttribute("data-time")).toBe(
       "after",
     );

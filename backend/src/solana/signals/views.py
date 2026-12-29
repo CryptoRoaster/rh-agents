@@ -416,7 +416,9 @@ class Views:
                 .select_from(s.current)
                 .where(c.mint == signal.mint, c.rules_version == signal.rules_version)
             )
+            trading = await evaluation.get(session, "profiles")
         document = dict(signal.document)
+        named = {w["address"] for w in document["wallets"]}
         before = document["features"].pop("price_before", [])
         last = decided[-1].document if decided else None
         result: dict[str, Any] | None = None
@@ -473,6 +475,11 @@ class Views:
             "outcome": result,
             "same_opportunity": [item(r) for r in together],
             "signals_of_token": others or 0,
+            # How these wallets trade as known today, never part of the decision.
+            "profiles": {
+                p["address"]: p for p in (trading.value if trading else []) if p["address"] in named
+            },
+            "profiles_at": None if trading is None else _iso(trading.as_of),
             "plan": {
                 "entry": f"{rules.PRIMARY['delay']} s nach dem Signal zum dann belegten Marktstand",
                 "exit": rules.EXITS[rules.PRIMARY["exit"]]["rule"],

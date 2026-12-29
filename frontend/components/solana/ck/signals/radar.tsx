@@ -1,7 +1,7 @@
 "use client";
 import { useMemo } from "react";
 import { ArrowRight } from "lucide-react";
-import { sol } from "@/lib/strategy";
+import { signedShare, sol } from "@/lib/strategy";
 import {
   COLUMN,
   COLUMNS,
@@ -17,7 +17,6 @@ import {
   type Item,
   type Radar as RadarData,
 } from "@/lib/signals";
-import { useRead } from "../shell";
 import { Box } from "../strategy/parts";
 import { Course } from "./charts";
 import {
@@ -27,6 +26,7 @@ import {
   Row,
   StateBadge,
   StrategyText,
+  useLive,
   WatchButton,
   type Nav,
 } from "./parts";
@@ -91,7 +91,8 @@ export function RadarView({
           <path d={`M${-R} 0H${R}M0 ${-R}V${R}`} className="si-radar-axis" />
           <circle r={4} className="si-radar-centre" />
           <circle r={10} className="si-radar-centre-ring" />
-          {[...points].reverse().map(({ item, x, y, label }) => {
+          {/* In order of priority, so the Tab key meets the highest first. */}
+          {points.map(({ item, x, y, label }) => {
             const chosen = item.key === picked.key;
             const column = COLUMN[item.column];
             return (
@@ -161,8 +162,16 @@ export function RadarView({
   );
 }
 
+// The recorded course up to the signal as one number, with the time it covers.
+export function priceChange(before: [number, number][]): string {
+  const first = before[0];
+  const last = before[before.length - 1];
+  if (!first || !last || first[0] === last[0]) return "nicht belegt";
+  return `${signedShare((1 + last[1]) / (1 + first[1]) - 1)} in ${span(last[0] - first[0])}`;
+}
+
 function Preview({ item, nav, now }: { item: Item; nav: Nav; now: number }) {
-  const polled = useRead<Answer<Detail>>(signalPath(`signals/${item.key}`));
+  const polled = useLive<Answer<Detail>>(signalPath(`signals/${item.key}`));
   return (
     <Box
       title={
@@ -185,6 +194,9 @@ function Preview({ item, nav, now }: { item: Item; nav: Nav; now: number }) {
                   signalAt={detail.signal.signal_at}
                   compact
                 />
+                <Row label="Kurs vor dem Signal">
+                  {priceChange(detail.price_before)}
+                </Row>
                 <Row label="Handelsplatz">
                   {VENUE[detail.candidate.market.venue] ??
                     detail.candidate.market.venue}

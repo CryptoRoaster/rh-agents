@@ -489,7 +489,8 @@
 .si-drawer .sr-box[data-time="after"] {
   border-left: 4px solid #8fb0f7;
 }
-.si-drawer .sr-box[data-time="before"] {
+.si-drawer .sr-box[data-time="before"],
+.si-drawer .sr-box[data-time="decided"] {
   border-left: 4px solid #9ed9c7;
 }
 .si-list {
@@ -559,7 +560,9 @@
   font-size: 25px;
 }
 .si-agents > li[data-idle] {
-  opacity: 0.75;
+  background: transparent;
+  border-style: dashed;
+  box-shadow: none;
 }
 
 /* --- performance and method --------------------------------------------------- */
