@@ -262,6 +262,10 @@ export function WalletIntelligence() {
               <p className="ck-note">
                 <Link href={back}>← Zurück zu Strategy Research</Link>
               </p>
+            ) : back.startsWith("/solana/market-intelligence") ? (
+              <p className="ck-note">
+                <Link href={back}>← Zurück zu Market Intelligence</Link>
+              </p>
             ) : (
               <p className="ck-note">
                 <Link href="/solana/strategy-research">
@@ -882,6 +886,9 @@ function DetailPanel({
                     href={`/solana/strategy-research?panel=wallet:${address}`}
                   >
                     In Strategy Research öffnen →
+                  </Link>{" "}
+                  <Link href={`/solana/market-intelligence?wallet=${address}`}>
+                    Gehandelte Token in Market Intelligence →
                   </Link>
                 </p>
                 <div className="sr">
