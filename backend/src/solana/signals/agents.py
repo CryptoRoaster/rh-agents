@@ -50,6 +50,30 @@ VERDICTS: Final[dict[str, str]] = {
 }
 
 
+# How a check's answer reads in a sentence.
+ANSWERS: Final[dict[str, str]] = {
+    "PASS": "bestanden",
+    "REJECTED": "nicht bestanden",
+    "INCOMPLETE": "unvollständig",
+    "STALE": "veraltet",
+    "UNKNOWN": "unbekannt",
+    "NOT_APPLICABLE": "entfällt",
+}
+FLAGS: Final[dict[str, str]] = {
+    "HIGH_VOLATILITY": "starke Schwankung",
+    "LOW_VOLATILITY": "geringe Schwankung",
+    "LIQUIDITY_RISING": "Liquidität steigt",
+    "LIQUIDITY_FALLING": "Liquidität sinkt",
+}
+RECORDS: Final[dict[str, str]] = {
+    "POSITIVE": "positiv",
+    "NOT_POSITIVE": "nicht positiv",
+    "SHORT": "zu kurz",
+    "NONE": "keine Vorgeschichte",
+    "IMPORTED_LATER": "damals nicht bekannt",
+}
+
+
 def _verdict(own: Sequence[Mapping[str, Any]]) -> str:
     states = {g["status"] for g in own}
     if Status.REJECTED in states:
@@ -69,6 +93,10 @@ def _percent(value: float, digits: int = 1) -> str:
     return f"{100 * value:.{digits}f}".replace(".", ",") + " %"
 
 
+def _decimal(value: float) -> str:
+    return f"{value:.1f}".replace(".", ",")
+
+
 def _count(number: int, one: str, many: str) -> str:
     return f"{number} {one if number == 1 else many}"
 
@@ -78,7 +106,6 @@ def judge(
     checks: Sequence[Mapping[str, Any]],
     scored: Mapping[str, Any],
     state: State,
-    reason: str,
     decided_at: datetime,
     valid_until: datetime,
 ) -> list[dict[str, Any]]:
@@ -112,7 +139,7 @@ def judge(
             name,
             verdict,
             why,
-            [f"{g['name']}: {g['status']}" for g in own],
+            [f"{g['name']}: {ANSWERS[g['status']]}" for g in own],
             [g["name"] for g in own if g["status"] in ("UNKNOWN", "INCOMPLETE", "STALE")],
             "BLOCKS" if blocking else "ALLOWS",
         )
@@ -126,15 +153,14 @@ def judge(
     share = c.security.facts.get("top10_share_excl_curve")
     gated(
         "ATLAS",
-        f"Sicherheitsprüfung {c.security.status}"
-        + (f" ({c.security.reasons[0]})" if c.security.reasons else "")
+        f"Sicherheitsprüfung {ANSWERS[c.security.status]}"
         + ("." if share is None else f", Top-10-Anteil {_percent(float(share))}."),
     )
     if c.strategy in rules.WALLET_FREE:
         add("SIGNAL", "NOT_INVOLVED", "Diese Strategie wertet nicht aus, wer handelt.", [])
     else:
         own = [by_key[k] for k in GATES["SIGNAL"] if k in by_key]
-        counts = [f"{w.address[:6]}…: {w.record}" for w in c.wallets[:8]]
+        counts = [f"{w.address[:6]}…: {RECORDS.get(w.record, w.record)}" for w in c.wallets[:8]]
         text = (
             f"{_count(len(c.wallets), 'Wallet', 'Wallets')} in "
             f"{_count(len(c.groups), 'Gruppe', 'vermutlich unabhängigen Gruppen')}. "
@@ -155,7 +181,7 @@ def judge(
         "OPEN" if m.phase == "UNKNOWN" else "OBJECTS" if m.phase == "DOWNTREND" else "NEUTRAL",
         f"Marktphase: {phase}. Ungültig, wenn der Creator verkauft oder eine "
         "Sicherheitsprüfung vor dem Einstieg fehlschlägt.",
-        [phase, *f.get("phase_flags", [])],
+        [phase, *(FLAGS.get(x, x) for x in f.get("phase_flags", []))],
         ["Marktphase"] if m.phase == "UNKNOWN" else [],
     )
     late = round((c.available_at - c.signal_at).total_seconds())
@@ -185,9 +211,13 @@ def judge(
         "FUSE",
         "OBJECTS" if against else "OPEN" if unclear else "SUPPORTS",
         f"{len(passed)} Pflichtprüfungen bestanden, {len(against)} nicht, {len(unclear)} offen. "
-        f"Score {scored['score']} von {scored['possible']}."
+        f"Score {_decimal(scored['score'])} von {scored['possible']}."
         + (" Widerspruch: hoher Score trotz Ausschluss." if conflict else ""),
-        [f"{k['name']}: {k['points']}/{k['of']}" for k in scored["components"] if k["applies"]],
+        [
+            f"{k['name']}: {_decimal(k['points'])} von {k['of']}"
+            for k in scored["components"]
+            if k["applies"]
+        ],
         unclear,
     )
     text = {
@@ -198,7 +228,8 @@ def judge(
         "COMMANDER",
         "SUPPORTS" if state is State.PAPER_SIGNAL else "OBJECTS" if against else "OPEN",
         text,
-        [reason],
+        [f"{g['name']}: {ANSWERS[g['status']]}" for g in checks if g["status"] != Status.PASS][:3]
+        or ["alle Pflichtprüfungen bestanden"],
         influence="DECIDES",
     )
     guards = [by_key[k] for k in GATES["SENTINEL"]]
@@ -206,7 +237,7 @@ def judge(
         "SENTINEL",
         _verdict(guards),
         "Bestehende Grenzen unverändert angewendet. Handelsfreigabe: NOT_GRANTED.",
-        [f"{g['name']}: {g['status']}" for g in guards],
+        [f"{g['name']}: {ANSWERS[g['status']]}" for g in guards],
         [g["name"] for g in guards if g["status"] in ("UNKNOWN", "INCOMPLETE", "STALE")],
         "BLOCKS" if any(g["status"] != Status.PASS for g in guards) else "ALLOWS",
     )

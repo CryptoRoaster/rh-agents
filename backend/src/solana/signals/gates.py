@@ -187,8 +187,8 @@ def common(c: SignalCandidate) -> list[dict[str, Any]]:
             "manipulation",
             clean,
             {"top_buyer_share": top, "round_trip_share": turned},
-            f"kein Käufer über {rules.MAX_BUYER_SHARE:.0%}, höchstens "
-            f"{rules.MAX_ROUND_TRIPS:.0%} Hin-und-her, Fenster lückenlos",
+            f"kein Käufer über {100 * rules.MAX_BUYER_SHARE:.0f} %, höchstens "
+            f"{100 * rules.MAX_ROUND_TRIPS:.0f} % Hin-und-her, Fenster lückenlos",
             at,
             trades,
             ",".join(broken) or (None if f.get("course_proven") else "WINDOW_NOT_PROVEN"),
@@ -222,7 +222,7 @@ def common(c: SignalCandidate) -> list[dict[str, Any]]:
             "costs",
             _tri(cheap),
             e.impact,
-            f"Gebührenstufe bekannt, Preiswirkung höchstens {rules.MAX_IMPACT:.0%}",
+            f"Gebührenstufe bekannt, Preiswirkung höchstens {100 * rules.MAX_IMPACT:.0f} %",
             at,
             trades,
         )
@@ -236,7 +236,8 @@ def common(c: SignalCandidate) -> list[dict[str, Any]]:
             "limits",
             _tri(within),
             share,
-            f"Top-10-Anteil höchstens {rules.MAX_TOP10_SHARE}, Grenzen des Paper-Betriebs",
+            f"Top-10-Anteil höchstens {100 * Decimal(rules.MAX_TOP10_SHARE):.0f} %, "
+            "Grenzen des Paper-Betriebs",
             c.security.provenance.available_at if share is not None else None,
             c.security.provenance.source,
         )
@@ -329,7 +330,7 @@ def own(c: SignalCandidate) -> list[dict[str, Any]]:
                 "volume",
                 _tri(None if ratio is None else ratio >= rules.D["min_volume_ratio"]),
                 ratio,
-                f"mindestens {rules.D['min_volume_ratio']}-faches Volumen der Stunde davor",
+                f"mindestens {rules.D['min_volume_ratio']:g}-faches Volumen der Stunde davor",
                 c.signal_at,
                 "wi_trades",
                 "REFERENCE_NOT_PROVEN" if ratio is None else None,

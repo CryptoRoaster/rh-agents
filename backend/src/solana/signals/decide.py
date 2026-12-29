@@ -282,7 +282,7 @@ def _judge(
         score=scored["score"],
         score_possible=scored["possible"],
         components=scored["components"],
-        agents=agents.judge(seen, checks, scored, state, reason, moment, valid_until),
+        agents=agents.judge(seen, checks, scored, state, moment, valid_until),
         valid_until=valid_until,
         rules_version=rules.VERSION,
         expected={
