@@ -292,7 +292,7 @@ function Pick({
   );
 }
 
-function valueText(row: GridRow, exits: Record<string, string>): string {
+export function valueText(row: GridRow, exits: Record<string, string>): string {
   if (row.factor === "delay") return `${row.value} s`;
   if (row.factor === "size") return `${sol(Number(row.value), 2)} SOL`;
   if (row.factor === "exit")
@@ -307,7 +307,7 @@ function valueText(row: GridRow, exits: Record<string, string>): string {
   );
 }
 
-function Bars({
+export function Bars({
   rows,
 }: {
   rows: {
@@ -342,7 +342,7 @@ function Bars({
   );
 }
 
-const FACTORS = [
+export const FACTORS = [
   ["delay", "Verzögerung"],
   ["size", "Positionsgröße"],
   ["exit", "Haltedauer und Ausstieg"],

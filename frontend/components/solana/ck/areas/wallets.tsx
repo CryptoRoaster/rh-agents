@@ -256,9 +256,6 @@ function Workspace({ summary }: { summary: WalletSummary }) {
   const [selected, setSelected] = useState<string | null>(null);
   return (
     <>
-      <SystemPanel />
-      <OperationPanel />
-      <CapturePanel />
       <WalletIntelligence />
       <EnrichmentPanel />
       <WalletKeyFigures />
@@ -271,6 +268,10 @@ function Workspace({ summary }: { summary: WalletSummary }) {
       <ProofLegend />
       <WalletList selected={selected} onSelect={setSelected} />
       <AnalysisPanel analysis={analysis} />
+      {/* How it runs comes after what it knows. */}
+      <SystemPanel />
+      <OperationPanel />
+      <CapturePanel />
     </>
   );
 }

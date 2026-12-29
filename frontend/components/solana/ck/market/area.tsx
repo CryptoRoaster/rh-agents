@@ -27,6 +27,7 @@ import {
   type Unit,
 } from "@/lib/market";
 import { duration } from "@/lib/cockpit";
+import { SignalMarketTable } from "../hub/signal-markets";
 import { Metric, Segments } from "../strategy/parts";
 import { TABS, TokenPanel, type Tab } from "./detail";
 import { MapFacts, MarketMap, type Colouring } from "./map";
@@ -126,7 +127,8 @@ function useMarketNavigation() {
         : "age") as Colouring,
       unit: query.get("einheit"),
       basis: query.get("bezug"),
-    };
+      stock: query.get("bestand") === "signale" ? "signale" : "",
+    } as const;
   }, [text]);
   const nav: MarketNavigation = {
     ...read,
@@ -324,28 +326,56 @@ export function MarketIntelligence() {
         </section>
       </div>
       <section className="sr-box" aria-labelledby="mi-screener-title">
-        <header>
-          <h2 id="mi-screener-title">
-            Token-Screener{" "}
-            <span className="mi-score">
-              {rows.kept?.available ? count(rows.kept.total) : "–"}
-              {Number.isFinite(compared) ? ` / ${count(compared)}` : ""}
-            </span>
-          </h2>
-          <QuickFilters query={query} watched={watchlist.length} nav={nav} />
-        </header>
-        <Filters query={query} nav={nav} />
-        <Live {...rows} what="Token-Screener">
-          {(data) => (
-            <Rows
-              data={data}
-              query={query}
-              watchlist={watchlist}
-              dollars={dollarsKnown}
-              nav={nav}
-            />
-          )}
-        </Live>
+        <div className="hb-stock">
+          <Segments
+            label="Bestand"
+            options={
+              [
+                ["", "Gesamter Marktbestand"],
+                ["signale", "Nur Märkte mit Signalkandidaten"],
+              ] as const
+            }
+            value={view.stock}
+            onChange={(bestand) => set({ bestand, seite: "" })}
+          />
+        </div>
+        {view.stock === "signale" ? (
+          <>
+            <header>
+              <h2 id="mi-screener-title">Märkte mit Signalkandidaten</h2>
+            </header>
+            <SignalMarketTable onOpen={nav.openToken} />
+          </>
+        ) : (
+          <>
+            <header>
+              <h2 id="mi-screener-title">
+                Token-Screener{" "}
+                <span className="mi-score">
+                  {rows.kept?.available ? count(rows.kept.total) : "–"}
+                  {Number.isFinite(compared) ? ` / ${count(compared)}` : ""}
+                </span>
+              </h2>
+              <QuickFilters
+                query={query}
+                watched={watchlist.length}
+                nav={nav}
+              />
+            </header>
+            <Filters query={query} nav={nav} />
+            <Live {...rows} what="Token-Screener">
+              {(data) => (
+                <Rows
+                  data={data}
+                  query={query}
+                  watchlist={watchlist}
+                  dollars={dollarsKnown}
+                  nav={nav}
+                />
+              )}
+            </Live>
+          </>
+        )}
       </section>
       {view.token ? (
         <TokenPanel

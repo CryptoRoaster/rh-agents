@@ -2,7 +2,6 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Check as Tick, Copy, X } from "lucide-react";
-import { signalsHref } from "@/lib/signals";
 import {
   age,
   amount,
@@ -25,6 +24,7 @@ import {
   type RiskItem,
   type ScorePart,
 } from "@/lib/market";
+import { MarketSignals } from "../hub/linked";
 import { Metric, Segments, Stat, Track } from "../strategy/parts";
 import type { MarketNavigation } from "./area";
 import { Activity, Charts } from "./charts";
@@ -941,6 +941,7 @@ function Priority({ data }: { data: Ready }) {
           </ul>
         ) : null}
       </section>
+      <MarketSignals mint={row.mint} />
       <section className="sr-box">
         <h3>Strategieforschung zu diesem Token</h3>
         <div className="mi-scroll">
@@ -971,9 +972,6 @@ function Priority({ data }: { data: Ready }) {
             href={`/solana/strategy-research?panel=signals:A2&token=${row.mint}`}
           >
             Signale in Strategy Research öffnen →
-          </Link>{" "}
-          <Link href={signalsHref({ q: row.mint })}>
-            Signale in Signal Intelligence öffnen →
           </Link>
         </p>
       </section>

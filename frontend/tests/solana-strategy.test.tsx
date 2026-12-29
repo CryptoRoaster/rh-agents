@@ -377,8 +377,9 @@ describe("Strategy Research", () => {
     nav.query = "delay=5&cost=stress";
     render(<StrategyResearch />);
     await screen.findAllByRole("table");
-    expect(asked[0]).toContain("delay=5");
-    expect(asked[0]).toContain("cost=stress");
+    const research = asked.filter((url) => url.includes("strategy-research"));
+    expect(research[0]).toContain("delay=5");
+    expect(research[0]).toContain("cost=stress");
     fireEvent.change(screen.getByLabelText("Einsatz"), {
       target: { value: "0.5" },
     });
@@ -441,7 +442,11 @@ describe("Strategy Research", () => {
   it("sagt, warum nichts da ist", async () => {
     ANSWERS[""] = { available: false, reason: "PROTOCOL_NOT_FROZEN" };
     render(<StrategyResearch />);
-    expect(await screen.findByText(/PROTOCOL_NOT_FROZEN|nicht/)).toBeTruthy();
+    const said = await screen.findAllByText(/PROTOCOL_NOT_FROZEN|nicht/);
+    // The research itself says it, not only the joint view above it.
+    expect(
+      said.some((node) => node.closest(".hb-strategy, #strategien") === null),
+    ).toBe(true);
     expect(screen.queryByRole("table")).toBeNull();
     ANSWERS[""] = OVERVIEW;
   });

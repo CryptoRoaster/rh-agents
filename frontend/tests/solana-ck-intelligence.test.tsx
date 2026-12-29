@@ -318,8 +318,9 @@ describe("Wallet-Intelligence-Analyse (Cockpit)", () => {
     expect(within(terms).getAllByRole("row")).toHaveLength(5);
     for (const [input, init] of fetch.mock.calls) {
       expect(init?.method ?? "GET").toBe("GET");
-      expect(String(input).startsWith("/api/solana/wallets/intelligence")).toBe(
-        true,
+      // Its own analysis, and the group from the joint read-only answer.
+      expect(String(input)).toMatch(
+        /^\/api\/solana\/(wallets\/intelligence|intelligence\/groups$)/,
       );
     }
     // activation, last check and last real computation are three things

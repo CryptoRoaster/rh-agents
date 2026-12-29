@@ -34,7 +34,7 @@ const links = [
 ] as const;
 const PAGES: Record<string, string> = {
   scout: "/scout",
-  solana: "/solana",
+  solana: "/solana/intelligence",
   "paper-trading": "/solana/paper-trading",
   agents: "/agents",
 };
