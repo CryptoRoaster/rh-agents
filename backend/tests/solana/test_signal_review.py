@@ -693,3 +693,9 @@ async def test_a_service_kept_out_by_another_pass_is_started_again(monkeypatch, 
     monkeypatch.setattr(command, "wallet_url", lambda: "")
     monkeypatch.setattr(command, "_serve", serve)
     assert await command.main(command.parse(["serve"])) == code
+
+    async def freeze(*_: object, **__: object) -> list[dict[str, str]]:
+        return [{"id": "si-d1", "strategy": "D"}]
+
+    monkeypatch.setattr(command.runner, "freeze", freeze)
+    assert await command.main(command.parse(["freeze", "--operator", "A"])) == 0
