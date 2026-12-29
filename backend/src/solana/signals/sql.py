@@ -60,6 +60,18 @@ hypotheses = Table(
     Column("operator", String(80), nullable=False),
 )
 
+# One planned look at a frozen hypothesis: judged once, never again.
+verdicts = Table(
+    "si_verdicts",
+    metadata,
+    Column("hypothesis", String(60), primary_key=True),
+    Column("look", String(12), primary_key=True),  # hours after the freeze, or DEGRADED
+    Column("verdict", String(24), nullable=False),
+    Column("until", Moment, nullable=False),
+    Column("document", Json, nullable=False),
+    Column("judged_at", Moment, nullable=False),
+)
+
 # What was known when a signal arose. Immutable.
 signals = Table(
     "si_signals",
@@ -147,6 +159,8 @@ outcomes = Table(
     Column("supported", Boolean, nullable=False),
     Column("signal_at", Moment, nullable=False),
     Column("base_at", Moment, nullable=False),
+    # The safety evidence at `base_at`, the moment the entry counts from.
+    Column("security", String(16), nullable=False),
     # The frozen primary case, taken from the document.
     Column("status", String(12), nullable=False),
     Column("entry_at", Moment),
@@ -157,6 +171,7 @@ outcomes = Table(
     Column("next_check_at", Moment),
     Column("rules_version", String(40), nullable=False),
     Column("updated_at", Moment, nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
     Index("ix_si_outcomes_strategy", "strategy", "signal_at"),
 )
 
@@ -173,6 +188,8 @@ current = Table(
     Column("state", String(24), nullable=False),
     Column("column", String(12), nullable=False),  # where the pipeline shows it
     Column("reason", String(200), nullable=False),
+    Column("failed", String(300), nullable=False),  # ",key,key," of every check not passed
+    Column("qualified", Boolean, nullable=False),  # every check passed and still valid at entry
     Column("market_class", String(16), nullable=False),
     Column("phase", String(12), nullable=False),
     Column("security", String(16), nullable=False),
@@ -182,7 +199,6 @@ current = Table(
     Column("priority", Float, nullable=False),
     Column("groups", Integer),
     Column("wallets", Integer),
-    Column("lead_group", Address),
     Column("liquidity", BigInteger),
     Column("age_seconds", BigInteger),
     Column("expected", BigInteger),
@@ -271,6 +287,7 @@ results = Table(
 TABLES: Final = (
     state,
     hypotheses,
+    verdicts,
     signals,
     signal_wallets,
     decisions,

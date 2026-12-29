@@ -18,6 +18,9 @@ from typing import Any, Final
 from src.solana.wallets.research import rules as research
 
 FAMILY: Final = "si-rules-1"
+# Raised whenever the meaning of a check, a moment or a sample changes in code without a
+# number changing: decisions of another revision are never mixed with these.
+REVISION: Final = 2
 CHAIN: Final = "solana"
 MINUTE: Final = 60
 HOUR: Final = 3_600
@@ -278,6 +281,7 @@ EPISODE: Final = 900  # signals of one token in one such interval are one opport
 def document() -> dict[str, Any]:
     return {
         "family": FAMILY,
+        "revision": REVISION,
         "research": research.PROTOCOL,
         "strategies": STRATEGIES,
         "established": ESTABLISHED,
@@ -330,6 +334,8 @@ def hypothesis(strategy: str) -> dict[str, Any]:
     """The frozen statement a new strategy is judged by, with its own digest."""
     own = {"D": D, "E": E}[strategy]
     body = {
+        # Every check, cost, validity and grouping: a loosened one is another hypothesis.
+        "rules": VERSION,
         "strategy": strategy,
         "variant": STRATEGIES[strategy]["variant"],
         "rule": STRATEGIES[strategy]["rule"],
@@ -338,6 +344,9 @@ def hypothesis(strategy: str) -> dict[str, Any]:
         "metric": "Netto je Position in Lamports, Untergrenze des 90-%-Intervalls "
         "(Stichprobe nach Token)",
         "against": {"D": "B", "E": "RANDOM"}[strategy],
+        "criterion": "Untergrenze über null und besser als die Vergleichsgruppe mit belegter "
+        "Sicherheit im selben Zeitraum; jeder Termin wird genau einmal ausgewertet, nur der "
+        "letzte entscheidet",
         "evaluated_after_hours": list(research.HORIZONS_HOURS),
         "exclusions": "alle Pflichtprüfungen bestanden; ungeklärte Ausstiege höchstens "
         f"{MAX_UNRESOLVED:.0%}, auch als Totalverlust gerechnet noch positiv",

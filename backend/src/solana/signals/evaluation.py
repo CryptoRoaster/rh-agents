@@ -1,10 +1,11 @@
 """The evaluation over many signals: computed by the run, only read by the pages.
 
-Two samples stand side by side and are never mixed. `secure` holds the cases of
-the frozen primary comparison, whose safety was proven before the signal: only it
-can qualify a strategy. `research` holds every case in a supported market,
-whatever its safety check said: it shows what the raw idea would have made and is
-always labelled as such.
+Two samples stand side by side and are never mixed. `secure` holds the cases whose
+safety was proven at the moment the entry counts from, the frozen primary
+comparison. `research` holds every case in a supported market, whatever its safety
+check said: it shows what the raw idea would have made and is always labelled as
+such. A hypothesis of this package is judged by neither, but by the cases that
+passed every required check, at planned moments and once each.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final
 
@@ -38,6 +40,7 @@ from src.solana.wallets.research.history import utc
 KEY: Final = "last_evaluation"
 MAX_PROFILES: Final = 2_000  # wallets whose own trading is described
 MAX_CASES: Final = 20_000  # the newest per strategy; more is said, not silently cut
+SETTLED: Final = timedelta(hours=1)  # until the last outcome of a span is also stored
 PERIODS: Final[dict[str, timedelta | None]] = {
     "24h": timedelta(days=1),
     "7d": timedelta(days=7),
@@ -68,6 +71,19 @@ BASELINES: Final[dict[str, dict[str, Any]]] = {
 SAME_AS: Final = {"CONSENSUS_ONLY": "B", "MARKET_ONLY": "C"}
 
 
+async def _links(session: AsyncSession, strategy: str) -> dict[str, frozenset[str]]:
+    """Every wallet of a signal and its presumed group. Both are addresses."""
+    w, c = s.signal_wallets.c, s.current.c
+    found: dict[str, set[str]] = defaultdict(set)
+    for r in await session.execute(
+        select(w.key, w.address, w.group)
+        .join(s.current, c.key == w.key)
+        .where(c.strategy == strategy, c.rules_version == rules.VERSION)
+    ):
+        found[r.key] |= {r.address, r.group}
+    return {k: frozenset(v) for k, v in found.items()}
+
+
 async def _cases(
     session: AsyncSession, *, since: datetime | None = None, until: datetime | None = None,
     limit: int = MAX_CASES,
@@ -87,10 +103,11 @@ async def _cases(
             await session.scalar(select(func.count()).select_from(s.current).where(*conditions))
             or 0
         )
+        links = {} if strategy in rules.WALLET_FREE else await _links(session, strategy)
         rows = await session.execute(
             select(
-                c.key, c.mint, c.signal_at, o.base_at, c.episode, c.lead_group, c.market_class,
-                c.phase, c.security, c.state, o.supported, c.sample, c.quality,
+                c.key, c.mint, c.signal_at, o.base_at, c.episode, c.market_class,
+                c.phase, o.security, c.state, o.supported, c.sample, c.quality, c.qualified,
                 o.document["entries"].label("entries"), o.document["exits"].label("exits"),
             )
             .join(s.outcomes, o.key == c.key)
@@ -102,8 +119,9 @@ async def _cases(
             out[strategy].append(
                 Case(
                     r.key, strategy, r.mint, utc(r.signal_at), utc(r.base_at), r.episode,
-                    r.lead_group, r.market_class, r.phase, r.security, r.state, r.supported,
-                    {"entries": r.entries, "exits": r.exits}, r.sample == "FORWARD",
+                    links.get(r.key, frozenset()), r.market_class, r.phase, r.security, r.state,
+                    r.supported, {"entries": r.entries, "exits": r.exits}, r.sample == "FORWARD",
+                    r.qualified,
                 )
             )  # fmt: skip
     return out, total
@@ -119,7 +137,8 @@ async def _comparisons(session: AsyncSession) -> dict[str, list[Case]]:
         out[r.variant].append(
             Case(
                 r.key, r.variant, r.mint, at, utc(r.base_at),
-                str(int(at.timestamp()) // rules.EPISODE), r.group, r.market_class, r.phase,
+                str(int(at.timestamp()) // rules.EPISODE),
+                frozenset({r.group} if r.group else ()), r.market_class, r.phase,
                 r.security, "COMPARISON", r.market_kind in rules.SUPPORTED_KINDS, r.outcome,
             )
         )  # fmt: skip
@@ -173,7 +192,7 @@ def _summary(cases: Sequence[Case], seed: str) -> dict[str, Any]:
     facts = expectancy.evaluate(found, seed=seed)
     return {
         **facts,
-        "qualified": sum(1 for c in cases if c.state.startswith(("PAPER", "UNRESOLVED"))),
+        "qualified": sum(1 for c in cases if c.qualified),
         "costs": expectancy.under_costs(cases, seed=seed),
         "curve": stats.curve(found.positions, limit=200),
         "distribution": _distribution(found.positions),
@@ -189,23 +208,89 @@ def period(cases: Mapping[str, Sequence[Case]], label: str) -> dict[str, Any]:
     return out
 
 
-def _forward(cases: Mapping[str, Sequence[Case]], stages: Mapping[str, str]) -> dict[str, Any]:
-    """The level of the two hypotheses of this package, from the secure sample alone."""
+@dataclass(frozen=True)
+class Look:
+    """One planned moment at which a frozen hypothesis is judged, for good."""
+
+    hypothesis: str
+    strategy: str
+    name: str
+    verdict: str
+    until: datetime
+    document: dict[str, Any]
+
+
+def _within(cases: Sequence[Case], since: datetime, until: datetime | None) -> list[Case]:
+    return [c for c in cases if since <= c.signal_at and (until is None or c.signal_at < until)]
+
+
+def _judge(
+    own: Sequence[Case], rivals: Sequence[Case], since: datetime, until: datetime | None, seed: str
+) -> dict[str, Any]:
+    """The qualified forward cases of one span, beside the secure rivals of the same span."""
+    ahead = [c for c in _within(own, since, until) if c.timely and c.qualified]
+    beside = pick(_within(rivals, since, until), "secure")
+    return {
+        "facts": expectancy.evaluate(expectancy.sample(ahead), seed=seed),
+        "against": expectancy.compare(ahead, beside, seed=f"{seed}:against"),
+    }
+
+
+def looks(
+    cases: Mapping[str, Sequence[Case]], groups: Mapping[str, Sequence[Case]],
+    frozen: Mapping[str, datetime], known: Mapping[str, Mapping[str, str]], now: datetime,
+) -> list[Look]:  # fmt: skip
+    """The planned looks that are due and were not taken yet: 1, 7 and 30 days after the
+    freeze, each over exactly its own span, once every exit in it had its time. After a
+    confirmation only one more thing can follow: that later cases take it back."""
+    out: list[Look] = []
+    wait = timedelta(seconds=rules.FINAL_AFTER) + SETTLED
+    for strategy, start in frozen.items():
+        about = rules.hypothesis(strategy)
+        name, taken, other = about["id"], known.get(about["id"], {}), about["against"]
+        own = cases[strategy]
+        rivals = cases[other] if other in cases else groups.get(other, [])
+        for hours in research.HORIZONS_HOURS:
+            until, look = start + timedelta(hours=hours), str(hours)
+            if look in taken or now < until + wait:
+                continue
+            found = _judge(own, rivals, start, until, f"{name}:{look}")
+            verdict = expectancy.verdict(found["facts"], found["against"])
+            out.append(Look(name, strategy, look, verdict, until, {**found, "versus": other}))
+        look = expectancy.DEGRADED
+        if taken.get(expectancy.LAST_LOOK) == "SUPPORTED" and look not in taken:
+            last = start + timedelta(hours=max(research.HORIZONS_HOURS))
+            found = _judge(own, rivals, last, None, f"{name}:{look}")
+            if expectancy.enough(found["facts"]) and not expectancy.positive(found["facts"]):
+                document = {**found, "versus": other}
+                out.append(Look(name, strategy, look, "NOT_SUPPORTED", now, document))
+    return out
+
+
+def _forward(
+    cases: Mapping[str, Sequence[Case]], frozen: Mapping[str, datetime],
+    known: Mapping[str, Mapping[str, str]],
+) -> dict[str, Any]:  # fmt: skip
+    """The level of the two hypotheses of this package, from their planned looks."""
     out = {}
     for strategy in ("D", "E"):
-        own = pick(cases[strategy], "secure")
-        ahead = [c for c in own if c.timely]
-        behind = [c for c in own if not c.timely]
-        development = expectancy.evaluate(expectancy.sample(behind), seed=f"{strategy}:dev")
-        forward = expectancy.evaluate(expectancy.sample(ahead), seed=f"{strategy}:forward")
+        about = rules.hypothesis(strategy)
+        own = [c for c in cases[strategy] if c.qualified]
+        behind = expectancy.evaluate(
+            expectancy.sample([c for c in own if not c.timely]), seed=f"{strategy}:dev"
+        )
+        ahead = expectancy.sample([c for c in own if c.timely])
+        taken = known.get(about["id"], {})
         out[strategy] = {
-            "stage": expectancy.stage(
-                development, forward, frozen=bool(ahead), before=stages.get(strategy)
-            ),
-            "development": development["figures"]["positions"],
-            "forward": forward["figures"]["positions"],
-            "needed": forward["needed"] or development["needed"] or rules.MINIMUMS["positions"],
-            "source": rules.hypothesis(strategy)["id"],
+            "stage": expectancy.stage(behind, taken, frozen=strategy in frozen),
+            "development": behind["figures"]["positions"],
+            "forward": len(ahead.positions),
+            "needed": expectancy.needed(ahead.positions)
+            or behind["needed"]
+            or rules.MINIMUMS["positions"],
+            "source": about["id"],
+            "frozen_at": frozen.get(strategy),
+            "verdicts": dict(taken),
         }
     return out
 
@@ -257,22 +342,21 @@ def deep(
             },
         }
     p_values: dict[str, float] = {}
-    for strategy in cases:
-        for other in ("RANDOM", "FIRST_SECURE", "M", "A1"):
+    pairs = [(x, other) for x in cases for other in ("RANDOM", "FIRST_SECURE", "M", "A1")]
+    pairs += [("D", "B"), ("D", "C"), ("E", "C"), ("A", "B")]
+    every = {**groups, **cases}
+    for name in SAMPLES:
+        for left, right in pairs:
+            seed = f"{left}-{right}:{name}"
             found = expectancy.compare(
-                cases[strategy], groups.get(other, []), seed=f"{strategy}-{other}"
+                pick(every[left], name), pick(every.get(right, []), name), seed=seed
             )
-            out["comparisons"].append({"left": strategy, "right": other, **found})
+            out["comparisons"].append({"sample": name, "left": left, "right": right, **found})
             if found["status"] == "COMPUTED":
-                p_values[f"{strategy}-{other}"] = found["p_not_positive"]
-    for left, right in (("D", "B"), ("D", "C"), ("E", "C"), ("A", "B")):
-        found = expectancy.compare(cases[left], cases[right], seed=f"{left}-{right}")
-        out["comparisons"].append({"left": left, "right": right, **found})
-        if found["status"] == "COMPUTED":
-            p_values[f"{left}-{right}"] = found["p_not_positive"]
+                p_values[seed] = found["p_not_positive"]
     better = stats.benjamini_hochberg(p_values, rules.FDR_Q)
     for row in out["comparisons"]:
-        row["survives_correction"] = f"{row['left']}-{row['right']}" in better
+        row["survives_correction"] = f"{row['left']}-{row['right']}:{row['sample']}" in better
     for variant in sorted(v for v in groups if v.startswith("B") or v.startswith("E_")):
         facts = expectancy.evaluate(
             expectancy.sample(pick(groups[variant], "research")), seed=variant
@@ -332,9 +416,15 @@ def _rejected(rows: Sequence[Any]) -> dict[str, Any]:
             if g["status"] not in ("PASS", "NOT_APPLICABLE"):
                 reasons[g["key"]] += 1
     names = {g["key"]: g["name"] for r in rows for g in r.gates}
+    nets: dict[str, int] = defaultdict(int)
+    for r in rows:
+        nets[r.rejection] += int(r.net or 0)
     return {
         "total": len(rows),
         "classes": {k: classes.get(k, 0) for k in rejections.CLASSES},
+        # At the primary case and standard costs: what these would have lost and made.
+        "avoided": nets["LOSS_AVOIDED"],
+        "missed": nets["MISSED"],
         "reasons": [{"key": k, "name": names[k], "count": n} for k, n in reasons.most_common()],
         "filters": rejections.filters(
             [(r.gates, {"entries": r.entries, "exits": r.exits}) for r in rows]
@@ -445,10 +535,27 @@ async def forward_rows(session: AsyncSession) -> tuple[list[Any], datetime | Non
     return list(rows.all()), None if cutoff is None else utc(cutoff)
 
 
+async def frozen(session: AsyncSession) -> dict[str, datetime]:
+    """The start of the forward sample per strategy, for the rules of this code."""
+    current = {rules.hypothesis(x)["id"] for x in ("D", "E")}
+    rows = await session.execute(select(s.hypotheses).where(s.hypotheses.c.id.in_(current)))
+    return {r.strategy: utc(r.frozen_at) for r in rows}
+
+
+async def _taken(session: AsyncSession) -> dict[str, dict[str, str]]:
+    found: dict[str, dict[str, str]] = defaultdict(dict)
+    v = s.verdicts.c
+    for r in await session.execute(select(v.hypothesis, v.look, v.verdict)):
+        found[r.hypothesis][r.look] = r.verdict
+    return found
+
+
 async def compute(
     store: async_sessionmaker[AsyncSession], source: async_sessionmaker[AsyncSession], *,
-    now: datetime,
+    now: datetime, settled: bool = True,
 ) -> None:  # fmt: skip
+    """Everything the pages show about many signals. `settled` says that no market waits:
+    only then may a planned look be taken, for it is never repeated."""
     async with source() as session:
         validations, cutoff = await forward_rows(session)
     async with store() as session:
@@ -464,9 +571,9 @@ async def compute(
             )
             if r.lead
         }  # fmt: skip
-        previous = await get(session, "stages")
+        starts, taken = await frozen(session), await _taken(session)
 
-    def work() -> dict[str, Any]:
+    def work() -> tuple[dict[str, Any], list[Look]]:
         out: dict[str, Any] = {}
         for name, span in PERIODS.items():
             since = None if span is None else now - span
@@ -479,8 +586,10 @@ async def compute(
                 "strategies": period(chosen, name),
             }
         out["deep"] = deep(cases, groups)
-        before = {k: v["stage"] for k, v in (previous.value if previous else {}).items()}
-        stages = _forward(cases, before)
+        due = looks(cases, groups, starts, taken, now) if settled else []
+        for look in due:
+            taken[look.hypothesis][look.name] = look.verdict
+        stages = _forward(cases, starts, taken)
         for strategy in ("A", "B", "C"):
             variant = rules.STRATEGIES[strategy]["variant"]
             found = research_stage(validations, variant)
@@ -492,25 +601,20 @@ async def compute(
             }
         out["stages"] = stages
         out["books"] = {
-            "secure": portfolio.books(
-                {
-                    k: [c for c in v if c.state.startswith(("PAPER", "UNRESOLVED"))]
-                    for k, v in cases.items()
-                }
-            ),
+            "secure": portfolio.books({k: [c for c in v if c.qualified] for k, v in cases.items()}),
             "research": portfolio.books(cases),
         }
         out["rejected"] = _rejected(rejected)
         out["ablation"] = _ablation(priced)
         out["wallets"] = wallets(cases["A"], leads)[:200]
-        found = {address: profiles.profile(rows) for address, rows in own.items()}
+        own_trading = {address: profiles.profile(rows) for address, rows in own.items()}
         for row in out["wallets"]:
-            row["profile"] = found.get(row["address"])
+            row["profile"] = own_trading.get(row["address"])
         out["profiles"] = [
             {"address": address, **values}
-            for address, values in sorted(found.items(), key=lambda x: (-x[1]["positions"], x[0]))[
-                :200
-            ]
+            for address, values in sorted(
+                own_trading.items(), key=lambda x: (-x[1]["positions"], x[0])
+            )[:200]
         ]
         out["counts"] = {
             "signals": total,
@@ -520,10 +624,17 @@ async def compute(
                 Counter(execution.primary(c.outcome).status for v in cases.values() for c in v)
             ),
         }
-        return out
+        return out, due
 
-    found = await asyncio.to_thread(work)
+    found, due = await asyncio.to_thread(work)
     async with store.begin() as session:
+        for look in due:
+            await session.execute(
+                insert(s.verdicts).values(
+                    hypothesis=look.hypothesis, look=look.name, verdict=look.verdict,
+                    until=look.until, document=plain(look.document), judged_at=now,
+                )
+            )  # fmt: skip
         for name, value in found.items():
             await put(session, name, value, now)
         await _mark(session, now)

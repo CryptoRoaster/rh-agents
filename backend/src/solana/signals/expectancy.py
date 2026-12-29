@@ -19,6 +19,7 @@ from statistics import pstdev
 from typing import Any, Final
 
 from src.solana.signals import execution, rules
+from src.solana.wallets.research import rules as research
 from src.solana.wallets.research import stats
 
 PRIMARY: Final = rules.PRIMARY
@@ -33,7 +34,7 @@ class Case:
     signal_at: datetime
     base_at: datetime
     episode: str
-    group: str | None  # the presumed group of the wallet that triggered it
+    links: frozenset[str]  # its wallets and their presumed groups, all of them
     market_class: str
     phase: str
     security: str
@@ -41,6 +42,7 @@ class Case:
     supported: bool
     outcome: Mapping[str, Any]
     timely: bool = True
+    qualified: bool = False  # every required check passed, and still valid at the entry
 
 
 @dataclass
@@ -78,12 +80,33 @@ def once(cases: Iterable[Case]) -> tuple[list[Case], int]:
     return kept, repeated
 
 
+def joined(cases: Sequence[Case]) -> dict[str, str]:
+    """Which cases share a wallet or a presumed group, also through a third one. Without
+    any wallet a case stands for its market."""
+    parent: dict[str, str] = {}
+
+    def root(x: str) -> str:
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for case in cases:
+        first, *rest = sorted(case.links) or [case.mint]
+        for other in rest:
+            a, b = sorted((root(first), root(other)))
+            parent[b] = a
+    return {c.key: root(min(c.links, default=c.mint)) for c in cases}
+
+
 def sample(
     cases: Iterable[Case], *, delay: int = PRIMARY["delay"], size: int = PRIMARY["size"],
     cost: str = PRIMARY["cost"], leave: str = PRIMARY["exit"],
 ) -> Sample:  # fmt: skip
     kept, repeated = once(cases)
     out = Sample([], [], 0, Counter(), repeated, {}, len(kept), size, cost)
+    group = joined(kept)
     for case in kept:
         if not case.supported:
             out.no_entry["UNSUPPORTED_MARKET"] += 1
@@ -103,7 +126,7 @@ def sample(
                     case.key,
                     case.mint,
                     f"{case.mint}:{case.episode}",
-                    case.group,
+                    group[case.key] if case.links else None,
                     found.entry_at,
                     found.exit_at,
                     size,
@@ -117,7 +140,7 @@ def sample(
                     found.impact_flag,
                 )  # fmt: skip
             )
-            out.groups[case.key] = case.group or case.mint
+            out.groups[case.key] = group[case.key]
     return out
 
 
@@ -228,23 +251,40 @@ def positive(facts: Mapping[str, Any]) -> bool:
     )  # fmt: skip
 
 
+LAST_LOOK: Final = str(max(research.HORIZONS_HOURS))
+DEGRADED: Final = "DEGRADED"
+
+
+def verdict(facts: Mapping[str, Any], against: Mapping[str, Any]) -> str:
+    """What one planned look says: about the whole hypothesis, its comparison included."""
+    if not enough(facts):
+        return "INSUFFICIENT_EVIDENCE"
+    if not positive(facts):
+        high = (facts["figures"].get("interval") or {}).get("high")
+        return "CONTRADICTED" if high is not None and high < 0 else "NOT_SUPPORTED"
+    if against.get("status") != "COMPUTED":
+        return "INSUFFICIENT_EVIDENCE"
+    return "SUPPORTED" if against["low"] > 0 else "NOT_SUPPORTED"
+
+
 def stage(
     development: Mapping[str, Any],
-    forward: Mapping[str, Any] | None = None,
+    verdicts: Mapping[str, str] | None = None,
     *,
     frozen: bool = False,
-    before: str | None = None,
 ) -> str:
-    """The level of a hypothesis. Only an independent forward sample confirms it, and
-    a confirmation is a research result: it releases no trade."""
-    if frozen and forward is not None and enough(forward):
-        if positive(forward):
-            return "VALIDATED"
-        return "DEGRADED" if before in ("VALIDATED", "DEGRADED") else "FAILED"
-    if frozen and before in ("VALIDATED", "DEGRADED", "FAILED"):
-        return before
-    if frozen and forward is not None and forward["figures"].get("positions", 0) > 0:
-        return "FORWARD_TESTING"
+    """The level of a hypothesis. Only the last planned look at an independent forward
+    sample confirms it, and a confirmation is a research result: it releases no trade."""
+    if frozen:
+        looks = verdicts or {}
+        if DEGRADED in looks:
+            return "DEGRADED"
+        return {
+            "SUPPORTED": "VALIDATED",
+            "CONTRADICTED": "FAILED",
+            "NOT_SUPPORTED": "FAILED",
+            "INSUFFICIENT_EVIDENCE": "INSUFFICIENT_DATA",
+        }.get(looks.get(LAST_LOOK, ""), "FORWARD_TESTING")
     if development["status"] != "EVALUATED":
         return "INSUFFICIENT_DATA"
     if enough(development) and positive(development):

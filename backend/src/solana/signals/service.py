@@ -21,7 +21,7 @@ from sqlalchemy.exc import DBAPIError, TimeoutError
 from src.solana.signals import operate, runner
 
 KEY: Final = "service"
-LOCK_KEY: Final = runner.LOCK_KEY + 1
+LOCK_KEY: Final = runner.LOCK_KEY  # the same one: a pass by hand and the service never overlap
 BACKOFF: Final = (5.0, 15.0, 60.0, 300.0)
 HEARTBEAT_STALE: Final = timedelta(minutes=5)
 BEAT_SECONDS: Final = 30.0

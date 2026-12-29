@@ -159,6 +159,7 @@ class StrategyEvidence(Snapshot):
     average_win: int | None
     average_loss: int | None
     unresolved: int = 0
+    high: int | None = None
 
 
 @dataclass(frozen=True)

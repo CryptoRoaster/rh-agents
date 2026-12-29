@@ -29,6 +29,7 @@ CHANGES: Final[dict[str, Any]] = {
     "signal": (t.research_signals.c.mint, t.research_signals.c.updated_at),
     "watch": (t.market_watches.c.mint, t.market_watches.c.recorded_at),
     "security": (t.market_security.c.mint, t.market_security.c.recorded_at),
+    "pool": (t.market_pools.c.mint, t.market_pools.c.updated_at),
     "state": (t.market_states.c.mint, t.market_states.c.recorded_at),
     "state_watch": (t.state_watches.c.mint, t.state_watches.c.recorded_at),
 }
@@ -118,9 +119,14 @@ async def load(session: AsyncSession, mints: Sequence[str], known: Sequence[Hint
     launches = {
         r.mint: r
         for r in await session.execute(
-            select(wl.c.mint, wl.c.launched_at, wl.c.creator_address, wl.c.launched_at_basis).where(
-                wl.c.mint.in_(mints)
-            )
+            select(
+                wl.c.mint,
+                wl.c.launched_at,
+                wl.c.creator_address,
+                wl.c.launched_at_basis,
+                wl.c.first_known_at,
+                wl.c.updated_at,
+            ).where(wl.c.mint.in_(mints))
         )
     }
     market = await marketport.load(session, mints)
@@ -152,18 +158,23 @@ def _subject(
     evidence = exits.evidence_of(mint, batch)
     found = batch.base.markets.get(mint)
     readings = batch.base.security.get(mint, [])
-    creator = None if found is None else found.creator
-    if creator is None and launch is not None:
-        creator = launch.creator_address
-    for reading in readings:
-        stated = reading.facts.get("creator")
-        creator = creator or (str(stated) if stated else None)
+    # Each with the moment it was here: a launch record has none of its own for the
+    # creator, so its last change is the latest it can have been.
+    named: list[tuple[datetime, str]] = []
+    if found is not None and found.creator:
+        named.append((utc(found.first_seen_at), str(found.creator)))
+    if launch is not None and launch.creator_address:
+        named.append((utc(launch.updated_at), str(launch.creator_address)))
+    named += [(r.known_at, str(r.facts["creator"])) for r in readings if r.facts.get("creator")]
+    creator_known_at, creator = min(named, default=(None, None))
     evidence.tape.creator = creator
-    launched = basis = None
+    launched = basis = launch_known_at = None
     if found is not None and str(found.source).endswith("NEW_TOKEN"):
         launched, basis = utc(found.first_seen_at), "LAUNCH_FEED"
+        launch_known_at = launched
     elif launch is not None and launch.launched_at is not None:
         launched, basis = utc(launch.launched_at), launch.launched_at_basis or "LAUNCH_RECORD"
+        launch_known_at = utc(launch.first_known_at)
     rows = batch.base.trades[mint]
     traders = {str(r["wallet"]) for r in rows}
     pool = batch.pools.get(mint)
@@ -178,4 +189,6 @@ def _subject(
         first_seen_at=min(utc(r["event_time"]) for r in rows),
         pool=None if pool is None else getattr(pool, "pool", None),
         migrated_at=evidence.completed_at,
+        creator_known_at=creator_known_at,
+        launch_known_at=launch_known_at,
     )

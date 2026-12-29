@@ -39,8 +39,10 @@ WINDOWS: Final = {
     "E": int(rules.E["window"]),
 }
 REFERENCES: Final = {"A": 300, "B": 300, "C": 300, "D": int(rules.D["volume_reference"]), "E": 3600}
+RECENT: Final = 300
 BEFORE_SECONDS: Final = 3_600
 BEFORE_POINTS: Final = 80
+TOO_LATE: Final = "KNOWN_TOO_LATE"
 FINAL: Final = (State.REJECTED, State.EXPIRED, State.PAPER_SIGNAL)
 
 
@@ -118,8 +120,8 @@ def _wallets(
     return found
 
 
-def _before(subject: Subject, index: int) -> list[list[float]]:
-    """The recorded trades of the hour before, relative to the signal's price."""
+def _before(subject: Subject, index: int, known_by: datetime) -> list[list[float]]:
+    """The trades of the hour before recorded by then, relative to the signal's price."""
     view = subject.view
     lo, price = view.since(index, BEFORE_SECONDS), view.price[index]
     if not price:
@@ -127,6 +129,7 @@ def _before(subject: Subject, index: int) -> list[list[float]]:
     points = [
         [round(view.stamp[i] - view.stamp[index], 1), round(view.price[i] / price - 1, 5)]
         for i in range(lo, index + 1)
+        if subject.known_at(subject.tape.trades[i]) <= known_by
     ]
     if len(points) > BEFORE_POINTS:
         step = len(points) / BEFORE_POINTS
@@ -145,16 +148,23 @@ def candidate(
     seconds = WINDOWS[trigger.strategy]
     facts = dict(trigger.facts) or measure.window(subject, index, seconds)
     lo = int(facts.pop("from"))
-    used = tape.trades[lo : index + 1]
+    # Every trade a check reads, not only the window of the trigger: the decision is made
+    # when the last of them was here.
+    reach = max(
+        seconds + REFERENCES[trigger.strategy], rules.MANIPULATION_WINDOW, rules.PHASE["window"],
+        RECENT,
+    )  # fmt: skip
+    first = max(min(lo, subject.view.since(index, reach)) - 1, 0)
+    used = tape.trades[first : index + 1]
     available_at = max(trade.at, *(subject.known_at(t) for t in used))
-    earlier = sum(1 for t in tape.trades[:lo] if subject.known_at(t) > available_at)
+    earlier = sum(1 for t in tape.trades[:first] if subject.known_at(t) > available_at)
     shape = measure.phase(subject, index)
     wide = measure.window(subject, index, max(seconds, rules.MANIPULATION_WINDOW))
-    age, basis = subject.age(trade.at)
+    age, basis = subject.age(trade.at, available_at)
     migrated = subject.migrated_at is not None and subject.migrated_at <= trade.at
     kind = measure.market_class(age, basis, migrated, market.classes)
-    recent_proven = subject.view.proven(index, 300)
-    creator = tape.creator
+    recent_proven = subject.view.proven(index, RECENT)
+    creator = subject.creator_at(available_at)
     involved = {t.wallet for own in trigger.voices.values() for t in own}
     features = {
         **{k: v for k, v in facts.items() if k != "proven"},
@@ -163,17 +173,20 @@ def candidate(
         "round_trip_share": wide["round_trip_share"],
         "course_proven": wide["proven"],
         "volume_ratio": measure.volume_ratio(subject, index, seconds, REFERENCES[trigger.strategy]),
-        "recent_trades": subject.recent(trade.at, 300, available_at),
+        "recent_trades": subject.recent(trade.at, RECENT, available_at),
         "recent_proven": recent_proven,
         "creator": creator,
-        "creator_sold": None if creator is None else subject.view.creator_sold(index),
-        "creator_course_proven": bool(tape._starts_initial and tape.proven_since(index) == 0),
+        "creator_sold": subject.creator_sold(index, available_at),
+        # A trade that arrived later was a gap at the decision.
+        "creator_course_proven": bool(
+            tape._starts_initial and tape.proven_since(index) == 0 and not earlier
+        ),
         # Known at the signal: who of them had already sold again.
         "wallets_out": len({t.wallet for t in used if t.side == "SELL"} & involved),
         "phase_flags": shape["flags"],
         "phase_reason": shape["reason"],
         "price": subject.view.price[index],
-        "price_before": _before(subject, index),
+        "price_before": _before(subject, index, available_at),
         "imported_later": earlier,
         "age_basis": basis,
     }
@@ -246,6 +259,9 @@ def decide(
         if after is not None and moment <= after:
             continue
         found.append(_judge(c, readings, record, moment, valid_until, now, mode))
+        if found[-1].state is State.PAPER_SIGNAL and moment > valid_until:
+            # Known only when it was over: nobody could have acted on it in time.
+            found[-1] = replace(found[-1], state=State.EXPIRED, reason=TOO_LATE)
         if found[-1].state is not State.WAITING_FOR_EVIDENCE:
             return found
     if now > end:
@@ -289,11 +305,13 @@ def _judge(
             "status": "COMPUTED" if enough else "NOT_COMPUTABLE",
             "mean": history.mean if enough else None,
             "low": history.low if enough else None,
+            "high": history.high if enough else None,
             "cases": history.cases,
             "tokens": history.tokens,
             "scope": history.market_class,
             "unresolved": history.unresolved,
             "until": history.provenance.available_at,
+            "as_of": history.provenance.computed_at,
             "priority": scored["priority"],
             "missing_points": scored["missing_points"],
         },

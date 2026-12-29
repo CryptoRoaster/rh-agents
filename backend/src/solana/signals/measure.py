@@ -12,7 +12,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 from src.solana.signals import rules
@@ -47,6 +47,8 @@ class Subject:
     first_seen_at: datetime | None = None
     pool: str | None = None
     migrated_at: datetime | None = None
+    creator_known_at: datetime | None = None  # None: as old as the market
+    launch_known_at: datetime | None = None
 
     def __post_init__(self) -> None:
         self.view = View(self.tape)
@@ -102,13 +104,36 @@ class Subject:
         stamp, stamps = moment.timestamp(), self._stamps(known_by)
         return bisect_right(stamps, stamp) - bisect_right(stamps, stamp - seconds)
 
-    def age(self, moment: datetime) -> tuple[int | None, str | None]:
-        """The proven age. First seen here is only a lower bound and says so."""
-        if self.launched_at is not None and self.launched_at <= moment:
+    def age(
+        self, moment: datetime, known_by: datetime | None = None
+    ) -> tuple[int | None, str | None]:
+        """The proven age, from what was here by `known_by`. First seen here is only a
+        lower bound and says so."""
+        by = known_by or moment
+        here = self.launch_known_at is None or self.launch_known_at <= by
+        if self.launched_at is not None and self.launched_at <= moment and here:
             return int((moment - self.launched_at).total_seconds()), self.launch_basis
-        if self.first_seen_at is not None and self.first_seen_at <= moment:
-            return int((moment - self.first_seen_at).total_seconds()), "AT_LEAST"
+        seen = self.first_seen_at
+        if seen is not None and self._trades:  # only what had been recorded by then was seen
+            stamps = self._stamps(by)
+            seen = max(seen, datetime.fromtimestamp(stamps[0], UTC)) if stamps else None
+        if seen is not None and seen <= moment:
+            return int((moment - seen).total_seconds()), "AT_LEAST"
         return None, None
+
+    def creator_at(self, moment: datetime) -> str | None:
+        """The creator, if it was known here by then."""
+        late = self.creator_known_at is not None and self.creator_known_at > moment
+        return None if late else self.tape.creator
+
+    def creator_sold(self, index: int, known_by: datetime) -> bool | None:
+        creator = self.creator_at(known_by)
+        if creator is None:
+            return None
+        return any(
+            t.side == "SELL" and t.wallet == creator and self.known_at(t) <= known_by
+            for t in self.tape.trades[: index + 1]
+        )
 
 
 # --------------------------------------------------------------------------- figures

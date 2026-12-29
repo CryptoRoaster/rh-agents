@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Final
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.signals import (
@@ -42,19 +42,6 @@ MAX_SCENARIO: Final = 2_000
 MAX_CUSTOM: Final = 5_000
 STALE_AFTER: Final = timedelta(minutes=10)
 
-SORTS: Final[dict[str, Any]] = {
-    "signal_at": s.current.c.signal_at,
-    "priority": s.current.c.priority,
-    "score": s.current.c.score,
-    "groups": s.current.c.groups,
-    "expected": s.current.c.expected,
-    "expected_low": s.current.c.expected_low,
-    "valid_until": s.current.c.valid_until,
-    "symbol": s.current.c.symbol,
-    "strategy": s.current.c.strategy,
-    "state": s.current.c.state,
-    "security": s.current.c.security,
-}
 PRIORITIES: Final = {"HIGH": (60.0, 101.0), "MEDIUM": (30.0, 60.0), "LOW": (0.0, 30.0)}
 STATE_NAMES: Final[dict[str, str]] = {
     State.OBSERVED: "Beobachtet",
@@ -67,6 +54,23 @@ STATE_NAMES: Final[dict[str, str]] = {
     State.PAPER_CLOSED: "Paper beendet",
     State.UNRESOLVED: "Ausstieg ungeklärt",
     State.INVALIDATED: "Ungültig geworden",
+}
+SECURITY_ORDER: Final = ("PASS", "STALE", "INCOMPLETE", "UNKNOWN", "REJECTED")
+SORTS: Final[dict[str, Any]] = {
+    "signal_at": s.current.c.signal_at,
+    "priority": s.current.c.priority,
+    "score": s.current.c.score,
+    "groups": s.current.c.groups,
+    "expected": s.current.c.expected,
+    "expected_low": s.current.c.expected_low,
+    "valid_until": s.current.c.valid_until,
+    "symbol": s.current.c.symbol,
+    "strategy": s.current.c.strategy,
+    # In the order a signal passes through them, not of their English codes.
+    "state": case({str(x): i for i, x in enumerate(STATE_NAMES)}, value=s.current.c.state),
+    "security": case(
+        {str(x): i for i, x in enumerate(SECURITY_ORDER)}, value=s.current.c.security, else_=9
+    ),
 }
 COLUMN_NAMES: Final[dict[str, str]] = {
     "WATCH": "Beobachtung",
@@ -100,6 +104,7 @@ class Filter:
     security: str | None = None
     quality: str | None = None
     sample: str | None = None
+    stage: str | None = None  # the validation level of the strategy
     reason: str | None = None
     rejection: str | None = None
     wallet: str | None = None
@@ -132,8 +137,9 @@ class Filter:
             low, high = PRIORITIES[self.priority]
             out.append(and_(c.priority >= low, c.priority < high))
         if self.reason:
+            # Any check that was not passed, as the counts of the reasons are made.
             key = self.reason.replace("%", "").replace("_", "\\_")
-            out.append(c.reason.like(f"%{key}:%", escape="\\"))
+            out.append(c.failed.like(f"%,{key},%", escape="\\"))
         if self.wallet:
             w = s.signal_wallets.c
             out.append(c.key.in_(select(w.key).where(w.address == self.wallet)))
@@ -161,6 +167,8 @@ def item(row: Any) -> dict[str, Any]:
     return {
         **{n: getattr(row, n) for n in names},
         "state_name": STATE_NAMES[State(row.state)],
+        "failed": [gates.NAMES.get(k, k) for k in row.failed.split(",") if k],
+        "qualified": row.qualified,
         "reason_text": reason_text(row.reason),
         "signal_at": _iso(row.signal_at),
         "valid_until": _iso(row.valid_until),
@@ -178,6 +186,7 @@ def reason_text(reason: str) -> str:
         "EXIT_PROVEN": "Hypothetischer Ausstieg belegt",
         "SECURITY_FAILED": "Sicherheitsprüfung vor dem Einstieg nicht bestanden",
         "CREATOR_SOLD": "Creator hat vor dem Einstieg verkauft",
+        "KNOWN_TOO_LATE": "Alle Prüfungen bestanden, aber erst nach Ablauf bekannt",
     }
     if reason in fixed:
         return fixed[reason]
@@ -294,14 +303,24 @@ class Views:
             "trade_release": "NOT_GRANTED",
         }
 
+    async def _staged(self, session: AsyncSession, chosen: Filter) -> Filter:
+        """A validation level belongs to a strategy: the filter becomes its strategies."""
+        if chosen.stage is None:
+            return chosen
+        row = await evaluation.get(session, "stages")
+        having = {k for k, v in (row.value if row else {}).items() if v["stage"] == chosen.stage}
+        wanted = sorted(having & set(chosen.strategy or having)) or ["-"]
+        return replace(chosen, strategy=tuple(wanted), stage=None)
+
     async def signals(
         self, chosen: Filter, *, sort: str = "signal_at", descending: bool = True,
         limit: int = PAGE, offset: int = 0,
     ) -> dict[str, Any]:  # fmt: skip
-        column, conditions = SORTS[sort], chosen.conditions()
+        column = SORTS[sort]
         order = column.desc().nulls_last() if descending else column.asc().nulls_last()
         async with self.store() as session:
             await self._ready(session)
+            conditions = (await self._staged(session, chosen)).conditions()
             total = await session.scalar(
                 select(func.count()).select_from(s.current).where(*conditions)
             )
@@ -322,10 +341,11 @@ class Views:
         return {**found, "hidden": max(0, found["total"] - len(found["items"]))}
 
     async def pipeline(self, chosen: Filter) -> dict[str, Any]:
-        c, conditions = s.current.c, chosen.conditions()
+        c = s.current.c
         out = []
         async with self.store() as session:
             await self._ready(session)
+            conditions = (await self._staged(session, chosen)).conditions()
             counts = {
                 k: n
                 for k, n in await session.execute(
@@ -484,7 +504,8 @@ class Views:
             own = (
                 await session.execute(
                     select(
-                        s.outcomes, s.current.c.decided_at, *columns(d, "own"),
+                        s.outcomes, s.current.c.decided_at,
+                        *columns(d, "own"),
                     )
                     .join(s.current, s.current.c.key == o.key)
                     .where(o.key == key)
@@ -501,12 +522,19 @@ class Views:
                     .where(
                         o.strategy == own.strategy, o.rules_version == own.rules_version,
                         o.supported.is_(True), o.signal_at < own.signal_at, o.key != key,
+                        o.is_fixture.is_(own.is_fixture),
                     )
                     .order_by(o.signal_at.desc(), o.key)
                     .limit(MAX_SCENARIO)
                 )
             ).all()  # fmt: skip
-        decided = utc(own.decided_at)
+            last = await session.scalar(
+                select(s.decisions.c.document["expected"]["as_of"].as_string())
+                .where(s.decisions.c.key == key)
+                .order_by(s.decisions.c.seq.desc())
+                .limit(1)
+            )
+        decided = utc(own.decided_at) if last is None else datetime.fromisoformat(last)
         return await asyncio.to_thread(_scenario, own, rows, decided, delay, size, cost, leave)
 
     async def rejected(
@@ -651,18 +679,29 @@ def _scenario(
             return execution.Settled(execution.NO_ENTRY, "NOT_COMPUTED")
         return execution.price_case(entry, leaving or {"status": execution.UNRESOLVED}, size, cost)
 
-    positions: list[stats.Position] = []
-    effects: list[int] = []
-    impacts: list[int] = []
-    unresolved = no_entry = 0
+    # The same cases the stored expected value of the decision was made of: closed and
+    # recorded before its hour, not older than its span, the same market class if that
+    # one has enough of them.
+    hour = decided.replace(minute=0, second=0, microsecond=0)
+    since = hour - timedelta(days=rules.EVIDENCE_DAYS)
+    hold = timedelta(seconds=rules.EXITS[leave].get("seconds") or rules.MAX_HOLD)
+    known: list[tuple[Any, execution.Settled]] = []
     seen: set[tuple[str, str]] = set()
     for row in reversed(rows):  # the first signal of an opportunity counts
         if (row.mint, row.episode) in seen:
             continue
         seen.add((row.mint, row.episode))
         found = one(row, "own", delay)
-        if found.exit_at is not None and found.exit_at >= decided:
-            continue  # not known at the decision
+        ended = found.exit_at or (None if found.entry_at is None else found.entry_at + hold)
+        if ended is not None and since <= ended + execution.LAG < hour:
+            known.append((row, found))
+    same = [x for x in known if x[0].market_class == own.market_class]
+    alike = sum(1 for _, found in same if found.parts is not None) >= rules.MIN_CASES
+    positions: list[stats.Position] = []
+    effects: list[int] = []
+    impacts: list[int] = []
+    unresolved = no_entry = 0
+    for row, found in same if alike else known:
         if found.status == execution.UNRESOLVED:
             unresolved += 1
         elif found.status == execution.NO_ENTRY:
@@ -700,6 +739,7 @@ def _scenario(
         "computable": enough,
         "reason": None if enough else f"nur {n} von mindestens {rules.MIN_CASES} Vergleichsfällen",
         "cases": n,
+        "scope": own.market_class if alike else "ALL",
         "tokens": len({p.mint for p in positions}),
         "unresolved": unresolved,
         "no_entry": no_entry,
@@ -731,6 +771,7 @@ __all__ = ["Filter", "NotAvailable", "Views", "expectancy", "item", "reason_text
 def unavailable(reason: str) -> Mapping[str, Any]:
     texts = {
         "SIGNAL_STORE_NOT_CONFIGURED": "Der Signalspeicher ist noch nicht eingerichtet.",
+        "SIGNAL_STORE_MISCONFIGURED": "Die Adresse des Signalspeichers ist nicht zulässig.",
         "SIGNAL_STORE_UNREACHABLE": "Der Signalspeicher antwortet gerade nicht.",
         persistence.MISSING: "Der Signalspeicher ist noch nicht angelegt.",
         persistence.OTHER: "Der Signalspeicher hat eine andere Version als dieses Programm.",

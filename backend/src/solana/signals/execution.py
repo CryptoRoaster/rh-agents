@@ -98,7 +98,7 @@ class _After:
     price: float
     real: int
     groups: Mapping[str, str]  # wallet -> presumed group
-    base: datetime
+    since: datetime  # the signal itself
 
     def _sales(self) -> list[tuple[datetime, str]]:
         """Recorded sales of the wallets of the signal. One before the entry counts
@@ -106,7 +106,7 @@ class _After:
         early = [
             (self.entry_at, t.wallet)
             for t in self.evidence.tape.trades
-            if t.side == "SELL" and t.wallet in self.groups and self.base < t.at <= self.entry_at
+            if t.side == "SELL" and t.wallet in self.groups and self.since < t.at <= self.entry_at
         ]
         later = [
             (t.at, t.wallet)
@@ -169,6 +169,11 @@ def _exit(after: _After, rule: str, delay: int, now: datetime) -> dict[str, Any]
             reason = after.path.gap or "TRADERS_NOT_RECORDED"
             return {"status": UNRESOLVED, "at": known.isoformat(), "reason": reason}
         return {**_state(after.evidence, limit, now), "trigger": "MAX_HOLD"}
+    if after.needs_traders(rule) and trigger > max(after.path.traders_until, after.entry_at):
+        # An earlier sale may be missing: this one is not proven to be the first.
+        reason = after.path.gap or "TRADERS_NOT_RECORDED"
+        known = after.path.traders_until
+        return {"status": UNRESOLVED, "at": known.isoformat(), "reason": reason}
     found = _state(after.evidence, trigger + timedelta(seconds=delay), now)
     return {**found, "trigger": rule, "trigger_at": trigger.isoformat()}
 
@@ -213,9 +218,10 @@ def _horizons(
 def outcome(
     evidence: Evidence, *, base: datetime, price: float | None, groups: Mapping[str, str],
     now: datetime, delays: Sequence[int] = rules.DELAYS, exits: Sequence[str] = tuple(rules.EXITS),
-    horizons: bool = True,
+    horizons: bool = True, since: datetime | None = None,
 ) -> dict[str, Any]:  # fmt: skip
-    """Everything measured after a signal. Never read by a decision."""
+    """Everything measured after a signal. Never read by a decision. `since` is the
+    signal, if a follower could act only later: sales in between count as known."""
     entries: dict[str, Any] = {}
     found: dict[str, dict[str, Any]] = {}
     for delay in delays:
@@ -226,7 +232,9 @@ def outcome(
             continue
         state = entry["state"]
         path = evidence.path(entry_at, min(entry_at + timedelta(seconds=rules.MAX_HOLD), now))
-        after = _After(evidence, path, entry_at, state[0] / state[1], state[2], groups, base)
+        after = _After(
+            evidence, path, entry_at, state[0] / state[1], state[2], groups, since or base
+        )
         found[str(delay)] = {rule: _exit(after, rule, delay, now) for rule in exits}
     ahead, points = _horizons(evidence, base, price, groups, now) if horizons else ({}, [])
     return {"entries": entries, "exits": found, "horizons": ahead, "path": points}

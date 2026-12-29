@@ -95,7 +95,8 @@ def _security(c: SignalCandidate) -> list[dict[str, Any]]:
         creator, why = Status.REJECTED, "CREATOR_SOLD"
     elif c.features.get("creator") is None:
         creator, why = Status.UNKNOWN, "CREATOR_UNKNOWN"
-    elif c.features.get("creator_course_proven") or held is not None:
+    elif c.features.get("creator_course_proven") or held is True:
+        # Absent from the top holders proves nothing: it may have sold in a gap.
         creator, why = Status.PASS, None
     else:
         creator, why = Status.INCOMPLETE, "CREATOR_COURSE_NOT_PROVEN"

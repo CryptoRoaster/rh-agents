@@ -118,6 +118,7 @@ class Record:
             round(mean(wins)) if wins else None,
             round(mean(losses)) if losses else None,
             unproven,
+            bounds.get("high"),
         )
 
 

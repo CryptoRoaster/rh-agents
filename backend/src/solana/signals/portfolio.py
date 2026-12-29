@@ -25,7 +25,7 @@ NAMES: Final = {**{k: v["name"] for k, v in rules.STRATEGIES.items()}, "ALL": "G
 class _Open:
     key: str
     mint: str
-    group: str | None
+    links: frozenset[str]
     strategy: str
     paid: int
 
@@ -59,7 +59,7 @@ class Account:
         held = list(self.open.values())
         if sum(1 for o in held if o.mint == case.mint) >= rules.MAX_PER_TOKEN:
             return "TOKEN_ALREADY_HELD"
-        if case.group and sum(o.group == case.group for o in held) >= rules.MAX_PER_GROUP:
+        if sum(bool(o.links & case.links) for o in held) >= rules.MAX_PER_GROUP:
             return "GROUP_LIMIT"
         if len(held) >= rules.MAX_OPEN:
             return "MAX_OPEN"
@@ -90,7 +90,7 @@ def run(name: str, cases: Sequence[expectancy.Case]) -> Account:
             book.refused[why] += 1
             continue
         book.cash -= size
-        book.open[case.key] = _Open(case.key, case.mint, case.group, case.strategy, size)
+        book.open[case.key] = _Open(case.key, case.mint, case.links, case.strategy, size)
         book.most_open = max(book.most_open, len(book.open))
         book.most_bound = max(book.most_bound, sum(o.paid for o in book.open.values()))
         book.entries.append(

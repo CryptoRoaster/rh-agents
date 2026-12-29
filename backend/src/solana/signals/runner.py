@@ -53,6 +53,7 @@ LOCK_KEY: Final = 7_283_411_905  # this package's own
 MARKS: Final = "marks"
 LAST: Final = "last_run"
 SOURCE: Final = "source"
+UNEVALUATED: Final = "unevaluated"  # something changed since the last evaluation
 RETRY: Final = timedelta(hours=1)
 EVALUATE_EVERY: Final = timedelta(minutes=15)
 KEEP_RUNS: Final = 500
@@ -79,6 +80,11 @@ class Report:
     states: dict[str, int] = field(default_factory=dict)
     errors: dict[str, int] = field(default_factory=dict)
     seconds: float = 0.0
+
+    def fault(self, error: Exception) -> None:
+        self.failed += 1
+        name = type(error).__name__
+        self.errors[name] = self.errors.get(name, 0) + 1
 
     def as_dict(self) -> dict[str, Any]:
         return {**self.__dict__, "seconds": round(self.seconds, 2)}
@@ -167,11 +173,7 @@ async def freeze(store: Sessions, *, operator: str, now: datetime) -> list[dict[
     ]
 
 
-async def frozen(session: AsyncSession) -> dict[str, datetime]:
-    """The start of the forward sample per strategy, for the rules of this code."""
-    current = {rules.hypothesis(x)["id"] for x in ("D", "E")}
-    rows = await session.execute(select(s.hypotheses).where(s.hypotheses.c.id.in_(current)))
-    return {r.strategy: utc(r.frozen_at) for r in rows}
+frozen = evaluation.frozen
 
 
 # ------------------------------------------------------------------------------ mark
@@ -265,7 +267,7 @@ def _comparison(
     trade = subject.tape.trades[index]
     known = subject.known_at(trade)
     base = execution.base_moment(trade.at, known)
-    age, basis = subject.age(trade.at)
+    age, basis = subject.age(trade.at, known)
     migrated = subject.migrated_at is not None and subject.migrated_at <= trade.at
     result = execution.outcome(
         subject.evidence,
@@ -277,7 +279,7 @@ def _comparison(
         exits=(rules.PRIMARY["exit"],),
         horizons=False,
     )
-    seen = decide.security_of(readings, max(known, trade.at), now)
+    seen = decide.security_of(readings, base, now)  # where the entry counts from
     return {
         "key": rules.digest_of([rules.VERSION, variant, trade.signature, trade.event_index]),
         "variant": variant,
@@ -354,14 +356,19 @@ def measure_market(
 
 
 def _start(
-    c: SignalCandidate, readings: Sequence[Security], now: datetime
+    c: SignalCandidate, readings: Sequence[Security], final: Any, now: datetime
 ) -> tuple[datetime, bool]:
-    """From when a follower could act: the decision, if a later reading completed it."""
+    """From when a follower could act: the decision, if a later reading completed it.
+    A decision already made is the one that counts, whatever is imported afterwards."""
     base = execution.base_moment(c.signal_at, c.available_at)
-    done = decide.decide(c, readings, scoring.Record(), now=now, mode="PROBE")
-    if done and done[-1].state is State.PAPER_SIGNAL:
-        return max(base, done[-1].decided_at), True
-    return base, False
+    if final is not None:
+        state, at = State(final.state), utc(final.decided_at)
+    else:
+        done = decide.decide(c, readings, scoring.Record(), now=now, mode="PROBE")
+        if not done:
+            return base, False
+        state, at = done[-1].state, done[-1].decided_at
+    return (max(base, at), True) if state is State.PAPER_SIGNAL else (base, False)
 
 
 async def _store_market(
@@ -401,16 +408,26 @@ async def _store_market(
                 select(s.outcomes).where(s.outcomes.c.key.in_([*known, *(c.key for c, _ in fresh)]))
             )
         }
+        d = s.decisions.c
+        final = {
+            r.key: r
+            for r in await session.execute(
+                select(d.key, d.state, d.decided_at)
+                .where(d.key.in_(list(known)), d.state.in_([str(x) for x in decide.FINAL]))
+                .order_by(d.key, d.seq)
+            )
+        }
         every = [decide.restore(r.document) for r in known.values()] + [c for c, _ in fresh]
         for c in every:
             old = stored.get(c.key)
-            if old is not None and old.resolved:
+            base, qualified = _start(c, readings, final.get(c.key), now)
+            if old is not None and old.resolved and utc(old.base_at) == base:
                 continue
-            base, qualified = _start(c, readings, now)
             before = None if old is None or utc(old.base_at) != base else old.document
             new = execution.outcome(
                 subject.evidence, base=base, price=c.market.price,
                 groups={w.address: w.group for w in c.wallets}, now=now,
+                since=c.signal_at,
             )  # fmt: skip
             result = execution.complete(before, new)
             until = base + timedelta(seconds=rules.PRIMARY["delay"])
@@ -426,6 +443,8 @@ async def _store_market(
                 "market_class": c.market.market_class,
                 "supported": c.market.market_kind in rules.SUPPORTED_KINDS,
                 "signal_at": c.signal_at, "base_at": base, "status": settled.status,
+                "security": str(decide.security_of(readings, base, now).status),
+                "is_fixture": fixture,
                 "entry_at": settled.entry_at, "exit_at": settled.exit_at, "net": settled.net,
                 "document": plain(result), "resolved": over, "rules_version": rules.VERSION,
                 "next_check_at": min(due) if due else None, "updated_at": now,
@@ -467,8 +486,11 @@ async def _store_market(
 # ---------------------------------------------------------------------------- decide
 
 
-async def record(session: AsyncSession, since: datetime | None = None) -> scoring.Record:
-    """The closed primary cases, once per opportunity, with when they could be known."""
+async def record(
+    session: AsyncSession, since: datetime | None = None, *, fixture: bool = False
+) -> scoring.Record:
+    """The closed primary cases, once per opportunity, with when they could be known.
+    Test data is never evidence for a recorded signal, nor the other way round."""
     found = scoring.Record()
     seen: set[tuple[str, str, str]] = set()
     o = s.outcomes.c
@@ -476,7 +498,7 @@ async def record(session: AsyncSession, since: datetime | None = None) -> scorin
         select(
             o.strategy, o.mint, o.episode, o.market_class, o.status, o.entry_at, o.exit_at, o.net
         )
-        .where(o.rules_version == rules.VERSION, o.supported.is_(True))
+        .where(o.rules_version == rules.VERSION, o.supported.is_(True), o.is_fixture.is_(fixture))
         .order_by(o.signal_at, o.key)
     )
     if since is not None:
@@ -529,23 +551,44 @@ async def _decide(store: Sessions, source: Sessions, now: datetime, report: Repo
         )
         found = rows.all()
         work = [(r.key, r.mint) for r in found]
-        history = scoring.Record()
+        history = {False: scoring.Record(), True: scoring.Record()}
         if found:
             oldest = utc(found[0].signal_at) - timedelta(days=rules.EVIDENCE_DAYS + 1)
-            history = await record(session, oldest)
+            history = {x: await record(session, oldest, fixture=x) for x in (False, True)}
         starts = await frozen(session)
     readings = await _readings(source, sorted({m for _, m in work}))
     states: Counter[str] = Counter()
+
+    async def judge(part: Sequence[tuple[str, str]]) -> None:
+        async with store.begin() as session:
+            done = await _decide_part(session, part, readings, history, starts, now)
+        for state, new in done:
+            states[state] += 1
+            report.decisions += new
+
+    broken: set[str] = set()
     for start in range(0, len(work), DECIDE_BATCH):
         part = work[start : start + DECIDE_BATCH]
-        async with store.begin() as session:
-            for state, new in await _decide_part(session, part, readings, history, starts, now):
-                states[state] += 1
-                report.decisions += new
+        try:
+            await judge(part)
+        except Exception:
+            if not await _reachable(store):
+                raise
+            # One signal that cannot be decided stops no other: each on its own.
+            for one in part:
+                try:
+                    await judge([one])
+                except Exception as error:
+                    if not await _reachable(store):
+                        raise
+                    broken.add(one[1])
+                    report.fault(error)
         await asyncio.sleep(0)
     async with store.begin() as session:
         await session.execute(
-            update(s.mints).where(s.mints.c.undecided.is_(True)).values(undecided=False)
+            update(s.mints)
+            .where(s.mints.c.undecided.is_(True), s.mints.c.mint.not_in(broken))
+            .values(undecided=False)
         )
     report.states = dict(states)
 
@@ -564,7 +607,7 @@ async def _decide_part(
     session: AsyncSession,
     part: Sequence[tuple[str, str]],
     readings: Mapping[str, Sequence[Security]],
-    history: scoring.Record,
+    history: Mapping[bool, scoring.Record],
     starts: Mapping[str, datetime],
     now: datetime,
 ) -> list[tuple[str, int]]:
@@ -597,7 +640,7 @@ async def _decide_part(
             c = decide.restore(signal.document)
             mode = old[0]["mode"] if old else decide.mode_of(c, now)
             for item in decide.decide(
-                c, readings.get(mint, []), history, now=now, mode=mode,
+                c, readings.get(mint, []), history[bool(signal.is_fixture)], now=now, mode=mode,
                 after=old[-1]["decided_at"] if old else None,
             ):  # fmt: skip
                 document = plain(item)
@@ -655,7 +698,6 @@ def _projection(
     mode = "PENDING" if last is None else last["mode"]
     forward = start is not None and utc(signal.signal_at) >= start and mode == "LIVE"
     gates = judged.get("gates") or []
-    lead = next((w["group"] for w in wallets if w["address"] == d["lead"]), None)
     return {
         "key": signal.key,
         "strategy": signal.strategy,
@@ -666,6 +708,13 @@ def _projection(
         "state": str(state),
         "column": lifecycle.COLUMN_OF[state],
         "reason": reason[:200],
+        "failed": "".join(
+            f",{g['key']}" for g in gates if g["status"] not in ("PASS", "NOT_APPLICABLE")
+        )[:299]
+        + ",",
+        "qualified": last is not None
+        and last["state"] == State.PAPER_SIGNAL
+        and state is not State.INVALIDATED,
         "market_class": d["market"]["market_class"],
         "phase": d["market"]["phase"],
         "security": next((g["status"] for g in gates if g["key"] == "security"), "UNKNOWN"),
@@ -675,7 +724,6 @@ def _projection(
         "priority": expected.get("priority", 0.0),
         "groups": None if wallet_free else len({w["group"] for w in wallets}),
         "wallets": None if wallet_free else len(wallets),
-        "lead_group": lead or (wallets[0]["group"] if wallets else None),
         "liquidity": d["market"]["liquidity_lamports"],
         "age_seconds": d["market"]["age_seconds"],
         "expected": expected.get("mean"),
@@ -770,10 +818,14 @@ async def run(
             report.remaining = await session.scalar(left) or 0
             await set_state(session, "conspicuous_group", list(flagged), now)
             last = await get_state(session, evaluation.KEY)
+            waiting = bool(touched) or bool(await get_state(session, UNEVALUATED))
+            await set_state(session, UNEVALUATED, waiting, now)
         due = last is None or now - datetime.fromisoformat(last["at"]) >= EVALUATE_EVERY
-        changed = bool(touched) or last is None or last.get("rules") != rules.VERSION
+        changed = waiting or last is None or last.get("rules") != rules.VERSION
         if evaluate or (evaluate is None and due and changed and not report.remaining):
-            await evaluation.compute(store, source, now=now)
+            await evaluation.compute(store, source, now=now, settled=not report.remaining)
+            async with store.begin() as session:
+                await set_state(session, UNEVALUATED, False, now)
             report.evaluated = True
         if report.state == "FAILED":
             report.state = "COMPLETED"
@@ -787,29 +839,50 @@ async def run(
     return report
 
 
+async def _reachable(*databases: Sessions) -> bool:
+    """Whether a fault was about one market or about a database that is away."""
+    try:
+        for database in databases:
+            async with database() as session:
+                await session.execute(select(1))
+    except Exception:
+        return False
+    return True
+
+
 async def _measure_part(
     store: Sessions, source: Sessions, part: Sequence[str], hints: Sequence[measure.Hint],
     flagged: Sequence[str], now: datetime, touched: set[str], report: Report,
 ) -> None:  # fmt: skip
-    async with source() as session:
-        loaded = await sources.load(session, part, hints)
+    async def load(some: Sequence[str]) -> sources.Loaded:
+        async with source() as session:
+            return await sources.load(session, some, hints)
+
+    together: sources.Loaded | None = None
+    try:
+        together = await load(part)
+    except Exception:
+        if not await _reachable(store, source):
+            raise
+        # One of them cannot be read: each on its own, so that it fails alone.
     for mint in part:
         try:
+            loaded = together or await load([mint])
             found = await asyncio.to_thread(measure_market, mint, loaded, flagged, now)
             async with store.begin() as session:
                 new, written = await _store_market(session, mint, loaded, found, now)
-        except (DBAPIError, OSError):
-            raise  # the store is away: nothing about this market
         except Exception as error:
-            report.failed += 1
-            name = type(error).__name__
-            report.errors[name] = report.errors.get(name, 0) + 1
+            if not await _reachable(store, source):
+                raise  # a database is away: nothing about this market
+            report.fault(error)
             async with store.begin() as session:
                 await session.execute(
                     update(s.mints)
                     .where(s.mints.c.mint == mint)
-                    .values(stale=False, error=name[:120], next_check_at=now + RETRY)
-                )
+                    .values(
+                        stale=False, error=type(error).__name__[:120], next_check_at=now + RETRY
+                    )
+                )  # fmt: skip
             continue
         report.markets += 1
         report.signals_new += new

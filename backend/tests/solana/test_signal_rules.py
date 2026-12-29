@@ -532,7 +532,7 @@ def case(n: int, factor: float | None, *, strategy="B", mint=None, group=None, m
     values = {
         "key": f"case-{strategy}-{n}", "strategy": strategy, "mint": mint or f"Mint{n}",
         "signal_at": start, "base_at": start, "episode": decide.episode(start),
-        "group": group or f"group{n}", "market_class": "NEW", "phase": "UNKNOWN",
+        "links": frozenset({group or f"group{n}"}), "market_class": "NEW", "phase": "UNKNOWN",
         "security": "PASS", "state": "PAPER_CLOSED", "supported": True, "outcome": outcome,
     }  # fmt: skip
     return expectancy.Case(**{**values, **kw})
@@ -564,12 +564,12 @@ def test_a_result_that_is_positive_only_without_its_open_exits_does_not_qualify(
     many = [*good, *(case(900 + n, None, minute=n * 400 + 200) for n in range(100))]
     hidden = expectancy.evaluate(expectancy.sample(many), seed="t")
     assert hidden["expected"] == facts["expected"] and not expectancy.positive(hidden)
-    assert expectancy.stage(facts, facts, frozen=True) == "VALIDATED"
-    assert expectancy.stage(facts, hidden, frozen=True) == "FAILED"
-    assert expectancy.stage(facts, hidden, frozen=True, before="VALIDATED") == "DEGRADED"
+    better = {"status": "COMPUTED", "low": 1}
+    assert expectancy.verdict(facts, better) == "SUPPORTED"
+    assert expectancy.verdict(hidden, better) == "NOT_SUPPORTED"
     few = expectancy.evaluate(expectancy.sample(good[:5]), seed="t")
     assert expectancy.stage(few) == "INSUFFICIENT_DATA"
-    assert expectancy.stage(facts, few, frozen=True) == "FORWARD_TESTING"
+    assert expectancy.verdict(few, better) == "INSUFFICIENT_EVIDENCE"
     one = [case(n, 0.93 if n else 60.0, minute=n * 400) for n in range(200)]
     assert not expectancy.positive(expectancy.evaluate(expectancy.sample(one), seed="t"))
 

@@ -14,7 +14,7 @@ from typing import Annotated, Any, Final, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi import Path as PathParam
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.signals import persistence, rules, views
@@ -44,11 +44,15 @@ async def opened(
     app.state.signals_reason = "SIGNAL_STORE_NOT_CONFIGURED"
     engine = None
     if given is None and os.environ.get(persistence.URL_ENV, "").strip():
-        engine = persistence.create_engine(
-            persistence.database_url(), pool_timeout=2.0, connect_timeout=3.0
-        )
-        wallets.read_only(engine)
-        app.state.signals = views.Views(async_sessionmaker(engine, expire_on_commit=False))
+        try:
+            engine = persistence.create_engine(
+                persistence.database_url(), pool_timeout=2.0, connect_timeout=3.0
+            )
+        except (persistence.SignalIsolationError, ArgumentError):
+            app.state.signals_reason = "SIGNAL_STORE_MISCONFIGURED"
+        else:
+            wallets.read_only(engine)
+            app.state.signals = views.Views(async_sessionmaker(engine, expire_on_commit=False))
     try:
         yield
     finally:
@@ -80,6 +84,7 @@ def chosen(
     security: Word = None,
     quality: Word = None,
     sample: Word = None,
+    stage: Word = None,
     reason: Annotated[str | None, Query(pattern=r"^[a-z_]{1,30}$")] = None,
     rejection: Word = None,
     wallet: Address = None,
@@ -98,6 +103,7 @@ def chosen(
         security=security,
         quality=quality,
         sample=sample,
+        stage=stage,
         reason=reason,
         rejection=rejection,
         wallet=wallet,
