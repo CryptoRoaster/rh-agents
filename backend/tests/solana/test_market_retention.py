@@ -391,6 +391,28 @@ def test_removed_rows_are_counted_for_every_period():
     short = {p["days"] for p in found["periods"] if p["shorter_than_forward_validation"]}
     assert short == {7, 14}
     assert all(p["grade"] == "LOSSY" for p in found["periods"])
+    # What is touched today is saved today: one fifth of the table for each row.
+    for period in found["periods"]:
+        assert period["sizes"]["now"]["share"] == pytest.approx(lost[period["days"]] / 5)
+
+
+def test_todays_rows_age_during_the_forecast():
+    hour = int(NOW.timestamp() // 3_600)
+    rates = forecast.Rates(24, 10, 10, 0, 0, 100, 0.0, {}, hour)
+    old = [row(n, 60 * 24 * (3 - days)) for n, days in enumerate((1, 10, 40, 80))]
+    shape = retention.shape_of(sampled(old), {"rows": 4, "total": 4_000}, rates, NOW)
+    today = [retention._kept(shape, 0, days) for days in (7, 30, 60, 90)]
+    assert today == [1, 2, 3, 4]
+    later = [retention._kept(shape, 30, days) - 240 * min(days, 30) for days in (7, 30, 60, 90)]
+    assert later == pytest.approx([0, 0, 2, 3])
+
+
+def test_the_probes_of_a_large_sample_cover_every_kind_of_edge():
+    rows = [row(n, 0) for n in range(3_000)]
+    asked = retention.probes(rows)
+    assert len(asked) == retention.MAX_PROBES and asked == retention.probes(rows)
+    kinds = {at - rows[0]["as_of"] for _, at in asked}
+    assert kinds == {-SECOND, timedelta(0), QUARTER, QUARTER + SECOND}
 
 
 def test_an_empty_history_proves_nothing():
@@ -462,11 +484,12 @@ async def test_the_size_model_meets_the_real_tables(db):
 
     before = await size("mi_score_history")
     shape = retention.shape_of(
-        retention.Sample(rows, True, []), {"rows": len(rows), "total": before}, None
+        retention.Sample(rows, True, []), {"rows": len(rows), "total": before}, None, NOW
     )
     await replace_with_view(db)
     real = await size(*(x.name for x in compact.TABLES))
-    assert shape.compact_bytes(0, 0) == pytest.approx(real, rel=0.15)
+    assert shape.compact_bytes(0, 0, row=retention.HISTORY_ROW) == pytest.approx(real, rel=0.15)
+    assert shape.compact_bytes(0, 0) > real  # updates cost space, so the saving is not praised
     assert real < before / 3
 
 

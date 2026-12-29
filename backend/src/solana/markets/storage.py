@@ -79,17 +79,16 @@ class Limits:
         }
 
 
-def level(free: int | None, days: float | None, days_basis: str, limits: Limits) -> dict[str, Any]:
-    """Information only: nothing in this code acts on a level. Days count when they rest
-    on measurements; an estimate is shown beside the level and never raises it."""
+def level(free: int | None, days: float | None, limits: Limits) -> dict[str, Any]:
+    """Information only: nothing in this code acts on a level. `days` rests on the growth of
+    a whole measured day (`forecast.days_left`); the model's scenarios never raise a level."""
     if free is None:
         return {"level": UNKNOWN, "text": LEVEL_TEXT[UNKNOWN], "reason": "FREE_SPACE_UNKNOWN"}
-    counted = days if days_basis == MEASURED else None
     found, reason = "NORMAL", "ABOVE_ALL_LIMITS"
     for index, name in enumerate(LEVELS[1:]):
         if free < limits.free_gb[index] * GB:
             found, reason = name, "FREE_SPACE"
-        elif counted is not None and counted < limits.days[index]:
+        elif days is not None and days < limits.days[index]:
             found, reason = name, "DAYS_LEFT"
     return {"level": found, "text": LEVEL_TEXT[found], "reason": reason}
 
@@ -325,6 +324,12 @@ def _hour(session: AsyncSession, column: Any) -> Any:
     return cast(func.strftime("%s", column), Integer) // 3_600
 
 
+def no_rates(now: datetime) -> dict[str, Any]:
+    hour = int(now.timestamp() // 3_600)
+    return {"hour": hour, "regular": [], "tables": {}, "evaluated": {}, "seen": {},
+            "market_hours_24h": None}  # fmt: skip
+
+
 async def rates(session: AsyncSession, now: datetime) -> dict[str, Any]:
     """Rows by hour of the last two days, and which of these hours were regular operation.
 
@@ -356,7 +361,10 @@ async def rates(session: AsyncSession, now: datetime) -> dict[str, Any]:
             )
         ).tuples()
     }
-    regular = sorted(h for h, (n, _) in passes.items() if n >= REGULAR_RUNS and h < whole)
+    full = {h for h, (n, _) in passes.items() if n >= REGULAR_RUNS and h < whole}
+    # A start early in an hour still leaves enough passes: its backlog shows only in the
+    # hour before, which was not a full one.
+    regular = sorted(h for h in full if h - 1 in full)
     hour = _hour(session, m.markets.c.seen_end)
     seen = {
         int(h): int(n)
@@ -400,7 +408,10 @@ def measurement(
         "database": facts["database"],
         "disk": {k: disk_facts.get(k) for k in ("status", "total", "free")},
         "database_bytes": facts["database_bytes"],
-        "other_bytes": (facts["other_databases"] or {}).get("bytes"),
+        # A sum that leaves out what the role may not see would pass for the whole.
+        "other_bytes": None
+        if not facts["other_databases"] or facts["other_databases"]["not_permitted"]
+        else facts["other_databases"]["bytes"],
         "schemas": facts["schemas"],
         "schema_bytes": facts["schema_bytes"],
         "tables": None
@@ -425,6 +436,18 @@ def check_file(path: Path) -> Path:
     return path
 
 
+def _ours(start: bytes) -> bool:
+    """A mistyped path must not put a line into somebody else's file."""
+    for part in start.splitlines():
+        try:
+            line = json.loads(part)
+        except ValueError:
+            continue
+        if isinstance(line, dict) and line.get("format") == FORMAT:
+            return True
+    return False
+
+
 def append(path: Path, line: Mapping[str, Any]) -> None:
     """Adds one line in one write; earlier lines are never touched, not even broken ones."""
     check_file(path)
@@ -435,9 +458,12 @@ def append(path: Path, line: Mapping[str, Any]) -> None:
         size = os.fstat(handle).st_size
         if size + len(body) > MAX_FILE_BYTES:
             raise StorageRefused("FILE_FULL")
+        if size and not _ours(os.pread(handle, 64_000, 0)):
+            raise StorageRefused("NOT_A_MEASURING_FILE")
         if size and os.pread(handle, 1, size - 1) != b"\n":
             body = b"\n" + body  # an interrupted write before this one keeps its own line
-        os.write(handle, body)
+        if os.write(handle, body) != len(body):  # a full disk: the reader skips the rest
+            raise StorageRefused("WRITE_INCOMPLETE")
         os.fsync(handle)
     finally:
         os.close(handle)
@@ -461,9 +487,45 @@ def _usable(line: Any) -> bool:
         zoned = datetime.fromisoformat(str(line["at"])).utcoffset() is not None
     except (KeyError, ValueError):
         return False
-    size = line.get("database_bytes")
-    whole = line.get("kind") == "SIMULATION" or (isinstance(size, int) and size >= 0)
-    return zoned and whole and isinstance(line.get("database"), str)
+    if not zoned or not isinstance(line.get("database"), str):
+        return False
+    if line.get("kind") == "SIMULATION":
+        return _simulated(line)
+    size, disk_facts, tables = line.get("database_bytes"), line.get("disk"), line.get("tables")
+    return (
+        isinstance(size, int)
+        and size >= 0
+        and all(_number(line.get(k)) for k in ("schema_bytes", "other_bytes"))
+        and (disk_facts is None or isinstance(disk_facts, dict) and _number(disk_facts.get("free")))
+        and (
+            tables is None
+            or isinstance(tables, dict)
+            and all(isinstance(v, dict) and all(map(_number, v.values())) for v in tables.values())
+        )
+    )
+
+
+def _number(value: Any) -> bool:
+    return value is None or isinstance(value, int)
+
+
+def _simulated(line: Mapping[str, Any]) -> bool:
+    """The parts the page reads are there; what they say was computed by `retention`."""
+    items = line.get("scenarios")
+    return (
+        isinstance(line.get("sample"), dict)
+        and isinstance(items, list)
+        and all(
+            isinstance(x, dict)
+            and {"key", "name", "grade", "risk"} <= set(x)
+            and all(
+                isinstance(y.get("sizes"), dict) and isinstance(y["sizes"].get("horizons"), dict)
+                for y in (x, *(x.get("periods") or ()))
+                if isinstance(y, dict)
+            )
+            for x in items
+        )
+    )
 
 
 def read(path: Path | None, database_id: str | None, now: datetime) -> Log:

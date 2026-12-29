@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Final
 
 from src.solana.markets import sql as m
@@ -40,6 +40,7 @@ WINDOWS: Final[dict[str, timedelta]] = {
 }
 DAY_WINDOWS: Final = ("30d", "7d", "72h", "24h")  # long enough to speak of a day
 HORIZONS: Final = (7, 30, 90, 180, 365, 730)
+MAX_POINT_AGE: Final = timedelta(hours=36)  # an older last point says nothing about now
 TOLERANCE: Final = 0.15  # how far a window may miss its length
 MIN_REGULAR_HOURS: Final = 3
 GOOD_REGULAR_HOURS: Final = 24
@@ -112,7 +113,10 @@ def _tables(first: Mapping[str, Any], last: Mapping[str, Any]) -> dict[str, dict
 
 
 def daily(measured: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
-    """Growth of the whole server a day: proven from a day on, else drawn out from hours."""
+    """Growth of the whole server a day: proven from a day on, else drawn out from hours.
+
+    `complete` says whether the other databases are in it. What hours say about them is
+    mostly noise, so `rest` needs a day."""
     for key in (*DAY_WINDOWS, "6h", "1h"):
         item = measured.get(key) or {}
         if item.get("status") != MEASURED or item["per_day"]["database_bytes"] is None:
@@ -120,15 +124,39 @@ def daily(measured: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
         whole = item["per_day"]["database_bytes"]
         schema = item["per_day"]["schema_bytes"]
         other = item["per_day"]["other_bytes"]
-        total = whole + (other or 0)
+        total, proven = whole + (other or 0), item["speaks_for_a_day"]
+        known = proven and schema is not None and other is not None
         return {
-            "status": MEASURED if item["speaks_for_a_day"] else ESTIMATED,
+            "status": MEASURED if proven else ESTIMATED,
+            "complete": other is not None,
             "window": key,
             "total": total,
             "schema": schema,
-            "rest": None if schema is None else total - schema,
+            "rest": max(0, total - schema) if known else None,
         }
-    return {"status": UNKNOWN, "window": None, "total": None, "schema": None, "rest": None}
+    empty = dict.fromkeys(("window", "total", "schema", "rest"))
+    return {"status": UNKNOWN, "complete": False, **empty}
+
+
+def days_left(
+    whole: Mapping[str, Any], free: int | None, last: Mapping[str, Any] | None, now: datetime
+) -> dict[str, Any]:
+    """Until the disk is full if the measured day repeated itself: an ESTIMATE on measured
+    growth. In the first week of observation growth still rises, so it says too much."""
+    reason = None
+    if whole["status"] != MEASURED or last is None:
+        reason = "NO_DAY_MEASURED"
+    elif now - moment(last) > MAX_POINT_AGE:
+        reason = "MEASUREMENT_TOO_OLD"
+    elif not whole["complete"]:
+        reason = "OTHER_DATABASES_UNKNOWN"
+    elif free is None:
+        reason = "FREE_SPACE_UNKNOWN"
+    elif whole["total"] <= 0:
+        reason = "NOT_GROWING"
+    if reason is not None or free is None:
+        return {"status": UNKNOWN, "days": None, "reason": reason}
+    return {"status": ESTIMATED, "days": round(free / whole["total"], 1), "reason": None}
 
 
 # ----------------------------------------------------------------------------- estimated
@@ -203,19 +231,23 @@ def per_row(table: Mapping[str, Any] | None) -> float | None:
 
 
 def growth(
-    found: Rates | None, tables: Mapping[str, Mapping[str, Any]] | None, scenario: str, days: int
+    found: Rates | None, facts: Mapping[str, Any], scenario: str, days: int
 ) -> dict[str, Any]:
     """Added bytes of the schema by day, and by table over the whole time."""
+    tables, evaluated = facts["tables"], facts.get("evaluated_tokens") or 0
     sizes = {
         name: per_row((tables or {}).get(name))
         for name in (HISTORY, m.decisions.name, m.markets.name, m.intervals.name)
     }
-    if found is None or sizes[HISTORY] is None or sizes[m.markets.name] is None:
-        reason = "TOO_FEW_REGULAR_HOURS" if found is None else "NO_TABLE_SIZES"
-        return {"status": UNKNOWN, "reason": reason, "days": [], "tables": {}, "rows": []}
+    empty: dict[str, Any] = {"status": UNKNOWN, "days": [], "tables": {}, "rows": []}
+    if found is None:
+        return {**empty, "reason": "TOO_FEW_REGULAR_HOURS"}
+    growing = {HISTORY: True, m.markets.name: True, m.decisions.name: found.decisions > 0,
+               m.intervals.name: found.arrivals > 0 and evaluated > 0}  # fmt: skip
+    if any(sizes[name] is None for name, grows in growing.items() if grows):
+        return {**empty, "reason": "NO_TABLE_SIZES"}  # unknown is not nothing
     share, _, tokens, _ = SCENARIOS[scenario]
     history = history_rows(found, scenario, days)
-    looked = sum(found.seen.values())
     interval_rows = ((tables or {}).get(m.intervals.name) or {}).get("rows") or 0
     other = {
         m.decisions.name: found.decisions * 24 * max(1.0, share) * (sizes[m.decisions.name] or 0),
@@ -223,7 +255,7 @@ def growth(
         m.intervals.name: found.arrivals
         * 24
         * share
-        * (interval_rows / looked if looked else 0)
+        * (interval_rows / evaluated if evaluated else 0)  # both since the beginning
         * (sizes[m.intervals.name] or 0),
     }
     width = sizes[HISTORY] or 0.0
@@ -237,9 +269,12 @@ def growth(
 
 
 def crossing(free: int | None, days: Sequence[float], rest: float, floor: float) -> int | None:
-    """The first day on which less than `floor` is free. None: not within `days`."""
+    """The first day on which less than `floor` is free, 0 if it is so now. None: not
+    within `days`."""
     if free is None:
         return None
+    if free < floor:
+        return 0
     left = float(free)
     for number, added in enumerate(days, 1):
         left -= added + rest
@@ -254,6 +289,7 @@ def forecast(
     disk: Mapping[str, Any],
     points: Sequence[Mapping[str, Any]],
     limits: Limits,
+    now: datetime,
 ) -> dict[str, Any]:
     measured = windows(points)
     whole = daily(measured)
@@ -263,7 +299,7 @@ def forecast(
     rest = whole["rest"]
     scenarios = {}
     for key, (_, _, _, meaning) in SCENARIOS.items():
-        run = growth(found, facts["tables"], key, HORIZONS[-1])
+        run = growth(found, facts, key, HORIZONS[-1])
         days = run["days"]
         known = run["status"] != UNKNOWN
         scenarios[key] = {
@@ -284,20 +320,11 @@ def forecast(
             },
             "includes_rest": rest is not None,
         }
-    left: float | None = None
-    reason: str | None = "NO_DAY_MEASURED"
-    if whole["status"] == MEASURED and free is not None:
-        reason = "NOT_GROWING" if whole["total"] <= 0 else None
-        left = None if reason else round(free / whole["total"], 1)
     return {
         "measured": measured,
         "daily": whole,
         "scenarios": scenarios,
-        "days_left": {
-            "status": MEASURED if left is not None else UNKNOWN,
-            "days": left,
-            "reason": reason,
-        },
+        "days_left": days_left(whole, free, points[-1] if points else None, now),
         "basis": {
             "status": UNKNOWN if found is None else ESTIMATED,
             "regular_hours": len(raw["regular"]),
@@ -324,7 +351,7 @@ def forecast(
 def _until(
     found: Rates | None, facts: Mapping[str, Any], scenario: str, days: int
 ) -> dict[str, float]:
-    tables: dict[str, float] = growth(found, facts["tables"], scenario, days)["tables"]
+    tables: dict[str, float] = growth(found, facts, scenario, days)["tables"]
     return tables
 
 
@@ -347,17 +374,22 @@ def _units(found: Rates | None, facts: Mapping[str, Any], raw: Mapping[str, Any]
         ) + int((tables.get(m.markets.name) or {}).get("toast") or 0)
         one = own / evaluated
         result["tokens_so_far"] = {
-            "status": MEASURED,
+            "status": ESTIMATED,
             "bytes": {str(n): round(one * n) for n in (1_000, 10_000, 100_000)},
         }
-        # Every observed token still gets its hourly rows until day eight.
-        course = one + (OLD_UNTIL - OLD_FROM) * width
-        result["tokens_full_course"] = {
-            "status": ESTIMATED,
-            "bytes": {str(n): round(course * n) for n in (1_000, 10_000, 100_000)},
-        }
     if found is not None and width is not None:
-        day = growth(found, tables, "expected", 1)["days"][0]
+        run = growth(found, facts, "expected", HORIZONS[-1])["days"]
+        if not run:
+            return result
+        day = run[0]
+        if found.arrivals:
+            # Once the pool has settled, a day's rows belong to as many whole courses as
+            # markets are newly observed on it.
+            course = run[-1] / (found.arrivals * 24)
+            result["tokens_full_course"] = {
+                "status": ESTIMATED,
+                "bytes": {str(n): round(course * n) for n in (1_000, 10_000, 100_000)},
+            }
         result["day"] = {"status": ESTIMATED, "bytes": round(day)}
         if raw["market_hours_24h"]:
             result["market_hour"] = {

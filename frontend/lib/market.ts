@@ -537,6 +537,7 @@ export type StorageReport =
       forecast: {
         daily: {
           status: StorageBasis;
+          complete: boolean; // the other databases are in the total
           window: string | null;
           total: number | null;
           schema: number | null;

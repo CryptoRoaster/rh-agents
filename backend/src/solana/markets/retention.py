@@ -19,6 +19,7 @@ market classes of recorded research signals.
 
 from __future__ import annotations
 
+import random
 from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
@@ -44,7 +45,7 @@ LOSSY: Final = "LOSSY"
 NOT_VERIFIED: Final = "NOT_VERIFIED"
 
 SAMPLE_ROWS: Final = 20_000
-MAX_SAMPLE_ROWS: Final = 100_000
+MAX_SAMPLE_ROWS: Final = 50_000  # about 25 s and 0.7 GB in this process
 MAX_PROBES: Final = 6_000
 RETENTION_DAYS: Final = (7, 14, 30, 60, 90, 180, 365)
 ARCHIVE_AFTER_DAYS: Final = 30
@@ -52,7 +53,8 @@ THIN_AFTER_DAYS: Final = 7
 HORIZONS: Final = (30, 90, 180, 365, 730)
 FORWARD_HOURS: Final = 720  # the longest horizon of the running forward validations
 # Physical bytes with indexes, measured on PostgreSQL 17 and checked by a test.
-HISTORY_ROW: Final = 130
+HISTORY_ROW: Final = 130  # freshly written
+UPDATED_ROW: Final = 210  # after nine confirmations with vacuum: what a running table takes
 MARKET_ROW: Final = 240
 
 Rows = list[dict[str, Any]]
@@ -156,8 +158,10 @@ def probes(rows: Rows) -> list[tuple[str, datetime]]:
         )
     }
     ordered = sorted(found)
-    step = max(1, -(-len(ordered) // MAX_PROBES))
-    return ordered[::step]
+    if len(ordered) <= MAX_PROBES:
+        return ordered
+    # Drawn, not every n-th: the edges repeat in a pattern that a fixed step would follow.
+    return sorted(random.Random(MAX_PROBES).sample(ordered, MAX_PROBES))
 
 
 def _readings(rows: Rows, asked: Sequence[tuple[str, datetime]]) -> list[dict[str, Any]]:
@@ -244,18 +248,32 @@ class Shape:
     event_share: float
     coming: Sequence[float]  # history rows of each coming day
     arrivals: float  # newly observed markets a day
+    ages: Sequence[float] = ()  # days since each sampled row was last confirmed, rising
 
-    def compact_bytes(self, rows_added: float, markets_added: float, unique: bool = False) -> float:
+    def younger(self, days: float) -> float:
+        """Rows of today's table last confirmed less than `days` ago."""
+        return self.rows * bisect_right(self.ages, days) / len(self.ages) if self.ages else 0.0
+
+    def compact_bytes(
+        self,
+        rows_added: float,
+        markets_added: float,
+        unique: bool = False,
+        row: int = UPDATED_ROW,
+    ) -> float:
         results = self.rows * self.results + rows_added * (1.0 if unique else self.new_results)
         return (
-            (self.rows + rows_added) * HISTORY_ROW
+            (self.rows + rows_added) * row
             + (self.rows * self.markets + markets_added) * MARKET_ROW
             + results * self.width
         )
 
 
 def shape_of(
-    sampled: Sample, table: Mapping[str, Any] | None, rates: forecast.Rates | None
+    sampled: Sample,
+    table: Mapping[str, Any] | None,
+    rates: forecast.Rates | None,
+    now: datetime,
 ) -> Shape | None:
     width = forecast.per_row(table)
     rows = sampled.rows
@@ -277,13 +295,14 @@ def shape_of(
         event_share=len(events(rows)) / len(rows),
         coming=() if rates is None else forecast.history_rows(rates, "expected", HORIZONS[-1]),
         arrivals=0.0 if rates is None else rates.arrivals * 24,
+        ages=sorted((now - r["confirmed_at"]).total_seconds() / 86_400 for r in rows),
     )
 
 
 def _kept(shape: Shape, horizon: int, days: int) -> float:
     """Rows of the last `days` at the end of the horizon."""
     recent = sum(shape.coming[max(0, horizon - days) : horizon])
-    return recent + (shape.rows if horizon < days else 0)
+    return recent + (shape.younger(days - horizon) if horizon < days else 0)
 
 
 SIZES: Final[dict[str, Callable[[Shape, int], float]]] = {
@@ -399,7 +418,7 @@ def _entry(key: str, grade: str, sizes: Mapping[str, Any], effect: Mapping[str, 
 def report(
     sampled: Sample, table: Mapping[str, Any] | None, rates: forecast.Rates | None, now: datetime
 ) -> dict[str, Any]:
-    shape = shape_of(sampled, table, rates)
+    shape = shape_of(sampled, table, rates, now)
     rows = sampled.rows
     total = None if table is None else table.get("rows")
 

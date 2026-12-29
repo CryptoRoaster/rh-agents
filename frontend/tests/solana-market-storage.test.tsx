@@ -69,7 +69,13 @@ const report = (extra: Partial<Report> = {}): Report => ({
     },
   ],
   forecast: {
-    daily: { status: "UNKNOWN", window: null, total: null, schema: null },
+    daily: {
+      status: "UNKNOWN",
+      complete: false,
+      window: null,
+      total: null,
+      schema: null,
+    },
     scenarios: {
       low: growth(118e6),
       expected: growth(150e6),
@@ -127,11 +133,12 @@ describe("Speicher", () => {
           ...base.forecast,
           daily: {
             status: "ESTIMATED",
+            complete: false,
             window: "6h",
             total: 480e6,
             schema: 250e6,
           },
-          days_left: { status: "MEASURED", days: 71, reason: null },
+          days_left: { status: "ESTIMATED", days: 71, reason: null },
         },
         file: {
           status: "READ",
@@ -147,6 +154,10 @@ describe("Speicher", () => {
       "geschätzt, aus sechs Stunden hochgerechnet",
     );
     expect(container.textContent).toContain("71 Tage");
+    expect(container.textContent).toContain(
+      "geschätzt, falls jeder Tag wächst wie gemessen",
+    );
+    expect(container.textContent).toContain("nur diese Datenbank");
     expect(container.textContent).toContain("2 unlesbare Zeilen");
   });
 
@@ -185,7 +196,9 @@ describe("Speicher", () => {
     expect(
       container.querySelectorAll("button, form, input, select"),
     ).toHaveLength(0);
-    fireEvent.click(screen.getByText("Größe je Tabelle"));
+    fireEvent.click(
+      screen.getByText("Größe je Tabelle", { selector: "summary" }),
+    );
     expect(screen.getByText("Bewertungsverlauf")).toBeTruthy();
   });
 
@@ -216,6 +229,39 @@ describe("Speicher", () => {
       "Zu wenige vollständige Betriebsstunden",
     );
     expect(container.textContent).not.toContain("NaN");
+  });
+
+  it("shows an unknown forecast as unknown and a passed limit as passed", async () => {
+    const base = report();
+    const open = { warning: null, critical: null, emergency: null };
+    show(
+      report({
+        file: {
+          status: "FILE_TOO_LARGE",
+          points: 0,
+          skipped_lines: 0,
+          last_at: null,
+        },
+        forecast: {
+          ...base.forecast,
+          scenarios: {
+            low: growth(1e6, { status: "UNKNOWN", days_until: open }),
+            expected: growth(1e6, { days_until: open }),
+            high: growth(1e6, { days_until: { ...open, warning: 0 } }),
+          },
+        },
+      }),
+    );
+    const line = async (name: string) =>
+      (await screen.findByText(name)).closest("tr")!.textContent;
+    expect(await line("Niedrig")).not.toContain("über zwei Jahre");
+    expect(await line("Niedrig")).toContain("Keine Prognose möglich");
+    expect(await line("Erwartet")).toContain("über zwei Jahre");
+    expect(await line("Hoch")).toContain("bereits erreicht");
+    expect(screen.getByText(/zu groß und wird nicht gelesen/)).toBeTruthy();
+    expect(
+      screen.getByRole("table", { name: "Geschätzter Zuwachs je Annahme" }),
+    ).toBeTruthy();
   });
 
   it("writes decimal units and no zero for a missing size", () => {

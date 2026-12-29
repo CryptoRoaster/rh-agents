@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 
-from sqlalchemy import and_, case, false, func, null, or_, select
+from sqlalchemy import and_, case, false, func, null, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.markets import (
@@ -1221,6 +1221,8 @@ async def storage_view(
         missing = await ready(session)
         if missing is not None:
             return missing
+        if session.get_bind().dialect.name == "postgresql":
+            await session.execute(text("SET LOCAL lock_timeout = 500"))
         found = await storagectl.collect(
             session,
             now=now,

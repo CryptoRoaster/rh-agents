@@ -48,6 +48,15 @@ const GRADE: Record<StorageScenario["grade"], string> = {
 const LEFT: Record<string, string> = {
   NO_DAY_MEASURED: "Noch kein voller Tag gemessen",
   NOT_GROWING: "Im gemessenen Zeitraum kein Wachstum",
+  MEASUREMENT_TOO_OLD: "Letzte Messung älter als 36 Stunden",
+  OTHER_DATABASES_UNKNOWN: "Übrige Datenbanken nicht messbar",
+  FREE_SPACE_UNKNOWN: "Freier Speicher unbekannt",
+};
+const FILE: Record<string, string> = {
+  NOT_CONFIGURED: "Es ist keine Messdatei eingerichtet.",
+  NO_FILE: "Es ist noch keine Messung festgehalten.",
+  READ: "Es ist noch keine Messung festgehalten.",
+  FILE_TOO_LARGE: "Die Messdatei ist zu groß und wird nicht gelesen.",
 };
 const TABLES: Record<string, string> = {
   mi_score_history: "Bewertungsverlauf",
@@ -64,8 +73,12 @@ const GROWTH = [
   ["expected", "Erwartet"],
   ["high", "Hoch"],
 ] as const;
-const days = (value: number | null) =>
-  value === null ? "über zwei Jahre" : `${count(value)} Tage`;
+const until = (value: number | null) =>
+  value === null
+    ? "über zwei Jahre"
+    : value === 0
+      ? "bereits erreicht"
+      : `${count(value)} ${value === 1 ? "Tag" : "Tage"}`;
 
 export function Storage() {
   const { polled, kept } = useKept<StorageReport>(
@@ -114,7 +127,11 @@ function Now({ data }: { data: Report }) {
         value={bytes(database.schema_bytes)}
       />
       <Metric
-        label="Zuwachs je Tag, alle Datenbanken"
+        label={
+          forecast.daily.total === null || forecast.daily.complete
+            ? "Zuwachs je Tag, alle Datenbanken"
+            : "Zuwachs je Tag, nur diese Datenbank"
+        }
         hint={
           forecast.daily.window
             ? `${BASIS[forecast.daily.status]}, ${WINDOW[forecast.daily.window]}`
@@ -129,24 +146,24 @@ function Now({ data }: { data: Report }) {
         }
       />
       <Metric
-        label="Platz reicht noch"
+        label="Bis der Datenträger voll ist"
         hint={
           left.days === null
             ? (LEFT[left.reason ?? ""] ?? "Nicht bestimmbar")
-            : "gemessen"
+            : "geschätzt, falls jeder Tag wächst wie gemessen"
         }
         value={
           left.days === null ? (
             <None why={LEFT[left.reason ?? ""] ?? "Nicht bestimmbar"} />
           ) : (
-            days(left.days)
+            until(left.days)
           )
         }
       />
       <p className="mi-foot">
         {file.last_at
           ? `Letzte festgehaltene Messung ${moment(file.last_at)}, insgesamt ${count(file.points)}.`
-          : "Es ist noch keine Messung festgehalten."}
+          : (FILE[file.status] ?? "Die Messdatei ist nicht lesbar.")}
         {file.skipped_lines > 0
           ? ` ${count(file.skipped_lines)} unlesbare Zeilen wurden übergangen.`
           : ""}{" "}
@@ -174,6 +191,9 @@ function Growth({ data }: { data: Report }) {
         <>
           <div className="mi-scroll">
             <table className="mi-wide">
+              <caption className="ck-sr">
+                Geschätzter Zuwachs je Annahme
+              </caption>
               <thead>
                 <tr>
                   {[
@@ -194,11 +214,13 @@ function Growth({ data }: { data: Report }) {
               <tbody>
                 {GROWTH.map(([key, name]) => {
                   const s = scenarios[key];
-                  const until = (value: number | null) =>
-                    data.disk.free === null ? (
+                  const reach = (value: number | null) =>
+                    s.status === "UNKNOWN" ? (
+                      <None why="Keine Prognose möglich" />
+                    ) : data.disk.free === null ? (
                       <None why="Freier Speicher unbekannt" />
                     ) : (
-                      days(value)
+                      until(value)
                     );
                   return (
                     <tr key={key}>
@@ -210,8 +232,8 @@ function Growth({ data }: { data: Report }) {
                       <td>{bytes(s.per_day_settled)}</td>
                       <td>{bytes(s.added["30"])}</td>
                       <td>{bytes(s.added["365"])}</td>
-                      <td>{until(s.days_until.warning)}</td>
-                      <td>{until(s.days_until.critical)}</td>
+                      <td>{reach(s.days_until.warning)}</td>
+                      <td>{reach(s.days_until.critical)}</td>
                     </tr>
                   );
                 })}
@@ -237,6 +259,7 @@ function Tables({ data }: { data: Report }) {
       <summary>Größe je Tabelle</summary>
       <div className="mi-scroll">
         <table className="mi-wide">
+          <caption className="ck-sr">Größe je Tabelle</caption>
           <thead>
             <tr>
               {[
@@ -293,6 +316,7 @@ function Ways({ data }: { data: Report }) {
         <>
           <div className="mi-scroll">
             <table className="mi-wide">
+              <caption className="ck-sr">Aufbewahrung im Vergleich</caption>
               <thead>
                 <tr>
                   {[

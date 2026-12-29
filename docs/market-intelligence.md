@@ -144,17 +144,20 @@ after the first of two calls, not before. The API reads the same file when
 Bewertungsmodell → Speicher. Without it the page says that nothing was measured.
 
 Figures carry their basis. MEASURED is a size read now or the difference of two
-measurements. ESTIMATED is computed from row counts of regular hours, SIMULATED is what
-a layout would take. UNKNOWN stays UNKNOWN. Sizes are decimal (1 GB = 10^9 bytes).
+measurements. ESTIMATED is everything about the future, SIMULATED is what a layout would
+take. UNKNOWN stays UNKNOWN. Sizes are decimal (1 GB = 10^9 bytes).
 
-| Level | free below | proven days left below |
+| Level | free below | days left below |
 | --- | --- | --- |
 | WARNING | 50 GB | 90 |
 | CRITICAL | 25 GB | 30 |
 | EMERGENCY | 10 GB | 7 |
 
-`--free-gb` and `--days` change the limits. Days count only when a whole day was
-measured. A level informs; nothing acts on it.
+`--free-gb` and `--days` change the limits. Days left assume that every day grows like
+the last measured one, until the disk is full. They need two measurements a day or more
+apart, the newer one at most 36 hours old, and the sizes of all databases; otherwise
+they are UNKNOWN and only free space counts. In the first week they say too much. The
+scenarios never raise a level. A level informs; nothing acts on it.
 
 ### Why it grows
 
@@ -171,8 +174,9 @@ Measured on 2026-12-29, four hours after continuous evaluation began, so early f
   volume and about 20 MB of reusable space, not lasting growth.
 
 A straight line through the first hours is therefore wrong in both directions. The
-forecast follows the number of markets that are judged hourly, uses only hours with at
-least 45 service passes, and leaves the backlog of the first pass out.
+forecast follows the number of markets that are judged hourly. It uses only hours with
+at least 45 service passes that follow another such hour, so the backlog after a start
+or an interruption stays out, and it needs three of them.
 
 ### What depends on the history
 
@@ -205,7 +209,7 @@ again; otherwise it prints NOT_VERIFIED.
 | | Way | Result |
 | --- | --- | --- |
 | R0 | as today | baseline |
-| R1 | each result once, rows refer to it (`compact.py`) | lossless, about 78 % less, 74 % for new rows |
+| R1 | each result once, rows refer to it (`compact.py`) | lossless, 78 % less freshly written, about 76 % with the space that updates cost |
 | R2 | rows older than 30 days in a compressed file with a digest | lossless, but readers must know the archive |
 | R3 | older rows thinned to one an hour | loses changes and their duration |
 | R4 | rows removed after 7 to 365 days | loses evidence; below 30 days shorter than the forward validation |
@@ -224,12 +228,14 @@ Other measures, measured on an isolated copy:
 
 R1 is a prototype. `compact.py` has its own table definitions; no migration creates
 them, no running code imports them, and the write path is unchanged. The tests replace
-`mi_score_history` by a view over the compact tables and let the unchanged readers and a
-whole signal run work on it: readings, segments and stored decisions are equal.
+`mi_score_history` by a view over the compact tables and let `marketport`,
+`segments.assignments` and a whole signal run work on it: readings, segments and stored
+decisions are equal. The page's market history was not run over the view.
 
 The saving depends on repetition. With a proven SOL/USD price more results differ, and
 if no result ever repeated, R1 would take slightly more than today. The simulator prints
-that worst case. Repeat it after a week of continuous evaluation, before deciding.
+that worst case. A small sample finds fewer repetitions and so understates the saving.
+Repeat the simulation after a week of continuous evaluation, before deciding.
 
 ## Open approvals
 

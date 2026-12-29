@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
 from src.solana.markets import forecast, persistence, retention, storage
@@ -114,16 +115,24 @@ async def collect(
         asyncio.to_thread(storage.disk, disk_path, disk_basis),
         asyncio.to_thread(storage.read, file, facts["database"], now),
     )
-    return Found(facts, disk, log, limits, await storage.rates(session, now))
+    try:
+        async with session.begin_nested():
+            rates = await storage.rates(session, now)
+    except DBAPIError as error:  # a lock or a slow disk: no forecast, but the sizes stand
+        facts["refused"]["rates"] = str(getattr(error.orig, "sqlstate", None) or "FAILED")
+        rates = storage.no_rates(now)
+    return Found(facts, disk, log, limits, rates)
 
 
 def overview(found: Found, now: datetime) -> dict[str, Any]:
-    ahead = forecast.forecast(found.facts, found.rates, found.disk, found.log.points, found.limits)
+    ahead = forecast.forecast(
+        found.facts, found.rates, found.disk, found.log.points, found.limits, now
+    )
     left = ahead["days_left"]
     return {
         "at": now.isoformat(),
         "disk": found.disk,
-        "level": storage.level(found.disk["free"], left["days"], left["status"], found.limits),
+        "level": storage.level(found.disk["free"], left["days"], found.limits),
         "limits": found.limits.as_dict(),
         "database": {k: v for k, v in found.facts.items() if k not in ("tables", "indexes")},
         "tables": storage.largest(found.facts["tables"], "total", 20),
@@ -229,12 +238,26 @@ def storage_text(v: Mapping[str, Any]) -> list[str]:
 
 def _left(found: Mapping[str, Any]) -> str:
     if found["days"] is not None:
-        return f"{found['days']:,.0f} Tage ({found['status']})"
+        return (
+            f"{found['days']:,.0f} Tage, bis der Datenträger voll ist "
+            f"({found['status']} aus gemessenem Tageszuwachs)"
+        )
     reasons = {
         "NO_DAY_MEASURED": "noch kein voller Tag gemessen",
         "NOT_GROWING": "im gemessenen Zeitraum kein Wachstum",
+        "MEASUREMENT_TOO_OLD": "letzte Messung älter als 36 Stunden",
+        "OTHER_DATABASES_UNKNOWN": "Wachstum der übrigen Datenbanken nicht messbar",
+        "FREE_SPACE_UNKNOWN": "freier Speicher unbekannt",
     }
     return f"{UNKNOWN}: {reasons.get(str(found['reason']), 'nicht bestimmbar')}"
+
+
+def _reached(day: int | None, free: int | None) -> str:
+    if free is None:
+        return UNKNOWN
+    if day is None:
+        return "nicht in 730"
+    return "bereits unterschritten" if day == 0 else str(day)
 
 
 def forecast_text(v: Mapping[str, Any]) -> list[str]:
@@ -257,7 +280,8 @@ def forecast_text(v: Mapping[str, Any]) -> list[str]:
         )
     lines += [
         "",
-        f"Je Tag, gesamter Server: {size(whole['total'])} ({whole['status']}"
+        f"Je Tag, {'alle Datenbanken' if whole['complete'] else 'nur diese Datenbank'}: "
+        f"{size(whole['total'])} ({whole['status']}"
         + (f", Fenster {whole['window']})" if whole["window"] else ")"),
         f"Restlaufzeit: {_left(ahead['days_left'])}",
         "",
@@ -280,8 +304,7 @@ def forecast_text(v: Mapping[str, Any]) -> list[str]:
         lines.append(
             f"  {key:<10}"
             + ", ".join(
-                f"{k.upper()} {'nicht in 730' if d is None else d}"
-                for k, d in s["days_until"].items()
+                f"{k.upper()} {_reached(d, v['disk']['free'])}" for k, d in s["days_until"].items()
             )
             if s["status"] != UNKNOWN
             else f"  {key:<10}{UNKNOWN}: {s['reason']}"
@@ -304,7 +327,8 @@ def simulation_text(v: Mapping[str, Any]) -> list[str]:
         if item["effects"]:
             e = item["effects"]
             lines.append(
-                f"    fehlende Zeilen {_count(e['rows_missing'])}, geänderte Signallesungen "
+                f"    auf die ganze Stichprobe angewandt: fehlende Zeilen "
+                f"{_count(e['rows_missing'])}, geänderte Signallesungen "
                 f"{_count(e['readings_changed'])} von {_count(e['readings_checked'])}, Signale in "
                 f"anderer Marktklasse {_count(e['signals_in_another_class'])}"
             )

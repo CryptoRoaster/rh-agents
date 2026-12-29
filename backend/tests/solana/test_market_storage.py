@@ -87,10 +87,16 @@ def counted(**values: Any) -> dict[str, Any]:
     return {**base, **values}
 
 
-def ahead(points: Any = (), free: float | None = 90, raw: Any = None, tables: Any = TABLES) -> Any:
+def ahead(
+    points: Any = (),
+    free: float | None = 90,
+    raw: Any = None,
+    tables: Any = TABLES,
+    now: datetime = NOW,
+) -> Any:
     disk = {"free": None if free is None else round(free * GB)}
     facts = {"tables": tables, "evaluated_tokens": 5_000}
-    return forecast.forecast(facts, raw or counted(), disk, list(points), LIMITS)
+    return forecast.forecast(facts, raw or counted(), disk, list(points), LIMITS, now)
 
 
 # --- levels --------------------------------------------------------------------------------
@@ -115,13 +121,11 @@ def ahead(points: Any = (), free: float | None = 90, raw: Any = None, tables: An
     ],
 )
 def test_every_border_of_every_level(free, days, expected):
-    basis = MEASURED if days is not None else UNKNOWN
-    assert storage.level(round(free * GB), days, basis, LIMITS)["level"] == expected
+    assert storage.level(round(free * GB), days, LIMITS)["level"] == expected
 
 
-def test_an_unknown_free_space_is_unknown_and_an_estimate_raises_no_level():
-    assert storage.level(None, 3.0, MEASURED, LIMITS)["level"] == UNKNOWN
-    assert storage.level(60 * GB, 3.0, ESTIMATED, LIMITS)["level"] == "NORMAL"
+def test_an_unknown_free_space_has_no_level():
+    assert storage.level(None, 3.0, LIMITS)["level"] == UNKNOWN
 
 
 @pytest.mark.parametrize("values", [(25, 50, 10), (50, 50, 10), (50, 25, 0), (50, 25)])
@@ -208,6 +212,50 @@ def test_a_missing_or_oversized_file_is_an_answer(tmp_path, monkeypatch):
     assert path.read_bytes() == before
 
 
+def test_a_mistyped_path_changes_no_other_file(tmp_path):
+    for text_of in ("SECRET=1\n", '{"other": 1}\n', "x" * 70_000):
+        other = tmp_path / "live.env"
+        other.write_text(text_of)
+        with pytest.raises(storage.StorageRefused, match="NOT_A_MEASURING_FILE"):
+            storage.append(other, point(0))
+        assert other.read_text() == text_of
+
+
+def test_a_write_cut_short_is_an_error_and_the_next_one_recovers(tmp_path, monkeypatch):
+    path, real = tmp_path / "m.jsonl", os.write
+    storage.append(path, point(2))
+    monkeypatch.setattr(storage.os, "write", lambda handle, body: real(handle, body[:50]))
+    with pytest.raises(storage.StorageRefused, match="WRITE_INCOMPLETE"):
+        storage.append(path, point(1))
+    monkeypatch.undo()
+    storage.append(path, point(0))
+    log = storage.read(path, "db-a", NOW)
+    assert (len(log.points), log.skipped) == (2, 1)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"tables": {HISTORY: 5}},
+        {"tables": {HISTORY: {"total": "x"}}},
+        {"tables": [1]},
+        {"disk": "x"},
+        {"disk": {"free": "x"}},
+        {"schema_bytes": "secret"},
+        {"other_bytes": 1.5},
+        {"kind": "SIMULATION"},
+        {"kind": "SIMULATION", "sample": {}, "scenarios": [{"key": "R1"}]},
+        {"kind": "SIMULATION", "sample": {}, "scenarios": 3},
+    ],
+)
+def test_a_well_formed_but_odd_line_is_a_broken_one(tmp_path, values):
+    path = tmp_path / "m.jsonl"
+    storage.append(path, point(1))
+    storage.append(path, point(0, **values))
+    log = storage.read(path, "db-a", NOW)
+    assert (len(log.points), log.skipped, log.simulation) == (1, 1, None)
+
+
 # --- measured growth -----------------------------------------------------------------------
 
 
@@ -233,7 +281,26 @@ def test_a_day_is_measured_with_its_own_length():
     assert found["daily"]["status"] == MEASURED
     assert found["daily"]["total"] == round(500 * MB * 24 / 25)
     assert found["daily"]["rest"] == found["daily"]["total"] - round(300 * MB * 24 / 25)
-    assert found["days_left"]["days"] == round(90 * GB / found["daily"]["total"], 1)
+    # Growth was measured; that every later day grows alike is an assumption.
+    left = {"status": ESTIMATED, "days": round(90 * GB / found["daily"]["total"], 1)}
+    assert found["days_left"] == {**left, "reason": None}
+
+
+def test_old_or_partial_measurements_give_no_days_left():
+    points = [point(24, size=400), point(0)]
+    late = ahead(points, now=NOW + timedelta(hours=37))["days_left"]
+    assert late == {"status": UNKNOWN, "days": None, "reason": "MEASUREMENT_TOO_OLD"}
+    alone = ahead([point(24, size=400, other_bytes=None), point(0, other_bytes=None)])
+    assert alone["daily"]["complete"] is False and alone["daily"]["rest"] is None
+    assert alone["days_left"]["reason"] == "OTHER_DATABASES_UNKNOWN"
+    assert ahead(points, free=None)["days_left"]["reason"] == "FREE_SPACE_UNKNOWN"
+
+
+def test_the_noise_of_an_hour_does_not_make_room():
+    found = ahead([point(1, schema=100), point(0, schema=135)])
+    assert found["daily"]["rest"] is None
+    shrunk = ahead([point(24, schema=100), point(0, schema=135)])
+    assert shrunk["daily"]["rest"] == 0
 
 
 def test_points_too_far_from_a_window_do_not_stand_in_for_it():
@@ -290,6 +357,22 @@ def test_a_one_off_backlog_is_no_rate():
     assert forecast.rates_of(raw) == forecast.rates_of(counted())
 
 
+def test_the_age_of_the_interval_table_changes_no_rate():
+    def intervals(rows: int, tokens: int) -> float:
+        tables = {**TABLES, m.intervals.name: table(rows, rows * 300 / MB)}
+        facts = {"tables": tables, "evaluated_tokens": tokens}
+        found = forecast.growth(forecast.rates_of(counted()), facts, "expected", 365)
+        return found["tables"][m.intervals.name]
+
+    assert intervals(10_000, 5_000) == pytest.approx(intervals(360_000, 180_000), rel=0.01)
+
+
+def test_a_growing_table_of_unknown_size_makes_the_forecast_unknown():
+    for name in (m.decisions.name, m.intervals.name, HISTORY):
+        found = ahead(tables={**TABLES, name: {"rows": None, "total": 5 * MB, "toast": 0}})
+        assert found["scenarios"]["expected"]["reason"] == "NO_TABLE_SIZES", name
+
+
 def test_the_scenarios_are_ordered_and_the_disk_has_an_end():
     found = ahead([point(24), point(0, size=520, schema=160)])["scenarios"]
     for horizon in ("7", "30", "90", "180", "365", "730"):
@@ -300,7 +383,8 @@ def test_the_scenarios_are_ordered_and_the_disk_has_an_end():
         assert days == sorted(d for d in days if d is not None)
         assert scenario["includes_rest"]
     full = ahead(free=0.001)["scenarios"]["expected"]["days_until"]
-    assert full == {"warning": 1, "critical": 1, "emergency": 1}
+    assert full == {"warning": 0, "critical": 0, "emergency": 0}  # already so today
+    assert ahead(free=50.05)["scenarios"]["expected"]["days_until"]["warning"] == 1
     unknown = ahead(free=None)["scenarios"]["expected"]
     assert set(unknown["days_until"].values()) == {None} and unknown["added"]["30"] > 0
 
@@ -308,7 +392,7 @@ def test_the_scenarios_are_ordered_and_the_disk_has_an_end():
 def test_sizes_for_a_number_of_tokens_a_market_hour_and_a_day():
     units = ahead()["units"]
     so_far, whole = units["tokens_so_far"], units["tokens_full_course"]
-    assert (so_far["status"], whole["status"]) == (MEASURED, ESTIMATED)
+    assert (so_far["status"], whole["status"]) == (ESTIMATED, ESTIMATED)
     assert so_far["bytes"]["10000"] == 10 * so_far["bytes"]["1000"]
     assert whole["bytes"]["1000"] > so_far["bytes"]["1000"]
     assert units["market_hour"]["bytes"] == pytest.approx(units["day"]["bytes"] / 100, abs=1)
@@ -348,27 +432,35 @@ async def test_an_empty_and_a_small_database(db):
     assert ahead(points)["days_left"]["days"] is None
 
 
-async def test_the_figures_come_from_whole_regular_hours(db):
-    start = NOW - timedelta(hours=1, minutes=2)  # 11:00, a whole hour before
+async def passes(db: Any, start: datetime, minutes: range) -> None:
     async with db.begin() as session:
-        for n in range(50):
+        for n in minutes:
             await session.execute(
                 insert(m.runs).values(
-                    run_id=uuid4(),
-                    trigger="SERVICE",
-                    state="COMPLETED",
-                    registered=0,
-                    started_at=start + timedelta(minutes=n),
-                    evaluated=10,
-                    failed=0,
-                    remaining=0,
-                    notes={},
+                    run_id=uuid4(), trigger="SERVICE", state="COMPLETED", registered=0,
+                    started_at=start + timedelta(minutes=n), evaluated=10, failed=0,
+                    remaining=0, notes={},
                 )
-            )
+            )  # fmt: skip
+
+
+async def test_an_hour_with_a_start_is_not_regular_even_with_enough_passes(db):
+    start = NOW - timedelta(hours=4, minutes=2)  # 08:00
+    await passes(db, start, range(12, 240))  # started at 08:12: 48 passes in that hour
+    async with db() as session:
+        rates = await storage.rates(session, NOW)
+    first = rates["hour"] - 4
+    assert rates["evaluated"][first] == 480
+    assert rates["regular"] == [first + 1, first + 2, first + 3]
+
+
+async def test_an_hour_after_an_interruption_is_not_regular(db):
+    start = NOW - timedelta(hours=4, minutes=2)
+    await passes(db, start, range(0, 65))
+    await passes(db, start, range(130, 240))  # 50 passes in the hour the service came back
     async with db() as session:
         rates = await storage.rates(session, NOW)
     assert rates["regular"] == [rates["hour"] - 1]
-    assert rates["evaluated"] == {rates["hour"] - 1: 500}
 
 
 @POSTGRES
@@ -509,6 +601,22 @@ async def test_an_analysis_that_is_interrupted_leaves_no_line(db, commands, tmp_
     assert not file.exists()
 
 
+async def test_a_locked_table_costs_the_forecast_and_not_the_sizes(
+    db, commands, monkeypatch, capsys
+):
+    run, _ = commands
+
+    async def locked(*_: Any) -> Any:
+        raise DBAPIError("SELECT", {}, Exception("lock timeout"))
+
+    monkeypatch.setattr(storage, "rates", locked)
+    assert await run("storage", "--json") == 0
+    found = json.loads(capsys.readouterr().out)
+    assert found["database"]["refused"]["rates"] == "FAILED"
+    assert found["database"]["database_bytes"] > 0
+    assert found["forecast"]["basis"]["status"] == UNKNOWN
+
+
 async def test_refusals_are_words_and_no_traceback(db, commands, capsys):
     run, _ = commands
     assert await run("storage-measure", "--file", str(MARKETS / "x.jsonl")) == 3
@@ -589,8 +697,8 @@ async def test_the_route_shows_sizes_and_reads_only(db, monkeypatch, tmp_path):
             body = (await client.get(path)).json()
             assert body["file"]["points"] == 2
             assert body["forecast"]["daily"] == {
-                "status": MEASURED, "window": "24h", "total": 100 * MB, "schema": 0,
-                "rest": 100 * MB,
+                "status": MEASURED, "complete": True, "window": "24h", "total": 100 * MB,
+                "schema": 0, "rest": 100 * MB,
             }  # fmt: skip
             assert str(tmp_path) not in json.dumps(body)
             assert (await client.request("DELETE", path)).status_code == 405
