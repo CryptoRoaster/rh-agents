@@ -57,27 +57,33 @@ async def signal_markets(
         store_, source_ = await ready(store), given(source)
         c, k = s.current.c, m.markets.c
         own = (c.rules_version == rules.VERSION, c.is_fixture.is_(False))
+        text = q.strip().lower()
+        figures = (
+            select(
+                c.mint, func.count().label("signals"), func.max(c.signal_at).label("newest"),
+                func.max(c.score).label("score"), func.max(c.symbol).label("symbol"),
+                tally(c.qualified.is_(True)).label("qualified"),
+            )
+            .where(*own)
+            .group_by(c.mint)
+        )  # fmt: skip
+        # Without a filter or a search the database orders and cuts; only those need all.
+        plain = chosen == "all" and not text and sort != "wallets"
         async with store_() as session:
-            rows = {
-                r.mint: r
-                for r in await session.execute(
-                    select(
-                        c.mint, func.count().label("signals"),
-                        func.max(c.signal_at).label("newest"),
-                        func.max(c.score).label("score"), func.max(c.symbol).label("symbol"),
-                        tally(c.qualified.is_(True)).label("qualified"),
-                    )
-                    .where(*own)
-                    .group_by(c.mint)
-                )
-            }  # fmt: skip
+            minted = select(c.mint).where(*own).group_by(c.mint).subquery()
+            stock = int(await session.scalar(select(func.count()).select_from(minted)) or 0)
+            if plain:
+                by = {
+                    "score": func.coalesce(func.max(c.score), 0), "signals": func.count(),
+                }.get(sort, func.max(c.signal_at))  # fmt: skip
+                figures = figures.order_by(by.desc(), c.mint.desc()).limit(limit).offset(offset)
+            rows = {r.mint: r for r in await session.execute(figures)}
         mints = sorted(rows)
         names: dict[str, tuple[Any, ...]] = {}
         passed: set[str] = set(mints) if chosen == "all" else set()
-        text = q.strip().lower()
         async with source_() as session:
             missing = await market_views.ready(session)
-            for part_ in _parts(mints) if missing is None else []:
+            for part_ in _parts(mints) if missing is None and not plain else []:
                 if text:
                     for r in await session.execute(
                         select(k.mint, k.symbol, k.name).where(
@@ -114,7 +120,7 @@ async def signal_markets(
             return row.signals if sort == "signals" else row.newest
 
         kept.sort(key=lambda x: (order(x), x), reverse=True)
-        page = kept[offset : offset + limit]
+        page = kept if plain else kept[offset : offset + limit]
         if sort != "wallets":
             wallets = await _wallets_of(store_, own, page)
         strategies: dict[str, dict[str, int]] = {}
@@ -135,8 +141,8 @@ async def signal_markets(
                 ):
                     facts[r.mint] = market_views.row_of(r, now)
         return {
-            "total": len(kept), "signal_markets": len(mints), "limit": limit, "offset": offset,
-            "filter": chosen, "filters": FILTERS,
+            "total": stock if plain else len(kept), "signal_markets": stock,
+            "limit": limit, "offset": offset, "filter": chosen, "filters": FILTERS,
             "market_schema": None if missing is None else missing["reason"],
             "items": [
                 {

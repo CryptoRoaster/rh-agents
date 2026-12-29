@@ -40,13 +40,16 @@ async def _signals(store: Sessions, now: datetime) -> dict[str, Any]:
             await session.execute(
                 select(
                     func.count(),
-                    func.count(func.distinct(c.mint)),
                     tally(c.qualified.is_(True)),
                     tally(and_(c.qualified.is_(True), c.sample == "FORWARD")),
                     tally(c.outcome == "PROVEN"), tally(c.outcome == "UNRESOLVED"),
                 ).where(*chosen)
             )
         ).one()  # fmt: skip
+        # Grouped first, then counted: the database can do that in parallel, which it
+        # cannot for count(distinct ...).
+        minted = select(c.mint).where(*chosen).group_by(c.mint).subquery()
+        markets = await session.scalar(select(func.count()).select_from(minted))
         # The best score that was refused all the same: no score passes a check.
         refused = (
             await session.execute(
@@ -55,7 +58,7 @@ async def _signals(store: Sessions, now: datetime) -> dict[str, Any]:
             )
         ).one_or_none()  # fmt: skip
         per_wallet = (
-            select(w.address, func.count(func.distinct(c.mint)).label("mints"))
+            select(w.address, func.min(c.mint).label("first"), func.max(c.mint).label("last"))
             .join(s.current, c.key == w.key)
             .where(*chosen)
             .group_by(w.address)
@@ -65,21 +68,24 @@ async def _signals(store: Sessions, now: datetime) -> dict[str, Any]:
             await session.execute(
                 select(
                     func.count(),
-                    tally(per_wallet.c.mints >= 2),
+                    tally(per_wallet.c.first != per_wallet.c.last),
                 ).select_from(per_wallet)
             )
         ).one()
-        groups = await session.scalar(
-            select(func.count(func.distinct(w["group"])))
+        grouped = (
+            select(w["group"].label("name"))
             .join(s.current, c.key == w.key)
-            .where(*chosen)
+            .where(*chosen, w["group"].is_not(None))
+            .group_by(w["group"])
+            .subquery()
         )
+        groups = await session.scalar(select(func.count()).select_from(grouped))
     states = found["states"]
     return {
         "from": found["period"]["from"], "until": found["period"]["until"],
         "rules_version": found["rules_version"],
-        "signals": int(own[0]), "markets": int(own[1]), "qualified": int(own[2]),
-        "qualified_forward": int(own[3]), "simulated": int(own[4]), "unresolved": int(own[5]),
+        "signals": int(own[0]), "markets": int(markets or 0), "qualified": int(own[1]),
+        "qualified_forward": int(own[2]), "simulated": int(own[3]), "unresolved": int(own[4]),
         "best_refused": None if refused is None else signal_views.item(refused),
         "wallets": int(wallets), "wallets_across": int(across), "groups": int(groups or 0),
         "conspicuous_group": found["conspicuous_group"], "fixtures": found["fixtures"],
