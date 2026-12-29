@@ -728,6 +728,13 @@ i[data-group="DATA_ONLY"] {
   }
 }
 @media (max-width: 760px) {
+  /* One long word (a state, a rule) wraps before it leaves its panel. */
+  .ck .ck-panel :is(summary, dt, dd, td, p, li, small) {
+    overflow-wrap: anywhere;
+  }
+  .ck .ck-stacked .ck-tags > span {
+    white-space: normal;
+  }
   .ck .hb .ck-stacked td .si-strategy {
     white-space: normal;
   }
