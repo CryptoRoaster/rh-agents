@@ -389,11 +389,15 @@ def resolved(result: Mapping[str, Any]) -> bool:
 
 
 def complete(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, Any]:
-    """Fills what was open; a proven entry (with its security) or a priced exit stays."""
+    """Fills what was open; a proven entry (with its security) or a priced exit stays.
+
+    A later read can end the proof before an entry that was proven: then there is no
+    new exit and no new path at that delay, and the kept entry keeps its old ones."""
     entries = {k: old["e"][k] if old["e"][k]["s"] == "PROVEN" else v for k, v in new["e"].items()}
     exits: dict[str, Any] = {}
     for code, found in new["x"].items():
         before = old["x"].get(code, {})
-        exits[code] = {**found, **{k: v for k, v in before.items() if v["s"] == "PRICED"}}
-    paths = {**new["p"], **{k: v for k, v in old["p"].items() if v["complete"]}}
+        priced = {k: v for k, v in before.items() if v["s"] == "PRICED"}
+        exits[code] = {**before, **found, **priced}
+    paths = {**old["p"], **new["p"], **{k: v for k, v in old["p"].items() if v["complete"]}}
     return {"e": entries, "x": exits, "p": paths}

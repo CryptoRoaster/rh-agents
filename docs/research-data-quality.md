@@ -135,6 +135,9 @@ observectl readings            # proven cost between two dashboard readings
 
 After `exits-freeze` the controller computes the exits after each research cycle,
 bounded in time; an error there is journaled and stops nothing else.
+A market that cannot be computed or stored fails alone: it keeps its stored outcomes,
+is tried again after six hours and counts as failed. A run that breaks off is reported
+by the monitor (`RUN_FAILED`), also for the analytics and the strategy research.
 
 ## After a reboot
 

@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 
-from sqlalchemy import func, select
+from sqlalchemy import Table, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.providerbudget import sql as b
@@ -151,6 +151,16 @@ async def wallet_facts(session: AsyncSession, now: datetime) -> dict[str, Any]:
     return facts
 
 
+async def _last_failed(session: AsyncSession, runs: Table) -> bool:
+    state = await session.scalar(
+        select(runs.c.state)
+        .where(runs.c.finished_at.is_not(None))
+        .order_by(runs.c.finished_at.desc())
+        .limit(1)
+    )
+    return state == "FAILED"
+
+
 async def _cycles(session: AsyncSession) -> tuple[dict[str, Any], dict[str, bool]]:
     wa, ar = t.wallet_analytics, t.analytics_runs
     rm, rr, em = t.research_mints, t.research_runs, t.exit_mints
@@ -164,6 +174,7 @@ async def _cycles(session: AsyncSession) -> tuple[dict[str, Any], dict[str, bool
             "enabled": bool(first.get("enabled")),
             "interval": dict(first.get("terms") or {}).get("interval_seconds"),
             "last": await session.scalar(select(func.max(ar.c.finished_at))),
+            "broken": await _last_failed(session, ar),
             "pending": await _count(
                 session, select(func.count()).select_from(wa).where(wa.c.stale.is_(True))
             ),
@@ -175,6 +186,7 @@ async def _cycles(session: AsyncSession) -> tuple[dict[str, Any], dict[str, bool
             "enabled": bool(second.get("enabled")),
             "interval": dict(second.get("terms") or {}).get("interval_seconds"),
             "last": await session.scalar(select(func.max(rr.c.finished_at))),
+            "broken": await _last_failed(session, rr),
             "pending": await _count(
                 session, select(func.count()).select_from(rm).where(rm.c.stale.is_(True))
             ),
@@ -193,6 +205,7 @@ async def _cycles(session: AsyncSession) -> tuple[dict[str, Any], dict[str, bool
             "enabled": active["exits"],
             "interval": cycles["research"]["interval"],
             "last": last.get("started_at"),
+            "broken": last.get("state") == "FAILED",
             "pending": await _count(
                 session, select(func.count()).select_from(em).where(em.c.stale.is_(True))
             ),

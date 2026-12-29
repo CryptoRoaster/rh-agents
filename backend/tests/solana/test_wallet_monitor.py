@@ -11,14 +11,19 @@ import json
 import os
 import subprocess
 import sys
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import insert
 
+from src.solana.wallets import sql as t
+from src.solana.wallets.exits import runner as exit_runner
 from src.solana.wallets.monitor import checks, collect, incident, messages, run
 from src.solana.wallets.monitor.checks import Readings
+from src.solana.wallets.research import runner as research_runner
 from tests.solana.test_wallet_intelligence import wallet_sessions  # noqa: F401
 
 NOW = datetime(2026, 12, 28, 10, 0, tzinfo=UTC)
@@ -138,6 +143,16 @@ def test_waiting_for_budget_is_normal_and_a_stopped_analysis_is_not():
     cycles = {"analytics": {"enabled": True, "interval": 900, "last": ago(hours=2)}}
     stuck.wallet_db = {**dict(stuck.wallet_db or {}), "cycles": cycles}
     assert states(stuck)["analytics"] == checks.STALE
+
+
+@pytest.mark.parametrize("key", ["analytics", "research", "exits"])
+def test_a_side_task_whose_last_run_broke_off_is_not_healthy(key):
+    """Its runs start on time and end in an error: being recent is not enough."""
+    broken = healthy()
+    cycles = {key: {"enabled": True, "interval": 900, "last": ago(minutes=2), "broken": True}}
+    broken.wallet_db = {**dict(broken.wallet_db or {}), "cycles": cycles}
+    part = next(p for p in checks.assess(broken) if p.key == key)
+    assert (part.state, part.code) == (checks.DEGRADED, "RUN_FAILED")
 
 
 def test_paused_enrichment_is_planned_and_an_unusable_transport_is_a_fault(tmp_path):
@@ -407,6 +422,29 @@ async def test_the_database_readings_come_from_what_was_stored(wallet_sessions):
         found = await collect.wallet_facts(session, NOW)
     assert found["last_trade"] is None and found["cycles"]["exits"]["enabled"] is False
     assert found["validation_due"] == []
+
+
+async def test_the_outcome_of_the_last_run_is_read_for_every_side_task(wallet_sessions):  # noqa: F811
+    async def broken() -> dict[str, Any]:
+        async with wallet_sessions() as session:
+            found = (await collect.wallet_facts(session, NOW))["cycles"]
+        return {k: v.get("broken") for k, v in found.items()}
+
+    assert await broken() == {"analytics": False, "research": False, "exits": False}
+    async with wallet_sessions.begin() as session:
+        for n, state in enumerate(("COMPLETED", "FAILED")):
+            when = NOW - timedelta(minutes=30 - 15 * n)
+            await session.execute(insert(t.analytics_runs).values(
+                run_id=uuid.uuid4(), started_at=when, finished_at=when, state=state,
+                trigger="TEST", marked_stale=0, computed=0, failed=0, remaining_stale=0,
+                notes={}, rules_version="x"))  # fmt: skip
+            await session.execute(insert(t.research_runs).values(
+                run_id=uuid.uuid4(), started_at=when, finished_at=when, state=state,
+                trigger="TEST", protocol="x", marked_stale=0, mints_done=0,
+                mints_failed=0, remaining=0, signals_new=0, signals_updated=0,
+                notes={}))  # fmt: skip
+        await research_runner.set_state(session, exit_runner.LAST_RUN, {"state": "FAILED"}, NOW)
+    assert await broken() == {"analytics": True, "research": True, "exits": True}
 
 
 def test_a_pool_that_stays_unread_is_reported():

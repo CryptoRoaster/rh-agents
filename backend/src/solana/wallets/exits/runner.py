@@ -395,18 +395,18 @@ async def run(
                 rows: list[dict[str, Any]] = []
                 try:
                     rows = await asyncio.to_thread(compute_market, mint, batch, histories)
-                except Exception as failure:  # noqa: BLE001 - one market fails alone
-                    error = f"{type(failure).__name__}: {failure}"[:200]
-                async with sessions.begin() as session:
-                    if error is None:
+                    async with sessions.begin() as session:
                         new, updated = await _store(
                             session, mint, rows, cutoff=cutoff, now=now, fixture=fixture
                         )
-                        report.signals_new += new
-                        report.signals_updated += updated
-                        report.mints_done += 1
-                    else:
-                        report.mints_failed += 1
+                    report.signals_new += new
+                    report.signals_updated += updated
+                    report.mints_done += 1
+                except Exception as failure:  # noqa: BLE001 - one market fails alone
+                    error = f"{type(failure).__name__}: {failure}"[:200]
+                    report.mints_failed += 1
+                # A dead database fails here too, and ends the run.
+                async with sessions.begin() as session:
                     await session.execute(
                         update(em)
                         .where(em.c.mint == mint)
