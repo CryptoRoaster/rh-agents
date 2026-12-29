@@ -606,8 +606,14 @@ describe("Rückkehr", () => {
     at("/solana/intelligence");
     nav.path = "/solana/intelligence";
     fireEvent.popState(window);
+    // The page being left still scrolls; that is not the place to return to.
+    vi.stubGlobal("scrollY", 0);
+    fireEvent.scroll(window);
     view.rerender(<CockpitShell>a</CockpitShell>);
     await vi.advanceTimersByTimeAsync(6_000);
-    expect(scrolled).toHaveBeenCalledWith({ top: 900 });
+    expect(scrolled).toHaveBeenCalledWith({
+      top: 900,
+      behavior: "instant",
+    });
   });
 });
