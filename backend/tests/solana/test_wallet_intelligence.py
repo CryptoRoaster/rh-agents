@@ -1815,6 +1815,7 @@ def test_every_wallet_route_is_a_get():
         "/api/solana/wallets/{address}",
         "/api/solana/wallets/{address}/graph",
         "/api/solana/wallet-incidents",
+        "/api/solana/market-intelligence/market/{mint}/wallets",
     }
     assert all(route.methods == {"GET"} for route in routes)
 

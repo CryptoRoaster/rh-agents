@@ -1052,6 +1052,11 @@ const ALLOWED = [
   /^strategy-research\/strategy\/[A-Z]$/,
   /^strategy-research\/signal\/[0-9a-f]{64}$/,
   new RegExp(`^strategy-research/wallet/${BASE58}$`),
+  // The Market Intelligence (its own schema, stored evaluations, read only).
+  /^market-intelligence$/,
+  /^market-intelligence\/(markets|map|methodology|segments|efficiency)$/,
+  new RegExp(`^market-intelligence/market/${BASE58}$`),
+  new RegExp(`^market-intelligence/market/${BASE58}/(series|wallets)$`),
   /^wallet-incidents$/,
   // Per-run intelligence views (read-only).
   /^runs$/,
@@ -1142,6 +1147,40 @@ const RESEARCH_QUERY: Record<string, RegExp> = {
   offset: /^\d{1,6}$/,
 };
 
+// The market screener: again its own value lists under names others use too.
+const MARKET_QUERY: Record<string, RegExp> = {
+  q: /^[\p{L}\p{N} $._-]{1,60}$/u,
+  quick:
+    /^(all|older_liquid|steady|persistent|established|volume_spike|rediscovered|sample)$/,
+  scope: /^(observed|all)$/,
+  age: /^(all|lt15m|15to60m|1to6h|6to24h|1to7d|7to30d|30to90d|gt90d|ge24h|ge7d|unknown)$/,
+  liquidity:
+    /^(all|lt10k|10to25k|25to50k|50to100k|100to250k|250kto1m|gt1m|ge100k|ge250k|sol1|sol10|sol50|sol100|unknown)$/,
+  volume: /^(all|v10k|v50k|v250k|sol1|sol10|sol50|sol100|unknown)$/,
+  activity_1h: /^(all|a10|a6|a1|s10|s6|unknown)$/,
+  activity_24h: /^(all|a20|a12|a1)$/,
+  activity_7d: /^(all|a6|a3|a1)$/,
+  venue: /^(all|CURVE|PUMP_AMM|OTHER)$/,
+  check: /^(all|PASSED|EXPIRED|OPEN|WARNING)$/,
+  priority: /^(all|high|medium|low)$/,
+  known_wallets: /^(all|w1|w3)$/,
+  quality: /^(all|GOOD|PARTIAL|THIN|NONE)$/,
+  stage:
+    /^(all|INDEXED|SCREENED|WATCHLIST|DEEP_WATCH|COOLDOWN|REDISCOVERY|ARCHIVED)$/,
+  wallet: /^[1-9A-HJ-NP-Za-km-z]{32,44}$/,
+  mints:
+    /^([1-9A-HJ-NP-Za-km-z]{32,44}(,[1-9A-HJ-NP-Za-km-z]{32,44}){0,199})?$/,
+  market_sort:
+    /^(score|symbol|age|liquidity|liquidity_quote|volume_1h|volume_24h|change|active_1h|active_24h|seen_active|wallets|observed|security)$/,
+  order: /^(asc|desc)$/,
+  unit: /^(usd|sol)$/,
+  basis: /^(now|seen)$/,
+  period: /^(1h|6h|24h|7d|30d)$/,
+  anchor: /^(now|seen)$/,
+  limit: /^\d{1,3}$/,
+  offset: /^\d{1,7}$/,
+};
+
 // Read-only boundary: GET only (the route exports nothing else), a fixed path
 // allowlist, validated query values, loopback-style base URL without credentials.
 export function solanaTarget(
@@ -1159,7 +1198,11 @@ export function solanaTarget(
   )
     return null;
   const url = new URL(`/api/solana/${joined}`, base);
-  const rules = joined.startsWith("strategy-research") ? RESEARCH_QUERY : QUERY;
+  const rules = joined.startsWith("strategy-research")
+    ? RESEARCH_QUERY
+    : joined.startsWith("market-intelligence")
+      ? MARKET_QUERY
+      : QUERY;
   for (const [key, value] of search) {
     const rule = rules[key];
     if (rule && rule.test(value)) url.searchParams.set(key, value);
