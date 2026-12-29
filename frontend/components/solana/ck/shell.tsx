@@ -16,6 +16,7 @@ import {
   FlaskConical,
   Gauge,
   LayoutDashboard,
+  Radar,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -45,6 +46,7 @@ export const AREAS = [
     title: "Strategy Research",
     icon: FlaskConical,
   },
+  { href: "/solana/signal-intelligence", title: "Signale", icon: Radar },
   { href: "/solana/rug", title: "Rug Intelligence", icon: ShieldAlert },
   { href: "/solana/monitoring", title: "Monitoring", icon: Activity },
   { href: "/solana/system", title: "System & Budget", icon: Coins },
@@ -109,11 +111,13 @@ export function CockpitShell({ children }: { children: ReactNode }) {
       (item) => item.href !== "/solana" && pathname.startsWith(item.href),
     ) ??
     AREAS[0];
-  // The research and the market comparison read the wallet memory, never an
-  // observation run: no run selection and no observer mode; each page names its
-  // own data state.
-  const markets = area.href === "/solana/market-intelligence";
-  const research = markets || area.href === "/solana/strategy-research";
+  // The research, the market comparison and the signals read the wallet memory,
+  // never an observation run: no run selection and no observer mode; each page
+  // names its own data state.
+  const own =
+    area.href === "/solana/market-intelligence" ||
+    area.href === "/solana/signal-intelligence";
+  const research = own || area.href === "/solana/strategy-research";
   const value = useMemo(
     () => ({ run, version, reload, catalog: ready }),
     [run, version, reload, ready],
@@ -143,10 +147,8 @@ export function CockpitShell({ children }: { children: ReactNode }) {
                 </p>
                 {research ? (
                   <p className="ck-crumb">
-                    <strong>
-                      {markets ? "Solana" : "Wallet Intelligence"}
-                    </strong>{" "}
-                    › {markets ? area.title : "Strategieanalyse"}
+                    <strong>{own ? "Solana" : "Wallet Intelligence"}</strong> ›{" "}
+                    {own ? area.title : "Strategieanalyse"}
                   </p>
                 ) : (
                   <h1>{paper ? PAPER.title : area.title}</h1>

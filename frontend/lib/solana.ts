@@ -1052,6 +1052,10 @@ const ALLOWED = [
   /^strategy-research\/strategy\/[A-Z]$/,
   /^strategy-research\/signal\/[0-9a-f]{64}$/,
   new RegExp(`^strategy-research/wallet/${BASE58}$`),
+  // The Signal Intelligence (its own store, read only).
+  /^signal-intelligence$/,
+  /^signal-intelligence\/(signals|radar|pipeline|rejected|performance|research|methodology)$/,
+  /^signal-intelligence\/signals\/[0-9a-f]{64}(\/scenario)?$/,
   // The Market Intelligence (its own schema, stored evaluations, read only).
   /^market-intelligence$/,
   /^market-intelligence\/(markets|map|methodology|segments|efficiency)$/,
@@ -1147,6 +1151,38 @@ const RESEARCH_QUERY: Record<string, RegExp> = {
   offset: /^\d{1,6}$/,
 };
 
+const TIMESTAMP =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/;
+const SIGNAL_QUERY: Record<string, RegExp> = {
+  // A token may be called anything; the backend compares it as plain text.
+  q: /^[^\p{C}]{1,60}$/u,
+  stage: /^[A-Z_]{1,30}$/,
+  strategy: /^[A-E]$/,
+  column: /^(WATCH|REVIEW|SIGNAL|OPEN|CLOSED|REJECTED)$/,
+  state: /^[A-Z_]{1,30}$/,
+  market_class: /^[A-Z_]{1,30}$/,
+  phase: /^[A-Z_]{1,30}$/,
+  priority: /^(HIGH|MEDIUM|LOW)$/,
+  security: /^[A-Z_]{1,30}$/,
+  quality: /^[A-Z_]{1,30}$/,
+  sample: /^(DEVELOPMENT|FORWARD)$/,
+  reason: /^[a-z_]{1,30}$/,
+  rejection: /^[A-Z_]{1,30}$/,
+  wallet: new RegExp(`^${BASE58}$`),
+  mints: /^([1-9A-HJ-NP-Za-km-z]{32,44}(,[1-9A-HJ-NP-Za-km-z]{32,44}){0,99})?$/,
+  since: TIMESTAMP,
+  until: TIMESTAMP,
+  sort: /^(signal_at|priority|score|groups|expected|expected_low|valid_until|symbol|strategy|state|security)$/,
+  descending: /^(true|false)$/,
+  limit: /^\d{1,3}$/,
+  offset: /^\d{1,7}$/,
+  period: /^(24h|7d|30d|90d|all|custom)$/,
+  delay: /^\d{1,3}$/,
+  size: /^\d{7,10}$/,
+  cost: /^(none|standard|stress|adverse)$/,
+  exit: /^[A-Z0-9]{2,12}$/,
+};
+
 // The market screener: again its own value lists under names others use too.
 const MARKET_QUERY: Record<string, RegExp> = {
   q: /^[\p{L}\p{N} $._-]{1,60}$/u,
@@ -1198,14 +1234,19 @@ export function solanaTarget(
   )
     return null;
   const url = new URL(`/api/solana/${joined}`, base);
-  const rules = joined.startsWith("strategy-research")
-    ? RESEARCH_QUERY
-    : joined.startsWith("market-intelligence")
-      ? MARKET_QUERY
-      : QUERY;
+  const signals = joined.startsWith("signal-intelligence");
+  const rules = signals
+    ? SIGNAL_QUERY
+    : joined.startsWith("strategy-research")
+      ? RESEARCH_QUERY
+      : joined.startsWith("market-intelligence")
+        ? MARKET_QUERY
+        : QUERY;
   for (const [key, value] of search) {
     const rule = rules[key];
     if (rule && rule.test(value)) url.searchParams.set(key, value);
+    // A dropped filter would show signals the page did not ask for.
+    else if (signals) return null;
   }
   return url;
 }

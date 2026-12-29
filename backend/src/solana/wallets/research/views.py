@@ -1074,12 +1074,15 @@ async def validation(
         audit = await runner.get_state(session, "follower_audit")
     horizons = []
     for hours in rules.HORIZONS_HOURS:
-        due = cutoff + timedelta(hours=hours)
+        # The run judges a horizon only after its settling time: so does the page.
+        ends = cutoff + timedelta(hours=hours)
+        due = ends + timedelta(seconds=rules.SETTLE_SECONDS)
         item = stored.get(hours)
         elapsed = max(0.0, (now - cutoff).total_seconds())
         horizons.append(
             {
                 "hours": hours,
+                "window_ends_at": ends.isoformat(),
                 "due_at": due.isoformat(),
                 "state": "EVALUATED" if item is not None else "DUE" if now >= due else "PENDING",
                 "elapsed_share": round(min(1.0, elapsed / (hours * 3600)), 4),

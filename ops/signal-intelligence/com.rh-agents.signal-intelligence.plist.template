@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The passive signal observation (macOS launchd, RH-SIGNAL-INTELLIGENCE-01).
+  A template: nothing installs it. It reads the wallet memory (read only) and
+  writes its own signal database; it holds no provider key, no subscription, no
+  budget and no lock of a capture. Starting, stopping or removing it touches no
+  capture. The process ends by itself unless an operator activated it, and
+  KeepAlive restarts it only after a crash, not after an orderly end.
+  The checkout may lie on a volume that is mounted only after login: the inline
+  command waits for the script, and no WorkingDirectory names the volume.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.rh-agents.signal-intelligence</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-c</string>
+    <string>for _ in $(seq 120); do if [[ -r "$1" ]]; then exec /bin/bash "$@"; fi; sleep 5; done; echo "RUNTIME_NOT_MOUNTED $1"; exit 75</string>
+    <string>wait-for-runtime</string>
+    <string>__REPO__/ops/signal-intelligence/run.sh</string>
+    <string>__ENV__</string>
+    <string>__STOP_FILE__</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>60</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>Nice</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>__LOG__</string>
+  <key>StandardErrorPath</key>
+  <string>__LOG__</string>
+</dict>
+</plist>
