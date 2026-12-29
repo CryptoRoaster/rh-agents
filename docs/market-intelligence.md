@@ -121,8 +121,115 @@ Faults: a broken connection backs off up to 15 minutes and resumes from checkpoi
 market that fails is retried on its own; a second process leaves at once; a stale or
 missing pass is shown as such on the page.
 
-Rollback: stop the service, switch API and web back. The schema can stay; nothing
-else reads it.
+Rollback: stop the service, switch API and web back. The schema can stay. The Signal
+Intelligence reads it through `rh-market-intel-contract/1` and shows it as stale or
+missing when the evaluation stops.
+
+## Storage
+
+`marketctl` measures, forecasts and simulates. All four commands open the database
+read-only at the server, with ten seconds for a statement and half a second for a lock.
+There is no command that deletes, archives or converts, and no option for one.
+
+    ops/market-intelligence/marketctl <env> storage            [--file FILE] [--json]
+    ops/market-intelligence/marketctl <env> storage-measure     --file FILE
+    ops/market-intelligence/marketctl <env> storage-forecast   [--file FILE]
+    ops/market-intelligence/marketctl <env> retention-simulate [--file FILE] [--rows N]
+
+`FILE` is an absolute path outside every Git checkout. `storage-measure` adds one line
+of sizes and counters, `retention-simulate --file` one line of results; earlier lines
+are never touched. Nothing measures by itself: growth over 24 hours is known 24 hours
+after the first of two calls, not before. The API reads the same file when
+`SOLANA_MARKET_STORAGE_FILE` names it, and the page shows it under
+Bewertungsmodell → Speicher. Without it the page says that nothing was measured.
+
+Figures carry their basis. MEASURED is a size read now or the difference of two
+measurements. ESTIMATED is computed from row counts of regular hours, SIMULATED is what
+a layout would take. UNKNOWN stays UNKNOWN. Sizes are decimal (1 GB = 10^9 bytes).
+
+| Level | free below | proven days left below |
+| --- | --- | --- |
+| WARNING | 50 GB | 90 |
+| CRITICAL | 25 GB | 30 |
+| EMERGENCY | 10 GB | 7 |
+
+`--free-gb` and `--days` change the limits. Days count only when a whole day was
+measured. A level informs; nothing acts on it.
+
+### Why it grows
+
+Measured on 2026-12-29, four hours after continuous evaluation began, so early figures:
+
+- `mi_score_history` stores the whole result, about 1.8 kB of JSON, with every row.
+  17,599 rows held 1,981 different results. PostgreSQL does not compress a row below
+  about 2 kB; a lower `toast_tuple_target` and LZ4 changed nothing.
+- A result is only confirmed, not stored again, while the passes are at most 15 minutes
+  apart. From 26 hours to 8 days after its last look a market is judged hourly, so each
+  of these passes adds a row, usually with the same result. A quarter of all rows was
+  such a repetition, and their share grows for a week after observation starts.
+- `mi_markets` is rewritten with every evaluation, with 17 indexes. That costs write
+  volume and about 20 MB of reusable space, not lasting growth.
+
+A straight line through the first hours is therefore wrong in both directions. The
+forecast follows the number of markets that are judged hourly, uses only hours with at
+least 45 service passes, and leaves the backlog of the first pass out.
+
+### What depends on the history
+
+| Data | Written by | Read by | Can it be computed again |
+| --- | --- | --- | --- |
+| `mi_score_history` | `runner.write` | `segments.assignments`, page series, Signal Intelligence (`marketport`) | no: security and coverage as known then are gone |
+| `mi_markets` | `runner.write` | page, Signal Intelligence (figures of the last 15 minutes) | the newest state only |
+| `mi_decisions` | `runner` | page (why a market was or was not observed) | no |
+| `mi_intervals` | `runner` | evaluation, page series | yes, from recorded trades and watches, as long as these stay |
+| `mi_snapshots`, `mi_bars`, `mi_prices` | directory requests (off) | evaluation | no, and empty today |
+| `mi_runs` | `runner` | service state, storage forecast | no; small |
+| `mi_state`, `mi_checkpoints` | `runner`, operator | service | newest state only |
+
+Never to be condensed: the three moments of a history row (`as_of`, `confirmed_at`,
+`recorded_at`), its rules version, the gaps between rows, UNKNOWN results, frozen
+hypotheses, and everything that recorded signals and their forward validation refer to.
+A missing row means "not evaluated", never "unchanged".
+
+Known limit, unchanged here: `as_of` and `recorded_at` are the start of a pass. A
+reader could see its rows only at the commit, usually 2 to 8 seconds later. A replay may
+therefore place a reading that much too early. `segments.assignments` does not test
+`recorded_at` at all; today both moments are equal in every row the service writes.
+
+### Ways to keep it
+
+`retention-simulate` compares them on whole market histories. LOSSLESS is printed only
+if that very run packed the sample, unpacked it and found every column of every row
+again; otherwise it prints NOT_VERIFIED.
+
+| | Way | Result |
+| --- | --- | --- |
+| R0 | as today | baseline |
+| R1 | each result once, rows refer to it (`compact.py`) | lossless, about 78 % less, 74 % for new rows |
+| R2 | rows older than 30 days in a compressed file with a digest | lossless, but readers must know the archive |
+| R3 | older rows thinned to one an hour | loses changes and their duration |
+| R4 | rows removed after 7 to 365 days | loses evidence; below 30 days shorter than the forward validation |
+| R5 | rows only when the result changes | loses confirmed time: an unchanged market looks unobserved |
+
+Other measures, measured on an isolated copy:
+
+| Measure | Effect | Verdict |
+| --- | --- | --- |
+| each score component once | about 87 % less | possible later, one more join level |
+| texts of the components left out | 28 % less | contained in R1 |
+| LZ4, lower TOAST threshold | none | no |
+| less rewriting of unchanged JSON in `mi_markets` | up to 30 % of the write volume of a pass | separate change of the write path |
+| indexes without a scan so far | about 8.5 MB | observe for weeks first; the page sorts by some |
+| a fifth of each page left free (`fillfactor` 80) for R1 | half the write volume of a confirmation, no growth by updates, 15 % larger at first | decide with R1 |
+
+R1 is a prototype. `compact.py` has its own table definitions; no migration creates
+them, no running code imports them, and the write path is unchanged. The tests replace
+`mi_score_history` by a view over the compact tables and let the unchanged readers and a
+whole signal run work on it: readings, segments and stored decisions are equal.
+
+The saving depends on repetition. With a proven SOL/USD price more results differ, and
+if no result ever repeated, R1 would take slightly more than today. The simulator prints
+that worst case. Repeat it after a week of continuous evaluation, before deciding.
 
 ## Open approvals
 
@@ -133,3 +240,4 @@ else reads it.
 | G | the continuous local evaluation under launchd |
 | H | restarting the controller, needed for F |
 | I | a paid directory plan |
+| storage | any use of R1 to R5, a scheduled measurement, any deletion: each on its own |
