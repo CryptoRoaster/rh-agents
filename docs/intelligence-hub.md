@@ -222,6 +222,7 @@ Other loads, on the 100,000 store:
 
 | Load | Result |
 | --- | --- |
+| First visible view, production build, browser cache off | 0.1 to 0.35 s on all six pages; all data after 0.2 to 0.5 s, on the wallet page 3.9 s (its older routes; measured while ten test runs used the machine) |
 | 20 pages at once, 200 requests | all answered in 0.9 s, each route computed once; median 0.3 s |
 | Signal store missing | every route answers; the other areas stay complete |
 | Signal store 6 s late | its parts say `TOO_SLOW` after 5 s; the rest stays |
@@ -229,6 +230,9 @@ Other loads, on the 100,000 store:
 | 57,000 markets, 24,000 trades, 4,700 wallets | the size behind every figure above |
 
 ## Function matrix
+
+Pictures of all six pages: `docs/design/intelligence-hub/`, from an isolated copy, with
+made-up addresses.
 
 The two binding mockups, `RH-Intelligence-Hub.html` and `RH-Signal-Intelligence.html`,
 were not on this machine: not under the given paths and not under another name with the
