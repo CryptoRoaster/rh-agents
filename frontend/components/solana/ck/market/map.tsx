@@ -266,10 +266,14 @@ export function MarketMap({
               <strong>
                 {unit === "usd" ? dollars(current.p.x) : sols(current.p.x)}
               </strong>{" "}
-              Liquidität
+              Liquidität, {moment(current.p.liquidity_at)}
             </span>
             <span>
-              <strong>{current.p.y} von 12</strong> Intervallen aktiv
+              <strong>
+                {current.p.unknown ? "mindestens " : ""}
+                {current.p.y} von 12
+              </strong>{" "}
+              Intervallen aktiv
               {current.p.unknown ? `, ${current.p.unknown} nicht belegt` : ""}
             </span>
             <span>
@@ -278,7 +282,8 @@ export function MarketMap({
               ) : (
                 <>
                   <strong>
-                    {unit === "usd" && data.basis === "now"
+                    {current.p.unknown ? "≥ " : ""}
+                    {unit === "usd"
                       ? dollars(current.p.size)
                       : sols(current.p.size)}
                   </strong>{" "}
@@ -287,7 +292,7 @@ export function MarketMap({
               )}
             </span>
             <span>
-              Prüfung: {CHECK_TEXT[current.p.check]} · Stand{" "}
+              Prüfung: {CHECK_TEXT[current.p.check]} · Aktivität bis{" "}
               {moment(current.p.at)}
             </span>
             {near > 0 ? (

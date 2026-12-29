@@ -198,6 +198,7 @@ export interface SeriesPoint {
   volume: number | null;
   volume_complete: boolean;
   volume_usd: number | null;
+  volume_usd_complete?: boolean;
   price: number | null;
   price_usd: number | null;
   liquidity: number | null;
@@ -219,7 +220,7 @@ export interface RiskItem {
   key: string;
   name: string;
   level: "NONE" | "HINT" | "STRONG" | "UNKNOWN";
-  value: number | null;
+  value: number | string | string[] | null;
   evidence: string;
   counter: string;
   wallet?: string;
@@ -1000,7 +1001,13 @@ export function chartRows(
   points: SeriesPoint[],
   measure: "price" | "liquidity" | "volume",
   usd: boolean,
-): { at: number; value: number | null; state: StepState; trades: number }[] {
+): {
+  at: number;
+  value: number | null;
+  state: StepState;
+  trades: number;
+  partial: boolean; // the value is a lower bound
+}[] {
   let last: number | null = null;
   return points.map((p) => {
     const own =
@@ -1019,7 +1026,18 @@ export function chartRows(
       else if (p.state === "SILENT") value = last;
       else if (p.state !== "ACTIVE") last = null;
     } else if (own === null && p.state === "SILENT") value = 0;
-    return { at: Date.parse(p.at), value, state: p.state, trades: p.trades };
+    const whole = usd ? p.volume_usd_complete : p.volume_complete;
+    return {
+      at: Date.parse(p.at),
+      value,
+      state: p.state,
+      trades: p.trades,
+      partial:
+        measure === "volume" &&
+        value !== null &&
+        p.state !== "SILENT" &&
+        whole === false,
+    };
   });
 }
 

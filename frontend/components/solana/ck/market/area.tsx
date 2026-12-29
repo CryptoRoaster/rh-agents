@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowUpRight,
@@ -11,7 +11,6 @@ import {
 } from "lucide-react";
 import {
   ago,
-  amount,
   count,
   isAddress,
   marketPath,
@@ -32,7 +31,14 @@ import { Metric, Segments } from "../strategy/parts";
 import { TABS, TokenPanel, type Tab } from "./detail";
 import { MapFacts, MarketMap, type Colouring } from "./map";
 import { MethodPanel, VIEWS, type View } from "./method";
-import { Live, Score, TokenBadge, TokenName, useWatchlist } from "./parts";
+import {
+  Liquidity,
+  Live,
+  Score,
+  TokenBadge,
+  TokenName,
+  useWatchlist,
+} from "./parts";
 import { Filters, QuickFilters, Rows, useColumns } from "./screener";
 import { useKept } from "./use-kept";
 
@@ -50,7 +56,9 @@ export interface MarketNavigation {
   tab: Tab;
   href: string;
   columns: [string[], (key: string) => void];
+  resets: number; // counts "Zurücksetzen": a search being typed ends with it
   filter: (values: Record<string, string>) => void;
+  search: (text: string) => void;
   reset: () => void;
   sortBy: (key: string, descending: boolean) => void;
   page: (offset: number) => void;
@@ -69,16 +77,24 @@ function useMarketNavigation() {
   const router = useRouter();
   const text = params.toString();
   const columns = useColumns();
+  const [resets, setResets] = useState(0);
+  // A delayed search must build on the address as it is then, not as it was typed.
+  const latest = useRef(text);
+  useEffect(() => {
+    latest.current = text;
+  }, [text]);
+  const opened = useRef(false); // the open panel has a history entry of its own
   const go = useCallback(
     (change: (query: URLSearchParams) => void, push = false) => {
-      const query = new URLSearchParams(text);
+      const query = new URLSearchParams(latest.current);
       change(query);
       const next = query.toString();
+      latest.current = next;
       const href = next ? `${pathname}?${next}` : pathname;
       if (push) router.push(href, { scroll: false });
       else router.replace(href, { scroll: false });
     },
-    [text, pathname, router],
+    [pathname, router],
   );
   const set = useCallback(
     (values: Record<string, string>, push = false) =>
@@ -116,26 +132,44 @@ function useMarketNavigation() {
     ...read,
     href: text ? `${pathname}?${text}` : pathname,
     columns,
-    filter: (values) => set({ ...values, seite: "" }),
-    reset: () =>
+    resets,
+    // Each choice is a step "Zurück" undoes; typing and tabs are not.
+    filter: (values) => set({ ...values, seite: "" }, true),
+    search: (value) => set({ q: value, seite: "" }),
+    reset: () => {
+      setResets((n) => n + 1);
       go((query) => {
         for (const key of [...query.keys()])
           if (![...VIEW_KEYS, "sort", "richtung"].includes(key))
             query.delete(key);
-      }),
+      }, true);
+    },
     sortBy: (key, descending) =>
-      set({
-        sort: key === "score" ? "" : key,
-        richtung: descending ? "" : "auf",
-        seite: "",
-      }),
+      set(
+        {
+          sort: key === "score" ? "" : key,
+          richtung: descending ? "" : "auf",
+          seite: "",
+        },
+        true,
+      ),
     page: (offset) =>
-      set({ seite: offset ? String(Math.floor(offset / PAGE) + 1) : "" }),
-    openToken: (mint) => set({ token: mint, reiter: "", ansicht: "" }, true),
+      set({ seite: offset ? String(Math.floor(offset / PAGE) + 1) : "" }, true),
+    openToken: (mint) => {
+      opened.current = true;
+      set({ token: mint, reiter: "", ansicht: "" }, true);
+    },
     openTab: (tab) => set({ reiter: tab === "markt" ? "" : tab }),
-    openView: (view) =>
-      set({ ansicht: view, token: "", reiter: "" }, !read.view),
-    close: () => go((query) => PANEL_KEYS.forEach((key) => query.delete(key))),
+    openView: (view) => {
+      if (!read.view) opened.current = true;
+      set({ ansicht: view, token: "", reiter: "" }, !read.view);
+    },
+    close: () => {
+      if (opened.current) {
+        opened.current = false;
+        router.back();
+      } else go((query) => PANEL_KEYS.forEach((key) => query.delete(key)));
+    },
   };
   return { nav, set, ...read };
 }
@@ -303,7 +337,13 @@ export function MarketIntelligence() {
         <Filters query={query} nav={nav} />
         <Live {...rows} what="Token-Screener">
           {(data) => (
-            <Rows data={data} query={query} watchlist={watchlist} nav={nav} />
+            <Rows
+              data={data}
+              query={query}
+              watchlist={watchlist}
+              dollars={dollarsKnown}
+              nav={nav}
+            />
           )}
         </Live>
       </section>
@@ -421,6 +461,18 @@ function Status({ data, nav }: { data: Ready; nav: MarketNavigation }) {
     ? Math.max(0, today.day_seconds - today.connected_seconds)
     : null;
   const active = sources.filter((x) => x.enabled).length;
+  // Without a heartbeat everything below is what was true then; the time since is
+  // unexplained, not a planned pause.
+  const lost = capture.state === "NO_HEARTBEAT" || capture.state === "UNKNOWN";
+  const since =
+    lost && capture.heartbeat_at
+      ? Math.max(
+          0,
+          (Date.parse(data.now) - Date.parse(capture.heartbeat_at)) / 1000,
+        )
+      : 0;
+  const open = Math.min(since, gap ?? 0);
+  const then = lost ? "Stand des letzten Lebenszeichens" : undefined;
   const last = s.last_market as { at?: string; mint?: string } | undefined;
   return (
     <details className="mi-status">
@@ -436,8 +488,14 @@ function Status({ data, nav }: { data: Ready; nav: MarketNavigation }) {
           {service.stale ? " (veraltet)" : ""}
         </span>
         <span>
-          {capture.watching?.length ?? 0} von {capture.slots ?? "–"} Plätzen
-          belegt
+          {lost ? (
+            "Belegung der Plätze unbekannt"
+          ) : (
+            <>
+              {capture.watching?.length ?? 0} von {capture.slots ?? "–"} Plätzen
+              belegt
+            </>
+          )}
         </span>
         <span>
           {active
@@ -461,7 +519,11 @@ function Status({ data, nav }: { data: Ready; nav: MarketNavigation }) {
             label="Lebenszeichen"
             value={ago(capture.heartbeat_at, data.now)}
           />
-          <Metric label="Launch-Meldungen" value={word(capture.launch_feed)} />
+          <Metric
+            label="Launch-Meldungen"
+            hint={then}
+            value={word(capture.launch_feed)}
+          />
           <Metric
             label="Letzter Launch"
             value={ago(capture.last_launch_at, data.now)}
@@ -510,10 +572,19 @@ function Status({ data, nav }: { data: Ready; nav: MarketNavigation }) {
             label="Geplante Pausen und Wartezeit"
             value={
               today
-                ? duration(Math.max(0, (gap ?? 0) - today.outage_seconds))
+                ? duration(
+                    Math.max(0, (gap ?? 0) - today.outage_seconds - open),
+                  )
                 : "–"
             }
           />
+          {lost ? (
+            <Metric
+              label="Ungeklärt"
+              hint="seit dem letzten Lebenszeichen"
+              value={capture.heartbeat_at ? duration(open) : "unbekannt"}
+            />
+          ) : null}
           <Metric
             label="Störungen"
             value={today ? duration(today.outage_seconds) : "–"}
@@ -563,7 +634,15 @@ function Status({ data, nav }: { data: Ready; nav: MarketNavigation }) {
             }
           />
           {service.last_error ? (
-            <Metric label="Letzter Fehler" value={service.last_error} />
+            <Metric
+              label="Letzter Fehler"
+              hint={`Kennung ${service.last_error.split(":").at(-1)}`}
+              value={
+                service.last_error.startsWith("TRANSIENT")
+                  ? "vorübergehende Störung"
+                  : "Fehler in der Auswertung"
+              }
+            />
           ) : null}
           {sources.map((x) => (
             <Metric
@@ -602,11 +681,11 @@ function Top({ data, nav }: { data: Ready; nav: MarketNavigation }) {
                 <TokenName row={row} />
                 <span>
                   <b>
-                    {amount(row.liquidity_usd, row.liquidity_quote, row.quote)}
+                    <Liquidity row={row} />
                   </b>
                   <small>
                     {(row.unknown_1h ?? 12) < 12
-                      ? `${row.active_1h}/12 aktiv`
+                      ? `${row.unknown_1h ? "≥ " : ""}${row.active_1h}/12 aktiv`
                       : "gerade nicht beobachtet"}
                   </small>
                 </span>

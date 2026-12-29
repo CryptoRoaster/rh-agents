@@ -147,10 +147,14 @@ function Plot({
           const row = payload?.[0]?.payload as Row | undefined;
           return active && row && row.value !== null ? (
             <div className="sr-tip">
-              <b>{format(row.value)}</b>
+              <b>
+                {row.partial ? "≥ " : ""}
+                {format(row.value)}
+              </b>
               <div>{moment(new Date(row.at).toISOString())} Uhr</div>
               <div>
                 {STATE_TEXT[row.state]}
+                {row.partial ? ", teilweise beobachtet" : ""}
                 {row.trades ? `, ${count(row.trades)} Trades` : ""}
               </div>
             </div>
@@ -241,9 +245,15 @@ function Plot({
               {known.map((row) => (
                 <tr key={row.at}>
                   <td>{moment(new Date(row.at).toISOString())}</td>
-                  <td>{format(row.value!)}</td>
+                  <td>
+                    {row.partial ? "≥ " : ""}
+                    {format(row.value!)}
+                  </td>
                   <td>{count(row.trades)}</td>
-                  <td>{STATE_TEXT[row.state]}</td>
+                  <td>
+                    {STATE_TEXT[row.state]}
+                    {row.partial ? ", teilweise beobachtet" : ""}
+                  </td>
                 </tr>
               ))}
             </tbody>

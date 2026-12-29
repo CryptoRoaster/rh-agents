@@ -1370,7 +1370,7 @@ function WalletDetail({ data }: { data: WalletData }) {
             </li>
           ))}
           {data.snapshots.map((snap) => (
-            <li key={snap.snapshot_id}>
+            <li key={`${snap.snapshot_id}${snap.group}`}>
               Snapshot {when(snap.taken_at)} · Gruppe {plain(snap.group, 20)} ·
               Rang {num(snap.rank)} {snap.exploratory ? "(explorativ)" : ""}
             </li>

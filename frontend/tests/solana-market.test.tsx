@@ -37,10 +37,12 @@ const nav = vi.hoisted(() => ({
   query: "",
   push: vi.fn(),
   replace: vi.fn(),
+  back: vi.fn(),
 }));
+const router = vi.hoisted(() => ({}) as Record<string, unknown>);
 vi.mock("next/navigation", () => ({
   usePathname: () => "/solana/market-intelligence",
-  useRouter: () => ({ push: nav.push, replace: nav.replace }),
+  useRouter: () => router,
   useSearchParams: () => new URLSearchParams(nav.query),
 }));
 
@@ -367,6 +369,12 @@ beforeEach(() => {
   nav.query = "";
   nav.push.mockClear();
   nav.replace.mockClear();
+  nav.back.mockClear();
+  Object.assign(router, {
+    push: nav.push,
+    replace: nav.replace,
+    back: nav.back,
+  });
   window.localStorage.clear();
   answers = {
     "market-intelligence": OVERVIEW,
@@ -400,8 +408,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
-const last = () =>
-  new URLSearchParams(nav.replace.mock.lastCall![0].split("?")[1]);
+const params = (href: string) => new URLSearchParams(href.split("?")[1]);
+const last = () => params(nav.push.mock.lastCall![0]);
+const typed = () => params(nav.replace.mock.lastCall![0]);
 
 describe("words and numbers", () => {
   it("never turns a missing value into a zero", () => {
@@ -443,6 +452,9 @@ describe("words and numbers", () => {
       false,
     );
     expect(volume.map((r) => r.value)).toEqual([0, null]);
+    expect(volume[0].partial).toBe(false);
+    const hour = point({ volume_complete: false });
+    expect(chartRows([hour], "volume", false)[0].partial).toBe(true);
   });
 
   it("joins neighbouring unobserved steps and groups hours like the backend", () => {
@@ -600,7 +612,10 @@ describe("Market Intelligence", () => {
     });
     expect(last().get("check")).toBe("PASSED");
     fireEvent.click(screen.getAllByRole("button", { name: /Zurücksetzen/ })[0]);
-    expect(nav.replace.mock.lastCall![0]).toBe("/solana/market-intelligence");
+    // The order stays, every filter goes.
+    expect(nav.push.mock.lastCall![0]).toBe(
+      "/solana/market-intelligence?sort=age",
+    );
   });
 
   it("waits for the typing to pause before it searches", async () => {
@@ -610,7 +625,7 @@ describe("Market Intelligence", () => {
     fireEvent.change(field, { target: { value: "wif" } });
     expect(nav.replace).not.toHaveBeenCalled();
     await waitFor(() => expect(nav.replace).toHaveBeenCalledTimes(1));
-    expect(last().get("q")).toBe("wif");
+    expect(typed().get("q")).toBe("wif");
   });
 
   it("keeps the watchlist in the browser and filters by it", async () => {
@@ -734,5 +749,152 @@ describe("Market Intelligence", () => {
       screen.getByText(/Token-Screener: Aktualisierung fehlgeschlagen/),
     ).toBeTruthy();
     expect(screen.getByRole("table", { name: /Token-Screener/ })).toBeTruthy();
+  });
+
+  it("lets a delayed search undo nothing that was chosen meanwhile", async () => {
+    const page = render(<MarketIntelligence />);
+    const table = await screen.findByRole("table", { name: /Token-Screener/ });
+    fireEvent.change(screen.getByRole("searchbox"), {
+      target: { value: "vmy" },
+    });
+    fireEvent.click(table.querySelector(`tr[data-mint="${A}"]`)!);
+    await waitFor(() => expect(nav.replace).toHaveBeenCalled());
+    expect(typed().get("q")).toBe("vmy");
+    expect(typed().get("token")).toBe(A);
+    page.unmount();
+
+    nav.replace.mockClear();
+    render(<MarketIntelligence />);
+    fireEvent.change(await screen.findByRole("searchbox"), {
+      target: { value: "vmy" },
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: /Zurücksetzen/ })[0]);
+    await new Promise((done) => setTimeout(done, 400));
+    expect(nav.replace).not.toHaveBeenCalled(); // the reset ended the typing
+    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("");
+  });
+
+  it("closes a panel it opened by going back, a linked one by leaving it", async () => {
+    nav.query = `token=${A}`;
+    const page = render(<MarketIntelligence />);
+    fireEvent.click(await screen.findByRole("button", { name: "Schließen" }));
+    expect(nav.back).not.toHaveBeenCalled();
+    expect(nav.replace.mock.lastCall![0]).toBe("/solana/market-intelligence");
+    page.unmount();
+
+    nav.query = "";
+    const second = render(<MarketIntelligence />);
+    const table = await screen.findByRole("table", { name: /Token-Screener/ });
+    fireEvent.click(table.querySelector(`tr[data-mint="${A}"]`)!);
+    nav.query = `token=${A}`;
+    second.rerender(<MarketIntelligence />);
+    fireEvent.click(await screen.findByRole("button", { name: "Schließen" }));
+    expect(nav.back).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the focus while the panel loads and gives it back", async () => {
+    const page = render(<MarketIntelligence />);
+    const open = (await screen.findAllByRole("button", { name: /öffnen$/ }))[0];
+    open.focus();
+    nav.query = `token=${A}`;
+    page.rerender(<MarketIntelligence />);
+    const close = screen.getByRole("button", { name: "Schließen" });
+    expect(document.activeElement).toBe(close);
+    await screen.findByText("6 Käufe"); // the content arrived
+    expect(document.activeElement).toBe(close);
+    nav.query = "";
+    page.rerender(<MarketIntelligence />);
+    expect(document.activeElement).toBe(open);
+  });
+
+  it("marks lower bounds and unobserved people in the panel", async () => {
+    const part = row(A, {
+      active_1h: 3,
+      unknown_1h: 2,
+      volume_1h: 0,
+      volume_1h_usd: null,
+      volume_1h_complete: false,
+      traders_24h: 0,
+      unknown_24h: 24,
+      liquidity_usd: null,
+      liquidity_reason: "READING_TOO_OLD",
+      liquidity_at: "2026-12-21T05:40:00+00:00",
+    });
+    answers[`market-intelligence/market/${A}`] = { ...DETAIL, market: part };
+    nav.query = `token=${A}`;
+    render(<MarketIntelligence />);
+    const facts = (
+      await screen.findByText("Händler 24 h", { selector: ".mi-stats small" })
+    ).closest(".mi-stats")!;
+    expect(facts.textContent).toContain("≥ 3/12");
+    expect(facts.textContent).not.toContain("0 SOL");
+    expect(facts.textContent).toMatch(/Händler 24 h–/);
+    expect(facts.textContent).toContain("21.12."); // the old reading carries its date
+    expect(screen.getByText(/Fehlende Trades belegen keine Ruhe/)).toBeTruthy();
+  });
+
+  it("sorts liquidity by the unit it shows", async () => {
+    answers["market-intelligence"] = {
+      ...OVERVIEW,
+      summary: { ...OVERVIEW.summary, liquidity_known: 0 },
+    };
+    render(<MarketIntelligence />);
+    const table = await screen.findByRole("table", { name: /Token-Screener/ });
+    fireEvent.click(within(table).getByRole("button", { name: "Liquidität" }));
+    expect(last().get("sort")).toBe("liquidity_quote");
+  });
+
+  it("calls a lost heartbeat unexplained, not a planned pause", async () => {
+    answers["market-intelligence"] = {
+      ...OVERVIEW,
+      capture: {
+        ...OVERVIEW.capture,
+        state: "NO_HEARTBEAT",
+        text: "Kein Lebenszeichen der Datenerfassung",
+        heartbeat_at: "2026-12-29T11:00:00+00:00",
+      },
+      service: {
+        ...OVERVIEW.service,
+        last_error: "TRANSIENT:OperationalError",
+      },
+    };
+    render(<MarketIntelligence />);
+    expect(
+      await screen.findByText("Belegung der Plätze unbekannt"),
+    ).toBeTruthy();
+    const value = (label: string) =>
+      screen.getByText(label).closest(".sr-metric")!.textContent;
+    expect(value("Ungeklärt")).toContain("1 h");
+    expect(value("Geplante Pausen und Wartezeit")).toContain("8 h 59 min");
+    expect(value("Letzter Fehler")).toContain("vorübergehende Störung");
+  });
+
+  it("says when rows belong to the selection before", async () => {
+    const page = render(<MarketIntelligence />);
+    await screen.findByRole("table", { name: /Token-Screener/ });
+    answers["market-intelligence/markets"] = 502;
+    nav.query = "venue=PUMP_AMM";
+    page.rerender(<MarketIntelligence />);
+    expect(
+      await screen.findByText(/Ergebnis der vorherigen Auswahl/),
+    ).toBeTruthy();
+  });
+
+  it("does not call a page behind the end an empty result", async () => {
+    nav.query = "seite=99";
+    answers["market-intelligence/markets"] = {
+      available: true,
+      now: NOW,
+      total: 60,
+      offset: 2_450,
+      limit: 25,
+      items: [],
+    };
+    render(<MarketIntelligence />);
+    expect(
+      await screen.findByText("Diese Seite gibt es nicht mehr."),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Zur ersten Seite" }));
+    expect(last().has("seite")).toBe(false);
   });
 });

@@ -16,7 +16,7 @@ import {
 } from "@/lib/market";
 import { Metric, Segments } from "../strategy/parts";
 import type { MarketNavigation } from "./area";
-import { CloseButton, Drawer } from "./detail";
+import { Drawer } from "./detail";
 import { Live, None } from "./parts";
 import { useKept } from "./use-kept";
 
@@ -41,14 +41,9 @@ export function MethodPanel({
     <Drawer
       wide
       label={VIEWS.find((v) => v[0] === view)![1]}
+      head={<h1>{VIEWS.find((v) => v[0] === view)![1]}</h1>}
       onClose={nav.close}
     >
-      <header className="mi-drawer-head">
-        <h1>{VIEWS.find((v) => v[0] === view)![1]}</h1>
-        <span className="mi-end">
-          <CloseButton onClose={nav.close} />
-        </span>
-      </header>
       <Segments
         label="Ansicht"
         options={VIEWS}

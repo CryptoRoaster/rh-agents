@@ -718,6 +718,7 @@
   background: #e0637a;
 }
 .mi-scroll {
+  position: relative; /* holds the visually hidden captions inside */
   overflow-x: auto;
   max-height: 420px;
 }

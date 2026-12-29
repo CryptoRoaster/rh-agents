@@ -11,7 +11,6 @@ import {
 } from "lucide-react";
 import {
   age,
-  amount,
   CHOICES,
   cleanQuery,
   count,
@@ -37,41 +36,18 @@ import {
   CheckPill,
   None,
   Score,
+  Liquidity,
+  Money,
+  People,
   StarButton,
   TokenBadge,
   TokenName,
+  Volume1h,
 } from "./parts";
 
 type Ready = Extract<Screener, { available: true }>;
 
 // --- cells ------------------------------------------------------------------------------
-
-function Money({
-  usd,
-  own,
-  quote,
-  why,
-  partial,
-}: {
-  usd: number | null;
-  own: number | null;
-  quote: string | null;
-  why: string;
-  partial?: boolean;
-}) {
-  const text = amount(usd, own, quote);
-  if (text === null) return <None why={why} />;
-  if (partial && !usd && !own)
-    return <None why="Kein Handel belegt, aber nicht durchgehend beobachtet" />;
-  return (
-    <span
-      title={partial ? "Mindestens: nicht durchgehend beobachtet" : undefined}
-    >
-      {partial ? "≥ " : ""}
-      {text}
-    </span>
-  );
-}
 
 export function Spark({ row }: { row: MarketRow }) {
   const values = row.spark ?? [];
@@ -181,9 +157,6 @@ function Blocks({
   );
 }
 
-const observedHour = (r: MarketRow) =>
-  r.seen_end !== null && (r.seen_unknown ?? 12) < 12;
-
 interface Column {
   key: string;
   text: string;
@@ -218,12 +191,7 @@ const COLUMNS: Column[] = [
             : undefined
         }
       >
-        <Money
-          usd={r.liquidity_usd}
-          own={r.liquidity_quote}
-          quote={r.quote}
-          why={`Liquidität ${word(r.liquidity_reason)}`}
-        />
+        <Liquidity row={r} />
       </b>
     ),
   },
@@ -231,27 +199,7 @@ const COLUMNS: Column[] = [
     key: "volume_1h",
     text: "Volumen 1 h",
     sort: "volume_1h",
-    cell: (r) =>
-      r.volume_1h === null && r.seen_volume !== null && observedHour(r) ? (
-        <span>
-          <Money
-            usd={null}
-            own={r.seen_volume}
-            quote={r.quote}
-            why=""
-            partial={!!r.seen_unknown}
-          />
-          <small>{moment(r.seen_end)}</small>
-        </span>
-      ) : (
-        <Money
-          usd={r.volume_1h_usd}
-          own={r.volume_1h}
-          quote={r.quote}
-          why="Letzte Stunde nicht beobachtet"
-          partial={r.volume_1h_complete === false}
-        />
-      ),
+    cell: (r) => <Volume1h row={r} />,
   },
   {
     key: "volume_24h",
@@ -309,32 +257,24 @@ const COLUMNS: Column[] = [
     key: "traders",
     text: "Händler 24 h",
     extra: true,
-    cell: (r) =>
-      r.traders_24h === null ? (
-        <None why="Keine Händler aufgezeichnet" />
-      ) : (
-        count(r.traders_24h)
-      ),
+    cell: (r) => <People value={r.traders_24h} unknown={r.unknown_24h} />,
   },
   {
     key: "wallets",
     text: "Wallets ★",
     sort: "wallets",
-    cell: (r) =>
-      r.observed_wallets === null ? (
-        <None why="Keine Händler aufgezeichnet" />
-      ) : (
-        <span
-          title={
-            r.observed_independent !== null &&
-            r.observed_independent !== r.observed_wallets
-              ? `davon ${r.observed_independent} voneinander unabhängig`
-              : undefined
-          }
-        >
-          {count(r.observed_wallets)}
-        </span>
-      ),
+    cell: (r) => (
+      <span
+        title={
+          r.observed_wallets !== null &&
+          r.observed_independent !== r.observed_wallets
+            ? `davon ${r.observed_independent} voneinander unabhängig`
+            : undefined
+        }
+      >
+        <People value={r.observed_wallets} unknown={r.unknown_24h} />
+      </span>
+    ),
   },
   {
     key: "quality",
@@ -475,7 +415,7 @@ function Search({ nav, query }: { nav: MarketNavigation; query: Query }) {
     const next = cleanQuery(value);
     if (next === sent.current) return;
     sent.current = next;
-    nav.filter({ q: next });
+    nav.search(next);
   };
   return (
     <input
@@ -542,7 +482,7 @@ export function Filters({
   return (
     <>
       <div className="mi-filters">
-        <Search nav={nav} query={query} />
+        <Search key={nav.resets} nav={nav} query={query} />
         {MAIN_CHOICES.map((key) => (
           <Choice key={key} name={key} query={query} nav={nav} />
         ))}
@@ -601,15 +541,21 @@ export function Rows({
   data,
   query,
   watchlist,
+  dollars,
   nav,
 }: {
   data: Ready;
+  dollars: boolean; // some liquidity is proven in USD
   query: Query;
   watchlist: string[];
   nav: MarketNavigation;
 }) {
   const [shown] = nav.columns;
-  const columns = COLUMNS.filter((c) => !c.extra || shown.includes(c.key));
+  // The liquidity column sorts by the unit it shows.
+  const columns = COLUMNS.filter((c) => !c.extra || shown.includes(c.key)).map(
+    (c) =>
+      c.key === "liquidity" && !dollars ? { ...c, sort: "liquidity_quote" } : c,
+  );
   const { sort, descending } = nav;
   const by = (key: string) =>
     nav.sortBy(key, key === sort ? !descending : key !== "symbol");
@@ -632,6 +578,16 @@ export function Rows({
     );
   const sorted = (key?: string) =>
     key && key === sort ? (descending ? "descending" : "ascending") : undefined;
+  if (data.items.length === 0 && data.total > 0)
+    return (
+      <div className="ck-state" role="status">
+        <strong>Diese Seite gibt es nicht mehr.</strong> Die Auswahl hat{" "}
+        {count(data.total)} Treffer.{" "}
+        <button type="button" className="sr-link" onClick={() => nav.page(0)}>
+          Zur ersten Seite
+        </button>
+      </div>
+    );
   if (data.items.length === 0)
     return (
       <div className="ck-state" role="status">

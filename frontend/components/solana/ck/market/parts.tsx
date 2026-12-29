@@ -2,6 +2,10 @@
 import { useSyncExternalStore, type ReactNode } from "react";
 import { Star } from "lucide-react";
 import {
+  amount,
+  count,
+  moment,
+  word,
   CHECK_TEXT,
   CHECK_TONE,
   MAX_WATCHLIST,
@@ -167,6 +171,101 @@ export function None({ why }: { why: string }) {
   );
 }
 
+// A lower bound says so: part of the window was not observed.
+export function AtLeast({
+  partial,
+  children,
+}: {
+  partial: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <span
+      title={partial ? "Mindestens: nicht durchgehend beobachtet" : undefined}
+    >
+      {partial ? "≥ " : ""}
+      {children}
+    </span>
+  );
+}
+
+export function Money({
+  usd,
+  own,
+  quote,
+  why,
+  partial = false,
+}: {
+  usd: number | null;
+  own: number | null;
+  quote: string | null;
+  why: string;
+  partial?: boolean;
+}) {
+  const text = amount(usd, own, quote);
+  if (text === null) return <None why={why} />;
+  if (partial && !usd && !own)
+    return <None why="Kein Handel belegt, aber nicht durchgehend beobachtet" />;
+  return <AtLeast partial={partial}>{text}</AtLeast>;
+}
+
+export function Volume1h({ row }: { row: MarketRow }) {
+  return row.volume_1h === null &&
+    row.volume_1h_usd === null &&
+    row.seen_volume !== null &&
+    (row.seen_unknown ?? 12) < 12 ? (
+    <span>
+      <Money
+        usd={null}
+        own={row.seen_volume}
+        quote={row.quote}
+        why=""
+        partial={!!row.seen_unknown}
+      />
+      <small>{moment(row.seen_end)}</small>
+    </span>
+  ) : (
+    <Money
+      usd={row.volume_1h_usd}
+      own={row.volume_1h}
+      quote={row.quote}
+      why="Letzte Stunde nicht beobachtet"
+      partial={row.volume_1h_complete === false}
+    />
+  );
+}
+
+// A reading older than an hour counts nowhere; it is shown with its date.
+export function Liquidity({ row }: { row: MarketRow }) {
+  return (
+    <span>
+      <Money
+        usd={row.liquidity_usd}
+        own={row.liquidity_quote}
+        quote={row.quote}
+        why={`Liquidität ${word(row.liquidity_reason)}`}
+      />
+      {row.liquidity_reason === "READING_TOO_OLD" &&
+      row.liquidity_quote !== null ? (
+        <small>{moment(row.liquidity_at)}</small>
+      ) : null}
+    </span>
+  );
+}
+
+// People counted in a day that was not observed throughout.
+export function People({
+  value,
+  unknown,
+}: {
+  value: number | null;
+  unknown: number | null;
+}) {
+  if (value === null || (value === 0 && unknown !== 0))
+    return <None why="Letzte 24 Stunden nicht durchgehend beobachtet" />;
+  return <AtLeast partial={unknown !== 0}>{count(value)}</AtLeast>;
+}
+
 // --- reading ----------------------------------------------------------------------------
 
 export function NotReady({ reason }: { reason: string }) {
@@ -187,11 +286,13 @@ export function NotReady({ reason }: { reason: string }) {
 export function Live<T extends { available: boolean }>({
   polled,
   kept,
+  moved = false,
   what,
   children,
 }: {
   polled: Polled<T>;
   kept: T | null;
+  moved?: boolean;
   what: string;
   children: (data: Extract<T, { available: true }>) => ReactNode;
 }) {
@@ -212,8 +313,10 @@ export function Live<T extends { available: boolean }>({
     >
       {polled.state === "error" ? (
         <p className="mi-note" data-tone="bad" role="alert">
-          {what}: Aktualisierung fehlgeschlagen ({polled.message}). Gezeigt wird
-          der letzte gelesene Stand.
+          {what}: Aktualisierung fehlgeschlagen ({polled.message}). Gezeigt wird{" "}
+          {moved
+            ? "noch das Ergebnis der vorherigen Auswahl, nicht der jetzigen."
+            : "der letzte gelesene Stand."}
         </p>
       ) : null}
       {children(data as Extract<T, { available: true }>)}

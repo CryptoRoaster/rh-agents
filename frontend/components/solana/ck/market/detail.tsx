@@ -28,13 +28,17 @@ import { Metric, Segments, Stat, Track } from "../strategy/parts";
 import type { MarketNavigation } from "./area";
 import { Activity, Charts } from "./charts";
 import {
+  AtLeast,
   CheckPill,
+  Liquidity,
   Live,
   None,
+  People,
   Score,
   StarButton,
   TokenBadge,
   TokenName,
+  Volume1h,
 } from "./parts";
 import { useKept } from "./use-kept";
 
@@ -52,22 +56,34 @@ export type Tab = (typeof TABS)[number][0];
 
 export function Drawer({
   label,
+  head,
   wide = false,
   onClose,
   children,
 }: {
   label: string;
+  head: React.ReactNode;
   wide?: boolean;
   onClose: () => void;
   children: React.ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  // The heading and its button stay while the content loads, so the focus does too;
+  // on closing it returns to where the panel was opened.
   useEffect(() => {
     const element = dialog.current;
-    if (!element || element.open) return;
+    if (!element) return;
+    const opener = document.activeElement;
     // jsdom has no showModal; the attribute keeps the content reachable there.
     if (typeof element.showModal === "function") element.showModal();
     else element.setAttribute("open", "");
+    button.current?.focus();
+    return () => {
+      if (typeof element.close === "function") element.close();
+      if (opener instanceof HTMLElement && opener.isConnected)
+        opener.focus({ preventScroll: true });
+    };
   }, []);
   return (
     <dialog
@@ -83,21 +99,22 @@ export function Drawer({
         if (event.target === dialog.current) onClose();
       }}
     >
-      <div className="mi-drawer-body">{children}</div>
+      <div className="mi-drawer-body">
+        <header className="mi-drawer-head">
+          {head}
+          <button
+            ref={button}
+            type="button"
+            className="sr-icon mi-end"
+            aria-label="Schließen"
+            onClick={onClose}
+          >
+            <X size={20} aria-hidden="true" />
+          </button>
+        </header>
+        {children}
+      </div>
     </dialog>
-  );
-}
-
-export function CloseButton({ onClose }: { onClose: () => void }) {
-  return (
-    <button
-      type="button"
-      className="sr-icon"
-      aria-label="Schließen"
-      onClick={onClose}
-    >
-      <X size={20} aria-hidden="true" />
-    </button>
   );
 }
 
@@ -115,31 +132,34 @@ export function TokenPanel({
     30_000,
   );
   const unknown = polled.state === "error" && polled.message === "HTTP 404";
+  const row = !unknown && kept?.available ? kept.market : null;
   return (
-    <Drawer label={`Token ${mint}`} onClose={nav.close}>
+    <Drawer
+      label={`Token ${mint}`}
+      onClose={nav.close}
+      head={
+        row ? (
+          <>
+            <TokenBadge mint={row.mint} symbol={row.symbol} />
+            <TokenName row={row} />
+            <StarButton mint={row.mint} name={title(row)} watched={watched} />
+            <CheckPill value={row.check} />
+          </>
+        ) : (
+          <b className="sr-break">{shortMint(mint)}</b>
+        )
+      }
+    >
       {unknown ? (
-        <>
-          <header className="mi-drawer-head">
-            <b className="sr-break">{mint}</b>
-            <CloseButton onClose={nav.close} />
-          </header>
-          <div className="ck-state" role="status">
-            <strong>Token nicht erfasst.</strong> Zu dieser Adresse liegt kein
-            Markt im Register vor.
-          </div>
-        </>
+        <div className="ck-state" role="status">
+          <strong>Token nicht erfasst.</strong> Zur Adresse{" "}
+          <span className="sr-mono sr-break">{mint}</span> liegt kein Markt im
+          Register vor.
+        </div>
       ) : (
-        <>
-          {kept === null || !kept.available ? (
-            <header className="mi-drawer-head">
-              <b>{shortMint(mint)}</b>
-              <CloseButton onClose={nav.close} />
-            </header>
-          ) : null}
-          <Live polled={polled} kept={kept} what="Token">
-            {(data) => <Token data={data} nav={nav} watched={watched} />}
-          </Live>
-        </>
+        <Live polled={polled} kept={kept} what="Token">
+          {(data) => <Token data={data} nav={nav} />}
+        </Live>
       )}
     </Drawer>
   );
@@ -182,30 +202,13 @@ function CopyMint({ mint }: { mint: string }) {
   );
 }
 
-function Token({
-  data,
-  nav,
-  watched,
-}: {
-  data: Ready;
-  nav: MarketNavigation;
-  watched: boolean;
-}) {
+function Token({ data, nav }: { data: Ready; nav: MarketNavigation }) {
   const row = data.market;
   const tab = nav.tab;
   const current = (row.unknown_1h ?? 12) < 12;
   const change = row.price_change_1h ?? row.seen_change;
   return (
     <>
-      <header className="mi-drawer-head">
-        <TokenBadge mint={row.mint} symbol={row.symbol} />
-        <TokenName row={row} />
-        <StarButton mint={row.mint} name={title(row)} watched={watched} />
-        <span className="mi-end">
-          <CheckPill value={row.check} />
-          <CloseButton onClose={nav.close} />
-        </span>
-      </header>
       <p className="mi-mint">
         <CopyMint mint={row.mint} />
         <span>
@@ -233,31 +236,22 @@ function Token({
           <Score value={row.score} whole />
         </div>
         <div className="mi-stats">
-          <Stat
-            label="Liquidität"
-            value={
-              amount(row.liquidity_usd, row.liquidity_quote, row.quote) ?? (
-                <None why={word(row.liquidity_reason)} />
-              )
-            }
-          />
+          <Stat label="Liquidität" value={<Liquidity row={row} />} />
           <Stat
             label={current ? "Volumen 1 h" : "Volumen, zuletzt 1 h"}
-            value={
-              (current
-                ? amount(row.volume_1h_usd, row.volume_1h, row.quote)
-                : (row.seen_unknown ?? 12) < 12
-                  ? amount(null, row.seen_volume, row.quote)
-                  : null) ?? <None why="nicht beobachtet" />
-            }
+            value={<Volume1h row={row} />}
           />
           <Stat
             label={current ? "Aktiv 1 h" : "Aktiv, zuletzt 1 h"}
             value={
               current ? (
-                `${row.active_1h}/12`
+                <AtLeast
+                  partial={!!row.unknown_1h}
+                >{`${row.active_1h}/12`}</AtLeast>
               ) : row.seen_active !== null && (row.seen_unknown ?? 12) < 12 ? (
-                `${row.seen_active}/12`
+                <AtLeast
+                  partial={!!row.seen_unknown}
+                >{`${row.seen_active}/12`}</AtLeast>
               ) : (
                 <None why="nicht beobachtet" />
               )
@@ -265,13 +259,7 @@ function Token({
           />
           <Stat
             label="Händler 24 h"
-            value={
-              row.traders_24h === null ? (
-                <None why="nicht aufgezeichnet" />
-              ) : (
-                count(row.traders_24h)
-              )
-            }
+            value={<People value={row.traders_24h} unknown={row.unknown_24h} />}
           />
         </div>
       </section>
@@ -353,6 +341,8 @@ function Market({ data, current }: { data: Ready; current: boolean }) {
     ? ["letzten Stunde", windows["1h"]]
     : ["letzten 24 Stunden", windows["24h"]];
   const sides = span ? span.buys + span.sells : 0;
+  const least = (value: number) =>
+    !row.unknown_24h ? count(value) : value ? `≥ ${count(value)}` : "–";
   const seconds = (value: number | null | undefined) =>
     value === null || value === undefined ? (
       <None why="nicht belegt" />
@@ -400,9 +390,16 @@ function Market({ data, current }: { data: Ready; current: boolean }) {
           </>
         ) : (
           <p className="mi-foot">
-            In den letzten 24 Stunden ist kein Trade belegt.
+            Zu den letzten 24 Stunden ist kein Trade aufgezeichnet.
           </p>
         )}
+        {row.unknown_24h ? (
+          <p className="mi-foot">
+            {row.unknown_24h >= 24
+              ? "In den letzten 24 Stunden wurde dieser Token nicht beobachtet. Fehlende Trades belegen keine Ruhe."
+              : `${row.unknown_24h} der letzten 24 Stunden sind nicht belegt. Die Zahlen sind Mindestwerte.`}
+          </p>
+        ) : null}
         <div className="mi-scroll">
           <table>
             <caption className="ck-sr">Belegte Trades je Zeitraum</caption>
@@ -423,10 +420,10 @@ function Market({ data, current }: { data: Ready; current: boolean }) {
                 return w ? (
                   <tr key={key}>
                     <th scope="row">{text}</th>
-                    <td>{count(w.trades)}</td>
-                    <td>{count(w.buyers)}</td>
-                    <td>{count(w.sellers)}</td>
-                    <td>{count(w.wallets)}</td>
+                    <td>{least(w.trades)}</td>
+                    <td>{least(w.buyers)}</td>
+                    <td>{least(w.sellers)}</td>
+                    <td>{least(w.wallets)}</td>
                   </tr>
                 ) : null;
               })}
@@ -500,7 +497,7 @@ function Market({ data, current }: { data: Ready; current: boolean }) {
           }
         />
         <Metric
-          label="Eigene Beobachtung seit"
+          label="Im Register seit"
           value={moment(data.times.first_seen_at)}
         />
         <Metric
@@ -622,7 +619,12 @@ function Wallets({ data, nav }: { data: Ready; nav: MarketNavigation }) {
               />
               <Stat
                 label="Voneinander unabhängig, 24 h"
-                value={count(data.detail.independent_24h)}
+                value={
+                  <People
+                    value={data.detail.independent_24h ?? null}
+                    unknown={data.market.unknown_24h}
+                  />
+                }
               />
             </div>
             {found.items.length === 0 ? (
@@ -732,7 +734,7 @@ const LEVEL: Record<RiskItem["level"], [string, string]> = {
 const LEVELS = Object.keys(LEVEL) as RiskItem["level"][];
 
 function riskValue(item: RiskItem): string | null {
-  const value: unknown = item.value;
+  const value = item.value;
   if (typeof value === "string") return value;
   if (Array.isArray(value)) return value.length ? value.join(", ") : "keine";
   if (typeof value !== "number") return null;
@@ -865,7 +867,7 @@ function Priority({ data }: { data: Ready }) {
           <p className="mi-note">
             {row.check === "PASSED"
               ? "Die Sicherheitsprüfung ist bestanden. "
-              : "Die Sicherheitsprüfung ist offen oder enthält eine Warnung. Dieser Markt ist von der Top 3 ausgeschlossen. "}
+              : "Die Sicherheitsprüfung ist offen, abgelaufen oder enthält eine Warnung. Dieser Markt ist von der Top 3 ausgeschlossen. "}
             {row.score_possible !== null && row.score_possible < 100
               ? `Belegbar waren ${Math.round(row.score_possible)} der 100 Punkte; Fehlendes zählt null und wird nicht hochgerechnet. `
               : ""}
