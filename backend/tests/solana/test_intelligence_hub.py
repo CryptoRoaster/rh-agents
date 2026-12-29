@@ -19,7 +19,13 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from asyncpg.exceptions import (
+    ConnectionDoesNotExistError,
+    InvalidAuthorizationSpecificationError,
+    InvalidCatalogNameError,
+)
 from sqlalchemy import event, insert, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from src.solana.api import create_app
@@ -261,11 +267,21 @@ async def test_one_missing_store_leaves_the_others_readable(pair):
         assert not markets["available"]
 
 
-async def test_an_unreadable_store_is_a_named_fault_not_an_error(pair, monkeypatch):
+@pytest.mark.parametrize(
+    "fault",
+    [
+        ConnectionRefusedError("no such socket /secret/path"),
+        InvalidCatalogNameError('database "secret" does not exist'),
+        InvalidAuthorizationSpecificationError("no pg_hba.conf entry for user secret"),
+        ConnectionDoesNotExistError("connection was closed: secret"),
+        OperationalError("select secret", {}, Exception("secret")),
+    ],
+)
+async def test_an_unreadable_store_is_a_named_fault_not_an_error(pair, monkeypatch, fault):
     await ready(pair)
 
     async def broken(*_a: Any, **_k: Any) -> Any:
-        raise ConnectionRefusedError("no such socket /secret/path")
+        raise fault
 
     monkeypatch.setattr(overview, "_wallets", broken)
     async with client(pair) as http:

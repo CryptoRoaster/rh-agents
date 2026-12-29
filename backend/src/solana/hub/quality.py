@@ -15,7 +15,7 @@ from typing import Any, Final
 from sqlalchemy import func, select
 
 from src.solana.hub import flow
-from src.solana.hub.parts import Sessions, given, iso, part, ready, share, tally
+from src.solana.hub.parts import Sessions, given, iso, ready, share, tally, together
 from src.solana.markets import sql as m
 from src.solana.signals import gates, rules
 from src.solana.signals import sql as s
@@ -423,7 +423,5 @@ async def quality(
     return {
         "hours": hours, "windows": list(WINDOWS), "until": iso(now),
         "from": iso(now - timedelta(hours=hours)),
-        "capture": await part(captured()),
-        "signals": await part(judged()),
-        "ages": await part(ages()),
+        **await together(capture=captured(), signals=judged(), ages=ages()),
     }  # fmt: skip

@@ -14,7 +14,7 @@ from typing import Any, Final
 
 from sqlalchemy import Integer, cast, extract, func, select
 
-from src.solana.hub.parts import Sessions, given, iso, part, ready, share
+from src.solana.hub.parts import Sessions, given, iso, ready, share, together
 from src.solana.markets import sql as m
 from src.solana.signals import rules as signal_rules
 from src.solana.signals import sql as s
@@ -333,7 +333,7 @@ async def activity(
         return {"items": await read(given(source), until, wide)}
 
     wanted = KINDS if kind is None else (kind,)
-    found = {name: await part(one(name)) for name in wanted}
+    found = await together(**{name: one(name) for name in wanted})
     items = newest([e for f in found.values() for e in f.get("items", [])])
     shown = items[skip : skip + limit]
     more = None

@@ -13,7 +13,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.solana.hub import flow, forward
-from src.solana.hub.parts import Sessions, given, iso, part, ready, share, tally
+from src.solana.hub.parts import Sessions, given, iso, ready, share, tally, together
 from src.solana.markets import runner as market_runner
 from src.solana.markets import sql as m
 from src.solana.markets import store as market_store
@@ -394,11 +394,10 @@ async def overview(
     async def looks() -> dict[str, Any]:
         return await forward.forward(source, store, now=now)
 
-    parts = {
-        "signals": await part(signals()), "markets": await part(markets()),
-        "wallets": await part(wallets()), "strategies": await part(strategies()),
-        "forward": await part(looks()),
-    }  # fmt: skip
+    parts = await together(
+        signals=signals(), markets=markets(), wallets=wallets(), strategies=strategies(),
+        forward=looks(),
+    )  # fmt: skip
     return {
         "now": iso(now), "mode": "PASSIVE", "trade_release": "NOT_GRANTED",
         "register": agents.TASKS, "alerts": alerts(parts), **parts,

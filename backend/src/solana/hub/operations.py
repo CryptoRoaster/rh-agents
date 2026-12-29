@@ -17,7 +17,7 @@ from typing import Any, Final
 
 from sqlalchemy import func, select
 
-from src.solana.hub.parts import Sessions, away, given, iso, part, ready
+from src.solana.hub.parts import Sessions, away, given, iso, part, ready, together
 from src.solana.markets import sql as m
 from src.solana.markets import views as market_views
 from src.solana.signals import rules as signal_rules
@@ -179,8 +179,7 @@ async def services(
     async def signal() -> dict[str, Any]:
         return {"items": await _signal_service(await ready(store), now)}
 
-    found = {"wallets": await part(wallet()), "markets": await part(market()),
-             "signals": await part(signal())}  # fmt: skip
+    found = await together(wallets=wallet(), markets=market(), signals=signal())
     items = [x for p in found.values() for x in p.get("items", [])]
     items.append(
         service("api", "Schnittstelle", "HEALTHY", "Beantwortet diese Abfrage", module="System",

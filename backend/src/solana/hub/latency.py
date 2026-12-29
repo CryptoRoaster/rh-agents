@@ -14,7 +14,7 @@ from typing import Any, Final
 from sqlalchemy import func, select
 
 from src.solana.hub import flow
-from src.solana.hub.parts import Sessions, given, iso, part, ready, spread
+from src.solana.hub.parts import Sessions, given, iso, ready, spread, together
 from src.solana.signals import rules
 from src.solana.signals import sql as s
 from src.solana.wallets import sql as t
@@ -146,7 +146,7 @@ async def latency(
 
     return {
         "hours": hours, "from": iso(start), "until": iso(now),
-        "capture": await part(received()), "signals": await part(decided()),
+        **await together(capture=received(), signals=decided()),
         # Not measured: it happens in the reader's browser.
         "display": {"state": "NOT_MEASURED", "every_seconds": 30,
                     "text": "Die Seite fragt alle 30 Sekunden neu; die Schnittstelle hält "

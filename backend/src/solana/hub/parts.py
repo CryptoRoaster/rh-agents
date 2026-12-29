@@ -9,7 +9,6 @@ from datetime import datetime
 from typing import Any, Final
 
 from sqlalchemy import case, func
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.signals import persistence as signal_store
@@ -45,9 +44,14 @@ async def part(call: Awaitable[dict[str, Any]], *, seconds: float = PART_SECONDS
         return away(str(error))
     except TimeoutError:
         return away("TOO_SLOW")
-    except (SQLAlchemyError, OSError):
+    except signal_store.UNREACHABLE:
         return away("UNREACHABLE")
     return {"available": True, **found}
+
+
+async def together(**calls: Awaitable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Several sources at once: slow ones cost their time once, not one after another."""
+    return dict(zip(calls, await asyncio.gather(*map(part, calls.values())), strict=True))
 
 
 async def ready(store: Sessions | None) -> Sessions:

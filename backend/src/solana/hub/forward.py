@@ -12,7 +12,7 @@ from typing import Any, Final
 
 from sqlalchemy import func, or_, select
 
-from src.solana.hub.parts import Sessions, given, iso, part, ready
+from src.solana.hub.parts import Sessions, given, iso, ready, together
 from src.solana.signals import evaluation
 from src.solana.signals import rules as signal_rules
 from src.solana.signals import sql as s
@@ -128,7 +128,7 @@ async def forward(
     async def shared() -> dict[str, Any]:
         return await _research(given(source), now)
 
-    parts = {"signals": await part(own()), "research": await part(shared())}
+    parts = await together(signals=own(), research=shared())
     looks = [x for p in parts.values() for x in p.get("looks", [])]
     looks.sort(key=lambda x: (str(x["earliest_at"]), x["group"]))
     open_ = [x for x in looks if x["state"] != "TAKEN"]

@@ -11,7 +11,7 @@ from typing import Any, Final
 
 from sqlalchemy import case, func, select
 
-from src.solana.hub.parts import Sessions, given, iso, part, ready, tally
+from src.solana.hub.parts import Sessions, given, iso, part, ready, tally, together
 from src.solana.markets import sql as m
 from src.solana.markets import views as market_views
 from src.solana.signals import agents, rules
@@ -268,8 +268,8 @@ async def wallet(
             return {"items": [_hint(r) for r in rows]}
 
     return {
-        "address": address, "signals": await part(signals()), "markets": await part(markets()),
-        "relations": await part(relations()),
+        "address": address,
+        **await together(signals=signals(), markets=markets(), relations=relations()),
     }  # fmt: skip
 
 
