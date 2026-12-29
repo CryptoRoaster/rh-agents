@@ -985,6 +985,133 @@ def create_app(
 
     # The independent monitor's last pass (a local file, no database: it answers
     # when the wallet database does not).
+    # The Market Intelligence (its own additive schema, read only). Every route reads
+    # stored evaluations: none computes one, starts a pass or asks a provider.
+    def market_filter(
+        q: Annotated[str, Query(max_length=60)] = "",
+        quick: Annotated[str, Query(pattern=r"^[a-z_]{2,20}$")] = "all",
+        scope: Annotated[str, Query(pattern=r"^[a-z]{3,10}$")] = "observed",
+        age: Annotated[str, Query(pattern=r"^[a-z0-9]{2,10}$")] = "all",
+        liquidity: Annotated[str, Query(pattern=r"^[a-z0-9]{2,12}$")] = "all",
+        volume: Annotated[str, Query(pattern=r"^[a-z0-9]{2,12}$")] = "all",
+        activity_1h: Annotated[str, Query(pattern=r"^[a-z0-9]{2,8}$")] = "all",
+        activity_24h: Annotated[str, Query(pattern=r"^[a-z0-9]{2,8}$")] = "all",
+        activity_7d: Annotated[str, Query(pattern=r"^[a-z0-9]{2,8}$")] = "all",
+        venue: Annotated[str, Query(pattern=r"^[A-Za-z_]{2,12}$")] = "all",
+        check: Annotated[str, Query(pattern=r"^[A-Za-z]{2,10}$")] = "all",
+        priority: Annotated[str, Query(pattern=r"^[a-z]{2,8}$")] = "all",
+        known_wallets: Annotated[str, Query(pattern=r"^[a-z0-9]{2,4}$")] = "all",
+        quality: Annotated[str, Query(pattern=r"^[A-Za-z]{2,8}$")] = "all",
+        stage: Annotated[str, Query(pattern=r"^[A-Za-z_]{2,12}$")] = "all",
+        wallet: Annotated[str, Query(max_length=44, pattern=r"^[1-9A-HJ-NP-Za-km-z]*$")] = "",
+        mints: Annotated[
+            str | None, Query(max_length=9_000, pattern=r"^[1-9A-HJ-NP-Za-km-z,]*$")
+        ] = None,
+    ) -> Any:
+        from src.solana.markets.views import Filter
+
+        try:
+            return Filter(
+                q=q,
+                quick=quick,
+                scope=scope,
+                age=age,
+                liquidity=liquidity,
+                volume=volume,
+                activity_1h=activity_1h,
+                activity_24h=activity_24h,
+                activity_7d=activity_7d,
+                venue=venue,
+                check=check,
+                priority=priority,
+                wallets=known_wallets,
+                quality=quality,
+                stage=stage,
+                wallet=wallet,
+                mints=None if mints is None else tuple(x for x in mints.split(",") if x),
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
+
+    market_query = Annotated[Any, Depends(market_filter)]
+    mint_path = Annotated[str, PathParam(pattern=r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")]
+
+    async def markets_view(request: Request, method: str, *args: Any, **query: Any) -> Any:
+        from src.solana.markets import views as market_views
+
+        if request.app.state.wallets is None:
+            return _no_wallets()
+        try:
+            found = await getattr(market_views, method)(
+                request.app.state.wallet_sessions, *args, now=clock(), **query
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
+        if found is None:
+            raise HTTPException(status_code=404, detail="Unknown token")
+        return found
+
+    @app.get("/api/solana/market-intelligence")
+    async def market_overview(request: Request) -> Any:
+        return await markets_view(request, "overview")
+
+    @app.get("/api/solana/market-intelligence/markets")
+    async def market_screener(
+        request: Request,
+        query: market_query,
+        market_sort: Annotated[str, Query(pattern=r"^[a-z_0-9]{3,16}$")] = "score",
+        order: Annotated[str, Query(pattern=r"^(asc|desc)$")] = "desc",
+        offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    ) -> Any:
+        return await markets_view(
+            request,
+            "screener",
+            query,
+            sort=market_sort,
+            descending=order == "desc",
+            offset=offset,
+            limit=limit,
+        )
+
+    @app.get("/api/solana/market-intelligence/map")
+    async def market_map(
+        request: Request,
+        query: market_query,
+        unit: Annotated[str, Query(pattern=r"^(usd|sol)$")] = "usd",
+        basis: Annotated[str, Query(pattern=r"^(now|seen)$")] = "now",
+    ) -> Any:
+        return await markets_view(request, "market_map", query, unit=unit, basis=basis)
+
+    @app.get("/api/solana/market-intelligence/methodology")
+    async def market_methodology(request: Request) -> Any:
+        return await markets_view(request, "methodology")
+
+    @app.get("/api/solana/market-intelligence/segments")
+    async def market_segments(request: Request) -> Any:
+        return await markets_view(request, "segment_view")
+
+    @app.get("/api/solana/market-intelligence/efficiency")
+    async def market_efficiency(request: Request) -> Any:
+        return await markets_view(request, "efficiency")
+
+    @app.get("/api/solana/market-intelligence/market/{mint}")
+    async def market_detail(request: Request, mint: mint_path) -> Any:
+        return await markets_view(request, "market", mint)
+
+    @app.get("/api/solana/market-intelligence/market/{mint}/series")
+    async def market_series(
+        request: Request,
+        mint: mint_path,
+        period: Annotated[str, Query(pattern=r"^(1h|6h|24h|7d|30d)$")] = "24h",
+        anchor: Annotated[str, Query(pattern=r"^(now|seen)$")] = "now",
+    ) -> Any:
+        return await markets_view(request, "series", mint, period=period, anchor=anchor)
+
+    @app.get("/api/solana/market-intelligence/market/{mint}/wallets")
+    async def market_wallets(request: Request, mint: mint_path) -> Any:
+        return await markets_view(request, "market_wallets", mint)
+
     @app.get("/api/solana/wallets/system")
     async def wallet_system() -> dict[str, Any]:
         from src.solana.wallets.monitor.run import OPERATION, default_root, monitor_directory

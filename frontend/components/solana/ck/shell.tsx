@@ -11,6 +11,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Activity,
+  ChartScatter,
   Coins,
   FlaskConical,
   Gauge,
@@ -34,6 +35,11 @@ import { usePoll, type Polled } from "../use-poll";
 export const AREAS = [
   { href: "/solana", title: "Übersicht", icon: LayoutDashboard },
   { href: "/solana/token", title: "Token Discovery", icon: Gauge },
+  {
+    href: "/solana/market-intelligence",
+    title: "Market Intelligence",
+    icon: ChartScatter,
+  },
   { href: "/solana/wallets", title: "Wallet Intelligence", icon: Wallet },
   {
     href: "/solana/strategy-research",
@@ -105,10 +111,13 @@ export function CockpitShell({ children }: { children: ReactNode }) {
       (item) => item.href !== "/solana" && pathname.startsWith(item.href),
     ) ??
     AREAS[0];
-  // The research and the signals read the wallet memory, never an observation run: no run
-  // selection and no observer mode; the page names its own data state.
-  const signals = area.href === "/solana/signal-intelligence";
-  const research = signals || area.href === "/solana/strategy-research";
+  // The research, the market comparison and the signals read the wallet memory,
+  // never an observation run: no run selection and no observer mode; each page
+  // names its own data state.
+  const own =
+    area.href === "/solana/market-intelligence" ||
+    area.href === "/solana/signal-intelligence";
+  const research = own || area.href === "/solana/strategy-research";
   const value = useMemo(
     () => ({ run, version, reload, catalog: ready }),
     [run, version, reload, ready],
@@ -138,10 +147,8 @@ export function CockpitShell({ children }: { children: ReactNode }) {
                 </p>
                 {research ? (
                   <p className="ck-crumb">
-                    <strong>
-                      {signals ? "Solana" : "Wallet Intelligence"}
-                    </strong>{" "}
-                    › {signals ? "Signal Intelligence" : "Strategieanalyse"}
+                    <strong>{own ? "Solana" : "Wallet Intelligence"}</strong> ›{" "}
+                    {own ? area.title : "Strategieanalyse"}
                   </p>
                 ) : (
                   <h1>{paper ? PAPER.title : area.title}</h1>

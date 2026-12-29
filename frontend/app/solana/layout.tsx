@@ -1,6 +1,7 @@
 import "./cockpit.css";
 import "./strategy.css";
 import "./signals.css";
+import "./market.css";
 import { Suspense, type ReactNode } from "react";
 import { CockpitShell } from "@/components/solana/ck/shell";
 

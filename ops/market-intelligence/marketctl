@@ -1,0 +1,17 @@
+#!/bin/bash
+# The operator's commands of the Market Intelligence (RH-MARKET-INTELLIGENCE-SCREENER-01).
+#   marketctl <env-file> <command> [options]
+# The commands see the wallet database and, for `simulate`, the budget ledger
+# (read-only). No provider key reaches them. `marketctl <env-file> --help` lists them.
+set -euo pipefail
+[[ $# -ge 2 ]] || { echo "usage: marketctl <env-file> <command> [options]" >&2; exit 2; }
+env_file=$1; shift
+cd "$(dirname "$0")/../../backend"
+exec /usr/bin/env -i HOME="$HOME" PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" \
+  /bin/bash -c '
+    set -a; source "$0"; set +a
+    exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" \
+      SOLANA_WALLET_DATABASE_URL="$SOLANA_WALLET_DATABASE_URL" \
+      SOLANA_BUDGET_DATABASE_URL="${SOLANA_BUDGET_DATABASE_URL:-}" \
+      uv run --locked --offline python -m src.solana.markets.cli "$@"
+  ' "$env_file" "$@"

@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The continuous Market Intelligence evaluation (macOS launchd,
+  RH-MARKET-INTELLIGENCE-SCREENER-01). TEMPLATE: not installed by any script. Its
+  installation is the operator's approval G. It never starts, stops or signals the
+  wallet controller, and the controller does not depend on it.
+  A clean end (revoked, STOP file) stays down; a crash is restarted after a minute.
+  No secrets here; the env file names the databases only.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.rh-agents.market-intelligence</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-c</string>
+    <string>for _ in $(seq 120); do if [[ -r "$1" ]]; then exec /bin/bash "$@"; fi; sleep 5; done; echo "RUNTIME_NOT_MOUNTED $1"; exit 75</string>
+    <string>wait-for-runtime</string>
+    <string>__REPO__/ops/market-intelligence/serve.sh</string>
+    <string>__ENV__</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>60</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>Nice</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>__LOG__</string>
+  <key>StandardErrorPath</key>
+  <string>__LOG__</string>
+</dict>
+</plist>

@@ -903,8 +903,14 @@ class TradeWatcher:
         slots: int = WATCH_SLOTS,
         session_bytes: int = SESSION_BYTES,
         screened: Callable[[datetime], Awaitable[Mapping[str, str]]] | None = None,
+        refill_on_idle: bool = False,
     ) -> None:
         self.screened = screened
+        # Off in the running operation. IDLE_SECONDS ends a connection before
+        # QUIET_SECONDS could free a slot, so four quiet markets give away the rest
+        # of a paid connection. With this the slots are refilled once instead; the
+        # answer to the new subscriptions shows whether the socket still lives.
+        self.refill_on_idle = refill_on_idle
         self.sessions, self.port, self.url, self.ledger = sessions, port, url, ledger
         self.source, self.status, self.stop, self.fixture = source, status, stop, fixture
         self.clock, self.sleep, self.monotonic = clock, sleep, monotonic
@@ -1107,6 +1113,7 @@ class TradeWatcher:
             last_frame = self.monotonic()
             last_flush = self.monotonic()
             first_message = False
+            refilled = False
             await self._start_watches(connection, self.clock())
             while not self.stop.is_set():
                 try:
@@ -1120,7 +1127,7 @@ class TradeWatcher:
                     size = len(frame.encode() if isinstance(frame, str) else frame)
                     received += size
                     self.status.session_bytes = received
-                    first_message = True
+                    first_message, refilled = True, False
                     message = _json_object(frame)
                     self.messages += 1
                     if message is None:
@@ -1130,8 +1137,13 @@ class TradeWatcher:
                     elif "id" in message:
                         self._on_answer(message)
                 elif self.monotonic() - last_frame > IDLE_SECONDS:
-                    outcome = "IDLE" if first_message else "NO_FIRST_MESSAGE"
-                    break
+                    if not (self.refill_on_idle and first_message and self.watches) or refilled:
+                        outcome = "IDLE" if first_message else "NO_FIRST_MESSAGE"
+                        break
+                    refilled, last_frame = True, self.monotonic()
+                    for watch in list(self.watches.values()):
+                        self.watches_before.pop(watch.mint, None)
+                        await self._end(connection, watch, "QUIET", now)
                 if (
                     len(self.buffer) >= FLUSH_TRADES
                     or self.monotonic() - last_flush >= FLUSH_SECONDS

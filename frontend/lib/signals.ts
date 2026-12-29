@@ -654,6 +654,15 @@ export interface Detail {
       scope: string;
     };
   } | null;
+  decisions: {
+    seq: number;
+    state: string;
+    state_name: string;
+    reason: string;
+    decided_at: string;
+    recorded_at: string;
+    mode: string;
+  }[];
   history: {
     state: string;
     state_name: string;
