@@ -231,12 +231,20 @@ function settledText(result: Settled): string {
 function OverviewTab({ detail, nav }: { detail: Detail; nav: Nav }) {
   const { signal, candidate, outcome, plan } = detail;
   const primary = outcome?.primary;
+  // The decision itself; what became of the signal later stands below.
+  const decided = detail.decisions.at(-1);
   const qualified = detail.history.some((x) => x.state === "PAPER_SIGNAL");
   return (
     <>
       <Card title="Entscheidung" kind="before">
         <p className="si-verdict">
-          <b>{signal.state_name}.</b> {signal.reason_text}
+          {decided ? (
+            <>
+              <b>{decided.state_name}.</b> {decided.reason}
+            </>
+          ) : (
+            "Noch nicht entschieden."
+          )}
         </p>
         <Row label="Sicherheitsstatus">
           <StatusBadge
