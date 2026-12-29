@@ -27,6 +27,26 @@ FILTERS: Final = {
 SORTS: Final = ("signals", "newest", "score", "wallets")
 
 
+def _parts(values: list[str], size: int = 1_000) -> list[list[str]]:
+    return [values[n : n + size] for n in range(0, len(values), size)]
+
+
+async def _wallets_of(
+    store: Sessions, own: tuple[Any, ...], mints: list[str] | None
+) -> dict[str, tuple[int, int]]:
+    """Wallets and groups per market; of all markets when `mints` is None."""
+    c, w = s.current.c, s.signal_wallets.c
+    query = (
+        select(c.mint, func.count(func.distinct(w.address)), func.count(func.distinct(w["group"])))
+        .join(s.signal_wallets, w.key == c.key)
+        .where(*own)
+        .group_by(c.mint)
+    )
+    async with store() as session:
+        rows = await session.execute(query if mints is None else query.where(c.mint.in_(mints)))
+        return {mint: (int(n), int(g)) for mint, n, g in rows}
+
+
 async def signal_markets(
     source: Sessions | None, store: Sessions | None, *, chosen: str, q: str, sort: str,
     limit: int, offset: int, now: datetime,
@@ -35,7 +55,7 @@ async def signal_markets(
 
     async def found() -> dict[str, Any]:
         store_, source_ = await ready(store), given(source)
-        c, w, k = s.current.c, s.signal_wallets.c, m.markets.c
+        c, k = s.current.c, m.markets.c
         own = (c.rules_version == rules.VERSION, c.is_fixture.is_(False))
         async with store_() as session:
             rows = {
@@ -51,69 +71,69 @@ async def signal_markets(
                     .group_by(c.mint)
                 )
             }  # fmt: skip
-            wallets = {
-                mint: (int(n), int(g))
-                for mint, n, g in await session.execute(
-                    select(
-                        c.mint, func.count(func.distinct(w.address)),
-                        func.count(func.distinct(w["group"])),
-                    )
-                    .join(s.signal_wallets, w.key == c.key)
-                    .where(*own)
-                    .group_by(c.mint)
-                )
-            }  # fmt: skip
-            strategies: dict[str, dict[str, int]] = {}
-            for mint, strategy, n in await session.execute(
-                select(c.mint, c.strategy, func.count()).where(*own).group_by(c.mint, c.strategy)
-            ):
-                strategies.setdefault(mint, {})[strategy] = int(n)
-        facts: dict[str, Any] = {}
         mints = sorted(rows)
+        names: dict[str, tuple[Any, ...]] = {}
+        passed: set[str] = set(mints) if chosen == "all" else set()
+        text = q.strip().lower()
         async with source_() as session:
             missing = await market_views.ready(session)
-            for n in range(0, len(mints) if missing is None else 0, 1_000):
-                for r in await session.execute(
-                    select(*market_views.LIST_COLUMNS).where(
-                        k.chain == rules.CHAIN, k.mint.in_(mints[n : n + 1_000])
-                    )
-                ):
-                    facts[r.mint] = market_views.row_of(r, now)
-        if chosen in ("persistent", "liquid", "open") and missing is None:
-            async with source_() as session:
-                passed: set[str] = set()
-                query = market_views.Filter(scope="all", **MARKET_FILTER[chosen])
-                for n in range(0, len(mints), 1_000):
+            for part_ in _parts(mints) if missing is None else []:
+                if text:
+                    for r in await session.execute(
+                        select(k.mint, k.symbol, k.name).where(
+                            k.chain == rules.CHAIN, k.mint.in_(part_)
+                        )
+                    ):
+                        names[r.mint] = (r.symbol, r.name)
+                if chosen != "all":
+                    query = market_views.Filter(scope="all", **MARKET_FILTER[chosen])
                     passed |= set(
                         (
                             await session.execute(
                                 select(k.mint).where(
-                                    *market_views.conditions(query, now),
-                                    k.mint.in_(mints[n : n + 1_000]),
+                                    *market_views.conditions(query, now), k.mint.in_(part_)
                                 )
                             )
                         ).scalars()
                     )
-        else:
-            passed = set(mints) if chosen == "all" else set()
-        text = q.strip().lower()
 
         def hit(mint: str) -> bool:
-            fact = facts.get(mint) or {}
-            names = (rows[mint].symbol, fact.get("symbol"), fact.get("name"))
-            return mint.lower().startswith(text) or any(text in str(x or "").lower() for x in names)
+            known = (rows[mint].symbol, *names.get(mint, ()))
+            return mint.lower().startswith(text) or any(text in str(x or "").lower() for x in known)
 
         kept = [x for x in mints if x in passed and (not text or hit(x))]
+        # What is not needed to choose and to order is read for the shown page only.
+        wallets = await _wallets_of(store_, own, None) if sort == "wallets" else {}
 
         def order(mint: str) -> Any:
-            own = rows[mint]
+            row = rows[mint]
             if sort == "wallets":
                 return wallets.get(mint, (0, 0))[0]
             if sort == "score":
-                return own.score or 0
-            return own.signals if sort == "signals" else own.newest
+                return row.score or 0
+            return row.signals if sort == "signals" else row.newest
 
         kept.sort(key=lambda x: (order(x), x), reverse=True)
+        page = kept[offset : offset + limit]
+        if sort != "wallets":
+            wallets = await _wallets_of(store_, own, page)
+        strategies: dict[str, dict[str, int]] = {}
+        async with store_() as session:
+            for mint, strategy, n in await session.execute(
+                select(c.mint, c.strategy, func.count())
+                .where(*own, c.mint.in_(page))
+                .group_by(c.mint, c.strategy)
+            ):
+                strategies.setdefault(mint, {})[strategy] = int(n)
+        facts: dict[str, Any] = {}
+        if missing is None:
+            async with source_() as session:
+                for r in await session.execute(
+                    select(*market_views.LIST_COLUMNS).where(
+                        k.chain == rules.CHAIN, k.mint.in_(page)
+                    )
+                ):
+                    facts[r.mint] = market_views.row_of(r, now)
         return {
             "total": len(kept), "signal_markets": len(mints), "limit": limit, "offset": offset,
             "filter": chosen, "filters": FILTERS,
@@ -127,7 +147,7 @@ async def signal_markets(
                     "wallets": wallets.get(x, (0, 0))[0], "groups": wallets.get(x, (0, 0))[1],
                     "market": facts.get(x),
                 }
-                for x in kept[offset : offset + limit]
+                for x in page
             ],
         }  # fmt: skip
 

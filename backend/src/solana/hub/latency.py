@@ -68,15 +68,13 @@ async def _decided(
 ) -> dict[str, Any]:
     g, c, d = s.signals.c, s.current.c, s.decisions.c
     async with store() as session:
-        first = select(d.key, func.min(d.recorded_at).label("at")).group_by(d.key).subquery()
         rows = (
             await session.execute(
                 select(
                     g.key, g.strategy, g.signal_at, g.available_at, g.recorded_at, g.source_key,
-                    c.mode, first.c.at.label("decided_at"),
+                    c.mode,
                 )
                 .join(s.current, c.key == g.key)
-                .outerjoin(first, first.c.key == g.key)
                 .where(
                     g.recorded_at >= start, g.recorded_at < now, g.is_fixture.is_(False),
                     g.rules_version == rules.VERSION,
@@ -85,6 +83,14 @@ async def _decided(
                 .limit(MAX_SIGNALS)
             )
         ).all()  # fmt: skip
+        decided: dict[str, datetime] = {}
+        for n in range(0, len(rows), 500):
+            for key, at in await session.execute(
+                select(d.key, func.min(d.recorded_at))
+                .where(d.key.in_([r.key for r in rows[n : n + 500]]))
+                .group_by(d.key)
+            ):
+                decided[key] = utc(at)
     found: dict[str, datetime] = {}
     if source is not None:
         rs = t.research_signals.c
@@ -111,8 +117,8 @@ async def _decided(
             own["taken_over"].append((stored - at).total_seconds())
         else:
             own["detected"].append((stored - known).total_seconds())
-        if r.decided_at is not None:
-            own["decision"].append((utc(r.decided_at) - stored).total_seconds())
+        if r.key in decided:
+            own["decision"].append((decided[r.key] - stored).total_seconds())
         own["total"].append((stored - event).total_seconds())
     names = ("known", "research", "taken_over", "detected", "decision", "total")
     return {
