@@ -183,5 +183,31 @@ shows exactly that, with no sample values.
 
 ## Performance
 
-Measured on the operator's computer; see the table in the pull request until it is
-added here.
+Measured on 2026-12-29 on an Apple computer with 18 cores and a native PostgreSQL
+17, through the API without a network, median of five reads. The rows are copies of
+recorded signals under new keys, in databases of their own.
+
+| Page or step | 10,770 signals | 101,238 signals | 1,001,610 signals (list only) |
+| --- | --- | --- | --- |
+| Overview | 17 ms | 98 ms | 587 ms |
+| Table, any sorting | 4 ms | 26 ms | 122 ms |
+| Table, last page | 9 ms | 70 ms | refused, offset above 1,000,000 |
+| Table, filtered | 2 ms | 12 ms | 109 ms |
+| Search | 4 ms | 19 ms | 119 ms |
+| Radar | 5 ms | 26 ms | 131 ms |
+| Pipeline | 4 ms | 12 ms | 70 ms |
+| Refused signals | 10 ms | 33 ms | 136 ms |
+| Detail | 3 ms | 3 ms | 3 ms |
+| Scenario | 9 ms | 15 ms | 8 ms |
+| Performance, stored period | 1 ms | 1 ms | 1 ms |
+| Database size | 207 MB | 1.7 GB | 1.0 GB, list table only |
+| Full evaluation | 18 s, 1.0 GB memory | 125 s, 3.3 GB memory | not measured |
+
+The evaluation takes at most the newest 20,000 cases per strategy and says so when it
+cuts. In the third column only the list table was filled, so its detail and scenario
+rows say nothing about a full store of that size.
+
+**Extrapolated, not measured:** a full store with a million signals would take about
+17 GB. The recorded copy produced about 135 signals a day; at that rate 10,000 are
+reached after some ten weeks and 100,000 after two years. Before that point the
+evaluation should become incremental.
