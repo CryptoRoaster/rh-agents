@@ -151,7 +151,7 @@ Each step needs approval. Run them from a clean runtime checkout.
 
 | Step | What it changes on the machine |
 | --- | --- |
-| 1. `cp ops/intelligence-backup/backup.toml.example $C && chmod 600 $C`, then review it | one new file |
+| 1. `cp ops/intelligence-backup/backup.toml.example $C && chmod 600 $C`, put the account name in place of `OPERATOR`, review it | one new file |
 | 2. `$B $C check` | nothing; it opens short read-only connections to 55438 and 55433 |
 | 3. `$B $C run`, attended | creates the target; reads all sources once |
 | 4. `$B $C verify ID` and `restore-check ID --into /tmp/rh-restore-1` | a throw-away server for less than a minute; the directory stays |

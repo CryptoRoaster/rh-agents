@@ -1,6 +1,6 @@
-# The local backup of the intelligence databases: an example with this machine's
-# sources; put the account name for OPERATOR. Copy it to ~/.local/share/rh-solana-intelligence/backup.toml with
-# mode 600. It holds no secret: the databases admit their users by peer
+# The local backup of the intelligence databases: an example with the sources as they
+# are named today. Copy it to ~/.local/share/rh-solana-intelligence/backup.toml with
+# mode 600 and put the account name in place of OPERATOR. It holds no secret: the databases admit their users by peer
 # authentication over the socket, and a URL with a password is refused.
 
 # Private, outside every git worktree and every source. A better place is a disk of

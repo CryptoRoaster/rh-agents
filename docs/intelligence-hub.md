@@ -34,9 +34,10 @@ There is no second engine. Rules, gates, costs, looks and verdicts are imported 
 modules that own them, or read as those modules stored them. The hub has no table.
 
 **Partial availability.** Each source is read on its own. One that is missing or does not
-answer becomes `{"available": false, "reason": ...}`: `NOT_CONFIGURED`, `UNREACHABLE`,
+answer becomes `{"available": false, "reason": ...}`: a `..._NOT_CONFIGURED`, `UNREACHABLE`,
 `TOO_SLOW` or a schema reason. The rest of the answer stays. Statements end after five
-seconds. The page names what is away and shows no substitute.
+seconds. What an answer can do without, such as market figures beside the list of signal
+markets, has two seconds of its own and never takes the answer with it. The page names what is away and shows no substitute.
 
 **Freshness.** Routes keep their last answer for 20 to 60 seconds, so many open pages cost
 one read. The pages ask again every 30 to 120 seconds and keep the last answer, marked as
@@ -79,7 +80,8 @@ A token symbol is shown and searched but never joined on.
 | Active across markets | such wallets with candidates in two or more mints | whole store |
 | Independent groups | groups after linked wallets are joined, as far as hints exist | whole store |
 | Closed simulations | hypothetical entries with a proven exit in the pattern case, refused candidates included | whole store |
-| Forward check passed | strategies that meet every criterion | after the freeze |
+| Forward check passed | strategies whose stored verdict confirms them; met minimums alone do not count | after the freeze |
+| Forward positions | the first qualified signal of an opportunity (mint and episode), as in the verdict | after the freeze |
 | Qualified paper signals | candidates that passed every mandatory check | whole store |
 | Refused / expired | two states, never one number | whole store |
 
@@ -88,8 +90,9 @@ profit that was made.
 
 **A trade chart without invented values.** A step is `OBSERVED`, `QUIET` (watched, no
 trade), `PAUSED` (nothing watched while launches kept arriving) or `NO_RECORDING` (nothing
-arrived at all). The last two have no trade count, not zero, and do not enter the
-average. A gap that ends at the hourly release of credits is a planned pause.
+arrived at all). The last two have no trade count, not zero. The average is trades per
+watched time. A gap that ends at the hourly release of credits is a planned pause; one
+that is still open is one only if the capture says so.
 
 ## Status and evidence
 
@@ -138,7 +141,7 @@ Measured on the live store on 29 December 2026, 24 hours:
 | Step | Median | P95 | Maximum |
 | --- | --- | --- | --- |
 | Chain event to receipt | 0.9 s | 1.4 s | 1.7 s |
-| Chain event to storage | 1.1 s | 2.2 s | 2.9 s |
+| Chain event to storage | 2.1 s | 3.3 s | 4.2 s |
 | Between two strategy runs | 15 min | 15 min | 16 min |
 
 | Event to signal, live | A | B | C | D |
@@ -148,8 +151,8 @@ Measured on the live store on 29 December 2026, 24 hours:
 A to C wait for the strategy run, which starts every 900 seconds. D and E are found by the
 signal service, which looks every 60 seconds. Receiving and storing are not the problem.
 One B (824 s) and one C (882 s) passed the 600-second limit and became `RECONSTRUCTED`.
-Display time is not measured: the page asks every 30 seconds and the route may be 30
-seconds old.
+Display time is not measured: the page asks every 30 seconds and an answer may be up to
+60 seconds old. The storage row is from the copy of that morning, the others are live.
 
 Prepared, not applied: the interval is a parameter of the research activation
 (`--interval`, default 900). 300 seconds would cut the wait to a third with local
@@ -158,29 +161,29 @@ measurement of the run time first.
 
 ## Data quality: open problems
 
-From a copy of the live store, 24 hours up to 29 December 2026, 10:13 CET, 370 signals:
+From a copy of the live store, 24 hours up to 29 December 2026, 10:20 CET, 368 signals:
 
 | Why they did not pass | Signals |
 | --- | --- |
 | Only on the merits | 4 |
-| On the merits, and evidence was missing too | 292 |
+| On the merits, and evidence was missing too | 290 |
 | Only because evidence was missing | 74 |
 | Passed | 0 |
 
 | Coverage | Value |
 | --- | --- |
-| Launch feed, minutes with a report | 1,429 of 1,440 |
+| Launch feed, minutes with a report | 1,426 of 1,440 |
 | Time with a watched market | 34 % |
-| New markets that were watched | 502 of about 20,032 (2.5 %) |
-| Complete 300 s from the start | 13 of 600 |
-| Active wallets analysed | 5 of 1,620 |
+| New markets that were watched | 499 of about 19,996 (2.5 %) |
+| Watched for 300 s without a break, at any time | 13 of 597 |
+| Active wallets analysed | 5 of 1,618 |
 | PumpSwap pools read | 11 of 11 |
 | SOL/USD price | 0 of 24 hours |
 
 1. **The daily credits for discovery are released hourly and used up within the hour.**
    About 24 pauses a day, 15.6 hours together. No technical outage was found.
-2. The most common missing evidence is an unbroken watch before the signal: 328 signals,
-   14 of them lacked nothing else. With the same credits, watching fewer markets longer
+2. The two most common gaps are a security reading in time (321 signals) and an unbroken
+   watch before the signal (318). Only the watch was ever the single thing missing, for 14. With the same credits, watching fewer markets longer
    would help more than watching more. That is a change of operation and was not made. It
    would not have made any signal pass by itself.
 3. Without a SOL/USD price, liquidity in USD stays unknown. The filter "from 250,000 USD"
