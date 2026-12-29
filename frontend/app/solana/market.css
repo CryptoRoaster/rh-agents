@@ -208,6 +208,10 @@
   font-weight: 650;
   white-space: nowrap;
 }
+/* The longest state is wider than a phone. */
+.mi-status .mi-pill {
+  white-space: normal;
+}
 .mi-pill[data-tone="good"] {
   background: var(--mi-good-bg);
   color: var(--mi-good);
