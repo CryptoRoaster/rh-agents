@@ -57,6 +57,7 @@ from src.solana.persistence import (
     database_url,
     schema_version,
 )
+from src.solana.signals import api as signals_api
 from src.solana.wallets.address import AddressError, canonical
 from src.solana.wallets.costs import pilot_scenarios
 from src.solana.wallets.graph import GraphLimitError, neighbourhood
@@ -230,6 +231,7 @@ def create_app(
     extra: Sequence[tuple[str, async_sessionmaker[AsyncSession], int]] = (),
     primary_name: str = "primary",
     paper_root: Path | None = None,
+    signal_sessions: async_sessionmaker[AsyncSession] | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -278,7 +280,8 @@ def create_app(
                 items.append(Source(name, Views(maker, schema_version=version)))
         app.state.sources = Sources(items)
         try:
-            yield
+            async with signals_api.opened(app, signal_sessions):
+                yield
         finally:
             for item in engines:
                 await item.dispose()
@@ -294,6 +297,8 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
+
+    signals_api.register(app, clock)
 
     def views(request: Request) -> Views:
         return request.app.state.views  # type: ignore[no-any-return]

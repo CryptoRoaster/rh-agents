@@ -709,6 +709,22 @@ async def test_a_horizon_is_judged_once_and_never_early(sessions):
     assert verdicts == {"INSUFFICIENT_EVIDENCE"}  # one market in one day
 
 
+async def test_the_view_calls_a_horizon_due_exactly_when_the_run_evaluates_it(sessions):
+    """The page said "due" one settling hour before the run would judge anything."""
+    await _filled(sessions)
+    await runner.freeze(sessions, operator="test", now=NOW)
+    settled = NOW + timedelta(hours=24, seconds=rules.SETTLE_SECONDS)
+    for moment, state in (
+        (NOW + timedelta(hours=24, minutes=30), "PENDING"),
+        (settled - timedelta(seconds=1), "PENDING"),
+        (settled, "DUE"),
+    ):
+        found = (await views.validation(sessions, now=moment))["horizons"][0]
+        assert (found["state"], found["due_at"]) == (state, settled.isoformat())
+        assert found["window_ends_at"] == (NOW + timedelta(hours=24)).isoformat()
+    assert (await runner.run(sessions, now=settled, fixture=True)).validations == [24]
+
+
 async def test_changed_rules_are_a_new_protocol(monkeypatch):
     before = rules.digest()
     monkeypatch.setattr(rules, "STOP_LOSS", 0.10)
