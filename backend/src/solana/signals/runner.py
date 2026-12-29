@@ -166,6 +166,7 @@ async def freeze(store: Sessions, *, operator: str, now: datetime) -> list[dict[
                         operator=operator[:80],
                     )
                 )
+                await set_state(session, UNEVALUATED, True, now)
         rows = (await session.execute(select(s.hypotheses).order_by(s.hypotheses.c.id))).all()
     return [
         {"id": r.id, "strategy": r.strategy, "frozen_at": utc(r.frozen_at), "operator": r.operator}
@@ -774,7 +775,8 @@ async def run(
     alive: Callable[[], Awaitable[None]] | None = None,
 ) -> Report:
     """One pass. `evaluate` forces or suppresses the evaluation over all signals; by
-    default it follows a change, at most every quarter of an hour."""
+    default it follows a change or a planned look that is due, at most every quarter of
+    an hour."""
     await require(store)
     began = time.monotonic()
     report = Report(now.isoformat())
@@ -824,8 +826,9 @@ async def run(
             last = await get_state(session, evaluation.KEY)
             waiting = bool(touched) or bool(await get_state(session, UNEVALUATED))
             await set_state(session, UNEVALUATED, waiting, now)
+            planned = await evaluation.due(session, now, missing=broken)
         due = last is None or now - datetime.fromisoformat(last["at"]) >= EVALUATE_EVERY
-        changed = waiting or last is None or last.get("rules") != rules.VERSION
+        changed = waiting or planned or last is None or last.get("rules") != rules.VERSION
         if evaluate or (evaluate is None and due and changed and not report.remaining):
             await evaluation.compute(
                 store, source, now=now, settled=not report.remaining, missing=broken
