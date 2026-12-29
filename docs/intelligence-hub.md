@@ -199,21 +199,22 @@ each figure is a first call. Milliseconds, median of three.
 
 | Route | 10,000 | 100,000 | 1,000,000 | Goal |
 | --- | --- | --- | --- | --- |
-| Overview | 115 | 735 | 2,908 | 1,000 |
-| Inflow, 24 h | 19 | 18 | 20 | 500 |
-| Activities | 35 | 37 | 37 | 500 |
-| Agent record | 1 | 1 | 1 | 500 |
-| Quality, 24 h | 102 | 125 | 110 | 500 |
-| Quality, 7 days | 206 | 303 | 305 | 500 |
-| Latency | 54 | 82 | 94 | 500 |
-| Operation | 180 | 261 | 766 | 500 |
-| Signal markets | 83 | 91 | 1,525 | 500 |
-| Signal markets, filtered | 79 | 113 | 2,247 | 500 |
-| Signal markets, searched | 76 | 184 | 2,770 | 500 |
+| Overview | 48 | 306 | 2,908 | 1,000 |
+| Inflow, 24 h | 24 | 26 | 20 | 500 |
+| Activities | 39 | 38 | 37 | 500 |
+| Agent record | 2 | 3 | 1 | 500 |
+| Quality, 24 h | 64 | 94 | 110 | 500 |
+| Quality, 7 days | 157 | 233 | 305 | 500 |
+| Latency | 43 | 62 | 94 | 500 |
+| Operation | 169 | 181 | 766 | 500 |
+| Signal markets | 11 | 56 | 1,525 | 500 |
+| Signal markets, filtered | 16 | 146 | 2,247 | 500 |
+| Signal markets, searched | 27 | 218 | 2,770 | 500 |
 | Market | 2 | 2 | 2 | 500 |
-| Wallet | 48 | 114 | 523 | 500 |
+| Wallet | 43 | 77 | 523 | 500 |
 
-The goals hold up to 100,000 signals. The store gains some hundred signals a day, so
+The column for 1,000,000 was measured before the sources were read at once, so its
+overview is an upper bound. The goals hold up to 100,000 signals. The store gains some hundred signals a day, so
 that is most of a year away; a million is years away. Beyond it, counting the whole store
 per answer has to give way to stored totals, which would be a new table in the signal
 store and is not part of this change. No index and no schema was changed.
@@ -223,9 +224,9 @@ Other loads, on the 100,000 store:
 | Load | Result |
 | --- | --- |
 | First visible view, production build, browser cache off | 0.1 to 0.35 s on all six pages; all data after 0.2 to 0.5 s, on the wallet page 3.9 s (its older routes; measured while ten test runs used the machine) |
-| 20 pages at once, 200 requests | all answered in 0.9 s, each route computed once; median 0.3 s |
+| 20 pages at once, 200 requests | all answered in 0.6 s, each route computed once; median 0.3 s |
 | Signal store missing | every route answers; the other areas stay complete |
-| Signal store 6 s late | its parts say `TOO_SLOW` after 5 s; the rest stays |
+| Signal store 6 s late | every answer comes within 5 s, below the 8 s of the proxy; its parts say `TOO_SLOW`, the rest stays |
 | Backup of both stores on copies | 7.5 s, low priority, beside other reads |
 | 57,000 markets, 24,000 trades, 4,700 wallets | the size behind every figure above |
 
