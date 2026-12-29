@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The daily local backup of the intelligence databases (macOS launchd).
+  A template: only install.sh renders it, after the operator's confirmation. It
+  reads the databases and writes the backup directory; it starts, stops or signals
+  no other service. It does not run at load and is not restarted after a failure:
+  the next start is the next calendar time. launchd runs a time that passed during
+  sleep once after waking; one that passed while the machine was off is lost, and
+  the status reports it as overdue.
+  The checkout may lie on a volume that is mounted only after login: the inline
+  command waits for the script, and no WorkingDirectory names the volume.
+  Umask 63 is octal 077. No secrets here; the configuration names databases only.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.rh-agents.intelligence-backup</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-c</string>
+    <string>for _ in $(seq 120); do if [[ -r "$1" ]]; then exec /bin/bash "$@"; fi; sleep 5; done; echo "RUNTIME_NOT_MOUNTED $1"; exit 75</string>
+    <string>wait-for-runtime</string>
+    <string>__REPO__/ops/intelligence-backup/run.sh</string>
+    <string>__CONFIG__</string>
+    <string>run</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <array>__CALENDAR__</array>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>Nice</key>
+  <integer>10</integer>
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>ExitTimeOut</key>
+  <integer>60</integer>
+  <key>StandardOutPath</key>
+  <string>__LOG__</string>
+  <key>StandardErrorPath</key>
+  <string>__LOG__</string>
+</dict>
+</plist>
