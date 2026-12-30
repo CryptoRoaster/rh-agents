@@ -1,0 +1,386 @@
+"use client";
+import { useState } from "react";
+import { num } from "@/lib/cockpit";
+import { span, STRATEGY } from "@/lib/signals";
+import { share } from "@/lib/strategy";
+import {
+  dayTime,
+  hubPath,
+  WATCH_END,
+  type Efficiency,
+  type EfficiencyRow,
+  type Quantiles,
+} from "@/lib/intelligence";
+import { Segments } from "../strategy/parts";
+import { StrategyMark, useLive } from "../signals/parts";
+import { Section } from "./operations";
+import { Meter, Shown, Source } from "./parts";
+
+// What the credits bought, how many signals came in time, and what other rules would
+// have done. The last part is a simulation and says so; none of those rules runs.
+
+const SPANS = [
+  ["1", "1 h"],
+  ["6", "6 h"],
+  ["24", "24 h"],
+  ["168", "7 Tage"],
+  ["720", "30 Tage"],
+] as const;
+type Hours = (typeof SPANS)[number][0];
+
+const one = (value: number | null | undefined) =>
+  value === null || value === undefined
+    ? "–"
+    : value.toLocaleString("de-DE", { maximumFractionDigits: 1 });
+const seconds = (value: number | null) =>
+  value === null ? "–" : value < 10 ? `${one(value)} s` : span(value);
+
+export function EfficiencyBox() {
+  const [hours, setHours] = useState<Hours>("24");
+  const polled = useLive<Efficiency>(hubPath("efficiency", { hours }), 120_000);
+  return (
+    <Section
+      id="effizienz"
+      title="Effizienz der Beobachtung"
+      aside={
+        <Segments
+          label="Zeitfenster der Effizienz"
+          options={SPANS}
+          value={hours}
+          onChange={setHours}
+        />
+      }
+    >
+      <Shown polled={polled} what="Effizienz">
+        {(data) => (
+          <>
+            <Source part={data.observation} what="Beobachtung">
+              {(part) => <Observation data={part} />}
+            </Source>
+            <h3>Signale: rechtzeitig oder zu spät</h3>
+            <Source part={data.signals} what="Signale">
+              {(part) =>
+                part.rows.length === 0 ? (
+                  <div className="sr-empty">
+                    In diesem Zeitraum wurde kein Signal aufgezeichnet.
+                  </div>
+                ) : (
+                  <Signals rows={part.rows} classes={part.classes} />
+                )
+              }
+            </Source>
+            <h3>Verfahrensvergleich</h3>
+            <Source part={data.simulation} what="Simulation">
+              {(part) => <Procedures data={part} />}
+            </Source>
+          </>
+        )}
+      </Shown>
+    </Section>
+  );
+}
+
+type Ready<K extends "observation" | "simulation"> = Extract<
+  Efficiency[K],
+  { available: true }
+>;
+
+function Observation({ data }: { data: Ready<"observation"> }) {
+  const { coverage } = data;
+  const facts: [string, string, string][] = [
+    [
+      "Marktstunden",
+      one(coverage.market_hours),
+      `davon ${one(coverage.market_hours_with_trades)} mit Trades`,
+    ],
+    ["Märkte", num(coverage.markets), "verschiedene, mindestens kurz"],
+    [
+      "Auswertbare Trades",
+      num(data.usable_trades),
+      `von ${num(data.trades)} empfangenen`,
+    ],
+    ["Neue Wallets", num(data.new_wallets), `von ${num(data.wallets)} aktiven`],
+    [
+      "Längste Pause",
+      span(coverage.longest_pause_seconds),
+      `${num(coverage.pauses)} Pausen`,
+    ],
+    [
+      "Fünf Minuten am Stück",
+      num(coverage.at_least["300"] ?? 0),
+      "Märkte ohne Unterbrechung",
+    ],
+  ];
+  return (
+    <>
+      <p>
+        <b>{share(coverage.share)}</b> der Zeit wurde mindestens ein Markt
+        beobachtet. <Meter value={coverage.share} />
+      </p>
+      <p className="sr-muted">
+        Anteil an allen Trades: unbekannt. Wie viele Trades die Märkte hatten,
+        ist nirgends aufgezeichnet.
+        {data.complete
+          ? ""
+          : ` Beobachtungen sind erst ab ${dayTime(data.from)} Uhr aufgezeichnet.`}
+      </p>
+      <div className="ck-table-wrap ck-stacked">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Größe</th>
+              <th scope="col" className="ck-num">
+                Gemessen
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {facts.map(([name, value, note]) => (
+              <tr key={name}>
+                <td data-label="Größe">
+                  <b>{name}</b>
+                  <small>{note}</small>
+                </td>
+                <td data-label="Gemessen" className="ck-num">
+                  {value}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <h3>Warum Beobachtungen endeten</h3>
+      <div className="ck-table-wrap ck-stacked">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Grund</th>
+              <th scope="col" className="ck-num">
+                Beobachtungen
+              </th>
+              <th scope="col" className="ck-num">
+                Marktstunden
+              </th>
+              <th scope="col" className="ck-num">
+                Trades
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {Object.entries(data.ends).map(([key, end]) => (
+              <tr key={key}>
+                <td data-label="Grund">{WATCH_END[key] ?? key}</td>
+                <td data-label="Beobachtungen" className="ck-num">
+                  {num(end.watches)}
+                </td>
+                <td data-label="Marktstunden" className="ck-num">
+                  {one(end.hours)}
+                </td>
+                <td data-label="Trades" className="ck-num">
+                  {num(end.trades)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+const quantiles = (value: Quantiles) =>
+  value.n
+    ? `P75 ${seconds(value.p75)}, P95 ${seconds(value.p95)}, P99 ${seconds(value.p99)}`
+    : "kein Fall";
+
+function Signals({
+  rows,
+  classes,
+}: {
+  rows: EfficiencyRow[];
+  classes: Record<string, string>;
+}) {
+  const shown = Object.keys(classes).filter((key) =>
+    rows.some((row) => row.by_class[key]),
+  );
+  return (
+    <>
+      <div className="ck-table-wrap ck-stacked">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Strategie</th>
+              <th scope="col" className="ck-num">
+                Live empfangen
+              </th>
+              <th scope="col" className="ck-num">
+                Davon vor Ablauf gespeichert
+              </th>
+              <th scope="col" className="ck-num">
+                Eingang bis Speicherung
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.strategy}>
+                <td data-label="Strategie">
+                  <span className="si-strategy">
+                    <StrategyMark id={row.strategy} />{" "}
+                    <span>
+                      {STRATEGY[row.strategy].name}
+                      <small>gültig {span(row.valid_seconds)}</small>
+                    </span>
+                  </span>
+                </td>
+                <td data-label="Live empfangen" className="ck-num">
+                  {num(row.live)}
+                </td>
+                <td
+                  data-label="Davon vor Ablauf gespeichert"
+                  className="ck-num"
+                >
+                  {num(row.in_time)}
+                </td>
+                <td data-label="Eingang bis Speicherung" className="ck-num">
+                  {seconds(row.receipt_to_stored.p50)}
+                  <small>{quantiles(row.receipt_to_stored)}</small>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="ck-table-wrap ck-stacked">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Zeitliche Einordnung</th>
+              {rows.map((row) => (
+                <th key={row.strategy} scope="col" className="ck-num">
+                  {row.strategy}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((key) => (
+              <tr key={key}>
+                <td data-label="Einordnung">{classes[key]}</td>
+                {rows.map((row) => (
+                  <td
+                    key={row.strategy}
+                    data-label={`Strategie ${row.strategy}`}
+                    className="ck-num"
+                  >
+                    {num(row.by_class[key] ?? 0)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="sr-muted">
+        Rechtzeitig heißt nicht qualifiziert: Sicherheit, Kosten und Ausstieg
+        prüft die Signalauswertung getrennt.
+      </p>
+    </>
+  );
+}
+
+function Procedures({ data }: { data: Ready<"simulation"> }) {
+  return (
+    <>
+      <p>
+        Simuliert, nicht gemessen: ein Tag mit unverändertem Budget, gezogen aus
+        der Aufzeichnung vom {dayTime(data.evaluation.from)} bis{" "}
+        {dayTime(data.evaluation.until)} Uhr. Keine dieser Regeln läuft.
+      </p>
+      <div className="ck-table-wrap ck-stacked">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Verfahren</th>
+              <th scope="col" className="ck-num">
+                Zeitabdeckung
+              </th>
+              <th scope="col" className="ck-num">
+                Marktstunden
+              </th>
+              <th scope="col" className="ck-num">
+                Auswertbare Trades
+              </th>
+              <th scope="col" className="ck-num">
+                Rechtzeitig entschieden
+              </th>
+              <th scope="col" className="ck-num">
+                Credits
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.rows.map((row) => (
+              <tr key={row.key}>
+                <td data-label="Verfahren">
+                  <b>{row.name}</b>
+                  <small>{row.key}</small>
+                </td>
+                <td data-label="Zeitabdeckung" className="ck-num">
+                  {share(row.time_share.mean)}
+                  <small>
+                    {share(row.time_share.low)} bis {share(row.time_share.high)}
+                  </small>
+                </td>
+                <td data-label="Marktstunden" className="ck-num">
+                  {one(row.market_hours.mean)}
+                  <small>
+                    {one(row.market_hours_with_trades.mean)} mit Trades
+                  </small>
+                </td>
+                <td data-label="Auswertbare Trades" className="ck-num">
+                  {num(Math.round(row.usable_trades.mean))}
+                </td>
+                <td data-label="Rechtzeitig entschieden" className="ck-num">
+                  {num(Math.round(row.decided.mean))}
+                  <small>
+                    {row.credits_per_decided === null
+                      ? "Credits je Fall nicht bestimmbar"
+                      : `${one(row.credits_per_decided)} Credits je Fall`}
+                  </small>
+                </td>
+                <td data-label="Credits" className="ck-num">
+                  {num(row.credits.mean)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="sr-muted">
+        Die Simulation überschätzt den Bestand um den Faktor{" "}
+        {data.optimism.toLocaleString("de-DE", { maximumFractionDigits: 2 })}.
+        Danach gekürzte Zielstufen der Zeitabdeckung:{" "}
+        {data.targets
+          .map(
+            (goal) =>
+              `${Math.round(goal.share * 100)} %: ${
+                goal.state === "SIMULATED_REACHED"
+                  ? `simuliert erreicht (${goal.by.join(", ")})`
+                  : "nicht erreicht"
+              }`,
+          )
+          .join(" · ")}
+        .
+      </p>
+      <details>
+        <summary>Grenzen der Simulation</summary>
+        <ul>
+          {data.limits.map((limit) => (
+            <li key={limit}>{limit}</li>
+          ))}
+        </ul>
+      </details>
+    </>
+  );
+}

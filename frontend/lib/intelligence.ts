@@ -25,6 +25,11 @@ const AWAY: Record<string, string> = {
   NO_SCHEMA: "Die Quelle hat noch keine Tabellen.",
   NO_BACKUP: "Es wurde noch keine Sicherung erstellt.",
   UNREADABLE: "Der Stand ist nicht lesbar.",
+  NO_RECORDING: "In diesem Zeitraum wurde keine Beobachtung aufgezeichnet.",
+  NO_SIMULATION_REPORT: "Es liegt kein Simulationsbericht vor.",
+  SIMULATION_NOT_COMPUTABLE:
+    "Die Aufzeichnung reicht für eine Simulation nicht aus.",
+  SIMULATION_REPORT_UNREADABLE: "Der Simulationsbericht ist nicht lesbar.",
 };
 export const awayText = (reason: string): string =>
   AWAY[reason] ?? "Die Quelle ist gerade nicht lesbar.";
@@ -423,6 +428,98 @@ export interface Latency {
     rows: LatencyRow[];
   }>;
   display: { state: string; every_seconds: number; text: string };
+}
+
+// --- efficiency: measured observation and signals, simulated rules ------------------------------
+
+export interface Quantiles {
+  n: number;
+  min: number | null;
+  p50: number | null;
+  p75: number | null;
+  p90: number | null;
+  p95: number | null;
+  p99: number | null;
+  max: number | null;
+}
+export interface EfficiencyRow {
+  strategy: StrategyId;
+  live: number;
+  reconstructed: number;
+  before_operation: number;
+  missing_moments: number;
+  in_time: number;
+  event_to_receipt: Quantiles;
+  receipt_to_stored: Quantiles;
+  event_to_stored: Quantiles;
+  by_class: Record<string, number>;
+  valid_seconds: number;
+}
+export interface Range {
+  mean: number;
+  low: number;
+  high: number;
+}
+export interface Procedure {
+  key: string;
+  name: string;
+  time_share: Range;
+  market_hours: Range;
+  market_hours_with_trades: Range;
+  usable_trades: Range;
+  signals: Range;
+  timely: Range;
+  decided: Range;
+  credits: Range;
+  credits_per_decided: number | null;
+}
+export interface Efficiency {
+  hours: number;
+  from: string;
+  until: string;
+  active: boolean;
+  observation: Part<{
+    from: string;
+    complete: boolean;
+    coverage: {
+      share: number | null;
+      market_hours: number;
+      market_hours_with_trades: number;
+      markets: number;
+      pauses: number;
+      longest_pause_seconds: number;
+      at_least: Record<string, number>;
+    };
+    ends: Record<string, { watches: number; hours: number; trades: number }>;
+    trades: number;
+    usable_trades: number;
+    wallets: number;
+    new_wallets: number;
+    targets: number[];
+    trade_share: number | null;
+  }>;
+  signals: Part<{
+    classes: Record<string, string>;
+    rows: EfficiencyRow[];
+    early_market_readings: Record<string, number>;
+  }>;
+  simulation: Part<{
+    at: string;
+    evaluation: { from: string; until: string };
+    optimism: number;
+    targets: { share: number; state: string; by: string[] }[];
+    limits: string[];
+    rows: Procedure[];
+    detection: Record<
+      string,
+      {
+        live: number;
+        in_time: number;
+        receipt_to_stored: Quantiles;
+        event_to_stored: Quantiles;
+      }
+    >;
+  }>;
 }
 
 // --- operation, budget, backup ----------------------------------------------------------------

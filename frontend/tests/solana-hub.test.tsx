@@ -120,6 +120,7 @@ describe("Durchlass", () => {
       "intelligence/agents",
       "intelligence/quality",
       "intelligence/latency",
+      "intelligence/efficiency",
       "intelligence/forward",
       "intelligence/operations",
       "intelligence/groups",
@@ -550,6 +551,55 @@ describe("Betrieb & Budget", () => {
     expect(await within(box).findByText("live entschieden")).toBeTruthy();
     expect(within(box).getByText(/aus importierter Historie/)).toBeTruthy();
     expect(box.textContent).toContain("Anzeige: nicht gemessen");
+  });
+});
+
+describe("Effizienz", () => {
+  const open = async () => {
+    render(<OperationsArea />);
+    return (await screen.findByText("Effizienz der Beobachtung")).closest(
+      "section",
+    )!;
+  };
+
+  it("nennt Zeitabdeckung und lässt den Anteil an allen Trades unbekannt", async () => {
+    const box = await open();
+    expect(await within(box).findByText(/35,2\s%/)).toBeTruthy();
+    expect(box.textContent).toContain("Anteil an allen Trades: unbekannt");
+    expect(box.textContent).toMatch(/erst ab .* aufgezeichnet/);
+  });
+
+  it("hält rechtzeitige, abgelaufene und importierte Signale auseinander", async () => {
+    const box = await open();
+    const row = (
+      await within(box).findByText("vor der Speicherung abgelaufen")
+    ).closest("table")!;
+    expect(row.textContent).toContain("aus importierter Historie");
+    expect(row.textContent).toContain("vor Ablauf gespeichert");
+  });
+
+  it("kennzeichnet den Verfahrensvergleich als Simulation ohne laufende Regel", async () => {
+    const box = await open();
+    expect(
+      await within(box).findByText(/^Simuliert, nicht gemessen/),
+    ).toBeTruthy();
+    expect(box.textContent).toContain("Keine dieser Regeln läuft");
+    expect(box.textContent).toContain("60 %: nicht erreicht");
+  });
+
+  it("zeigt ohne Bericht keine Ersatzwerte und fragt 30 Tage an", async () => {
+    data.efficiency.simulation = {
+      available: false,
+      reason: "NO_SIMULATION_REPORT",
+    };
+    const box = await open();
+    expect(
+      await within(box).findByText(/Es liegt kein Simulationsbericht vor/),
+    ).toBeTruthy();
+    fireEvent.click(within(box).getByRole("button", { name: "30 Tage" }));
+    expect(
+      asked.some((url) => url.endsWith("intelligence/efficiency?hours=720")),
+    ).toBe(true);
   });
 });
 
