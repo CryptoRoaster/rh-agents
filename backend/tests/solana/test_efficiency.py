@@ -1,0 +1,660 @@
+"""Efficiency and timing: the plans, the policies, the time model, detection, simulation.
+
+SYNTHETIC FIXTURES only, no provider. The tests with a database use the two stores of
+`test_signal_store` (SQLite, or PostgreSQL when TEST_DATABASE_URL is set).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+from collections.abc import Sequence
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from sqlalchemy import insert, select, update
+
+from src.solana.efficiency import (
+    baseline,
+    cli,
+    detect,
+    load,
+    observation,
+    priority,
+    protocols,
+    reference,
+    replay,
+    report,
+    scenarios,
+    study,
+    timing,
+)
+from src.solana.efficiency.observation import Course, Pause, Watched
+from src.solana.efficiency.timing import Basis, Case, Class
+from src.solana.signals import runner, sources
+from src.solana.signals.contracts import State
+from src.solana.wallets import dayplan, watchpolicy
+from src.solana.wallets import discovery as dc
+from src.solana.wallets import sql as t
+from tests.solana.signal_support import consensus_market, reading
+from tests.solana.test_intelligence_hub import BASE, client, real
+from tests.solana.test_market_intelligence import (
+    OTHER,
+    TOKEN,
+    FakeLedger,
+    FakePort,
+    QuietConnection,
+    candidate,
+    db,  # noqa: F401
+    watcher,
+)
+from tests.solana.test_signal_store import WHEN, Pair, dump, fill, pair  # noqa: F401
+from tests.solana.test_strategy_research import NOW
+from tests.solana.test_wallet_analytics import _seed
+
+DAY = datetime(2027, 1, 5, tzinfo=UTC)
+LIMIT, COST = 2_000, 41
+
+
+def at(seconds: float) -> datetime:
+    return DAY + timedelta(seconds=seconds)
+
+
+# ------------------------------------------------------------- how a day is released
+
+
+def course(pacing: dayplan.Pacing, *, starts_at: int = 0, busy: int = 900) -> list[float]:
+    """The starts of connections when every one is taken as soon as the plan allows."""
+    clock, used, last, starts = float(starts_at), 0, None, list[float]()
+    while clock < 86_400:
+        now = at(clock)
+        if dayplan.allowance(pacing, LIMIT, now, used=used, cost=COST, last_start=last) >= (
+            used + COST
+        ):
+            used, last = used + COST, now
+            starts.append(clock)
+            clock += busy
+        else:
+            clock = (dayplan.next_release(pacing, now) - DAY).total_seconds()
+    assert used <= LIMIT
+    return starts
+
+
+@pytest.mark.parametrize("key", list(dayplan.PLANS))
+def test_no_plan_ever_releases_more_than_the_day(key: str) -> None:
+    plan = dayplan.PLANS[key]
+    for busy in (1, 60, 900, 4_000):
+        for start in (0, 40_000, 86_000):
+            course(plan, starts_at=start, busy=busy)
+    draw = random.Random(1)
+    for _ in range(500):
+        used = draw.randrange(0, LIMIT + 1)
+        released = dayplan.allowance(
+            plan, LIMIT, at(draw.uniform(0, 86_399)), used=used, cost=COST,
+            last_start=draw.choice([None, at(0)]),
+        )  # fmt: skip
+        assert released <= LIMIT
+
+
+def test_the_first_plan_is_the_running_rule() -> None:
+    for second in range(0, 86_400, 613):
+        ours = dayplan.allowance(dayplan.PLANS["HOURLY"], LIMIT, at(second), used=0, cost=COST)
+        assert ours == dc.paced_allowance(LIMIT, at(second))
+
+
+def test_the_even_plan_has_no_long_pause_and_no_burst_after_waiting() -> None:
+    even = course(dayplan.PLANS["SPREAD"])
+    gaps = [b - a for a, b in zip(even, even[1:], strict=False)]
+    assert len(even) == LIMIT // COST and max(gaps) < 2_000 and min(gaps) >= 900
+    late = course(dayplan.PLANS["SPREAD"], starts_at=43_200)
+    assert min(b - a for a, b in zip(late, late[1:], strict=False)) >= 880
+
+
+def test_the_reserve_is_kept_until_its_hour() -> None:
+    plan = dayplan.PLANS["RESERVE"]
+    before = dayplan.allowance(plan, LIMIT, at(17 * 3_600), used=1_790, cost=COST)
+    after = dayplan.allowance(plan, LIMIT, at(18 * 3_600 + 60), used=1_790, cost=COST)
+    assert before < 1_790 + COST <= after
+
+
+# ---------------------------------------------------------------- which market stays
+
+
+def watch(**kw: Any) -> dc.Watch:
+    found = dc.Watch(TOKEN, OTHER, "STANDARD", "FRESH", NOW)
+    for key, value in kw.items():
+        setattr(found, key, value)
+    return found
+
+
+def test_a_market_of_failed_transactions_makes_room_and_a_productive_one_stays() -> None:
+    policy = watchpolicy.POLICIES["EFFICIENT"]
+    now = NOW + timedelta(seconds=30)
+    assert watchpolicy.ends_early(policy, watch(messages=149, trades=0), now) is None
+    assert watchpolicy.ends_early(policy, watch(messages=200, trades=2), now) == "LOW_YIELD"
+    assert watchpolicy.ends_early(policy, watch(messages=200, trades=40), now) is None
+    busy = watch(messages=90, trades=30, last_trade_at=now)
+    assert watchpolicy.goes_on(policy, busy, now, "FIRST_LOOK_DONE")
+    assert not watchpolicy.goes_on(policy, busy, now, "QUIET")
+    assert not watchpolicy.goes_on(policy, busy, now + timedelta(seconds=90), "FIRST_LOOK_DONE")
+
+
+@pytest.mark.parametrize("policy", [None, watchpolicy.POLICIES["EFFICIENT"]])
+async def test_the_watcher_changes_only_with_a_policy(db, policy) -> None:  # noqa: F811
+    for mint in (TOKEN, OTHER):
+        await candidate(db, mint)
+    clock = [0.0]
+    connection, gate = QuietConnection(clock), FakeLedger(allow=1)
+    run = watcher(db, FakePort([connection]), gate, asyncio.Event())
+    assert run.policy is None  # the running operation gives none
+    run.policy, run.monotonic = policy, lambda: clock[0]
+    assert await run.session() == "IDLE"
+    assert (connection.sent.count("logsSubscribe") > 1) is (policy is not None)
+    assert gate.allow == 0 and len(gate.settled) == 1  # one reservation either way
+
+
+async def test_a_limit_ends_a_watch_whatever_the_policy(db) -> None:  # noqa: F811
+    run = watcher(db, FakePort([]), FakeLedger(allow=0), asyncio.Event())
+    policy = watchpolicy.POLICIES["EFFICIENT"]
+    run.held[TOKEN] = NOW + timedelta(hours=1)
+    for end in ("GRADUATED", "STORM_CAP", "WATCH_TIME"):
+        assert run._by_policy(policy, watch(), end, NOW) == end
+    assert run._by_policy(policy, watch(), "QUIET", NOW) is None  # a begun position stays
+    assert run._by_policy(policy, watch(), "QUIET", NOW + timedelta(hours=2)) == "QUIET"
+
+
+# ------------------------------------------------------------ what was really observed
+
+
+def test_overlaps_count_once_and_nothing_stands_for_unknown_trades() -> None:
+    watches = [Watched("a", at(0), at(600), trades=3), Watched("b", at(300), at(900))]
+    found = observation.coverage(watches, DAY, at(3_600), slots=4, connected=[(at(0), at(1_000))])
+    assert found["covered_seconds"] == 900 and found["share"] == 0.25
+    assert found["market_hours"] == round(1_200 / 3_600, 2)
+    assert found["slot_use"] == 0.3 and found["trade_coverage_total"] == "UNKNOWN"
+    assert found["at_least"]["600"] == 2 and found["at_least"]["900"] == 0
+    assert observation.coverage([], DAY, DAY, slots=4)["share"] is None  # not zero
+
+
+def test_a_gap_is_never_an_observed_silence() -> None:
+    course = Course(
+        "a", [Watched("a", at(100), at(400))], trades=[at(150)], breaks=[],
+        pauses=[Pause(at(500), at(700), "BUDGET_PAUSE")], recorded_from=at(50),
+    )  # fmt: skip
+    assert course.state(at(120), at(200)) == observation.OBSERVED
+    assert course.state(at(200), at(300)) == observation.QUIET
+    assert course.state(at(350), at(450)) == observation.PARTIAL
+    assert course.state(at(550), at(600)) == observation.BUDGET_PAUSE
+    assert course.state(at(800), at(900)) == observation.NOT_OBSERVED
+    assert course.state(at(0), at(40)) == observation.UNKNOWN
+    assert course.provable(at(200)) and not course.provable(at(399))
+    broken = replace_course(course, breaks=[at(180)])
+    assert broken.state(at(120), at(200)) == observation.PARTIAL and not broken.provable(at(200))
+
+
+def replace_course(course: Course, **kw: Any) -> Course:
+    own = {k: getattr(course, k) for k in ("mint", "watches", "trades", "breaks", "pauses",
+                                           "recorded_from")}  # fmt: skip
+    return Course(**{**own, **kw})
+
+
+def test_nothing_is_divided_by_nothing() -> None:
+    assert baseline.per(82.0, 0)["reason"] == "NOTHING_TO_DIVIDE_BY"
+    assert baseline.per(None, 5)["state"] == "NOT_DETERMINABLE"
+    assert baseline.per(82.0, 4)["value"] == 20.5
+    assert baseline.quantiles([])["p99"] is None
+    assert baseline.quantiles([3.0, 1.0, 2.0])["p50"] == 2.0
+
+
+# ----------------------------------------------------------------------- time model
+
+
+def case(**kw: Any) -> Case:
+    base: dict[str, Any] = {
+        "signal_at": at(0), "valid_until": at(120),
+        "evidence": timing.Available(at(2), Basis.PROVEN, "wi_trades"),
+        "decided_at": at(3), "persisted_at": at(4),
+    }  # fmt: skip
+    return Case(**{**base, **kw})
+
+
+@pytest.mark.parametrize(
+    ("changes", "delay", "price", "expected"),
+    [
+        ({}, 30, True, Class.ON_TIME),
+        ({"persisted_at": at(90)}, 30, True, Class.ON_TIME),  # exactly at the end
+        ({"persisted_at": at(90.001)}, 30, True, Class.LATE),
+        ({"persisted_at": at(119.9)}, 0, True, Class.ON_TIME),  # just before the end
+        ({"persisted_at": at(120)}, 0, True, Class.ON_TIME),
+        ({"persisted_at": at(120.1)}, 0, True, Class.EXPIRED_BEFORE_PERSISTENCE),
+        ({"decided_at": at(121), "persisted_at": at(122)}, 0, True, Class.EXPIRED_BEFORE_DECISION),
+        ({"persisted_at": at(119)}, 30, True, Class.LATE),  # stored in time, entered after
+        ({}, 30, False, Class.UNEXECUTABLE),
+        ({}, 30, None, Class.UNEXECUTABLE),  # an unknown price is none
+        ({"persisted_at": None}, 30, True, Class.INSUFFICIENT),
+        ({"decided_at": at(5), "persisted_at": at(4)}, 30, True, Class.INSUFFICIENT),
+        ({"decided_at": at(-1)}, 30, True, Class.INSUFFICIENT),
+        (
+            {
+                "evidence": timing.Available(at(900), Basis.PROVEN, "history"),
+                "decided_at": at(901), "persisted_at": at(902),
+            },
+            30, True, Class.RECONSTRUCTED,
+        ),
+    ],
+)  # fmt: skip
+def test_the_boundaries_of_the_validity(changes, delay, price, expected) -> None:
+    assert timing.classify(case(**changes), delay=delay, price_proven=price) is expected
+
+
+def test_no_entry_before_evidence_decision_and_storage() -> None:
+    assert case().earliest_executable_at == at(4)
+    assert timing.entry_at(case(persisted_at=at(50)), 30) == at(80)
+    assert timing.entry_at(case(persisted_at=None), 30) is None
+
+
+def test_the_same_stamp_in_two_sources_is_not_yet_available() -> None:
+    row = timing.available(recorded_at=at(10), bound=timedelta(0), source="mi")
+    assert not row.before(at(10)) and row.before(at(10.001))
+    assert timing.available(recorded_at=at(10), source="mi").at is None  # no bound: unknown
+    run = timing.available(recorded_at=at(10), committed_by=at(40), source="mi")
+    assert run.at == at(40) and run.basis is Basis.ESTIMATED
+    missing = timing.together([row, timing.available(recorded_at=None, source="x")])
+    assert missing.at is None and missing.basis is Basis.MISSING
+
+
+def signal(**kw: Any) -> study.Signal:
+    base: dict[str, Any] = {
+        "key": "k", "strategy": "A", "mint": TOKEN, "signal_at": at(0), "received_at": at(1),
+        "decided_at": at(2), "persisted_at": at(3), "checks": {"security": "PASS"},
+        "supported": True,
+    }  # fmt: skip
+    return study.Signal(**{**base, **kw})
+
+
+def test_a_market_evaluation_counts_from_the_end_of_its_run() -> None:
+    early = signal(market_at=at(0.5), market_done=at(40))
+    found = study.case_of(early)
+    assert found.evidence.at == at(40) and found.earliest_executable_at == at(40)
+    assert study.early_market_readings([early])["run_ended_later"] == 1
+    open_run = study.case_of(signal(market_at=at(0.5)))
+    assert open_run.evidence.at is None  # a run that never ended proves nothing
+    assert timing.classify(open_run, delay=30, price_proven=True) is Class.INSUFFICIENT
+
+
+def test_a_cause_stands_alone_only_when_nothing_else_holds_the_signal_back() -> None:
+    found = study.causes(
+        [
+            signal(checks={"security": "UNKNOWN", "exit": "PASS"}),
+            signal(key="b", checks={"security": "UNKNOWN", "venue": "REJECTED"}),
+        ]
+    )
+    rows = {r["check"]: r for r in found["rows"]}
+    assert (rows["security"]["affected"], rows["security"]["alone"]) == (2, 1)
+    assert rows["venue"]["alone"] == 0
+    # The refused one would not be saved by an answer.
+    assert found["undecided_by_remedy"]["A"]["FASTER_READING"] == 1
+
+
+def test_every_check_has_a_remedy() -> None:
+    from src.solana.signals.gates import NAMES
+
+    assert set(study.REMEDY) == set(NAMES) and set(study.REMEDY.values()) <= set(study.REMEDIES)
+
+
+# ------------------------------------------------------------------------ protocols
+
+
+def test_the_protocols_in_force_are_unchanged_and_the_new_ones_not_frozen() -> None:
+    assert len(protocols.unchanged()) == 7 and all(protocols.unchanged().values())
+    for name, plan in protocols.proposals().items():
+        assert plan["state"] == "NOT_FROZEN" and plan["id"].startswith(name)
+        assert plan["id"] not in protocols.IN_FORCE.values()
+        assert plan["against"] and "TIME_60" not in plan["against"]
+
+
+# ------------------------------------------------------------------ safety readings
+
+
+def test_a_reading_is_asked_once_and_only_when_it_can_still_decide() -> None:
+    now = NOW
+    end = now + timedelta(seconds=60)
+    only = priority.Want("a", frozenset({"security"}), expires_at=end)
+    more = priority.Want("b", frozenset({"security", "creator"}), expires_at=end)
+    late = priority.Want("c", frozenset({"security"}), expires_at=now + timedelta(seconds=1))
+    refused = priority.Want("d", frozenset({"security"}), refused=True, expires_at=end)
+    idle = priority.Want("e", last_trade_at=now)
+    wants = [idle, more, late, refused, only, only]
+    assert priority.choose(wants, {}, now, room=10) == ["a", "b", "e"]
+    assert priority.choose(wants, {}, now, room=1) == ["a"]
+    failed = replace(reading(0, "FAIL"), known_at=now - timedelta(days=2))
+    assert "a" not in priority.choose(wants, {"a": [failed]}, now, room=10)
+    passed = replace(reading(0), known_at=now - timedelta(seconds=60))
+    assert "a" not in priority.choose(wants, {"a": [passed]}, now, room=10)
+
+
+# -------------------------------------------------------------------- SOL in dollars
+
+
+def test_a_dollar_price_needs_markets_traded_against_both() -> None:
+    def quotes(mint: str, dollars: str, sol: str) -> list[reference.Quote]:
+        return [
+            reference.Quote(mint, at(n * 10), kind, Decimal(value))
+            for n in range(6)
+            for kind, value in ((True, dollars), (False, sol))
+        ]
+
+    now = at(60)
+    alone = [q for q in quotes("a", "0.0002", "0.001") if q.dollar]
+    assert reference.derive(alone, now)["reason"] == "NO_MARKET_TRADED_AGAINST_BOTH"
+    assert reference.derive([], now)["reason"] == "NO_DOLLAR_QUOTE"
+    one = quotes("a", "0.0002", "0.001")
+    assert reference.derive(one, now)["reason"] == "TOO_FEW_FRESH_PAIRS"  # one market
+    both = [*one, *quotes("b", "0.0004", "0.002")]
+    assert Decimal(reference.derive(both, now)["price"]) == Decimal(200)
+    assert reference.derive(both, now + timedelta(hours=1))["state"] == "NOT_DERIVABLE"
+    apart = [*one, *quotes("b", "0.0008", "0.002")]
+    assert reference.derive(apart, now)["reason"] == "PRICES_DISAGREE"
+
+
+# ----------------------------------------------------------------------- simulation
+
+
+def traces(count: int = 30, **kw: Any) -> list[scenarios.Trace]:
+    return [
+        scenarios.Trace(
+            kind, 300.0, 60, (10.0, 200.0), (10.0, 200.0), (10.0,),
+            (scenarios.Raised(20.0, "A", frozenset(), False, n % 2 == 0, True),),
+            mint=f"{kind}{n}", **kw,
+        )
+        for kind in scenarios.CLASSES
+        for n in range(count)
+    ]  # fmt: skip
+
+
+def test_every_scenario_keeps_the_day_and_repeats_itself() -> None:
+    pool = scenarios.grouped(traces())
+    named = scenarios.scenarios(watchpolicy.POLICIES["EFFICIENT"], disconnects=0.5)
+    assert set(named) >= {"S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S9", "S10", "S14", "S15"}
+    for _, setup in named.values():
+        found = scenarios.run(pool, setup, 744.0, days=2)
+        assert found["worst_case_credits"] <= scenarios.DAY_CREDITS
+        assert found == scenarios.run(pool, setup, 744.0, days=2)
+        assert setup.cost == dc.estimated_credits(setup.session_bytes)  # the whole maximum
+
+
+def test_nothing_is_counted_that_nobody_recorded() -> None:
+    policy = watchpolicy.WatchPolicy("T", "T", yield_messages=25, yield_share=0.9)
+    trace = traces()[0]
+    assert scenarios.cut(trace, None) == 300.0
+    end = scenarios.cut(trace, policy)
+    day = scenarios.Day()
+    slot = scenarios._Slot(trace, end, age=end)
+    scenarios._close(day, slot, scenarios.Setup())
+    assert end < 200 and day.trades == 1  # the later trade is lost, not assumed
+    longer = scenarios.Day()
+    scenarios._close(longer, scenarios._Slot(trace, 900.0, age=900.0), scenarios.Setup())
+    assert longer.trades == 2 and longer.assumed_seconds == 600
+
+
+def test_a_busy_market_cut_off_goes_on_busy() -> None:
+    storm = scenarios.Trace("fresh", 60.0, 600, (), (), (), censored=True)
+    quiet = [scenarios.Trace("fresh", 900.0, 0, (), (), ()) for _ in range(30)]
+    until = scenarios._life(random.Random(1), quiet, storm, None)
+    assert until == dc.STORM_MESSAGES / 10  # its own flow, up to the storm limit
+
+
+def test_a_target_needs_the_lower_end_after_the_known_optimism() -> None:
+    share = {"mean": 0.70, "low": 0.62, "high": 0.8}
+    keys = ("market_hours", "market_hours_with_trades", "credits", "markets", "usable_trades",
+            "new_wallets", "signals")  # fmt: skip
+    results = {"S9": {"time_share": share, **{k: share for k in keys}}}
+    states = [x["state"] for x in scenarios.targets(results)]
+    assert states == ["SIMULATED_REACHED", "SIMULATED_REACHED", "NOT_REACHED", "NOT_REACHED"]
+    assert scenarios.targets(results, 1.3)[0]["state"] == "NOT_REACHED"
+    assert scenarios.targets(results, 1.3)[0]["by_the_mean_only"] == ["S9"]
+
+
+def test_parameters_come_from_the_earlier_half_only() -> None:
+    pool = [(at(n * 60), x) for n, x in enumerate(sorted(traces(60), key=lambda x: x.mint[-1]))]
+    found = report.simulation(pool, 744.0, days=2, workers=1)
+    assert found["tuning"]["until"] == found["evaluation"]["from"]
+    assert found["chosen"]["active"] is False and found["validation"] is None
+
+
+# ------------------------------------------------------------------------ detection
+
+
+class Clock:
+    def __init__(self, now: datetime) -> None:
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+async def arrive(source: Any, now: datetime) -> list[str]:
+    """One consensus market whose trades have just been received."""
+    rows = consensus_market()
+    await _seed(source, rows)
+    async with source.begin() as session:
+        await session.execute(update(t.trades).values(imported_at=now))
+    return sorted({str(r["mint"]) for r in rows})
+
+
+async def test_the_detector_finds_what_the_reference_finds_and_nothing_twice(
+    pair: Pair,  # noqa: F811
+) -> None:
+    last = max(r["event_time"] for r in consensus_market())
+    clock = Clock(last + timedelta(seconds=2))
+    (mint,) = await arrive(pair.source, clock.now)
+    pair.writes.clear()
+    sink = detect.MemorySink()
+    run = detect.Detector(detect.DatabaseFeed(pair.source), sink, clock.now, clock)
+    assert await run.poll() == 1 and await run.step() > 0
+    async with pair.source() as session:
+        loaded = await sources.load(session, [mint], await sources.hints(session))
+    full = detect.examine(mint, loaded, lambda _: False, clock.now)
+    assert set(sink.found) == {c.key for c in full}
+    assert await run.poll() == 0  # nothing new: the market is not read again
+    for found in sink.found.values():
+        assert found.seen_at <= found.detected_at <= (found.persisted_at or clock.now)
+        assert found.decided_at is None or found.decided_at >= found.received_at
+        assert found.state is not State.PAPER_OPEN
+    # After a restart the overlap reads the market again and finds nothing new.
+    again = detect.Detector(detect.DatabaseFeed(pair.source), sink, clock.now, clock)
+    await again.resume()
+    await again.poll()
+    assert await again.step() == 0 and again.counts["duplicates"] == 0
+    assert pair.writes == []  # the source is only read
+
+
+class ListFeed:
+    def __init__(self, mints: Sequence[str]) -> None:
+        self.mints, self.fail, self.loads = list(mints), False, list[str]()
+
+    async def changes(self, since: datetime) -> tuple[list[detect.Change], datetime]:
+        return [detect.Change(m, (1,)) for m in self.mints], NOW
+
+    async def load(self, mint: str) -> sources.Loaded:
+        self.loads.append(mint)
+        if self.fail:
+            raise ConnectionError("away")
+        return sources.Loaded({}, {}, {}, None, {}, set())  # type: ignore[arg-type]
+
+
+async def test_a_full_queue_holds_the_mark_and_loses_nothing() -> None:
+    feed, start = ListFeed([f"m{n}" for n in range(7)]), NOW - timedelta(hours=1)
+    run = detect.Detector(feed, detect.MemorySink(), start, Clock(NOW), limit=3)
+    assert await run.poll() == 3
+    assert run.mark == start and run.counts["polls_held"] == 1
+    for _ in range(4):
+        while run.queue:
+            await run.step()
+        await run.poll()
+    assert sorted(set(feed.loads)) == sorted(feed.mints) and len(feed.loads) == 7
+    assert run.mark == NOW
+
+
+async def test_a_fault_costs_one_market_its_turn_and_is_tried_again() -> None:
+    feed = ListFeed(["a"])
+    clock = Clock(NOW)
+    run = detect.Detector(feed, detect.MemorySink(), NOW, clock)
+    feed.fail = True
+    await run.poll()
+    await run.step()
+    assert run.failed and run.counts["failed:ConnectionError"] == 1
+    feed.fail = False
+    await run.poll()
+    await run.step()
+    assert feed.loads == ["a", "a"] and not run.failed
+    feed.fail = True
+    run.prints.clear()
+    await run.poll()
+    await run.step()
+    clock.now += detect.GIVE_UP + timedelta(seconds=1)
+    feed.mints = []
+    await run.poll()
+    assert run.counts["given_up"] == 1 and not run.queue
+
+
+async def test_a_waiting_signal_ends_with_its_validity_and_is_not_decided_later(
+    pair: Pair,  # noqa: F811
+) -> None:
+    last = max(r["event_time"] for r in consensus_market())
+    clock = Clock(last + timedelta(seconds=2))
+    await arrive(pair.source, clock.now)
+    sink = detect.MemorySink()
+    run = detect.Detector(detect.DatabaseFeed(pair.source), sink, clock.now, clock)
+    await run.poll()
+    await run.step()
+    for key, found in sink.found.items():
+        run.waiting[key] = found
+    waiting = len(run.waiting)
+    assert waiting and await run.expire() == 0
+    clock.now += timedelta(hours=1)
+    assert await run.expire() == waiting and not run.waiting
+    assert all(d.state is State.EXPIRED for d in sink.found.values())
+
+
+async def test_a_stopped_source_never_stops_the_loop() -> None:
+    class Away(ListFeed):
+        async def changes(self, since: datetime) -> tuple[list[detect.Change], datetime]:
+            raise ConnectionError("away")
+
+    run = detect.Detector(Away([]), detect.MemorySink(), NOW)
+    stop = asyncio.Event()
+    task = asyncio.create_task(run.run(stop, poll_seconds=0.01))
+    await asyncio.sleep(0.05)
+    stop.set()
+    await asyncio.wait_for(task, 2)
+    assert run.counts["poll_failed:ConnectionError"] >= 1
+
+
+# -------------------------------------------------------------------- replay, loaders
+
+
+async def test_a_replay_sees_no_row_before_it_was_written(pair: Pair) -> None:  # noqa: F811
+    rows = consensus_market()
+    last = max(r["event_time"] for r in rows)
+    await arrive(pair.source, last + timedelta(seconds=1))
+    late = last + timedelta(hours=2)
+    async with pair.source.begin() as session:
+        one = (await session.execute(select(t.trades.c.signature).limit(1))).scalar_one()
+        await session.execute(
+            update(t.trades).where(t.trades.c.signature == one).values(imported_at=late)
+        )
+    rec = await replay.record(pair.source, last - timedelta(days=1), late, fixture=True)
+    (mint,) = rec.mints
+    view = replay.View(rec, mint)
+    early = view.at(last + timedelta(minutes=5)).subjects[mint].tape.trades
+    whole = view.at(None).subjects[mint].tape.trades
+    assert len(whole) == len(early) + 1 and one not in {x.signature for x in early}
+    model = replay.Model()
+    found = replay.replay(rec, model, tick=DAY)
+    assert {k: v.detected_at for k, v in found.found.items()} == {
+        k: v.detected_at for k, v in replay.replay(rec, model, tick=DAY).found.items()
+    }
+    merged = replay.merge([replay.replay(p, model, tick=DAY) for p in replay.parts(rec, 3)])
+    assert set(merged.found) == set(found.found)
+    for f in found.found.values():
+        assert f.candidate.available_at <= f.detected_at <= f.persisted_at
+
+
+async def test_the_stored_signals_keep_their_moments_and_stay_as_they_are(
+    pair: Pair,  # noqa: F811
+) -> None:
+    await fill(pair, 2)
+    await runner.run(pair.store, pair.source, now=WHEN)
+    before = await dump(pair)
+    await real(pair)
+    pair.writes.clear()
+    found = await load.operated(pair.store, pair.source, NOW - timedelta(days=30), WHEN)
+    assert len(found) == len(before["si_signals"])
+    for one in found:
+        assert one.persisted_at == WHEN and one.checks
+        assert timing.classify(study.case_of(one), delay=30, price_proven=True) in (
+            Class.RECONSTRUCTED, Class.EXPIRED_BEFORE_PERSISTENCE, Class.EXPIRED_BEFORE_DECISION,
+            Class.INSUFFICIENT,
+        )  # fmt: skip
+    assert pair.writes == [] and (await dump(pair))["si_decisions"] == before["si_decisions"]
+
+
+async def add_watches(source: Any, start: datetime) -> None:
+    rows = [
+        {
+            "watch_key": f"{n:064d}", "chain": "solana", "mint": TOKEN if n % 2 else OTHER,
+            "subscribed_at": start + timedelta(seconds=600 * n),
+            "ended_at": start + timedelta(seconds=600 * n + 300), "end_reason": "QUIET",
+            "messages": 10, "trades": 0, "source_key": "stream:x", "is_fixture": False,
+            "recorded_at": start + timedelta(seconds=600 * n + 300),
+        }
+        for n in range(4)
+    ]  # fmt: skip
+    names = set(t.market_watches.c.keys())
+    async with source.begin() as session:
+        await session.execute(
+            insert(t.market_watches), [{k: v for k, v in r.items() if k in names} for r in rows]
+        )
+
+
+async def test_the_hub_shows_the_measured_and_names_the_missing_simulation(
+    pair: Pair,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = WHEN
+    await add_watches(pair.source, now - timedelta(hours=1))
+    monkeypatch.delenv("SOLANA_EFFICIENCY_REPORT", raising=False)
+    pair.writes.clear()
+
+    async def get(hours: str) -> httpx.Response:
+        async with client(pair, now=now) as http:
+            return await http.get(f"{BASE}/efficiency", params={"hours": hours})
+
+    body = (await get("1")).json()
+    assert body["active"] is False
+    seen = body["observation"]
+    assert seen["available"] and seen["coverage"]["covered_seconds"] == 1_200
+    assert seen["trade_share"] is None and seen["coverage"]["trade_coverage_total"] == "UNKNOWN"
+    assert body["simulation"] == {"available": False, "reason": "NO_SIMULATION_REPORT"}
+    broken = tmp_path / "report.json"
+    broken.write_text("{}")
+    monkeypatch.setenv("SOLANA_EFFICIENCY_REPORT", str(broken))
+    assert (await get("6")).json()["simulation"]["reason"] == "SIMULATION_REPORT_UNREADABLE"
+    assert (await get("720")).status_code == 200 and (await get("5")).status_code == 422
+    assert pair.writes == []
+
+
+async def test_the_command_only_verifies_or_reads(capsys: pytest.CaptureFixture[str]) -> None:
+    assert await cli.run(["verify"], {}) == 0
+    assert all(json.loads(capsys.readouterr().out)["unchanged"].values())
+    for name in ("write", "activate", "freeze"):
+        with pytest.raises(SystemExit):
+            await cli.run([name], {})

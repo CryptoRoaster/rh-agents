@@ -11,12 +11,13 @@ from fastapi import FastAPI, Query, Request
 from fastapi import Path as PathParam
 from pydantic import BeforeValidator
 
-from src.solana.hub import flow, forward, latency, links, operations, overview, quality
+from src.solana.hub import efficiency, flow, forward, latency, links, operations, overview, quality
 from src.solana.hub.parts import Kept, Sessions, iso, part
 
 BASE: Final = "/api/solana/intelligence"
 ADDRESS: Final = r"^[1-9A-HJ-NP-Za-km-z]{32,44}$"
 Hours = Annotated[Literal[1, 6, 24, 168], BeforeValidator(int), Query()]
+LongHours = Annotated[Literal[1, 6, 24, 168, 720], BeforeValidator(int), Query()]
 Address = Annotated[str, PathParam(pattern=ADDRESS)]
 
 
@@ -79,6 +80,14 @@ def register(app: FastAPI, clock: Callable[[], datetime]) -> None:
         return await kept.get(
             f"latency:{hours}", 60,
             lambda: latency.latency(source, store, hours=hours, now=clock()),
+        )  # fmt: skip
+
+    @app.get(f"{BASE}/efficiency")
+    async def hub_efficiency(request: Request, hours: LongHours = 24) -> dict[str, Any]:
+        source, store = stores(request)
+        return await kept.get(
+            f"efficiency:{hours}", 120,
+            lambda: efficiency.efficiency(source, store, hours=hours, now=clock()),
         )  # fmt: skip
 
     @app.get(f"{BASE}/forward")
