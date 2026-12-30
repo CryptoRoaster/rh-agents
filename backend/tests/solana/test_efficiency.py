@@ -647,6 +647,52 @@ async def test_a_waiting_signal_survives_a_restart() -> None:
     assert not again.waiting and not await sink.open()
 
 
+async def test_a_store_that_fails_between_two_writes_leaves_no_late_signal() -> None:
+    clock = Clock(END + timedelta(seconds=2))
+
+    class Breaks(detect.MemorySink):
+        broken = True
+
+        async def put(self, detection: detect.Detection) -> bool:
+            clock.now += timedelta(hours=1)
+            return await super().put(detection)
+
+        async def update(self, detection: detect.Detection) -> None:
+            if self.broken:
+                raise ConnectionError("away")
+            await super().update(detection)
+
+    sink, feed = Breaks(), OneMarket([GOOD])
+    run = detect.Detector(feed, sink, clock.now, clock)
+    await look(run)
+    open_ = [d for d in sink.found.values() if d.state is State.PAPER_SIGNAL]
+    assert open_ and all(d.persisted_at is None for d in open_)  # never claimed as in time
+    sink.broken = False
+    await look(run)  # tried again
+    assert all(d.state is not State.PAPER_SIGNAL for d in sink.found.values())
+
+    # The same with a crash instead: the next process finds and ends it.
+    clock.now, sink = END + timedelta(seconds=2), Breaks()
+    await look(detect.Detector(feed, sink, clock.now, clock))
+    assert any(d.state is State.PAPER_SIGNAL for d in sink.found.values())
+    sink.broken = False
+    after = detect.Detector(feed, sink, clock.now, clock)
+    await after.resume()
+    await after.expire()
+    assert all(d.state is not State.PAPER_SIGNAL for d in sink.found.values())
+
+
+async def test_a_reading_from_the_downtime_is_looked_at_after_a_restart() -> None:
+    clock, sink, feed = Clock(END + timedelta(seconds=2)), detect.MemorySink(), OneMarket([])
+    await look(detect.Detector(feed, sink, clock.now, clock))
+    feed.show([replace(GOOD, known_at=END + timedelta(seconds=10))])
+    clock.now = END + timedelta(seconds=12)
+    again = detect.Detector(feed, sink, clock.now, clock)
+    await again.resume()
+    await again.step()  # without any poll that would report a change
+    assert any(d.state is State.PAPER_SIGNAL for d in sink.found.values())
+
+
 async def test_a_reading_with_an_older_stamp_is_still_news() -> None:
     clock, sink, feed = Clock(END + timedelta(seconds=2)), detect.MemorySink(), OneMarket([])
     run = detect.Detector(feed, sink, clock.now, clock)

@@ -76,9 +76,9 @@ median and 152 ms at most.
 
 All signals the replay found were stored before their end. That is a replay without load from
 other processes; a shadow run has to show it. Of 1,121 signals the full look back finds, the
-replay finds 939. Every difference has a cause that was checked against the rows: trades
-imported later, a wallet history imported later, a group found later, or another trigger of
-the same case. The opposite also occurs: 122 signals exist only at the moment itself and not
+replay finds 939. Every difference has a named cause: trades, a wallet history or a group that
+came later, each checked against the rows, or in 15 cases another trigger of the same case,
+which is judged by nearness in time only. The opposite also occurs: 122 signals exist only at the moment itself and not
 in hindsight.
 
 The detector groups wallets as the research does, by the hints of its newest pass. The checks

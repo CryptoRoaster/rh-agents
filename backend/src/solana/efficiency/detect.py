@@ -191,7 +191,8 @@ class Sink(Protocol):
     async def known(self) -> Sequence[str]: ...
 
     async def open(self) -> Sequence[Detection]:
-        """What was stored without a final decision: after a restart it waits on."""
+        """What was stored without a final decision, or as a signal whose storage was never
+        confirmed (`persisted_at` is None): after a restart it waits on, and ends in time."""
 
 
 class MemorySink:
@@ -213,7 +214,11 @@ class MemorySink:
         return list(self.found)
 
     async def open(self) -> Sequence[Detection]:
-        return [d for d in self.found.values() if d.state not in CLOSED]
+        return [
+            d for d in self.found.values()
+            if d.state not in CLOSED
+            or (d.state is State.PAPER_SIGNAL and d.persisted_at is None)
+        ]  # fmt: skip
 
 
 class DatabaseFeed:
@@ -283,6 +288,10 @@ class Detector:
             self.seen[key] = None
         for detection in await self.sink.open():
             self.waiting[detection.key] = detection
+            mint = detection.candidate.mint
+            if mint not in self.queue:  # a reading may have come while nobody looked
+                self._order += 1
+                self.queue[mint] = _Item(Change(mint, frozenset()), self.clock(), self._order)
 
     async def poll(self) -> int:
         for mint, item in self.failed.items():
@@ -370,11 +379,13 @@ class Detector:
         if detection.decisions:
             detection.decided_at = max(detected, detection.decisions[-1].decided_at)
         if await self.sink.put(detection):
-            detection.persisted_at = self.clock()
             self.counts["found"] += 1
-            await self._ended_while_stored(detection)
+            await self._confirm(detection)
         else:
             self.counts["duplicates"] += 1
+            # An earlier try stored it and got no further: known ones never come this far.
+            if detection.state in (State.PAPER_SIGNAL, State.EXPIRED):
+                await self._confirm(detection)
         # Known only once it is stored: a failed store is tried again.
         self.seen[candidate.key] = None
         while len(self.seen) > KNOWN_LIMIT:
@@ -382,15 +393,17 @@ class Detector:
         if detection.state not in CLOSED:
             self.waiting[candidate.key] = detection
 
-    async def _ended_while_stored(self, detection: Detection) -> None:
-        """The store took it past its end: it is ended there too."""
-        stored = detection.persisted_at
-        assert stored is not None
+    async def _confirm(self, detection: Detection) -> None:
+        """Only now is it known when the store took it. A signal is confirmed there, or ended
+        if that was past its end. Until then it counts as unconfirmed, never as in time."""
+        stored = self.clock()
         ended = timely(detection.decisions, detection.valid_until, stored)
         if len(ended) > len(detection.decisions):
-            detection.decisions = ended
-            await self.sink.update(detection)
             self.counts["expired_while_stored"] += 1
+        final = replace(detection, decisions=ended, persisted_at=stored)
+        if final.state in (State.PAPER_SIGNAL, State.EXPIRED):
+            await self.sink.update(final)
+        detection.decisions, detection.persisted_at = ended, stored
 
     async def _again(self, detection: Detection, loaded: sources.Loaded) -> None:
         """Judged again with what can be read now. A reading may carry an older stamp than
@@ -407,11 +420,10 @@ class Detector:
             return
         fresh = replace(
             detection, decisions=[*detection.decisions, last],
-            decided_at=max(now, last.decided_at),
+            decided_at=max(now, last.decided_at), persisted_at=None,
         )  # fmt: skip
         await self.sink.update(fresh)
-        fresh.persisted_at = self.clock()
-        await self._ended_while_stored(fresh)
+        await self._confirm(fresh)
         self.counts["decided_again"] += 1
         if fresh.state in CLOSED:
             self.waiting.pop(detection.key, None)
