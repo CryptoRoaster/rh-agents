@@ -238,7 +238,7 @@ Other loads, on the 100,000 store:
 
 ## Function matrix
 
-Pictures of all six pages: `docs/design/intelligence-hub/`, from an isolated copy, with
+Pictures of all six pages and of an open signal: `docs/design/intelligence-hub/`, from an isolated copy, with
 made-up addresses.
 
 The two binding mockups, `RH-Intelligence-Hub.html` and `RH-Signal-Intelligence.html`,
