@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import random
 from bisect import bisect_right
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -38,6 +38,18 @@ FLOOR: Final = 0.02  # ... above one message in 50 seconds, below which all are 
 
 
 @dataclass(frozen=True)
+class Prices:
+    """Bytes of one message. A trade carries its whole log, a failed transaction little:
+    one price for both would make the markets with many trades look cheap."""
+
+    plain: float
+    trade: float
+
+    def times(self, factor: float) -> Prices:
+        return Prices(self.plain * factor, self.trade * factor)
+
+
+@dataclass(frozen=True)
 class Raised:
     """A signal of a recorded watch."""
 
@@ -45,7 +57,9 @@ class Raised:
     strategy: str
     open_checks: frozenset[str]
     refused: bool  # by a check on its merits: decided, whatever else is open
-    timely_now: bool  # stored before its end by the running operation
+    # Stored before its end by the running operation: 0 or 1, and for a signal from before
+    # that operation existed the measured share of its strategy.
+    timely_now: float
     timely_fast: bool  # by the event-driven detection of the replay
 
 
@@ -101,10 +115,13 @@ class Day:
     usable: int = 0
     new_wallets: int = 0
     signals: Counter[str] = field(default_factory=Counter)
-    timely: Counter[str] = field(default_factory=Counter)
-    decided: Counter[str] = field(default_factory=Counter)  # in time and with a final answer
-    checkable: Counter[str] = field(default_factory=Counter)  # in time, every check answered
-    readable: Counter[str] = field(default_factory=Counter)  # undecided for a reading alone
+    timely: dict[str, float] = field(default_factory=lambda: defaultdict(float))
+    # in time and with a final answer
+    decided: dict[str, float] = field(default_factory=lambda: defaultdict(float))
+    # in time, every check answered
+    checkable: dict[str, float] = field(default_factory=lambda: defaultdict(float))
+    # undecided for a reading alone
+    readable: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     positions: Counter[str] = field(default_factory=Counter)  # observed through the exit
     outcomes: Counter[str] = field(default_factory=Counter)
     pauses: list[tuple[float, float]] = field(default_factory=list)
@@ -117,11 +134,23 @@ class _Slot:
     until: float  # seconds of its own time when it makes room
     age: float = 0.0
 
-    def expected(self, step: float) -> float:
-        """Messages of the next `step` seconds; none in its last silence or after its end."""
-        sending = max(STEP, self.trace.seconds - self.trace.silent)
-        left = (self.until if not self.trace.silent else sending) - self.age
-        return self.trace.messages / sending * max(0.0, min(step, left))
+    def sent(self, rng: random.Random, step: float) -> tuple[int, int]:
+        """Messages without and with a trade in the next `step` seconds; none in its last
+        silence or after its end. Beyond the recording trades are paid for at the rate the
+        market had, though none of them is counted as seen."""
+        trace = self.trace
+        sending = max(STEP, trace.seconds - trace.silent)
+        left = (self.until if not trace.silent else sending) - self.age
+        span = max(0.0, min(step, left))
+        plain = _arrivals(rng, max(0, trace.messages - len(trace.trades)) / sending * span)
+        end = self.age + span
+        trades = bisect_right(trace.trades, end) - bisect_right(trace.trades, self.age)
+        if not self.age:
+            trades += bisect_right(trace.trades, 0.0)
+        beyond = end - max(self.age, trace.seconds)
+        if beyond > 0:
+            trades += _arrivals(rng, len(trace.trades) / sending * beyond)
+        return plain, trades
 
 
 def cut(trace: Trace, policy: watchpolicy.WatchPolicy | None) -> float:
@@ -198,19 +227,19 @@ def _close(day: Day, slot: _Slot, setup: Setup) -> None:
             day.positions[name] += 1
         if not timely:
             continue
-        day.timely[name] += 1
-        day.decided[name] += raised.refused or not raised.open_checks
+        day.timely[name] += timely
+        day.decided[name] += timely * (raised.refused or not raised.open_checks)
         if not raised.open_checks:
-            day.checkable[name] += 1
+            day.checkable[name] += timely
         elif (
             setup.security_first and not raised.refused
             and raised.open_checks <= {"security", "program", "limits"}
         ):  # fmt: skip
-            day.readable[name] += 1
+            day.readable[name] += timely
 
 
 def _connection(
-    rng: random.Random, traces: Mapping[str, Sequence[Trace]], setup: Setup, per_message: float,
+    rng: random.Random, traces: Mapping[str, Sequence[Trace]], setup: Setup, prices: Prices,
     day: Day, room: float, position: int,
 ) -> tuple[float, int]:  # fmt: skip
     policy = setup.policy
@@ -232,9 +261,10 @@ def _connection(
         clock += STEP
         messages = 0
         for slot in held:
-            messages += _arrivals(rng, slot.expected(STEP))
+            plain, trades = slot.sent(rng, STEP)
+            messages += plain + trades
+            received += plain * prices.plain + trades * prices.trade
             slot.age += STEP
-        received += messages * per_message
         quiet = 0.0 if messages else quiet + STEP
         done = [s for s in held if s.age >= s.until]
         if quiet >= wait:
@@ -264,7 +294,7 @@ def _connection(
 
 
 def simulate_day(
-    traces: Mapping[str, Sequence[Trace]], setup: Setup, per_message: float,
+    traces: Mapping[str, Sequence[Trace]], setup: Setup, prices: Prices,
     seed: int, day_credits: int = DAY_CREDITS,
 ) -> Day:  # fmt: skip
     """One UTC day, the same draws for every setup until their rules part. The release of
@@ -293,7 +323,7 @@ def simulate_day(
         day.by_hour[int(clock // 3_600)] += setup.cost
         last = now
         took, position = _connection(
-            rng, traces, setup, per_message, day, DAY - clock, position
+            rng, traces, setup, prices, day, DAY - clock, position
         )  # fmt: skip
         clock += took
         if setup.disconnects:
@@ -378,10 +408,10 @@ def report(days: Sequence[Day]) -> dict[str, Any]:
 
 
 def run(
-    traces: Mapping[str, Sequence[Trace]], setup: Setup, per_message: float, *,
+    traces: Mapping[str, Sequence[Trace]], setup: Setup, prices: Prices, *,
     days: int, day_credits: int = DAY_CREDITS,
 ) -> dict[str, Any]:  # fmt: skip
-    return report([simulate_day(traces, setup, per_message, n, day_credits) for n in range(days)])
+    return report([simulate_day(traces, setup, prices, n, day_credits) for n in range(days)])
 
 
 def grouped(traces: Sequence[Trace]) -> dict[str, list[Trace]]:
@@ -437,11 +467,11 @@ def scenarios(
 
 
 def rated(
-    policy: watchpolicy.WatchPolicy, traces: Mapping[str, Sequence[Trace]], per_message: float,
+    policy: watchpolicy.WatchPolicy, traces: Mapping[str, Sequence[Trace]], prices: Prices,
     *, days: int, disconnects: float = 0.0,
 ) -> dict[str, Any]:  # fmt: skip
     setup = Setup(policy, dayplan.PLANS["SPREAD"], disconnects=disconnects)
-    found = run(traces, setup, per_message, days=days)
+    found = run(traces, setup, prices, days=days)
     return {
         "policy": policy.key, "usable_trades": found["usable_trades"]["mean"],
         "time_share": found["time_share"]["mean"],
@@ -484,6 +514,6 @@ def targets(results: Mapping[str, dict[str, Any]], optimism: float = 1.0) -> lis
 
 
 __all__ = [
-    "CLASSES", "Day", "Raised", "Setup", "Trace", "cut", "grouped", "report", "run",
+    "CLASSES", "Day", "Prices", "Raised", "Setup", "Trace", "cut", "grouped", "report", "run",
     "chosen", "rated", "scenarios", "simulate_day", "targets",
 ]  # fmt: skip

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Final
 
@@ -13,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.efficiency import observation, replay, scenarios, study
-from src.solana.hub.flow import LIVE
+from src.solana.hub.flow import LIVE, discovery
 from src.solana.markets import measure
 from src.solana.markets import sql as m
 from src.solana.signals import rules
@@ -27,6 +28,8 @@ Sessions = async_sessionmaker[AsyncSession]
 SETTLE: Final = timedelta(seconds=3)
 FRESH: Final = timedelta(seconds=21_600)  # the discovery's own limit for a fresh launch
 CHUNK: Final = 500
+MIN_FULL: Final = 10  # full connections the two byte prices need
+BEFORE: Final = timedelta(hours=6)  # connections from before a window, to know what led in
 
 
 @dataclass
@@ -43,10 +46,13 @@ class Observed:
     watches: list[Watch]
     first_known: Mapping[str, datetime]
     connections: list[dict[str, Any]]  # from the ledger; empty without it
+    # A watch is recorded when it ends. One that is running counts from the last change of
+    # its market, which can only be too late; its messages are not known yet.
+    running: list[Watch] = field(default_factory=list)
 
     @property
     def spans(self) -> list[observation.Watched]:
-        return [w.watched for w in self.watches]
+        return [w.watched for w in (*self.watches, *self.running)]
 
 
 async def observed(
@@ -81,8 +87,18 @@ async def observed(
             )
             for r in rows
         ]
+        running = []
+        state = await discovery(source, end)
+        if state["fresh"] and state.get("state") == "WATCHING":
+            for r in await session.execute(
+                select(dm.mint, dm.updated_at, dm.first_seen_at).where(
+                    dm.state == "WATCHING", dm.updated_at >= start, dm.updated_at < end
+                )
+            ):
+                span = observation.Watched(r.mint, utc(r.updated_at), end, "RUNNING")
+                running.append(Watch(span, 0, utc(r.first_seen_at)))
         of_mint: dict[str, list[Watch]] = defaultdict(list)
-        for watch in watches:
+        for watch in (*watches, *running):
             of_mint[watch.watched.mint].append(watch)
         wallets: set[str] = set()
         for r in await session.execute(
@@ -106,30 +122,100 @@ async def observed(
                 )
             ):
                 known[r.address] = utc(r.first_known_at)
-    found = [] if budget is None else await measure.connections(budget, start)
+    for watch in running:
+        watch.watched = replace(watch.watched, trades=len(watch.trades))
+    found = [] if budget is None else await measure.connections(budget, start - BEFORE)
+    if budget is not None and running:
+        found += await _open_connections(budget, end)
     return Observed(
         None if first is None else utc(first), watches, known,
-        [c for c in found if c["start"] < end],
+        [c for c in found if c["start"] < end], running,
     )  # fmt: skip
 
 
-def bytes_per_message(seen: Observed, session_bytes: int) -> float | None:
-    """From the connections that ended because their bytes were used up."""
-    full = [(c["start"], c["end"]) for c in seen.connections if c["outcome"] == "SESSION_BYTES"]
-    inside = [sum(w.messages for w in seen.watches if a <= w.watched.start <= b) for a, b in full]
-    used = [n for n in inside if n]
-    return session_bytes * len(used) / sum(used) if used else None
+async def _open_connections(budget: Sessions, end: datetime) -> list[dict[str, Any]]:
+    """The connection that is not settled yet; asked only while a market is watched."""
+    from src.solana.providerbudget.sql import reservations
+
+    rv = reservations.c
+    async with budget() as session:
+        rows = await session.execute(
+            select(rv.created_at, rv.reserved)
+            .where(
+                rv.consumer == "DISCOVERY", rv.method == "websocket", rv.settled_at.is_(None),
+                rv.created_at >= end - timedelta(hours=2), rv.created_at < end,
+            )
+            .order_by(rv.created_at.desc())
+            .limit(1)
+        )  # fmt: skip
+        return [
+            {
+                "start": utc(r.created_at), "end": end, "outcome": "RUNNING",
+                "reserved": int(r.reserved),
+            }
+            for r in rows
+        ]  # fmt: skip
+
+
+async def began(store: Sessions) -> datetime | None:
+    """The first decision ever stored: what was received before it could not be in time."""
+    async with store() as session:
+        first = await session.scalar(
+            select(func.min(s.decisions.c.recorded_at))
+            .join(s.signals, s.signals.c.key == s.decisions.c.key)
+            .where(s.signals.c.is_fixture.is_(False))
+        )
+    return None if first is None else utc(first)
+
+
+def byte_prices(seen: Observed, session_bytes: int) -> scenarios.Prices | None:
+    """Least squares over the connections that ended because their bytes were used up. None
+    if they are too few or too alike to tell the two prices apart."""
+    rows = []
+    for c in seen.connections:
+        if c["outcome"] != "SESSION_BYTES":
+            continue
+        own = [w for w in seen.watches if c["start"] <= w.watched.start <= c["end"]]
+        messages, trades = sum(w.messages for w in own), sum(w.watched.trades for w in own)
+        if messages:
+            rows.append((max(0, messages - trades), trades))
+    a, b, c_ = (sum(x[i] * x[j] for x in rows) for i, j in ((0, 0), (0, 1), (1, 1)))
+    d, e = (session_bytes * sum(x[i] for x in rows) for i in (0, 1))
+    apart = a * c_ - b * b
+    if len(rows) < MIN_FULL or apart <= 1e-6 * a * c_:
+        return None
+    plain, trade = (d * c_ - b * e) / apart, (a * e - b * d) / apart
+    return scenarios.Prices(plain, trade) if plain > 0 and trade > 0 else None
 
 
 def traces(
     seen: Observed, signals: Sequence[study.Signal], fast: Mapping[str, replay.Found],
-    operated: Mapping[str, study.Signal],
+    operated: Mapping[str, study.Signal], begun: datetime | None = None,
 ) -> list[tuple[datetime, scenarios.Trace]]:  # fmt: skip
     """Every recorded watch as the simulation draws it, with its start. `signals` are the
-    ones the replay found: each belongs to the watch that received its trade."""
+    ones the replay found: each belongs to the watch that received its trade. One received
+    before `begun`, the start of the running signal service, had no chance to be in time:
+    it weighs as much as the share of its strategy that was in time afterwards."""
     of_mint: dict[str, list[study.Signal]] = defaultdict(list)
     for signal in signals:
         of_mint[signal.mint].append(signal)
+    tally: dict[str, list[bool]] = defaultdict(list)
+
+    def in_time(key: str) -> bool:
+        now = operated.get(key)
+        return (
+            now is not None
+            and now.persisted_at is not None
+            and (now.persisted_at <= now.valid_until)
+        )
+
+    def rated(signal: study.Signal) -> bool:
+        return begun is not None and signal.received_at >= begun
+
+    for signal in signals:
+        if rated(signal):
+            tally[signal.strategy].append(in_time(signal.key))
+    shares = {k: sum(v) / len(v) for k, v in tally.items()}
     before: set[str] = set()
     idle = [(c["start"], c["end"]) for c in seen.connections if c["outcome"] == "IDLE"]
     out = []
@@ -155,14 +241,14 @@ def traces(
         raised = []
         for signal in of_mint.get(w.mint, []):
             if w.start <= signal.received_at <= w.end + SETTLE:
-                own, now = fast.get(signal.key), operated.get(signal.key)
+                own = fast.get(signal.key)
                 raised.append(
                     scenarios.Raised(
                         (signal.received_at - w.start).total_seconds(),
                         signal.strategy,
                         signal.open, bool(signal.refused),
-                        now is not None and now.persisted_at is not None
-                        and now.persisted_at <= now.valid_until,
+                        float(in_time(signal.key)) if rated(signal)
+                        else shares.get(signal.strategy, 0.0),
                         own is not None and own.persisted_at <= own.valid_until,
                     )
                 )  # fmt: skip
@@ -200,8 +286,11 @@ async def operated(
         rows = (
             await session.execute(
                 select(
-                    g.key, g.strategy, g.mint, g.signal_at, g.available_at, g.document,
-                    d.decided_at, d.recorded_at, d.document.label("decision"),
+                    # Only the parts that are used: a month of whole documents is large.
+                    g.key, g.strategy, g.mint, g.signal_at, g.available_at,
+                    g.document[("market", "market_intelligence")].label("reading"),
+                    g.document[("market", "market_kind")].as_string().label("kind"),
+                    d.decided_at, d.recorded_at, d.document["gates"].label("gates"),
                 )
                 .join(first, first.c.key == g.key)
                 .join(s.decisions, (d.key == g.key) & (d.seq == first.c.seq))
@@ -224,10 +313,14 @@ async def operated(
                     .order_by(r.started_at)
                 )
             ]
+    return await asyncio.to_thread(_operated, rows, runs)
+
+
+def _operated(rows: Sequence[Any], runs: Sequence[tuple[datetime, datetime]]) -> list[study.Signal]:
     begins = [a for a, _ in runs]
     out = []
     for row in rows:
-        reading = dict(row.document["market"].get("market_intelligence") or {})
+        reading = dict(row.reading or {})
         written = done = None
         if reading.get("status") in ("AVAILABLE", "STALE") and reading.get("recorded_at"):
             written = utc(datetime.fromisoformat(str(reading["recorded_at"])))
@@ -238,8 +331,8 @@ async def operated(
             study.Signal(
                 row.key, row.strategy, row.mint, utc(row.signal_at), utc(row.available_at),
                 utc(row.decided_at), utc(row.recorded_at),
-                {str(x["key"]): str(x["status"]) for x in row.decision["gates"]},
-                str(row.document["market"]["market_kind"]) in SUPPORTED_KINDS,
+                {str(x["key"]): str(x["status"]) for x in row.gates},
+                row.kind in SUPPORTED_KINDS,
                 written, done,
             )
         )  # fmt: skip
@@ -264,5 +357,5 @@ def replayed(found: Mapping[str, replay.Found]) -> list[study.Signal]:
 
 
 __all__ = [
-    "Observed", "Watch", "bytes_per_message", "observed", "operated", "replayed", "traces",
+    "Observed", "Watch", "began", "byte_prices", "observed", "operated", "replayed", "traces",
 ]  # fmt: skip

@@ -55,9 +55,13 @@ def pauses(seen: Observed, start: datetime, end: datetime) -> dict[str, Any]:
         return {"state": "NOT_DETERMINABLE", "reason": "LEDGER_NOT_READ"}
     held = clipped(merged(spans), start, end)
     ends = {c["end"]: str(c["outcome"]).split(":")[0] for c in seen.connections}
+    # What ended before the window tells why it opens with a pause.
+    earlier = max((e for e in ends if e <= start), default=None)
+    if earlier is not None:
+        ends.setdefault(start, ends[earlier])
     found: Counter[str] = Counter()
     longest = 0.0
-    points = [*held, (end, end)]
+    points = [(start, start), *held, (end, end)]
     for (_, last), (following, _) in zip(points, points[1:], strict=False):
         gap = (following - last).total_seconds()
         if gap <= 0:
@@ -76,8 +80,16 @@ def pauses(seen: Observed, start: datetime, end: datetime) -> dict[str, Any]:
         "state": "MEASURED",
         "seconds": dict(found),
         "longest_seconds": round(longest),
-        "outcomes": dict(Counter(ends.values())),
+        "outcomes": dict(
+            Counter(
+                str(c["outcome"]).split(":")[0] for c in seen.connections if start < c["end"] <= end
+            )
+        ),
     }
+
+
+def _inside(a: datetime, b: datetime, start: datetime, end: datetime) -> float:
+    return max(0.0, (min(b, end) - max(a, start)).total_seconds())
 
 
 def efficiency(
@@ -86,11 +98,20 @@ def efficiency(
     own = [c for c in seen.connections if start <= c["start"] < end]
     reserved = float(sum(c["reserved"] for c in own)) if seen.connections else None
     idle = float(sum(c["reserved"] for c in own if c["outcome"] == "IDLE")) if own else None
-    watches = [w for w in seen.watches if w.watched.start < end and w.watched.end > start]
+    # For a ratio both sides belong to the window: a connection or a watch that reaches
+    # over its edge counts with the part inside.
+    share = [
+        c["reserved"] * _inside(c["start"], c["end"], start, end)
+        / max(1.0, (c["end"] - c["start"]).total_seconds())
+        for c in seen.connections if c["start"] < end and c["end"] > start
+    ]  # fmt: skip
+    spent = round(sum(share), 2) if seen.connections else None
+    every = (*seen.watches, *seen.running)
+    watches = [w for w in every if w.watched.start < end and w.watched.end > start]
     trades = [x for w in watches for x in w.trades if start <= x[0] < end]
     new = {w for at, w, _ in trades if seen.first_known.get(w) == at}
     usable = sum(1 for _, _, kind in trades if kind in SUPPORTED_KINDS)
-    hours = sum((w.watched.end - w.watched.start).total_seconds() for w in watches) / 3_600
+    hours = sum(_inside(*w.watched.span, start, end) for w in watches) / 3_600
     live = [
         s for s in signals
         if start <= s.received_at < end
@@ -102,7 +123,8 @@ def efficiency(
     return {
         "connections": len(own) if seen.connections else None,
         "credits": {
-            "reserved": reserved,
+            "reserved": reserved,  # by connections that started in the window
+            "in_window": spent,  # each by its time inside: what the ratios divide
             # The provider bills whole periods: no figure of it belongs to a connection.
             "billed": None,
             "reserved_ended_by_silence": idle,
@@ -113,25 +135,26 @@ def efficiency(
         "signals_decided": len(decided), "signals_checkable": len(checked),
         "signals_qualified": sum(1 for s in checked if not s.refused),
         "credits_per": {
-            "market_hour": per(reserved, hours),
-            "market": per(reserved, len({w.watched.mint for w in watches})),
-            "new_wallet": per(reserved, len(new)),
-            "usable_trade": per(reserved, usable),
-            "signal_in_time": per(reserved, len(timely)),
-            "signal_decided": per(reserved, len(decided)),
-            "signal_checkable": per(reserved, len(checked)),
+            "market_hour": per(spent, hours),
+            "market": per(spent, len({w.watched.mint for w in watches})),
+            "new_wallet": per(spent, len(new)),
+            "usable_trade": per(spent, usable),
+            "signal_in_time": per(spent, len(timely)),
+            "signal_decided": per(spent, len(decided)),
+            "signal_checkable": per(spent, len(checked)),
             "signal_qualified": per(
-                reserved, sum(1 for s in checked if not s.refused)
+                spent, sum(1 for s in checked if not s.refused)
             ),
         },
     }  # fmt: skip
 
 
-def latencies(signals: Sequence[study.Signal], start: datetime, end: datetime) -> dict[str, Any]:
-    """Live signals only; what was read in from history is counted beside them."""
+def latencies(
+    signals: Sequence[study.Signal], start: datetime, end: datetime, begun: datetime | None
+) -> dict[str, Any]:
+    """Live signals only; what was read in from history is counted beside them. `begun` is
+    when the operation stored its first decision ever, not the first of this window."""
     out: dict[str, Any] = {}
-    # What was received before the first signal was ever stored was read in afterwards.
-    begun = min((s.persisted_at for s in signals if s.persisted_at), default=None)
     for strategy in sorted({s.strategy for s in signals}):
         own = [s for s in signals if s.strategy == strategy and start <= s.received_at < end]
         prompt = [
@@ -161,7 +184,12 @@ def latencies(signals: Sequence[study.Signal], start: datetime, end: datetime) -
 
 
 def window(
-    seen: Observed, signals: Sequence[study.Signal], *, hours: int, now: datetime
+    seen: Observed,
+    signals: Sequence[study.Signal],
+    *,
+    hours: int,
+    now: datetime,
+    begun: datetime | None,
 ) -> dict[str, Any]:
     wanted = now - timedelta(hours=hours)
     start = wanted if seen.since is None else max(wanted, seen.since)
@@ -179,14 +207,14 @@ def window(
         ),
         "pauses": pauses(seen, start, now),
         "efficiency": efficiency(seen, signals, start, now),
-        "latency": latencies(signals, start, now),
+        "latency": latencies(signals, start, now, begun),
     }  # fmt: skip
 
 
 def table(
-    seen: Observed, signals: Sequence[study.Signal], now: datetime
+    seen: Observed, signals: Sequence[study.Signal], now: datetime, begun: datetime | None
 ) -> Mapping[str, dict[str, Any]]:
-    return {str(h): window(seen, signals, hours=h, now=now) for h in WINDOWS}
+    return {str(h): window(seen, signals, hours=h, now=now, begun=begun) for h in WINDOWS}
 
 
 __all__ = ["WINDOWS", "efficiency", "latencies", "pauses", "per", "quantiles", "table", "window"]

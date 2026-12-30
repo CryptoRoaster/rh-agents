@@ -60,8 +60,9 @@ async def _observed(source: Sessions | None, start: datetime, now: datetime) -> 
 async def _signals(
     store: Sessions | None, source: Sessions | None, start: datetime, now: datetime
 ) -> dict[str, Any]:
-    found = await load.operated(await ready(store), given(source), start, now)
-    steps = baseline.latencies(found, start, now)
+    own = await ready(store)
+    found = await load.operated(own, given(source), start, now)
+    steps = baseline.latencies(found, start, now, await load.began(own))
     classes: dict[str, Counter[str]] = {}
     for s in found:
         if s.received_at >= start:

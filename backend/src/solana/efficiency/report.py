@@ -47,18 +47,18 @@ def replay_all(rec: replay.Recording, model: replay.Model, workers: int) -> repl
         return replay.merge(list(pool.map(_replay, jobs)))
 
 
-def _simulate(job: tuple[str, Any, Any, float, int]) -> tuple[str, dict[str, Any]]:
-    name, traces, setup, per_message, days = job
-    return name, scenarios.run(traces, setup, per_message, days=days)
+def _simulate(job: tuple[str, Any, Any, scenarios.Prices, int]) -> tuple[str, dict[str, Any]]:
+    name, traces, setup, prices, days = job
+    return name, scenarios.run(traces, setup, prices, days=days)
 
 
-def _rate(job: tuple[Any, Any, float, int, float]) -> dict[str, Any]:
-    policy, traces, per_message, days, breaks = job
-    return scenarios.rated(policy, traces, per_message, days=days, disconnects=breaks)
+def _rate(job: tuple[Any, Any, scenarios.Prices, int, float]) -> dict[str, Any]:
+    policy, traces, prices, days, breaks = job
+    return scenarios.rated(policy, traces, prices, days=days, disconnects=breaks)
 
 
 def simulation(
-    traces: Sequence[tuple[datetime, scenarios.Trace]], per_message: float, *, days: int,
+    traces: Sequence[tuple[datetime, scenarios.Trace]], prices: scenarios.Prices, *, days: int,
     workers: int, seen: load.Observed | None = None, until: datetime | None = None,
 ) -> dict[str, Any]:  # fmt: skip
     """Parameters from the earlier half of the recording, results from the later one."""
@@ -70,17 +70,17 @@ def simulation(
     breaks = 0.0 if seen is None else disconnects(seen)
     pool = ProcessPoolExecutor(workers) if workers > 1 else None
     apply: Callable[..., Any] = map if pool is None else pool.map
-    grid = list(apply(_rate, [(p, earlier, per_message, days, breaks) for p in scenarios.GRID]))
+    grid = list(apply(_rate, [(p, earlier, prices, days, breaks) for p in scenarios.GRID]))
     best = scenarios.chosen(grid)
     named = scenarios.scenarios(best, breaks)
-    jobs: list[Any] = [(key, later, setup, per_message, days) for key, (_, setup) in named.items()]
+    jobs: list[Any] = [(key, later, setup, prices, days) for key, (_, setup) in named.items()]
     jobs += [
-        (f"S0:{share}", later, named["S0"][1], per_message * share, days) for share in (0.7, 1.3)
+        (f"S0:{share}", later, named["S0"][1], prices.times(share), days) for share in (0.7, 1.3)
     ]
-    jobs += [(f"S15:{share}", later, named["S15"][1], per_message * share, days)
+    jobs += [(f"S15:{share}", later, named["S15"][1], prices.times(share), days)
              for share in (0.7, 1.3)]  # fmt: skip
-    jobs.append(("S15:tuning", earlier, named["S15"][1], per_message, days))
-    jobs.append(("S0:tuning", earlier, named["S0"][1], per_message, days))
+    jobs.append(("S15:tuning", earlier, named["S15"][1], prices, days))
+    jobs.append(("S0:tuning", earlier, named["S0"][1], prices, days))
     results: dict[str, dict[str, Any]] = dict(apply(_simulate, jobs))
     if pool is not None:
         pool.shutdown()
@@ -106,15 +106,15 @@ def simulation(
         "validation": validation,
         "optimism": round(optimism, 3),
         "limits": [
-            "S0 überschätzt die gemessene Zeitabdeckung um den Faktor optimism; die Zielstufen "
-            "sind darum gekürzt, die Szenarien selbst nicht.",
+            "Der simulierte Bestand liegt über der gemessenen Zeitabdeckung. Nur die Zielstufen "
+            "sind um diesen Faktor gekürzt, die Zeilen der Tabelle nicht.",
             "Gezogen werden aufgezeichnete Beobachtungen, auch mehrfach: ob der Markt so viele "
             "gleichwertige weitere hergibt, ist nicht belegt.",
             "Nachrichten verteilen sich gleichmäßig über eine Beobachtung; Schübe darin sind "
             "nicht aufgezeichnet.",
-            "Zeit über das Aufgezeichnete hinaus zählt ohne Trades (assumed_share).",
+            "Zeit über das Aufgezeichnete hinaus zählt ohne Trades.",
             "Zeitabdeckung heißt: eine Verbindung mit mindestens einem Markt. Ein ruhiger Markt "
-            "zählt mit; market_hours_with_trades zählt ihn nicht.",
+            "zählt mit, in den Marktstunden mit Trades dagegen nicht.",
         ],
     }
 
@@ -256,11 +256,12 @@ async def everything(
     start = now - timedelta(hours=hours)
     seen = await load.observed(source, budget, start, now)
     signals = await load.operated(store, source, start, now)
+    begun = await load.began(store)
     step(f"read {len(seen.watches)} watches, {len(signals)} signals")
     out: dict[str, Any] = {
         "at": iso(now), "recorded_from": iso(seen.since),
         "protocols": {"unchanged": protocols.unchanged(), "proposed": protocols.proposals()},
-        "baseline": baseline.table(seen, signals, now),
+        "baseline": baseline.table(seen, signals, now, begun),
         "dollar_reference": await dollar(source, now),
     }  # fmt: skip
     rec = await replay.record(source, start, now)
@@ -272,7 +273,7 @@ async def everything(
     out["detection"] = {
         **replay.summary(found),
         "model": model.__dict__,
-        "latency": baseline.latencies(fast, start, now),
+        "latency": baseline.latencies(fast, start, now, start),
     }
     by_key = {s.key: s for s in signals}
     live = {s.key for s in signals if s.key in found.found}
@@ -297,14 +298,15 @@ async def everything(
     span = (now - max(start, seen.since or start)).total_seconds() / 86_400
     out["security"] = security(fast, found.found, span)
     step("compared")
-    per_message = load.bytes_per_message(seen, dc.SESSION_BYTES)
-    if per_message is None:
-        out["simulation"] = {"state": "NOT_COMPUTABLE", "reason": "BYTES_PER_MESSAGE_NOT_MEASURED"}
+    prices = load.byte_prices(seen, dc.SESSION_BYTES)
+    if prices is None:
+        out["simulation"] = {"state": "NOT_COMPUTABLE", "reason": "BYTE_PRICES_NOT_MEASURED"}
         return out
-    traces = load.traces(seen, fast, found.found, by_key)
+    traces = load.traces(seen, fast, found.found, by_key, begun)
     out["simulation"] = {
-        "bytes_per_message": round(per_message, 1),
-        **simulation(traces, per_message, days=days, workers=workers, seen=seen, until=now),
+        "bytes": {"plain": round(prices.plain), "trade": round(prices.trade)},
+        "signal_service_since": iso(begun),
+        **simulation(traces, prices, days=days, workers=workers, seen=seen, until=now),
     }
     full = [(c["start"], c["end"]) for c in seen.connections if c["outcome"] == "SESSION_BYTES"]
     async with source() as session:
