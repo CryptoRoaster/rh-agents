@@ -43,7 +43,7 @@ class WatchPolicy:
     extend_recent: int = 60
     slots: int | None = None  # markets at once; never more than the caller's own limit
     rotation: tuple[str, ...] | None = None
-    margin_bytes: int = 0  # end this far below the reserved bytes: the maximum holds
+    margin_bytes: int = 0  # end this far below the reserved bytes, for one last usual frame
 
 
 def ends_early(policy: WatchPolicy, watch: Watched, now: datetime) -> str | None:
@@ -75,7 +75,8 @@ ROTATION_FRESH: Final = ("FRESH", "COMPARISON", "FRESH", "FRESH", "REWATCH", "FR
 POLICIES: Final[Mapping[str, WatchPolicy]] = {
     p.key: p
     for p in (
-        WatchPolicy("REFILL", "Freie Plätze nachbesetzen", refill_after=90, max_refills=3),
+        WatchPolicy("REFILL", "Freie Plätze nachbesetzen", refill_after=90, max_refills=3,
+                    margin_bytes=16_000),
         WatchPolicy(
             "EFFICIENT", "Nachbesetzen, nachrichtenlastige Märkte früh beenden",
             refill_after=90, max_refills=3, yield_messages=150, yield_share=0.05,

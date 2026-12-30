@@ -319,8 +319,8 @@ def after_watch(
         return "DONE", "GRADUATED", None
     if watches >= MAX_WATCHES:
         return "DONE", "WATCH_LIMIT", None
-    if end == "STORM_CAP":
-        return "RESTING", "STORM_CAP", now + timedelta(seconds=STORM_REST_SECONDS)
+    if end in ("STORM_CAP", "LOW_YIELD"):  # the second only under a policy
+        return "RESTING", end, now + timedelta(seconds=STORM_REST_SECONDS)
     if trades == 0:
         if watches >= 2:
             return "DONE", "QUIET", None
