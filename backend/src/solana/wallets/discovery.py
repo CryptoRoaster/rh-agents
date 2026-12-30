@@ -60,7 +60,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from src.solana.address import b58decode, b58encode, decode_fixed
 from src.solana.live.tradestream import StreamTrade
 from src.solana.programs import PUMP_FUN_PROGRAM
-from src.solana.wallets import register
+from src.solana.wallets import register, watchpolicy
 from src.solana.wallets.address import (
     PDA_MARKER,
     AddressError,
@@ -190,9 +190,10 @@ def pick(
     now: datetime,
     started: int,
     screened: Mapping[str, str] | None = None,
+    rotation: Sequence[str] = ROTATION,
 ) -> list[tuple[Market, str]]:
     """Which markets to start watching now (with why), filling free slots in
-    `ROTATION` order from the `started`-th position. Deterministic.
+    `rotation` order from the `started`-th position. Deterministic.
 
     `screened` (only while the operator's observation activation stands): fresh
     launches whose curve a screen found holding SOL come first, unscreened ones
@@ -253,8 +254,8 @@ def pick(
     chosen: list[tuple[Market, str]] = []
     position = started
     attempts = 0
-    while len(chosen) < free and attempts < len(ROTATION) * (free + 1):
-        kind = ROTATION[position % len(ROTATION)]
+    while len(chosen) < free and attempts < len(rotation) * (free + 1):
+        kind = rotation[position % len(rotation)]
         position += 1
         attempts += 1
         pool = pools[kind]
@@ -904,7 +905,10 @@ class TradeWatcher:
         session_bytes: int = SESSION_BYTES,
         screened: Callable[[datetime], Awaitable[Mapping[str, str]]] | None = None,
         refill_on_idle: bool = False,
+        policy: watchpolicy.WatchPolicy | None = None,
     ) -> None:
+        # Off in the running operation, like `refill_on_idle`: see `watchpolicy`.
+        self.policy = policy
         self.screened = screened
         # Off in the running operation. IDLE_SECONDS ends a connection before
         # QUIET_SECONDS could free a slot, so four quiet markets give away the rest
@@ -916,6 +920,9 @@ class TradeWatcher:
         self.clock, self.sleep, self.monotonic = clock, sleep, monotonic
         self.on_ingest = on_ingest
         self.slots, self.session_bytes = slots, session_bytes
+        if policy is not None and policy.slots is not None:
+            self.slots = min(slots, policy.slots)
+        self.held: dict[str, datetime] = {}  # with a policy: markets kept until this moment
         self.watches: dict[str, Watch] = {}
         self.by_subscription: dict[int, str] = {}
         self.ended_subscriptions: set[int] = set()
@@ -1027,6 +1034,7 @@ class TradeWatcher:
             now=now,
             started=self.started,
             screened=None if self.screened is None else await self.screened(now),
+            rotation=(self.policy and self.policy.rotation) or ROTATION,
         )
         for market, reason in chosen:
             assert market.curve is not None
@@ -1042,9 +1050,24 @@ class TradeWatcher:
             if mint not in self.watches_before:
                 self.watches_before[mint] = await self._watches_before(mint)
             end = watch_due_end(watch, now, watches_before=self.watches_before[mint])
+            if self.policy is not None:
+                end = self._by_policy(self.policy, watch, end, now)
             if end is not None:
                 self.watches_before.pop(mint, None)
                 await self._end(connection, watch, end, now)
+
+    def _by_policy(
+        self, policy: watchpolicy.WatchPolicy, watch: Watch, end: str | None, now: datetime
+    ) -> str | None:
+        if end in ("GRADUATED", "STORM_CAP", "WATCH_TIME"):
+            return end  # limits of the budget and of the market: no policy lifts them
+        if (until := self.held.get(watch.mint)) is not None:
+            if now < until:
+                return None  # a position observed so far keeps its market
+            self.held.pop(watch.mint)
+        if end is not None:
+            return None if watchpolicy.goes_on(policy, watch, now, end) else end
+        return watchpolicy.ends_early(policy, watch, now)
 
     async def _watches_before(self, mint: str) -> int:
         async with self.sessions() as session:
@@ -1113,7 +1136,14 @@ class TradeWatcher:
             last_frame = self.monotonic()
             last_flush = self.monotonic()
             first_message = False
-            refilled = False
+            refills = 0
+            policy = self.policy
+            most_refills = 1 if policy is None else policy.max_refills
+            wait = IDLE_SECONDS
+            if policy is not None and policy.refill_after is not None:
+                wait = min(IDLE_SECONDS, policy.refill_after)
+            refill = self.refill_on_idle or wait < IDLE_SECONDS
+            byte_limit = self.session_bytes - (0 if policy is None else policy.margin_bytes)
             await self._start_watches(connection, self.clock())
             while not self.stop.is_set():
                 try:
@@ -1127,7 +1157,7 @@ class TradeWatcher:
                     size = len(frame.encode() if isinstance(frame, str) else frame)
                     received += size
                     self.status.session_bytes = received
-                    first_message, refilled = True, False
+                    first_message, refills = True, 0
                     message = _json_object(frame)
                     self.messages += 1
                     if message is None:
@@ -1136,11 +1166,11 @@ class TradeWatcher:
                         self._on_notification(message, now)
                     elif "id" in message:
                         self._on_answer(message)
-                elif self.monotonic() - last_frame > IDLE_SECONDS:
-                    if not (self.refill_on_idle and first_message and self.watches) or refilled:
+                elif self.monotonic() - last_frame > wait:
+                    if not (refill and first_message and self.watches) or refills >= most_refills:
                         outcome = "IDLE" if first_message else "NO_FIRST_MESSAGE"
                         break
-                    refilled, last_frame = True, self.monotonic()
+                    refills, last_frame = refills + 1, self.monotonic()
                     for watch in list(self.watches.values()):
                         self.watches_before.pop(watch.mint, None)
                         await self._end(connection, watch, "QUIET", now)
@@ -1151,7 +1181,7 @@ class TradeWatcher:
                     await self._flush()
                     last_flush = self.monotonic()
                 await self._end_due(connection, now)
-                if received >= self.session_bytes:
+                if received >= byte_limit:
                     outcome = "SESSION_BYTES"
                     break
                 if len(self.watches) < self.slots:
@@ -1217,7 +1247,8 @@ class TradeWatcher:
             if outcome == "BUDGET":
                 refusal = getattr(self.ledger, "last_refusal", None) or "DISCOVERY_ALLOWANCE"
                 self.status.state, self.status.reason = "WAITING_FOR_BUDGET", str(refusal)[:60]
-                await self._wait(BUDGET_RECHECK_SECONDS)
+                hint = getattr(self.ledger, "recheck_seconds", None)
+                await self._wait(min(hint or BUDGET_RECHECK_SECONDS, BUDGET_RECHECK_SECONDS))
                 continue
             if outcome.startswith("FATAL:"):
                 raise DiscoveryFatal(outcome)

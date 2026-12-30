@@ -1,0 +1,87 @@
+"""Which market keeps its slot, and which makes room. Pure, and off by default.
+
+The running discovery (`discovery.watch_due_end`, `discovery.pick`) is unchanged while no
+policy is given. A policy adds rules that use only what the connection itself has shown
+so far: silence, messages, trades. Nothing looks at what a market did later.
+
+The storm rule: a notification is paid for by its bytes whether or not it holds a trade.
+Markets flooded by failed transactions send hundreds of messages per trade and use up
+half of a connection. They make room once enough messages have shown it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Final, Protocol
+
+
+class Watched(Protocol):
+    """What a rule may see of a watch."""
+
+    @property
+    def started_at(self) -> datetime: ...
+    @property
+    def last_trade_at(self) -> datetime | None: ...
+    @property
+    def messages(self) -> int: ...
+    @property
+    def trades(self) -> int: ...
+
+
+@dataclass(frozen=True)
+class WatchPolicy:
+    key: str
+    name: str
+    refill_after: float | None = None  # seconds of a silent connection, then new markets
+    max_refills: int = 1  # in a row without any frame: then the socket counts as dead
+    probe_seconds: int = 0  # a market without a single message by then makes room
+    yield_messages: int = 0  # from so many messages on ...
+    yield_share: float = 0.0  # ... a smaller share of trades ends the watch
+    extend_trades: int = 0  # so many trades, the last one recent, earn a longer first look
+    extend_recent: int = 60
+    slots: int | None = None  # markets at once; never more than the caller's own limit
+    rotation: tuple[str, ...] | None = None
+    margin_bytes: int = 0  # end this far below the reserved bytes: the maximum holds
+
+
+def ends_early(policy: WatchPolicy, watch: Watched, now: datetime) -> str | None:
+    """A reason to free the slot before the ordinary rules would, or None."""
+    if (
+        policy.yield_messages
+        and watch.messages >= policy.yield_messages
+        and watch.trades < policy.yield_share * watch.messages
+    ):
+        return "LOW_YIELD"
+    age = (now - watch.started_at).total_seconds()
+    if policy.probe_seconds and age >= policy.probe_seconds and watch.messages == 0:
+        return "QUIET"
+    return None
+
+
+def goes_on(policy: WatchPolicy, watch: Watched, now: datetime, end: str) -> bool:
+    """Whether a market that would end after its first look earns more time."""
+    if end != "FIRST_LOOK_DONE" or not policy.extend_trades or watch.last_trade_at is None:
+        return False
+    recent = (now - watch.last_trade_at).total_seconds() <= policy.extend_recent
+    return recent and watch.trades >= policy.extend_trades
+
+
+# The comparison draw keeps its place in every rotation: without markets chosen by chance
+# nothing could tell a better market from a better selection.
+ROTATION_FRESH: Final = ("FRESH", "COMPARISON", "FRESH", "FRESH", "REWATCH", "FRESH")
+
+POLICIES: Final[Mapping[str, WatchPolicy]] = {
+    p.key: p
+    for p in (
+        WatchPolicy("REFILL", "Freie Plätze nachbesetzen", refill_after=90, max_refills=3),
+        WatchPolicy(
+            "EFFICIENT", "Nachbesetzen, nachrichtenlastige Märkte früh beenden",
+            refill_after=90, max_refills=3, yield_messages=150, yield_share=0.05,
+            extend_trades=10, rotation=ROTATION_FRESH, margin_bytes=16_000,
+        ),
+    )
+}  # fmt: skip
+
+__all__ = ["POLICIES", "ROTATION_FRESH", "WatchPolicy", "ends_early", "goes_on"]
