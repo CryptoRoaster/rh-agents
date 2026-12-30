@@ -474,6 +474,87 @@ export interface Procedure {
   decided: Range;
   credits: Range;
   credits_per_decided: number | null;
+  at_least_300: Range;
+  executable: Range;
+  executable_per_1000: number | null;
+}
+export interface WindowSet {
+  state: string;
+  strategies: Record<
+    string,
+    { signals: number; lengths: Record<string, Record<string, number>> }
+  >;
+}
+export interface StageRow {
+  strategy: StrategyId;
+  class: string;
+  signals: number;
+  within: Record<string, number | null>;
+  total: Quantiles;
+  steps: Record<string, { p50: number | null; unknown_share: number | null }>;
+}
+export interface StageSet {
+  state: string;
+  names: Record<string, string>;
+  unknown: Record<string, string | null>;
+  rows: StageRow[];
+}
+export interface EvidenceReport {
+  at: string;
+  day: {
+    state: string;
+    from: string;
+    until: string;
+    pauses: { state: string; seconds?: Record<string, number> };
+    limits: {
+      names: Record<string, string>;
+      rows: Record<string, { pauses: number; seconds: number }>;
+    };
+    markets: { observed: number; by_class: Record<string, number> };
+    parallel: Record<string, number>;
+    candidates: {
+      rows: Record<
+        string,
+        { signals: number; markets: number; per_1000: number | null }
+      >;
+      late_share: number | null;
+      reconstructed_share: number | null;
+    };
+    per_credit: Record<string, number | null>;
+    credits: { in_window: number | null };
+  };
+  windows: {
+    states: Record<string, string>;
+    markets: Record<string, number>;
+    markets_seen: number;
+    operated: WindowSet;
+    fast: WindowSet;
+    fast_with_running_proofs: WindowSet;
+  };
+  stages: { operated: StageSet; fast: StageSet };
+  reach: {
+    reasons: Record<string, string>;
+    rows: Record<string, Record<string, Record<string, number>>>;
+    operated: { all: number; compared: number; left_out: number };
+  };
+  safety: {
+    operated: {
+      state: string;
+      signals: number;
+      readings: number;
+      used_by_a_signal: number;
+      by_signal: Record<string, number>;
+    };
+    orders: {
+      order: string;
+      name: string;
+      credits: number;
+      signals: number;
+      before: number;
+      in_time: number;
+    }[];
+  };
+  dollar: { state: string; dollar_markets: number; pairs: number };
 }
 export interface Efficiency {
   hours: number;
@@ -522,6 +603,7 @@ export interface Efficiency {
       }
     >;
   }>;
+  evidence: Part<EvidenceReport>;
 }
 
 // --- operation, budget, backup ----------------------------------------------------------------

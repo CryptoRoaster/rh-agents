@@ -24,6 +24,7 @@ import {
   type Settled,
   type Tab,
   type Tally,
+  type Timing,
 } from "@/lib/signals";
 import { Segments } from "../strategy/parts";
 import { Course } from "./charts";
@@ -238,6 +239,81 @@ function settledText(result: Settled): string {
   return `nicht belegt: ${result.reason ?? "kein Kurs"}`;
 }
 
+const REACHABLE = {
+  YES: "Ja",
+  NO: "Nein",
+  UNKNOWN: "Unbekannt",
+} as const;
+
+// The way of the signal up to its first decision, and whether an entry was possible.
+function TimingCard({ timing }: { timing: Timing }) {
+  const left = timing.left_when_stored;
+  return (
+    <Card title="Zeitlicher Ablauf">
+      <p>
+        {timing.labels.map((label) => (
+          <span
+            key={label.key}
+            className="si-badge"
+            data-kind={label.key === "IN_TIME" ? "ok" : "later"}
+          >
+            {label.text}
+          </span>
+        ))}
+      </p>
+      <Row label="Ereignis auf der Kette">{exact(timing.event_at)}</Row>
+      <Row label="Empfangen">{exact(timing.received_at)}</Row>
+      <Row label="Erkannt">{exact(timing.detected_at)}</Row>
+      <Row label="Entscheidung gespeichert">{exact(timing.stored_at)}</Row>
+      <Row label="Im Dashboard sichtbar">
+        {timing.visible_at ? exact(timing.visible_at) : "nicht aufgezeichnet"}
+      </Row>
+      <Row label="Restgültigkeit bei Speicherung">
+        {left === null
+          ? "unbekannt"
+          : left < 0
+            ? `keine, seit ${span(-left)} abgelaufen`
+            : span(left)}
+      </Row>
+      {timing.proofs.map((proof) => (
+        <Row key={proof.name} label={proof.name}>
+          <StatusBadge
+            status={proof.status}
+            text={SECURITY[proof.status] ?? proof.status}
+          />
+        </Row>
+      ))}
+      <Row label={`Modellierter Einstieg (Empfang + ${timing.delay} s)`}>
+        {exact(timing.modelled_entry_at)}
+      </Row>
+      <Row label={`Frühester Einstieg (Speicherung + ${timing.delay} s)`}>
+        {exact(timing.earliest_entry_at)}
+      </Row>
+      <Row label="Einstieg erreichbar">
+        {REACHABLE[timing.reachable]}
+        {timing.reasons.length ? ` (${timing.reasons.join("; ")})` : ""}
+      </Row>
+      {timing.slowest ? (
+        <Row label="Längster Abschnitt">
+          {timing.slowest.text}: {span(timing.slowest.seconds)}
+        </Row>
+      ) : null}
+    </Card>
+  );
+}
+
+const exact = (value: string | null) =>
+  value === null
+    ? "unbekannt"
+    : new Date(value).toLocaleString("de-DE", {
+        timeZone: "Europe/Berlin",
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+
 function OverviewTab({ detail, nav }: { detail: Detail; nav: Nav }) {
   const { signal, candidate, outcome, plan } = detail;
   const primary = outcome?.primary;
@@ -301,6 +377,7 @@ function OverviewTab({ detail, nav }: { detail: Detail; nav: Nav }) {
           Alle Signale der Strategie {signal.strategy}
         </button>
       </Card>
+      {detail.timing ? <TimingCard timing={detail.timing} /> : null}
       <Card title="Kurs vor und nach dem Signal">
         <Course
           before={detail.price_before}

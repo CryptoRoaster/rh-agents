@@ -1101,6 +1101,48 @@
     }
   },
   "detail": {
+    "timing": {
+      "event_at": "2026-12-29T06:02:01+00:00",
+      "received_at": "2026-12-29T06:02:01.592237+00:00",
+      "detected_at": "2026-12-29T10:19:55.811538+00:00",
+      "decided_at": "2026-12-29T06:02:04.592237+00:00",
+      "stored_at": "2026-12-29T10:19:55.811538+00:00",
+      "visible_at": null,
+      "valid_until": "2026-12-29T06:04:01+00:00",
+      "left_when_stored": -15354.8,
+      "delay": 30,
+      "earliest_entry_at": "2026-12-29T10:20:25.811538+00:00",
+      "reachable": "NO",
+      "reasons": [
+        "Entscheidung nach Ablauf gespeichert",
+        "Einstieg nach Ablauf der Gültigkeit"
+      ],
+      "labels": [
+        {
+          "key": "TOO_LATE",
+          "text": "verspätet erkannt"
+        }
+      ],
+      "slowest": {
+        "text": "vom Empfang bis zur Erkennung (Takt der Auswertung)",
+        "seconds": 15474.2
+      },
+      "modelled_entry_at": "2026-12-29T06:02:31.592237+00:00",
+      "proofs": [
+        {
+          "name": "Sicherheitsnachweis",
+          "status": "PASS",
+          "reason": null,
+          "at": "2026-12-29T05:58:00+00:00"
+        },
+        {
+          "name": "Fenster vor dem Signal",
+          "status": "UNKNOWN",
+          "reason": null,
+          "at": null
+        }
+      ]
+    },
     "available": true,
     "signal": {
       "key": "9da7d9ae5417e70413ec8081fb04187bb079455efebbb41f56c4ab0c3b955235",

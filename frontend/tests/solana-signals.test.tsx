@@ -546,6 +546,26 @@ describe("Signaldetail", () => {
     );
   });
 
+  it("sagt, wann das Signal vorlag und ob ein Einstieg erreichbar war", async () => {
+    open();
+    const card = (await screen.findByText("Zeitlicher Ablauf")).closest(
+      ".sr-box",
+    )! as HTMLElement;
+    const text = card.textContent ?? "";
+    expect(text).toContain("verspätet erkannt");
+    expect(text).toContain("nicht aufgezeichnet"); // when a page showed it
+    expect(text).toMatch(/Einstieg erreichbar\s*Nein \(/);
+    expect(text).toMatch(/keine, seit .* abgelaufen/);
+    expect(text).toMatch(/Fenster vor dem Signal\s*Nicht geprüft/);
+  });
+
+  it("zeigt ohne Zeitangaben keinen erfundenen Ablauf", async () => {
+    answers.detail = { ...DATA.detail, timing: null };
+    open();
+    await screen.findByText("Entscheidung");
+    expect(screen.queryByText("Zeitlicher Ablauf")).toBeNull();
+  });
+
   it("hat vier Reiter mit Pfeiltasten", async () => {
     open();
     const tabs = await screen.findAllByRole("tab", { hidden: true });

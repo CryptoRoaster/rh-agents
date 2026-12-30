@@ -683,8 +683,33 @@ export interface Horizon {
   worst?: number;
 }
 
+export interface Timing {
+  event_at: string | null;
+  received_at: string | null;
+  detected_at: string | null;
+  decided_at: string | null;
+  stored_at: string | null;
+  visible_at: string | null;
+  valid_until: string | null;
+  left_when_stored: number | null;
+  delay: number;
+  modelled_entry_at: string | null;
+  earliest_entry_at: string | null;
+  reachable: "YES" | "NO" | "UNKNOWN";
+  reasons: string[];
+  labels: { key: string; text: string }[];
+  slowest: { text: string; seconds: number } | null;
+  proofs: {
+    name: string;
+    status: string;
+    reason: string | null;
+    at: string | null;
+  }[];
+}
+
 export interface Detail {
   signal: Item;
+  timing?: Timing | null;
   computed_at: string;
   rules_version: string;
   price_before: [number, number][];

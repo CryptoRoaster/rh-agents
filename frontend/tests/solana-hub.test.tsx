@@ -584,7 +584,45 @@ describe("Effizienz", () => {
       await within(box).findByText(/^Simuliert, nicht gemessen/),
     ).toBeTruthy();
     expect(box.textContent).toContain("Außer dem Bestand läuft keine");
-    expect(box.textContent).toContain("60 %: nicht erreicht");
+    expect(box.textContent).toContain("80 %: nicht erreicht");
+  });
+
+  it("hält Gemessenes, Nachgespieltes und Simuliertes auseinander", async () => {
+    const box = await open();
+    const stages = (
+      await within(box).findByText(
+        "Vom Ereignis bis zur gespeicherten Entscheidung",
+      )
+    ).closest("details")!;
+    expect(stages.textContent).toContain("Betrieb gemessen");
+    const text = box.textContent ?? "";
+    expect(text).toContain("Schnelle Erkennung, nicht aktiv simuliert");
+    expect(text).toContain("Schnelle Erkennung nachgespielt");
+    expect(text).toContain("Ziele, keine Messwerte");
+  });
+
+  it("nennt die bindende Grenze und zählt Kandidaten je 1.000 Credits", async () => {
+    const box = await open();
+    const limits = (await within(box).findByText("Bindende Grenze")).closest(
+      "table",
+    )!;
+    expect(limits.textContent).toContain("stündliche Freigabe erschöpft");
+    const rows = within(box)
+      .getByText("vollständig und rechtzeitig")
+      .closest("tr")!;
+    expect(rows.textContent).toMatch(/0\s*0\s*0$/);
+  });
+
+  it("zeigt ohne Bericht keine Nachweise und bietet nichts zum Schalten an", async () => {
+    data.efficiency.evidence = {
+      available: false,
+      reason: "NO_SIMULATION_REPORT",
+    };
+    const box = await open();
+    await within(box).findByText("Datenqualität und Nachweise");
+    expect(within(box).queryByText("Sicherheitslesungen")).toBeNull();
+    for (const button of within(box).queryAllByRole("button"))
+      expect(button.textContent).toMatch(/^\d+ (h|Tage?)$/);
   });
 
   it("zeigt ohne Bericht keine Ersatzwerte und fragt 30 Tage an", async () => {

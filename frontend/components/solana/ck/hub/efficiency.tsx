@@ -13,6 +13,7 @@ import {
 } from "@/lib/intelligence";
 import { Segments } from "../strategy/parts";
 import { StrategyMark, useLive } from "../signals/parts";
+import { Evidence } from "./evidence";
 import { Section } from "./operations";
 import { Meter, Shown, Source } from "./parts";
 
@@ -68,6 +69,10 @@ export function EfficiencyBox() {
                   <Signals rows={part.rows} classes={part.classes} />
                 )
               }
+            </Source>
+            <h3>Datenqualität und Nachweise</h3>
+            <Source part={data.evidence} what="Bericht">
+              {(part) => <Evidence data={part} />}
             </Source>
             <h3>Verfahrensvergleich</h3>
             <Source part={data.simulation} what="Simulation">
@@ -296,7 +301,9 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
         Simuliert, nicht gemessen: ein Tag mit unverändertem Budget, gezogen aus
         der Aufzeichnung vom {dayTime(data.evaluation.from)} bis{" "}
         {dayTime(data.evaluation.until)} Uhr. Außer dem Bestand läuft keine
-        dieser Regeln.
+        dieser Regeln. Zeitlich noch möglich heißt: 30 Sekunden nach der
+        Speicherung lief die Gültigkeit noch und der Markt wurde weiter
+        beobachtet. Kurs und Sicherheit sind dabei nicht geprüft.
       </p>
       <div className="ck-table-wrap ck-stacked">
         <table>
@@ -314,6 +321,12 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
               </th>
               <th scope="col" className="ck-num">
                 Rechtzeitig entschieden
+              </th>
+              <th scope="col" className="ck-num">
+                Beobachtungen ab fünf Minuten
+              </th>
+              <th scope="col" className="ck-num">
+                Zeitlich noch möglich
               </th>
               <th scope="col" className="ck-num">
                 Credits
@@ -350,6 +363,20 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
                       : `${one(row.credits_per_decided)} Credits je Fall`}
                   </small>
                 </td>
+                <td
+                  data-label="Beobachtungen ab fünf Minuten"
+                  className="ck-num"
+                >
+                  {one(row.at_least_300.mean)}
+                </td>
+                <td data-label="Zeitlich noch möglich" className="ck-num">
+                  {num(Math.round(row.executable.mean))}
+                  <small>
+                    {row.executable_per_1000 === null
+                      ? "je 1.000 Credits nicht bestimmbar"
+                      : `${one(row.executable_per_1000)} je 1.000 Credits`}
+                  </small>
+                </td>
                 <td data-label="Credits" className="ck-num">
                   {num(row.credits.mean)}
                 </td>
@@ -361,7 +388,7 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
       <p className="sr-muted">
         Die Simulation überschätzt den Bestand um den Faktor{" "}
         {data.optimism.toLocaleString("de-DE", { maximumFractionDigits: 2 })}.
-        Danach gekürzte Zielstufen der Zeitabdeckung:{" "}
+        Danach gekürzte Zielstufen der Zeitabdeckung (Ziele, keine Messwerte):{" "}
         {data.targets
           .map(
             (goal) =>
