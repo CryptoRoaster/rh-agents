@@ -29,6 +29,7 @@ from src.solana.providerbudget.ledger import (
     SharedBudget,
 )
 from src.solana.wallets import discovery as dc
+from src.solana.wallets.dayplan import Pacing, allowance, next_release
 
 if TYPE_CHECKING:
     from src.solana.wallets.enrichseries import Controller
@@ -65,8 +66,10 @@ def discovery_caps(
     approval_used: int,
     series_used: int,
     now: datetime,
+    paced: int | None = None,
 ) -> dict[str, int]:
-    """What the discovery may still reserve now, by cap (the smallest binds)."""
+    """What the discovery may still reserve now, by cap (the smallest binds). `paced`:
+    the release of another plan; every other cap stands beside it."""
     plan = status["plan"]
     day, month = now.strftime("%Y-%m-%d"), now.strftime("%Y-%m")
     used = {(str(c["kind"]), str(c["key"])): int(c["reserved_used"]) for c in status["counters"]}
@@ -81,7 +84,8 @@ def discovery_caps(
         else {"SERIES_DISCOVERY_TOTAL": int(terms["total_credit_limit"]) - series_used}
     )
     caps = {
-        "PACED": dc.paced_allowance(day_cap, now) - approval_used,
+        "PACED": (dc.paced_allowance(day_cap, now) if paced is None else min(paced, day_cap))
+        - approval_used,
         "SERIES_DISCOVERY_DAY": day_cap - approval_used,
         **total,
         "CONSUMER_DAY": (0 if share is None else int(share))
@@ -101,8 +105,11 @@ def discovery_caps(
 class DiscoveryLedger:
     """The discovery's reservations under the controller's series."""
 
-    def __init__(self, controller: "Controller") -> None:
+    def __init__(self, controller: "Controller", pacing: Pacing | None = None) -> None:
         self.controller = controller
+        # None in the running operation: the hourly shares of `paced_allowance`.
+        self.pacing = pacing
+        self._last_start: datetime | None = None
         self.last_refusal: str | None = None
         self.binding: str | None = None
         self._opened_at: dict[str, datetime] = {}
@@ -180,6 +187,22 @@ class DiscoveryLedger:
             return None
         return approval_id
 
+    def _released(self, used: int, credits: int, now: datetime) -> int | None:
+        if self.pacing is None:
+            return None
+        limit = int(self._terms()["day_credit_limit"])
+        return allowance(
+            self.pacing, limit, now, used=used, cost=credits, last_start=self._last_start
+        )
+
+    @property
+    def recheck_seconds(self) -> float | None:
+        """How long a refused gate waits; None: the discovery's own interval."""
+        if self.pacing is None:
+            return None
+        now = self.controller.clock()
+        return max(1.0, (next_release(self.pacing, now) - now).total_seconds())
+
     async def reserve_session(self, credits: int) -> Any | None:
         from src.solana.wallets.enrichseries import (
             DISCOVERY_DAY_PATTERN,
@@ -228,6 +251,7 @@ class DiscoveryLedger:
                 approval_used=day_used,
                 series_used=sum(used.get(("APPROVAL", str(r["approval_id"])), 0) for r in days),
                 now=now,
+                paced=self._released(day_used, credits, now),
             )
             self.binding = min(caps, key=lambda key: caps[key])
             if caps[self.binding] < credits:
@@ -247,7 +271,7 @@ class DiscoveryLedger:
         except BudgetRefused as refused:
             self.last_refusal = refused.code
             return None
-        self.last_refusal = None
+        self.last_refusal, self._last_start = None, now
         self._opened_at[str(reservation.id)] = now
         # Counted when reserved, not when the connection ends: the day's
         # reserved credits on the dashboard include the running session.
