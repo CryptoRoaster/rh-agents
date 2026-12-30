@@ -295,7 +295,8 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
       <p>
         Simuliert, nicht gemessen: ein Tag mit unverändertem Budget, gezogen aus
         der Aufzeichnung vom {dayTime(data.evaluation.from)} bis{" "}
-        {dayTime(data.evaluation.until)} Uhr. Keine dieser Regeln läuft.
+        {dayTime(data.evaluation.until)} Uhr. Außer dem Bestand läuft keine
+        dieser Regeln.
       </p>
       <div className="ck-table-wrap ck-stacked">
         <table>

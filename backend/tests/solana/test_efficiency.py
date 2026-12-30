@@ -14,6 +14,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -39,10 +40,22 @@ from src.solana.efficiency.observation import Course, Pause, Watched
 from src.solana.efficiency.timing import Basis, Case, Class
 from src.solana.signals import runner, sources
 from src.solana.signals.contracts import State
+from src.solana.signals.marketport import Book
 from src.solana.wallets import dayplan, watchpolicy
 from src.solana.wallets import discovery as dc
 from src.solana.wallets import sql as t
-from tests.solana.signal_support import consensus_market, reading
+from src.solana.wallets.exits.evidence import Watch as exits_watch
+from tests.solana.signal_support import (
+    MINT,
+    SOL,
+    consensus_market,
+    deep_start,
+    filler,
+    reading,
+    recorded,
+    subject,
+    wallet,
+)
 from tests.solana.test_intelligence_hub import BASE, client, real
 from tests.solana.test_market_intelligence import (
     OTHER,
@@ -378,14 +391,17 @@ def traces(count: int = 30, **kw: Any) -> list[scenarios.Trace]:
     ]  # fmt: skip
 
 
+PRICES = scenarios.Prices(552.0, 3_363.0)
+
+
 def test_every_scenario_keeps_the_day_and_repeats_itself() -> None:
     pool = scenarios.grouped(traces())
     named = scenarios.scenarios(watchpolicy.POLICIES["EFFICIENT"], disconnects=0.5)
     assert set(named) >= {"S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S9", "S10", "S14", "S15"}
     for _, setup in named.values():
-        found = scenarios.run(pool, setup, 744.0, days=2)
+        found = scenarios.run(pool, setup, PRICES, days=2)
         assert found["worst_case_credits"] <= scenarios.DAY_CREDITS
-        assert found == scenarios.run(pool, setup, 744.0, days=2)
+        assert found == scenarios.run(pool, setup, PRICES, days=2)
         assert setup.cost == dc.estimated_credits(setup.session_bytes)  # the whole maximum
 
 
@@ -423,7 +439,7 @@ def test_a_target_needs_the_lower_end_after_the_known_optimism() -> None:
 
 def test_parameters_come_from_the_earlier_half_only() -> None:
     pool = [(at(n * 60), x) for n, x in enumerate(sorted(traces(60), key=lambda x: x.mint[-1]))]
-    found = report.simulation(pool, 744.0, days=2, workers=1)
+    found = report.simulation(pool, PRICES, days=2, workers=1)
     assert found["tuning"]["until"] == found["evaluation"]["from"]
     assert found["chosen"]["active"] is False and found["validation"] is None
 
@@ -480,7 +496,7 @@ class ListFeed:
         self.mints, self.fail, self.loads = list(mints), False, list[str]()
 
     async def changes(self, since: datetime) -> tuple[list[detect.Change], datetime]:
-        return [detect.Change(m, (1,)) for m in self.mints], NOW
+        return [detect.Change(m, frozenset({1})) for m in self.mints], NOW
 
     async def load(self, mint: str) -> sources.Loaded:
         self.loads.append(mint)
@@ -557,7 +573,293 @@ async def test_a_stopped_source_never_stops_the_loop() -> None:
     assert run.counts["poll_failed:ConnectionError"] >= 1
 
 
+LAST = max(r["event_time"] for r in consensus_market())
+# A deep market in which three independent wallets buy: with a good reading B is a signal.
+DEEP = recorded(
+    [
+        *deep_start(-7_300), *filler(-7_000, 0),
+        *((wallet(n), "BUY", SOL, s) for n, s in ((1, 30.0), (2, 45.0), (3, 60.0))),
+    ]
+)  # fmt: skip
+END = DEEP[-1]["event_time"]
+GOOD = reading(20, creator_among_top=True)
+
+
+class OneMarket:
+    """A feed whose rows a test changes by hand; every poll brings news."""
+
+    def __init__(self, readings: Sequence[Any], **kw: Any) -> None:
+        self.kw, self.polls = kw, 0
+        self.show(readings)
+
+    def show(self, readings: Sequence[Any]) -> None:
+        one = subject(DEEP, **self.kw)
+        self.loaded = sources.Loaded(
+            {MINT: one}, {}, {MINT: list(readings)}, Book("UNAVAILABLE"), {MINT: 0}, set()
+        )
+
+    async def changes(self, since: datetime) -> tuple[list[detect.Change], datetime]:
+        self.polls += 1
+        return [detect.Change(MINT, frozenset({self.polls}))], since + detect.OVERLAP
+
+    async def load(self, mint: str) -> sources.Loaded:
+        return self.loaded
+
+
+async def look(run: detect.Detector) -> None:
+    await run.poll()
+    await run.step()
+
+
+async def test_a_signal_read_or_stored_after_its_end_is_none() -> None:
+    clock, sink = Clock(END + timedelta(minutes=14)), detect.MemorySink()
+    await look(detect.Detector(OneMarket([GOOD]), sink, clock.now, clock))
+    late = [d for d in sink.found.values() if clock.now > d.valid_until]
+    assert late and all(d.state is not State.PAPER_SIGNAL for d in sink.found.values())
+    assert any(detect.OVER in str(d.decisions[-1].reason) for d in late)
+
+    class Slow(detect.MemorySink):
+        async def put(self, detection: detect.Detection) -> bool:
+            clock.now += timedelta(hours=1)
+            return await super().put(detection)
+
+    clock.now, slow = END + timedelta(seconds=2), Slow()
+    run = detect.Detector(OneMarket([GOOD]), slow, clock.now, clock)
+    await look(run)
+    assert run.counts["expired_while_stored"] >= 1
+    assert all(d.state is not State.PAPER_SIGNAL for d in slow.found.values())
+
+
+async def test_a_waiting_signal_survives_a_restart() -> None:
+    clock, sink, feed = Clock(END + timedelta(seconds=2)), detect.MemorySink(), OneMarket([])
+    first = detect.Detector(feed, sink, clock.now, clock)
+    await look(first)
+    assert first.waiting
+    again = detect.Detector(feed, sink, clock.now, clock)
+    await again.resume()
+    assert set(again.waiting) == set(first.waiting)
+    feed.show([replace(GOOD, known_at=END + timedelta(seconds=10))])
+    clock.now = END + timedelta(seconds=12)
+    await look(again)
+    assert any(d.state is State.PAPER_SIGNAL for d in sink.found.values())
+    clock.now += timedelta(hours=1)
+    await again.expire()
+    assert not again.waiting and not await sink.open()
+
+
+async def test_a_reading_with_an_older_stamp_is_still_news() -> None:
+    clock, sink, feed = Clock(END + timedelta(seconds=2)), detect.MemorySink(), OneMarket([])
+    run = detect.Detector(feed, sink, clock.now, clock)
+    await look(run)
+    before = {k: list(d.decisions) for k, d in sink.found.items()}
+    feed.show([replace(GOOD, known_at=END - timedelta(seconds=0.5))])
+    clock.now = END + timedelta(seconds=4)
+    await look(run)
+    changed = [d for k, d in sink.found.items() if len(d.decisions) > len(before[k])]
+    assert changed
+    for d in changed:
+        assert d.decisions[: len(before[d.key])] == before[d.key]  # nothing is rewritten
+        assert d.decided_at is not None and d.decided_at >= clock.now
+    count = run.counts["decided_again"]
+    await look(run)
+    assert run.counts["decided_again"] == count  # the same answer is not stored again
+
+
+async def test_the_proof_of_sight_is_the_read_not_the_place_in_the_queue() -> None:
+    rows = DEEP
+    known = {
+        (r["signature"], int(r["event_index"])): r["event_time"] + timedelta(seconds=1)
+        for r in rows
+    }
+    clock, sink = Clock(END - timedelta(seconds=5)), detect.MemorySink()
+    run = detect.Detector(OneMarket([], known=known), sink, clock.now, clock)
+    await run.poll()
+    clock.now = END + timedelta(seconds=3)
+    await look(run)
+    assert sink.found and all(d.seen_at >= d.received_at for d in sink.found.values())
+
+
+async def test_a_slow_poll_still_leaves_every_round_one_market() -> None:
+    class Slow(OneMarket):
+        async def changes(self, since: datetime) -> tuple[list[detect.Change], datetime]:
+            await asyncio.sleep(0.03)
+            return await super().changes(since)
+
+    run, stop = detect.Detector(Slow([]), detect.MemorySink(), END), asyncio.Event()
+    task = asyncio.create_task(run.run(stop, poll_seconds=0.02))
+    await asyncio.sleep(0.5)
+    stop.set()
+    await asyncio.wait_for(task, 10)
+    assert run.counts["markets"] >= 1
+
+
+async def test_one_end_that_cannot_be_stored_keeps_no_other_waiting() -> None:
+    class Bad(detect.MemorySink):
+        bad = ""
+
+        async def update(self, detection: detect.Detection) -> None:
+            if detection.key == self.bad:
+                raise ValueError("refused")
+            await super().update(detection)
+
+    clock, sink = Clock(END + timedelta(seconds=2)), Bad()
+    run = detect.Detector(OneMarket([]), sink, clock.now, clock)
+    await look(run)
+    bad, *others = run.waiting
+    assert others
+    sink.bad = bad
+    clock.now += timedelta(hours=1)
+    await run.expire()
+    assert set(run.waiting) == {bad} and run.counts["expire_failed:ValueError"] == 1
+
+
+def test_triggers_group_by_the_hints_the_research_would_use_then() -> None:
+    ended = detect.Known("SAME_FUNDER", ("a", "b"), at(0), at(100))
+    current = detect.Known("SAME_FUNDER", ("c", "d"), at(0))
+    later = detect.Known("SAME_FUNDER", ("e", "f"), at(500))
+    own = detect.Known("CREATOR_SELF_TRADE", ("g", "h"), at(0))
+    hinted = detect.research_groups([ended, current, later, own], at(200)).hinted
+    assert hinted == {"c", "d"}
+    assert detect.research_groups([ended], at(50)).hinted == {"a", "b"}
+
+
+async def test_a_row_committed_late_is_news_though_count_and_newest_stay(
+    pair: Pair,  # noqa: F811
+) -> None:
+    rows = consensus_market()[-3:]
+    await _seed(pair.source, rows)
+    first, second, third = (r["signature"] for r in rows)
+
+    async def stamp(signature: str, seconds: float) -> None:
+        async with pair.source.begin() as session:
+            await session.execute(
+                update(t.trades)
+                .where(t.trades.c.signature == signature)
+                .values(imported_at=LAST + timedelta(seconds=seconds), event_time=LAST)
+            )
+
+    await stamp(first, 0)
+    await stamp(second, 60)
+    await stamp(third, -90_000)  # not there yet
+    clock = Clock(LAST + timedelta(seconds=61))
+    run = detect.Detector(detect.DatabaseFeed(pair.source), detect.MemorySink(), LAST, clock)
+    assert await run.poll() == 1
+    run.queue.clear()
+    await stamp(third, 59)
+    run.mark = LAST + timedelta(seconds=121)  # moved on by another market
+    clock.now = LAST + timedelta(seconds=122)
+    assert await run.poll() == 1
+
+
+# -------------------------------------------------------------- measurement, its edges
+
+
+def seen_with(connections: list[dict[str, Any]], *watched: observation.Watched) -> load.Observed:
+    return load.Observed(at(0), [load.Watch(w, 10, None) for w in watched], {}, connections)
+
+
+def link(start: int, end: int, outcome: str = "SESSION_BYTES") -> dict[str, Any]:
+    return {"start": at(start), "end": at(end), "outcome": outcome, "reserved": 41}
+
+
+def test_a_window_that_opens_or_stays_without_a_connection_is_a_pause() -> None:
+    one = baseline.pauses(seen_with([link(-600, -60), link(2_400, 3_600)]), at(0), at(3_600))
+    assert one["seconds"] == {"BUDGET": 2_400} and one["longest_seconds"] == 2_400
+    assert one["outcomes"] == {"SESSION_BYTES": 1}  # the one before it is not of this window
+    none = baseline.pauses(seen_with([link(-600, -60)]), at(0), at(3_600))
+    assert none["seconds"] == {"BUDGET": 3_600} and none["outcomes"] == {}
+
+
+def test_a_ratio_takes_only_the_part_inside_the_window() -> None:
+    watched = observation.Watched("a", at(-600), at(600), "QUIET", 1)
+    found = baseline.efficiency(seen_with([link(-600, 600)], watched), [], at(0), at(3_600))
+    assert found["credits"]["reserved"] == 0 and found["credits"]["in_window"] == 20.5
+    assert found["credits_per"]["market_hour"]["value"] == 123.0  # 20.5 credits, 600 seconds
+
+
+def test_the_start_of_the_service_is_not_the_first_signal_of_the_window() -> None:
+    one = study.Signal("k", "D", "m", at(10), at(11), at(40), at(40), {}, True)
+    found = baseline.latencies([one], at(0), at(100), at(-5_000))["D"]
+    assert (found["live"], found["in_time"], found["before_operation"]) == (1, 1, 0)
+    assert baseline.latencies([one], at(0), at(100), at(30))["D"]["before_operation"] == 1
+    assert baseline.latencies([one], at(0), at(100), None)["D"]["live"] == 0
+
+
+def test_a_trade_and_another_message_have_their_own_price() -> None:
+    links, watched = [], []
+    for n, (plain, trades) in enumerate([(3_000, 100), (1_000, 430), (2_000, 265)] * 4):
+        links.append(link(n * 1_000, n * 1_000 + 900))
+        span = observation.Watched(f"m{n}", at(n * 1_000 + 1), at(n * 1_000 + 900), "X", trades)
+        watched.append(load.Watch(span, plain + trades, None))
+    whole = load.Observed(at(0), watched, {}, links)
+    prices = load.byte_prices(whole, 2_000_000)
+    assert prices is not None and 500 < prices.plain < 620 and 3_000 < prices.trade < 3_600
+    few = load.Observed(at(0), watched[:3], {}, links[:3])
+    assert load.byte_prices(few, 2_000_000) is None
+
+
+def test_markets_with_many_trades_use_a_connection_up_sooner() -> None:
+    def day(count: int) -> scenarios.Day:
+        own = tuple(300.0 * n / count for n in range(count))
+        pool = scenarios.grouped(
+            [
+                scenarios.Trace(kind, 300.0, 200, own, own, (), mint=f"{kind}{n}")
+                for kind in scenarios.CLASSES for n in range(20)
+            ]
+        )  # fmt: skip
+        return scenarios.simulate_day(pool, scenarios.Setup(), PRICES, 1)
+
+    assert day(150).connected < 0.6 * day(5).connected
+
+
+def test_a_signal_from_before_the_service_weighs_its_measured_share() -> None:
+    watched = [observation.Watched("m", at(n * 1_000), at(n * 1_000 + 300)) for n in range(5)]
+    own = [
+        study.Signal(
+            str(n), "D", "m", at(n * 1_000 + 10), at(n * 1_000 + 11), at(n * 1_000 + 20),
+            at(n * 1_000 + (20 if n % 2 else 900)), {}, True,
+        )
+        for n in range(5)
+    ]  # fmt: skip
+    found = load.traces(seen_with([], *watched), own, {}, {s.key: s for s in own}, at(1_000))
+    assert [x.signals[0].timely_now for _, x in found] == [0.5, 1.0, 0.0, 1.0, 0.0]
+
+
+def test_a_flooded_market_rests_as_long_as_after_a_storm() -> None:
+    def rest(end: str) -> Any:
+        return dc.after_watch(end, watches=1, new_traders=1, trades=0, now=NOW)
+
+    assert rest("LOW_YIELD")[2] == rest("STORM_CAP")[2] and rest("LOW_YIELD")[1] == "LOW_YIELD"
+
+
 # -------------------------------------------------------------------- replay, loaders
+
+
+async def test_a_replay_knows_no_creator_and_no_watch_before_its_row(
+    pair: Pair,  # noqa: F811
+) -> None:
+    now = LAST + timedelta(seconds=1)
+    await arrive(pair.source, now)
+    rec = await replay.record(pair.source, LAST - timedelta(days=1), now, fixture=True)
+    (mint,) = rec.mints
+    row = SimpleNamespace(
+        mint=mint, launched_at=LAST - timedelta(hours=1), creator_address="late",
+        launched_at_basis="X", first_known_at=now, updated_at=now + timedelta(hours=1),
+    )  # fmt: skip
+    row._mapping = dict(vars(row))
+    watched = exits_watch(LAST - timedelta(seconds=60), LAST, "QUIET")
+    rec = replace(
+        rec, launches={mint: row}, written={("watch", mint, watched.start): now},
+        batch=replace(rec.batch, watches={mint: [watched]}),
+    )  # fmt: skip
+    view = replay.View(rec, mint)
+    early, whole = view.at(now).subjects[mint], view.at(None).subjects[mint]
+    assert early.tape.creator is None and whole.tape.creator == "late"
+    assert view._launch(now - timedelta(seconds=5)) is None
+    assert early.launched_at == row.launched_at
+    assert len(view.at(now).subjects[mint].evidence.watches) == 1
+    view.stamps = [x - timedelta(seconds=1) for x in view.stamps]  # the trades came earlier
+    assert not view.at(now - timedelta(seconds=0.5)).subjects[mint].evidence.watches
 
 
 async def test_a_replay_sees_no_row_before_it_was_written(pair: Pair) -> None:  # noqa: F811

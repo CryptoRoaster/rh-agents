@@ -583,7 +583,7 @@ describe("Effizienz", () => {
     expect(
       await within(box).findByText(/^Simuliert, nicht gemessen/),
     ).toBeTruthy();
-    expect(box.textContent).toContain("Keine dieser Regeln läuft");
+    expect(box.textContent).toContain("Außer dem Bestand läuft keine");
     expect(box.textContent).toContain("60 %: nicht erreicht");
   });
 

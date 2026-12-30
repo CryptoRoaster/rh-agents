@@ -397,6 +397,8 @@ export const WATCH_END: Record<string, string> = {
   CONNECTION_ENDED: "Verbindung beendet",
   STORM_CAP: "Mengengrenze erreicht",
   FIRST_LOOK_DONE: "erster Blick beendet",
+  LOW_YIELD: "zu wenige Trades je Nachricht",
+  RUNNING: "läuft noch",
 };
 
 export interface Spread {
