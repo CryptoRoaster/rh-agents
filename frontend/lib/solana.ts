@@ -1271,10 +1271,22 @@ export function solanaTarget(
   return url;
 }
 
-export async function readSolana<T>(path: string): Promise<T> {
-  const response = await fetch(`/api/solana/${path}`, { cache: "no-store" });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return (await response.json()) as T;
+const underway = new Map<string, Promise<unknown>>();
+
+/** Reads one route. Parts of a page that ask the same at the same time share the
+ *  answer; a finished one is never kept, so the next question reads again. */
+export function readSolana<T>(path: string): Promise<T> {
+  const running = underway.get(path);
+  if (running) return running as Promise<T>;
+  const read = (async () => {
+    const response = await fetch(`/api/solana/${path}`, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return (await response.json()) as T;
+  })().finally(() => {
+    if (underway.get(path) === read) underway.delete(path);
+  });
+  underway.set(path, read);
+  return read;
 }
 
 export function launchesPath(

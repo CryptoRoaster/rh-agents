@@ -229,7 +229,8 @@ Other loads, on the 100,000 store:
 
 | Load | Result |
 | --- | --- |
-| First visible view, production build, browser cache off | 0.1 to 0.35 s on all six pages; all data after 0.2 to 0.5 s, on the wallet page 3.9 s (its older routes; measured while ten test runs used the machine) |
+| First visible view, production build, browser cache off, median of three | 0.1 to 0.35 s on all six pages; all data after 0.1 to 0.45 s, on the wallet page 2.0 s |
+| The same wallet page before | 3.5 s: four older routes take 0.2 to 0.7 s each on their own, and three of them were asked twice at once. Parts of a page now share one read in flight; the routes themselves were left as they are |
 | 20 pages at once, 200 requests | all answered in 0.6 s, each route computed once; median 0.3 s |
 | Signal store missing | every route answers; the other areas stay complete |
 | Signal store 6 s late | every answer comes within 5 s, below the 8 s of the proxy; its parts say `TOO_SLOW`, the rest stays |

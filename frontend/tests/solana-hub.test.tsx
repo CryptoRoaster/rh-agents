@@ -21,7 +21,7 @@ import { FiveStrategies } from "@/components/solana/ck/hub/strategies";
 import { CockpitShell, MAIN } from "@/components/solana/ck/shell";
 import { hubPath, LIFECYCLE } from "@/lib/intelligence";
 import { STRATEGY } from "@/lib/signals";
-import { solanaTarget } from "@/lib/solana";
+import { readSolana, solanaTarget } from "@/lib/solana";
 import { SERIES } from "@/lib/strategy";
 import recorded from "./fixtures/hub.json";
 import signals from "./fixtures/signals.json";
@@ -91,6 +91,23 @@ afterEach(() => {
 
 const hrefs = (root: HTMLElement) =>
   [...root.querySelectorAll("a")].map((a) => a.getAttribute("href") ?? "");
+
+describe("Lesen", () => {
+  it("fragt Gleiches zur gleichen Zeit einmal, danach neu und nach einem Fehler wieder", async () => {
+    const both = await Promise.all([
+      readSolana("intelligence"),
+      readSolana("intelligence"),
+    ]);
+    expect(both[0]).toBe(both[1]);
+    expect(asked).toEqual(["/api/solana/intelligence"]);
+    await readSolana("intelligence");
+    expect(asked).toHaveLength(2);
+    broken.add("intelligence");
+    await expect(readSolana("intelligence")).rejects.toThrow("HTTP 503");
+    broken.clear();
+    await expect(readSolana("intelligence")).resolves.toBeTruthy();
+  });
+});
 
 describe("Durchlass", () => {
   it("lässt jede Route der Leitstelle durch und nichts daneben", () => {
