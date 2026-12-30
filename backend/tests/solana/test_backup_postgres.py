@@ -1,8 +1,10 @@
 """Local backups on a real server: one snapshot, its locks, and a complete restore.
 
-Runs when TEST_DATABASE_URL names a server over a Unix socket whose role may create
-databases, with that server's own tools at hand. The two source databases are made
-here and removed here; the restore uses a server of its own in a short directory.
+Runs when TEST_DATABASE_URL names a server over a Unix socket, with that server's own
+tools at hand. The two source databases are made here and removed here. Where the role
+may not create databases, as in CI, they live on a server of their own that is started
+and removed here, so nobody has to be given that right. The restore uses another server
+in a short directory.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import subprocess
 import tempfile
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
@@ -59,30 +62,79 @@ def short() -> Iterator[Path]:
     shutil.rmtree(path)
 
 
-@pytest.fixture
-async def bench(tmp_path: Path) -> AsyncIterator[Bench]:
+async def _role(base: URL) -> tuple[bool, int, str]:
+    admin = create_async_engine(base)
+    async with admin.connect() as connection:
+        found = await connection.execute(
+            text(
+                "SELECT rolcreatedb OR rolsuper, "
+                "current_setting('server_version_num')::int / 10000, rolname::text "
+                "FROM pg_roles WHERE rolname = current_user"
+            )
+        )
+        may, major, user = found.one()
+    await admin.dispose()
+    return may, major, user
+
+
+@pytest.fixture(scope="module")
+def source() -> Iterator[tuple[URL, Path, int]]:
+    """A server on which this module may create databases, its tools and its version."""
     base = make_url(os.environ["TEST_DATABASE_URL"])
     host = base.query.get("host")
     if not isinstance(host, str) or not host.startswith("/"):
         pytest.skip("TEST_DATABASE_URL names no Unix socket")
-    admin = create_async_engine(base, isolation_level="AUTOCOMMIT")
-    async with admin.connect() as connection:
-        may, major, user = (
-            await connection.execute(
-                text(
-                    "SELECT rolcreatedb OR rolsuper, "
-                    "current_setting('server_version_num')::int / 10000, rolname::text "
-                    "FROM pg_roles WHERE rolname = current_user"
-                )
-            )
-        ).one()
+    may, major, user = asyncio.run(_role(base))
     where = _tools(major)
-    if not may or where is None:
-        await admin.dispose()
-        pytest.skip("the role lacks CREATEDB, or the server's own tools are missing")
+    if where is None:
+        pytest.skip("the server's own tools are missing")
+    if may:
+        yield base.set(username=base.username or user), where, major
+        return
+    home = Path(tempfile.mkdtemp(prefix="rhs", dir="/tmp"))
+    data = str(home / "data")
+
+    def tool(name: str, *arguments: str) -> None:
+        subprocess.run(
+            [str(where / name), "-D", data, *arguments],
+            check=True, stdout=subprocess.DEVNULL, timeout=60,
+        )  # fmt: skip
+
+    try:
+        tool(
+            "initdb",
+            "--username=bench",
+            "--auth=trust",
+            "--encoding=UTF8",
+            "--locale=C",
+            "--no-sync",
+        )
+        tool(
+            "pg_ctl",
+            "-w",
+            "-l",
+            str(home / "log"),
+            "-o",
+            f"-k {home} -c listen_addresses=",
+            "start",
+        )
+        try:
+            query = {"host": str(home)}
+            own = URL.create(base.drivername, "bench", database="postgres", query=query)
+            yield own, where, major
+        finally:
+            tool("pg_ctl", "-w", "-m", "immediate", "stop")
+    finally:
+        shutil.rmtree(home)
+
+
+@pytest.fixture
+async def bench(tmp_path: Path, source: tuple[URL, Path, int]) -> AsyncIterator[Bench]:
+    base, where, major = source
+    admin = create_async_engine(base, isolation_level="AUTOCOMMIT")
     mark = uuid4().hex[:12]
     names = (f"solana_wallet_backup_{mark}", f"solana_signal_backup_{mark}")
-    urls = [base.set(database=name, username=base.username or user) for name in names]
+    urls = [base.set(database=name) for name in names]
     try:
         async with admin.connect() as connection:
             for name in names:

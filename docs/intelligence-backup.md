@@ -184,8 +184,10 @@ untouched. A run in progress ends as failed. Then unset `SOLANA_BACKUP_DIR`.
 The copies held no frozen hypotheses and no verdicts. Those, a concurrent writer, a
 locked table, a role without rights, a row changed after the restore and a cancelled
 restore are covered by `backend/tests/solana/test_backup_postgres.py` with synthetic
-rows. That file needs a server over a socket and the right to create databases; without
-them, as in CI today, it is skipped. Everything else is in `test_backup.py`.
+rows. That file needs a server over a socket and that server's tools. Where the role may
+not create databases, as in CI, it starts a server of its own in a short directory and
+removes it afterwards, so no role is given another right. Everything else is in
+`test_backup.py`.
 
 Not proven: a run against the live servers, a run started by launchd, the files of the
 example configuration, and a real switch to a restored database.

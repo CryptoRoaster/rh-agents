@@ -186,38 +186,44 @@ From a copy of the live store, 24 hours up to 29 December 2026, 10:20 CET, 368 s
    watch before the signal (318). Only the watch was ever the single thing missing, for 14. With the same credits, watching fewer markets longer
    would help more than watching more. That is a change of operation and was not made. It
    would not have made any signal pass by itself.
-3. Without a SOL/USD price, liquidity in USD stays unknown. The filter "from 250,000 USD"
-   finds nothing and says why.
+3. Without a SOL/USD price, liquidity in USD stays unknown. The filters in USD are closed
+   and say why; those in SOL work.
 4. Security readings are too late or missing for most candidates.
 5. Market and signal services do not report their code version.
 
 ## Performance
 
 Synthetic signals in a separate database on the development machine; markets, trades and
-wallets from a copy of the real store. The short memory of the routes was switched off, so
-each figure is a first call. Milliseconds, median of three.
+wallets from a copy of the real store. The short memory of the hub's routes was switched
+off, so each figure is a first call. Milliseconds, median and P95 of 10 to 20 calls, of 5
+to 20 at 1,000,000.
 
 | Route | 10,000 | 100,000 | 1,000,000 | Goal |
 | --- | --- | --- | --- | --- |
-| Overview | 48 | 306 | 2,908 | 1,000 |
-| Inflow, 24 h | 24 | 26 | 20 | 500 |
-| Activities | 39 | 38 | 37 | 500 |
-| Agent record | 2 | 3 | 1 | 500 |
-| Quality, 24 h | 64 | 94 | 110 | 500 |
-| Quality, 7 days | 157 | 233 | 305 | 500 |
-| Latency | 43 | 62 | 94 | 500 |
-| Operation | 169 | 181 | 766 | 500 |
-| Signal markets | 11 | 56 | 1,525 | 500 |
-| Signal markets, filtered | 16 | 146 | 2,247 | 500 |
-| Signal markets, searched | 27 | 218 | 2,770 | 500 |
-| Market | 2 | 2 | 2 | 500 |
-| Wallet | 43 | 77 | 523 | 500 |
+| Overview | 60 / 95 | 242 / 397 | **3,148 / 3,223** | 1,000 |
+| Signal markets | 14 / 17 | 55 / 70 | **1,598 / 1,665** | 500 |
+| Signal markets, searched | 33 / 69 | 224 / 253 | **3,371 / 3,514** | 500 |
+| Wallet in signals | 46 / 127 | 15 / 24 | 330 / **638** | 500 |
+| Activities | 41 / 45 | 41 / 44 | 44 / 48 | 500 |
+| Agent record | 2 / 5 | 1 / 6 | 2 / 10 | 500 |
+| Delays | 52 / 350 | 62 / 294 | 97 / 428 | 500 |
+| Signals: overview | 20 / 23 | 102 / 109 | **623 / 691** | 500 |
+| Signals: archive, first page | 7 / 17 | 26 / 33 | 122 / 128 | 500 |
+| Signals: archive, page 400 | 13 / 17 | 63 / 68 | **575 / 638** | 500 |
+| Signals: archive, filtered | 4 / 8 | 16 / 54 | 118 / 120 | 500 |
+| Signals: archive, searched | 5 / 7 | 19 / 21 | 121 / 123 | 500 |
+| Signals: radar | 6 / 7 | 26 / 27 | 132 / 137 | 500 |
+| Signals: detail | 4 / 11 | 4 / 9 | 3 / 12 | 500 |
+| Market overview | 8 / 30 | 7 / 15 | 7 / 19 | 500 |
+| Wallet overview | 31 / 62 | 27 / 55 | 26 / 45 | 500 |
+| 44 requests at once | 0.37 s | 0.64 s | 5.0 s | – |
 
-The column for 1,000,000 was measured before the sources were read at once, so its
-overview is an upper bound. The goals hold up to 100,000 signals. The store gains some hundred signals a day, so
-that is most of a year away; a million is years away. Beyond it, counting the whole store
-per answer has to give way to stored totals, which would be a new table in the signal
-store and is not part of this change. No index and no schema was changed.
+**The goals hold up to 100,000 signals and are missed at 1,000,000.** The first three
+figures there, and a filtered list of signal markets (3.5 s), count the whole store for
+each answer. The store held about 1,200 signals on 29 December and gains some hundred a
+day, so a million is years away and safe operation today does not depend on it. Beyond
+100,000, counting has to give way to stored totals, which would be a new table in the
+signal store and is not part of this change. No index and no schema was changed.
 
 Other loads, on the 100,000 store:
 
@@ -237,7 +243,10 @@ made-up addresses.
 
 The two binding mockups, `RH-Intelligence-Hub.html` and `RH-Signal-Intelligence.html`,
 were not on this machine: not under the given paths and not under another name with the
-given checksums. **Conformity with them could not be checked.** The functions below follow
+given checksums, on 29 and again on 30 December. **Conformity with them could not be
+checked.** Six deviations that were named in words were removed: two navigation columns,
+tall cards, little density, operation and budget above the signals, a signal overview
+that began too low, and a page of 3,582 px at a width of 1,440 (now about 2,000). The functions below follow
 the order's text; the look follows the existing cockpit and the two related mockups that
 were available. `T` = `frontend/tests/solana-hub.test.tsx`, `S` =
 `solana-signals.test.tsx`, `B` = `backend/tests/solana/test_intelligence_hub.py`.
@@ -248,14 +257,15 @@ were available. `T` = `frontend/tests/solana-hub.test.tsx`, `S` =
 | Alerts | `hub/area.tsx` | `overview.alerts` | each opens its detail | T, B | done |
 | Four cards | `hub/area.tsx` | overview | every figure is a link | T, B | done |
 | Data inflow | `hub/inflow.tsx` | `/inflow` | 2, 6, 24 h; pointer, arrow keys, table | T, B | done |
-| Radar and focus | `signals/radar.tsx` | signal radar | click, keys, period, strategy | S, T | done; names only where they cover nothing |
+| Priority list | `hub/area.tsx` | signal radar | six signals, period, strategy; opens the signal | T | done |
+| Radar and focus | `signals/radar.tsx` | signal radar | click, keys, period, strategy; on the page of the signals only | S | done; names only where they cover nothing |
 | Pipeline | `hub/area.tsx` | overview | each phase opens the archive | T, B | done; unknown states are added |
 | Five books | `hub/books.tsx` | overview | two samples | T, B | done; no total on purpose |
 | Activities | `hub/feed.tsx` | `/activity` | four filters, older, newest | T, B | done |
 | Agent record | `hub/feed.tsx` | `/agents` | choose a signal | T, B | done |
 | Operation in brief | `hub/brief.tsx` | `/operations` | opens details | T | done |
 | Screener, whole stock | `market/area.tsx` | market routes | as before | `solana-market` | kept |
-| Markets with candidates | `hub/signal-markets.tsx` | `/markets` | four filters, search, sorting, pages | T, B | done; USD filter empty without a price |
+| Markets with candidates | `hub/signal-markets.tsx` | `/markets` | four filters, search, sorting, pages | T, B | done; the USD filter is closed, with its reason, while no price is proven |
 | Signals in the market detail | `hub/linked.tsx` | `/market` | links to signal and wallet | T, B | done |
 | Search by wallet or token | `hub/linked.tsx` | – | two buttons | T | done |
 | Wallet: markets, signals, links | `hub/linked.tsx` | `/wallet` | links both ways | T, B | done |
