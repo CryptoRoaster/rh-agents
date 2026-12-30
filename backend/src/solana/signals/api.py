@@ -14,7 +14,7 @@ from typing import Annotated, Any, Final, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi import Path as PathParam
-from sqlalchemy.exc import ArgumentError, SQLAlchemyError
+from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.signals import persistence, rules, views
@@ -132,7 +132,7 @@ def register(app: FastAPI, clock: Callable[[], datetime]) -> None:
             result = await call(found)
         except views.NotAvailable as error:
             return dict(views.unavailable(str(error)))
-        except (SQLAlchemyError, OSError):
+        except persistence.UNREACHABLE:
             return dict(views.unavailable("SIGNAL_STORE_UNREACHABLE"))
         if result is None:
             raise HTTPException(status_code=404, detail="Unknown signal")

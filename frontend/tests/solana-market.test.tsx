@@ -672,6 +672,28 @@ describe("Market Intelligence", () => {
     expect(asked.some((u) => u.includes("unit=usd"))).toBe(false);
   });
 
+  it("closes the filters in USD without a proven price and keeps those in SOL", async () => {
+    answers["market-intelligence"] = {
+      ...OVERVIEW,
+      summary: { ...OVERVIEW.summary, liquidity_known: 0 },
+      price_reference: { at: null, source: null, current: false },
+    };
+    render(<MarketIntelligence />);
+    await screen.findByText(/^Filter in USD sind geschlossen/);
+    const quick = screen.getByRole("group", { name: "Schnellfilter" });
+    const off = (name: string) =>
+      (within(quick).getByRole("button", { name }) as HTMLButtonElement)
+        .disabled;
+    expect(off("Älter & liquide")).toBe(true);
+    expect(off("Etabliert")).toBe(true);
+    expect(off("Stetiger Handel")).toBe(false);
+    const options = within(
+      screen.getByRole("combobox", { name: "Liquidität" }),
+    ).getAllByRole("option") as HTMLOptionElement[];
+    for (const option of options)
+      expect(option.disabled, option.text).toBe(option.text.includes("$"));
+  });
+
   it("shows the four tabs with evidence, warnings and links", async () => {
     nav.query = `token=${A}&reiter=sicherheit`;
     const page = render(<MarketIntelligence />);

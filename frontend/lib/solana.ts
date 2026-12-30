@@ -1061,6 +1061,10 @@ const ALLOWED = [
   /^market-intelligence\/(markets|map|methodology|segments|efficiency)$/,
   new RegExp(`^market-intelligence/market/${BASE58}$`),
   new RegExp(`^market-intelligence/market/${BASE58}/(series|wallets)$`),
+  // The hub over all of them (reads what the others stored, read only).
+  /^intelligence$/,
+  /^intelligence\/(inflow|activity|agents|quality|latency|forward|operations|groups|markets)$/,
+  new RegExp(`^intelligence/(market|wallet)/${BASE58}$`),
   /^wallet-incidents$/,
   // Per-run intelligence views (read-only).
   /^runs$/,
@@ -1217,6 +1221,19 @@ const MARKET_QUERY: Record<string, RegExp> = {
   offset: /^\d{1,7}$/,
 };
 
+const HUB_QUERY: Record<string, RegExp> = {
+  hours: /^(1|2|6|24|168)$/,
+  kind: /^(market|wallet|signal)$/,
+  before: TIMESTAMP,
+  skip: /^\d{1,5}$/,
+  filter: /^(all|persistent|liquid|open)$/,
+  // A token may be called anything; the backend compares it as plain text.
+  q: /^[^\p{C}]{1,60}$/u,
+  sort: /^(signals|newest|score|wallets)$/,
+  limit: /^\d{1,3}$/,
+  offset: /^\d{1,6}$/,
+};
+
 // Read-only boundary: GET only (the route exports nothing else), a fixed path
 // allowlist, validated query values, loopback-style base URL without credentials.
 export function solanaTarget(
@@ -1235,26 +1252,41 @@ export function solanaTarget(
     return null;
   const url = new URL(`/api/solana/${joined}`, base);
   const signals = joined.startsWith("signal-intelligence");
+  const hub = /^intelligence(\/|$)/.test(joined);
   const rules = signals
     ? SIGNAL_QUERY
-    : joined.startsWith("strategy-research")
-      ? RESEARCH_QUERY
-      : joined.startsWith("market-intelligence")
-        ? MARKET_QUERY
-        : QUERY;
+    : hub
+      ? HUB_QUERY
+      : joined.startsWith("strategy-research")
+        ? RESEARCH_QUERY
+        : joined.startsWith("market-intelligence")
+          ? MARKET_QUERY
+          : QUERY;
   for (const [key, value] of search) {
     const rule = rules[key];
     if (rule && rule.test(value)) url.searchParams.set(key, value);
     // A dropped filter would show signals the page did not ask for.
-    else if (signals) return null;
+    else if (signals || hub) return null;
   }
   return url;
 }
 
-export async function readSolana<T>(path: string): Promise<T> {
-  const response = await fetch(`/api/solana/${path}`, { cache: "no-store" });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return (await response.json()) as T;
+const underway = new Map<string, Promise<unknown>>();
+
+/** Reads one route. Parts of a page that ask the same at the same time share the
+ *  answer; a finished one is never kept, so the next question reads again. */
+export function readSolana<T>(path: string): Promise<T> {
+  const running = underway.get(path);
+  if (running) return running as Promise<T>;
+  const read = (async () => {
+    const response = await fetch(`/api/solana/${path}`, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return (await response.json()) as T;
+  })().finally(() => {
+    if (underway.get(path) === read) underway.delete(path);
+  });
+  underway.set(path, read);
+  return read;
 }
 
 export function launchesPath(

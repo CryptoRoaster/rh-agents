@@ -64,11 +64,14 @@ export function Segments<T extends string>({
   value,
   onChange,
   label,
+  closed = {},
 }: {
   options: readonly (readonly [T, string])[];
   value: T;
   onChange: (value: T) => void;
   label: string;
+  // Options that can not be answered now, each with the reason.
+  closed?: Partial<Record<T, string>>;
 }) {
   return (
     <div className="sr-seg" role="group" aria-label={label}>
@@ -77,6 +80,8 @@ export function Segments<T extends string>({
           key={key}
           type="button"
           aria-pressed={key === value}
+          disabled={closed[key] !== undefined && key !== value}
+          title={closed[key]}
           onClick={() => onChange(key)}
         >
           {text}

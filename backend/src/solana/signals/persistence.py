@@ -13,9 +13,13 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Final
 
+from asyncpg.exceptions import (  # type: ignore[import-untyped]
+    InterfaceError,
+    PostgresError,
+)
 from sqlalchemy import event, func, inspect, select, text
 from sqlalchemy.engine import Connection, make_url
-from sqlalchemy.exc import ArgumentError
+from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 from sqlalchemy.schema import CreateSchema
 
@@ -28,6 +32,8 @@ VERSION: Final = 1
 MISSING: Final = "SIGNAL_SCHEMA_MISSING"
 OTHER: Final = "SIGNAL_SCHEMA_OTHER_VERSION"
 READ_TIMEOUT_MS: Final = 15_000  # one statement on the shared source
+# A refused login or a missing database is raised by the driver itself, not wrapped.
+UNREACHABLE: Final = (SQLAlchemyError, OSError, PostgresError, InterfaceError)
 
 
 class SignalIsolationError(RuntimeError):

@@ -699,3 +699,80 @@ async def test_a_service_kept_out_by_another_pass_is_started_again(monkeypatch, 
 
     monkeypatch.setattr(command.runner, "freeze", freeze)
     assert await command.main(command.parse(["freeze", "--operator", "A"])) == 0
+
+
+# --- the planned looks of a store ---------------------------------------------------------
+
+FIRST_LOOK = timedelta(hours=24 + 26 + 1)  # its span, the last exit, the last outcome stored
+
+
+async def looks_of(pair) -> list[tuple[str, str, int]]:  # noqa: F811
+    async with pair.store() as session:
+        rows = await session.execute(select(s.verdicts).order_by(s.verdicts.c.hypothesis))
+        return [(r.strategy, r.look, r.document["missing_markets"]) for r in map(_named, rows)]
+
+
+def _named(row: Any) -> Any:
+    names = {rules.hypothesis(x)["id"]: x for x in ("D", "E")}
+    return SimpleNamespace(strategy=names[row.hypothesis], look=row.look, document=row.document)
+
+
+async def frozen_store(pair) -> list[str]:  # noqa: F811
+    mints = await fill(pair, 2)
+    await runner.freeze(pair.store, operator="op", now=WHEN)
+    await go(pair, WHEN + timedelta(minutes=1), evaluate=True)
+    return mints
+
+
+async def test_a_look_is_taken_when_it_is_due_without_a_new_signal(pair):  # noqa: F811
+    await frozen_store(pair)
+    early = await go(pair, WHEN + FIRST_LOOK - timedelta(minutes=1))
+    assert not early.evaluated and await looks_of(pair) == []
+    due = await go(pair, WHEN + FIRST_LOOK)
+    assert due.signals_new == 0 and due.evaluated
+    assert await looks_of(pair) == [("D", "24", 0), ("E", "24", 0)]
+    async with pair.store() as session:
+        first = (await session.execute(select(s.verdicts))).all()
+    again = await go(pair, WHEN + FIRST_LOOK + timedelta(hours=1))
+    assert not again.evaluated
+    await go(pair, WHEN + FIRST_LOOK + timedelta(hours=2), evaluate=True)
+    async with pair.store() as session:
+        assert (await session.execute(select(s.verdicts))).all() == first
+
+
+async def test_a_failed_market_holds_a_stored_look_back_for_a_day_at_most(pair):  # noqa: F811
+    mints = await frozen_store(pair)
+    async with pair.store.begin() as session:
+        failed = update(s.mints).where(s.mints.c.mint == mints[0]).values(error="ValueError")
+        await session.execute(failed)
+    await go(pair, WHEN + FIRST_LOOK, evaluate=True)
+    assert await looks_of(pair) == []
+    late = await go(pair, WHEN + FIRST_LOOK + DAY)
+    assert late.evaluated
+    assert await looks_of(pair) == [("D", "24", 1), ("E", "24", 1)]
+
+
+async def test_a_freeze_is_shown_after_the_next_evaluation_without_a_new_signal(pair):  # noqa: F811
+    await fill(pair, 1)
+    await go(pair, evaluate=True)
+    await runner.freeze(pair.store, operator="op", now=WHEN)
+    assert (await go(pair, WHEN + timedelta(minutes=16))).evaluated
+    async with pair.store() as session:
+        stages = await evaluation.get(session, "stages")
+    assert stages.value["D"]["frozen_at"] is not None
+    assert not (await go(pair, WHEN + timedelta(minutes=40))).evaluated
+
+
+def test_the_schedule_names_window_earliest_moment_and_what_is_missing():
+    start, name = {"D": T0}, rules.hypothesis("D")["id"]
+    now = T0 + timedelta(hours=30)
+    first, week, _ = evaluation.schedule(start, {}, now, missing=0)
+    assert first["until"] == T0 + DAY and first["earliest"] == T0 + FIRST_LOOK
+    assert first["state"] == "WAITING_FOR_EXITS" and week["state"] == "OBSERVING"
+    late = T0 + timedelta(hours=60)
+    assert evaluation.schedule(start, {}, late, missing=0)[0]["state"] == "DUE"
+    held = evaluation.schedule(start, {}, late, missing=2)[0]
+    assert held["state"] == "WAITING_FOR_MARKETS" and held["latest"] == T0 + FIRST_LOOK + DAY
+    done = {name: {"24": SimpleNamespace(verdict="INSUFFICIENT_EVIDENCE", judged_at=late)}}
+    taken = evaluation.schedule(start, done, late, missing=2)[0]
+    assert (taken["state"], taken["judged_at"]) == ("TAKEN", late)

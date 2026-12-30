@@ -5,6 +5,7 @@
 export const STRATEGIES = ["A", "B", "C", "D", "E"] as const;
 export type StrategyId = (typeof STRATEGIES)[number];
 
+// Strategy Research takes the colours of A to C from here.
 export const STRATEGY: Record<StrategyId, { name: string; color: string }> = {
   A: { name: "Wallet-Nachahmung", color: "#255fe8" },
   B: { name: "Wallet-Konsens", color: "#0a9a7b" },
@@ -47,7 +48,7 @@ export const COLUMN: Record<
   SIGNAL: {
     name: "Paper-Signal",
     hint: "alle Prüfungen bestanden",
-    color: "#2b65ee",
+    color: "#255fe8",
     radar: "#6fa0ff",
     shape: "triangle",
   },
@@ -410,7 +411,6 @@ export interface Point<T> {
   item: T;
   x: number;
   y: number;
-  label: boolean;
 }
 
 // The distance to the centre is the priority. The angle only spreads the points
@@ -418,7 +418,6 @@ export interface Point<T> {
 export function place<T extends { key: string; priority: number | null }>(
   items: readonly T[],
   radius: number,
-  labels: number,
 ): Point<T>[] {
   const placed: Point<T>[] = [];
   items.forEach((item, index) => {
@@ -444,10 +443,47 @@ export function place<T extends { key: string; priority: number | null }>(
       item,
       x: Math.cos(best.angle) * distance,
       y: Math.sin(best.angle) * distance,
-      label: index < labels && best.gap >= 14,
     });
   });
   return placed;
+}
+
+// Which points carry their name, and on which side: only where it covers neither
+// another mark nor another name. The first points of the list are asked first.
+export function captions<T extends { key: string }>(
+  points: readonly Point<T>[],
+  nameOf: (item: T) => string,
+  most: number,
+  edge: number,
+): Map<string, "start" | "end"> {
+  const found = new Map<string, "start" | "end">();
+  const taken: [number, number, number, number][] = [];
+  for (const { item, x, y } of points) {
+    if (found.size >= most) break;
+    if (found.has(item.key)) continue;
+    const width = nameOf(item).length * 6.8;
+    for (const side of ["start", "end"] as const) {
+      const from = side === "start" ? x + 11 : x - 11 - width;
+      const box = [from, y - 8, from + width, y + 8] as const;
+      if (Math.abs(from) > edge || Math.abs(from + width) > edge) continue;
+      const onMark = points.some(
+        (p) =>
+          p.item !== item &&
+          p.x > box[0] - 7 &&
+          p.x < box[2] + 7 &&
+          p.y > box[1] - 6 &&
+          p.y < box[3] + 6,
+      );
+      const onName = taken.some(
+        (b) => b[0] < box[2] && b[2] > box[0] && b[1] < box[3] && b[3] > box[1],
+      );
+      if (onMark || onName) continue;
+      found.set(item.key, side);
+      taken.push([...box]);
+      break;
+    }
+  }
+  return found;
 }
 
 // --- response types -------------------------------------------------------------------------

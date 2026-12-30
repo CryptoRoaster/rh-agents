@@ -3,11 +3,14 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import Link from "next/link";
+import { useScrollMemory } from "@/lib/scroll";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Activity,
@@ -15,6 +18,7 @@ import {
   Coins,
   FlaskConical,
   Gauge,
+  History,
   LayoutDashboard,
   Radar,
   RefreshCw,
@@ -29,12 +33,12 @@ import {
   type RunCatalog,
 } from "@/lib/cockpit";
 import type { SolanaStatus, StatusDatabase } from "@/lib/solana";
-import { Sidebar } from "@/components/console/sidebar";
+import { PRODUCT } from "@/components/console/sidebar";
 import { usePoll, type Polled } from "../use-poll";
 
-export const AREAS = [
-  { href: "/solana", title: "Übersicht", icon: LayoutDashboard },
-  { href: "/solana/token", title: "Token Discovery", icon: Gauge },
+// The six areas of the intelligence, in the order of the control centre.
+export const MAIN = [
+  { href: "/solana/intelligence", title: "Leitstelle", icon: LayoutDashboard },
   {
     href: "/solana/market-intelligence",
     title: "Market Intelligence",
@@ -46,11 +50,22 @@ export const AREAS = [
     title: "Strategy Research",
     icon: FlaskConical,
   },
-  { href: "/solana/signal-intelligence", title: "Signale", icon: Radar },
+  {
+    href: "/solana/signal-intelligence",
+    title: "Signal Intelligence",
+    icon: Radar,
+  },
+  { href: "/solana/operations", title: "Betrieb & Budget", icon: Coins },
+] as const;
+// The views of single observation runs: kept, but no part of the daily work.
+export const MORE = [
+  { href: "/solana", title: "Übersicht", icon: History },
+  { href: "/solana/token", title: "Token Discovery", icon: Gauge },
   { href: "/solana/rug", title: "Rug Intelligence", icon: ShieldAlert },
   { href: "/solana/monitoring", title: "Monitoring", icon: Activity },
   { href: "/solana/system", title: "System & Budget", icon: Coins },
 ] as const;
+export const AREAS = [...MAIN, ...MORE] as const;
 
 // Paper trading lives under /solana but is its own page of the main
 // navigation (its pilots are not observation runs): it has no area tab and no
@@ -87,12 +102,19 @@ export function useRead<T>(path: string | null) {
   return usePoll<T>(path, null, version);
 }
 
+const OWN: string[] = [
+  "/solana/intelligence",
+  "/solana/market-intelligence",
+  "/solana/signal-intelligence",
+  "/solana/operations",
+];
 const RUN_PARAM = "lauf";
 const RUN_VALUE =
   /^(all|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 
 export function CockpitShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  useScrollMemory(pathname);
   const params = useSearchParams();
   const router = useRouter();
   const requested = params.get(RUN_PARAM);
@@ -110,13 +132,12 @@ export function CockpitShell({ children }: { children: ReactNode }) {
     AREAS.find(
       (item) => item.href !== "/solana" && pathname.startsWith(item.href),
     ) ??
-    AREAS[0];
-  // The research, the market comparison and the signals read the wallet memory,
-  // never an observation run: no run selection and no observer mode; each page
-  // names its own data state.
-  const own =
-    area.href === "/solana/market-intelligence" ||
-    area.href === "/solana/signal-intelligence";
+    MORE[0];
+  // The hub, the research, the market comparison and the signals read the wallet
+  // memory, never an observation run: no run selection and no observer mode; each
+  // page names its own data state.
+  const own = OWN.includes(area.href);
+  const past = MORE.some((item) => item.href === area.href);
   const research = own || area.href === "/solana/strategy-research";
   const value = useMemo(
     () => ({ run, version, reload, catalog: ready }),
@@ -132,11 +153,66 @@ export function CockpitShell({ children }: { children: ReactNode }) {
   };
   return (
     <Cockpit.Provider value={value}>
-      <div className="workspace">
+      <div className="workspace ck-one-nav">
         <a className="skip-link" href="#ck-main">
           Zum Inhalt springen
         </a>
-        <Sidebar current={paper ? "paper-trading" : "solana"} />
+        <aside className="ck-side" lang="de">
+          <Link
+            href="/"
+            className="brand-mark"
+            aria-label="RH Agents Dashboard"
+          >
+            rh<span>/</span>
+          </Link>
+          <nav className="ck-rail" aria-label="Solana-Bereiche">
+            <ul>
+              {MAIN.map((item, index) => (
+                <AreaLink
+                  key={item.href}
+                  item={item}
+                  number={index + 1}
+                  suffix={suffix}
+                  current={!paper && item.href === area.href}
+                />
+              ))}
+            </ul>
+            <details key={past ? area.href : "closed"} open={past && !paper}>
+              <summary>Einzelne Läufe</summary>
+              <ul>
+                {MORE.map((item) => (
+                  <AreaLink
+                    key={item.href}
+                    item={item}
+                    suffix={suffix}
+                    current={!paper && item.href === area.href}
+                  />
+                ))}
+              </ul>
+            </details>
+          </nav>
+          <nav className="ck-rail ck-product" aria-label="Hauptnavigation">
+            <ul>
+              {PRODUCT.map(({ href, title, icon: Icon }) => (
+                <li key={href}>
+                  <Link
+                    href={href}
+                    aria-current={
+                      paper && href === PAPER.href ? "page" : undefined
+                    }
+                  >
+                    <Icon size={16} aria-hidden="true" />
+                    {title}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </nav>
+          <p className="ck-rail-note">
+            <ShieldCheck size={15} aria-hidden="true" /> Nur lesend: kein
+            Handel, keine Freigabe, keine Signatur, keine Provider-Abfrage.
+          </p>
+        </aside>
         <div className="main-wrap">
           <div className="ck" lang="de">
             <header className="ck-top">
@@ -147,8 +223,7 @@ export function CockpitShell({ children }: { children: ReactNode }) {
                 </p>
                 {research ? (
                   <p className="ck-crumb">
-                    <strong>{own ? "Solana" : "Wallet Intelligence"}</strong> ›{" "}
-                    {own ? area.title : "Strategieanalyse"}
+                    <strong>Solana</strong> › {area.title}
                   </p>
                 ) : (
                   <h1>{paper ? PAPER.title : area.title}</h1>
@@ -192,33 +267,10 @@ export function CockpitShell({ children }: { children: ReactNode }) {
                 </button>
               </div>
             </header>
-            <nav className="ck-tabs" aria-label="Solana-Bereiche">
-              <ul>
-                {AREAS.map((item) => {
-                  const Icon = item.icon;
-                  const current = !paper && item.href === area.href;
-                  return (
-                    <li key={item.href}>
-                      <Link
-                        href={`${item.href}${suffix}`}
-                        aria-current={current ? "page" : undefined}
-                      >
-                        <Icon size={17} aria-hidden="true" />
-                        {item.title}
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-              <p className="ck-tabs-note">
-                <ShieldCheck size={15} aria-hidden="true" /> Nur lesend: kein
-                Handel, keine Freigabe, keine Signatur, keine Provider-Abfrage.
-              </p>
-            </nav>
             <main id="ck-main" className="ck-main" tabIndex={-1}>
               {research ? null : area.href === "/solana/wallets" ? (
                 // The discovery runs' data mode is history here: the wallet
-                // memory has its own controller status (top of the page).
+                // memory has its own controller status (end of the page).
                 <details className="ck-history" data-ck="discovery-history">
                   <summary>
                     Discovery-Läufe (historisch, gilt nicht für die
@@ -241,6 +293,43 @@ export function CockpitShell({ children }: { children: ReactNode }) {
         </div>
       </div>
     </Cockpit.Provider>
+  );
+}
+
+function AreaLink({
+  item,
+  number,
+  suffix,
+  current,
+}: {
+  item: (typeof AREAS)[number];
+  number?: number;
+  suffix: string;
+  current: boolean;
+}) {
+  const Icon = item.icon;
+  const ref = useRef<HTMLLIElement>(null);
+  // On a phone the areas scroll sideways: the open one must be in sight.
+  useEffect(() => {
+    const list = ref.current?.parentElement;
+    if (current && ref.current && list && list.scrollWidth > list.clientWidth)
+      list.scrollLeft = ref.current.offsetLeft - list.offsetLeft - 24;
+  }, [current]);
+  return (
+    <li ref={ref}>
+      <Link
+        href={`${item.href}${suffix}`}
+        aria-current={current ? "page" : undefined}
+      >
+        {number ? (
+          <span className="ck-rail-number" aria-hidden="true">
+            {String(number).padStart(2, "0")}
+          </span>
+        ) : null}
+        <Icon size={17} aria-hidden="true" />
+        {item.title}
+      </Link>
+    </li>
   );
 }
 

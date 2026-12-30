@@ -4,6 +4,7 @@
 export const STRATEGY_IDS = ["A", "B", "C", "M"] as const;
 export type StrategyId = "A" | "B" | "C" | "M" | "R" | "F";
 
+// A to C as in lib/signals.ts: one strategy, one colour on every page.
 export const SERIES: Record<
   StrategyId,
   { letter: string; name: string; short: string; color: string }
@@ -12,19 +13,19 @@ export const SERIES: Record<
     letter: "A",
     name: "Wallet-Nachahmung",
     short: "Nachahmung",
-    color: "#2b65ee",
+    color: "#255fe8",
   },
   B: {
     letter: "B",
     name: "Wallet-Konsens",
     short: "Konsens",
-    color: "#8056dc",
+    color: "#0a9a7b",
   },
   C: {
     letter: "C",
     name: "Marktmuster",
     short: "Marktmuster",
-    color: "#009b83",
+    color: "#8e4fe0",
   },
   M: { letter: "M", name: "Momentum", short: "Momentum", color: "#8895a9" },
   R: {

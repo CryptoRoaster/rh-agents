@@ -6,6 +6,7 @@ import {
   COLUMN,
   COLUMNS,
   decimal,
+  captions,
   place,
   signalPath,
   since,
@@ -48,9 +49,13 @@ export function RadarView({
   nav: Nav;
   now: number;
 }) {
-  const points = useMemo(() => place(data.items, R, LABELS), [data.items]);
+  const points = useMemo(() => place(data.items, R), [data.items]);
   const picked =
     data.items.find((item) => item.key === nav.picked) ?? data.items[0];
+  const names = useMemo(() => {
+    const first = points.filter((point) => point.item.key === picked?.key);
+    return captions([...first, ...points], tokenName, LABELS, 244);
+  }, [points, picked]);
   if (!picked)
     return (
       <Box title="Signal-Radar">
@@ -92,8 +97,9 @@ export function RadarView({
           <circle r={4} className="si-radar-centre" />
           <circle r={10} className="si-radar-centre-ring" />
           {/* In order of priority, so the Tab key meets the highest first. */}
-          {points.map(({ item, x, y, label }) => {
+          {points.map(({ item, x, y }) => {
             const chosen = item.key === picked.key;
+            const side = names.get(item.key);
             const column = COLUMN[item.column];
             return (
               <g
@@ -118,11 +124,11 @@ export function RadarView({
                 <circle r={13} className="si-hit" />
                 {chosen ? <circle r={12} className="si-chosen" /> : null}
                 <Mark shape={column.shape} color={column.radar} />
-                {label || chosen ? (
+                {side ? (
                   <text
-                    x={x > 130 ? -11 : 11}
+                    x={(side === "end" ? -1 : 1) * (chosen ? 17 : 13)}
                     y={4}
-                    textAnchor={x > 130 ? "end" : "start"}
+                    textAnchor={side}
                   >
                     {tokenName(item)}
                   </text>

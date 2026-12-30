@@ -59,7 +59,7 @@ const PAGE = 25;
 const SORTS =
   /^(signal_at|priority|score|groups|expected|expected_low|valid_until|symbol|strategy|state|security)$/;
 
-function useNav(): Nav {
+export function useNav(): Nav {
   const params = useSearchParams();
   const pathname = usePathname();
   const router = useRouter();

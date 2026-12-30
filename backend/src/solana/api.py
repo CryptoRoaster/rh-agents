@@ -43,6 +43,7 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from src.solana import papertrading, seriesview
+from src.solana.hub import api as hub_api
 from src.solana.intelligence.depth import launch_depth, run_depth
 from src.solana.intelligence.runs import ALL_RUNS, RunWindow, UnknownRun, attribute, windows
 from src.solana.intelligence.views import IntelligenceViews
@@ -299,6 +300,7 @@ def create_app(
     )
 
     signals_api.register(app, clock)
+    hub_api.register(app, clock)
 
     def views(request: Request) -> Views:
         return request.app.state.views  # type: ignore[no-any-return]

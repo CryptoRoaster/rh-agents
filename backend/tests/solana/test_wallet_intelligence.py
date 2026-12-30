@@ -1790,6 +1790,7 @@ def test_every_wallet_route_is_a_get():
     routes = [route for route in create_app(None).routes if isinstance(route, APIRoute)]
     wallet_routes = {route.path for route in routes if "wallet" in route.path}
     assert wallet_routes == {
+        "/api/solana/intelligence/wallet/{address}",
         "/api/solana/strategy-research/wallets",
         "/api/solana/strategy-research/wallet/{address}",
         "/api/solana/wallets/summary",

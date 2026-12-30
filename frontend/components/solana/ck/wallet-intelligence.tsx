@@ -15,7 +15,6 @@ import {
 } from "recharts";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { signalsHref } from "@/lib/signals";
 import { apiNote, duration, num, plain, short, when } from "@/lib/cockpit";
 import {
   INTEL_PAGE,
@@ -36,6 +35,7 @@ import {
 } from "@/lib/solana";
 import { DEFAULTS } from "@/lib/strategy";
 import { useRead } from "./shell";
+import { ConspicuousGroup, WalletFinder, WalletThreads } from "./hub/linked";
 import { WalletResearch } from "./strategy/wallets";
 import {
   Details,
@@ -238,15 +238,46 @@ function Copy({ value }: { value: string }) {
 
 // --- the whole area --------------------------------------------------------------------
 
+const HOMES = [
+  ["/solana/strategy-research", "Strategy Research"],
+  ["/solana/market-intelligence", "Market Intelligence"],
+  ["/solana/signal-intelligence", "Signal Intelligence"],
+  ["/solana/intelligence", "Leitstelle"],
+] as const;
+
 export function WalletIntelligence() {
   const overview = useRead<IntelOverview>("wallets/intelligence");
   // A strategy result opens a wallet here and names the way back to its filters.
   const params = useSearchParams();
   const asked = params?.get("wallet") ?? "";
   const back = params?.get("zurueck") ?? "";
+  const home = HOMES.find(([path]) => back.startsWith(path));
   const [selected, setSelected] = useState<string | null>(
     isSolanaAddress(asked) ? asked : null,
   );
+  // A link to another wallet stays on this page: follow the address.
+  const [followed, setFollowed] = useState(asked);
+  if (followed !== asked) {
+    setFollowed(asked);
+    if (isSolanaAddress(asked)) setSelected(asked);
+  }
+  const linked = selected !== null && selected === asked;
+  const detail =
+    selected !== null && isSolanaAddress(selected) ? (
+      <DetailPanel
+        key={selected}
+        address={selected}
+        onClose={() => {
+          setSelected(null);
+          // The address goes with the panel, so the same link opens it again.
+          const url = new URL(window.location.href);
+          if (url.searchParams.has("wallet")) {
+            url.searchParams.delete("wallet");
+            window.history.replaceState(null, "", url);
+          }
+        }}
+      />
+    ) : null;
   const [compare, setCompare] = useState<string[]>([]);
   const toggle = (address: string) =>
     setCompare((current) =>
@@ -259,17 +290,11 @@ export function WalletIntelligence() {
       {(data) =>
         data.available ? (
           <>
-            {back.startsWith("/solana/strategy-research") ? (
+            {home ? (
               <p className="ck-note">
-                <Link href={back}>← Zurück zu Strategy Research</Link>
-              </p>
-            ) : back.startsWith("/solana/market-intelligence") ? (
-              <p className="ck-note">
-                <Link href={back}>← Zurück zu Market Intelligence</Link>
-              </p>
-            ) : back.startsWith("/solana/signal-intelligence") ? (
-              <p className="ck-note">
-                <Link href={back}>← Zurück zu Signal Intelligence</Link>
+                <Link href={back} data-return="">
+                  ← Zurück zu {home[1]}
+                </Link>
               </p>
             ) : (
               <p className="ck-note">
@@ -278,6 +303,10 @@ export function WalletIntelligence() {
                 </Link>
               </p>
             )}
+            <WalletFinder onWallet={setSelected} />
+            {/* What a link asked for stands first, not below the lists. */}
+            {linked ? detail : null}
+            {params?.get("gruppe") === "1" ? <ConspicuousGroup /> : null}
             <OverviewPanel data={data} />
             <RankingPanel
               data={data}
@@ -286,12 +315,7 @@ export function WalletIntelligence() {
               compare={compare}
               onCompare={toggle}
             />
-            {selected !== null && isSolanaAddress(selected) ? (
-              <DetailPanel
-                address={selected}
-                onClose={() => setSelected(null)}
-              />
-            ) : null}
+            {linked ? null : detail}
             {compare.length >= 2 ? (
               <ComparePanel
                 addresses={compare}
@@ -299,6 +323,7 @@ export function WalletIntelligence() {
               />
             ) : null}
             <ChartsPanel data={data} />
+            {params?.get("gruppe") === "1" ? null : <ConspicuousGroup />}
             <RelationsPanel onSelect={setSelected} />
             <ValidationPanel />
             <CostPanel model={data.cost_model} at={data.cost_model_at} />
@@ -884,6 +909,7 @@ function DetailPanel({
           data.available ? (
             <>
               <WalletDetail data={data} />
+              <WalletThreads address={address} />
               <section aria-labelledby="intel-research">
                 <h3 id="intel-research">Strategieforschung (hypothetisch)</h3>
                 <p className="ck-note">
@@ -891,12 +917,6 @@ function DetailPanel({
                     href={`/solana/strategy-research?panel=wallet:${address}`}
                   >
                     In Strategy Research öffnen →
-                  </Link>{" "}
-                  <Link href={`/solana/market-intelligence?wallet=${address}`}>
-                    Gehandelte Token in Market Intelligence →
-                  </Link>{" "}
-                  <Link href={signalsHref({ wallet: address })}>
-                    Signale mit dieser Wallet →
                   </Link>
                 </p>
                 <div className="sr">

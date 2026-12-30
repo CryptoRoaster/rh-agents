@@ -1,0 +1,186 @@
+# The local backup of the intelligence databases: an example with the sources as they
+# are named today. Copy it to ~/.local/share/rh-solana-intelligence/backup.toml with
+# mode 600 and put the account name in place of OPERATOR. It holds no secret: the databases admit their users by peer
+# authentication over the socket, and a URL with a password is refused.
+
+# Private, outside every git worktree and every source. A better place is a disk of
+# its own: today every internal volume is on one physical disk.
+target = "~/.local/share/rh-intelligence-backup"
+tools = "/opt/homebrew/opt/postgresql@17/bin"
+postgres_major = 17
+allow_network = false
+
+[schedule]            # local time
+hours = [4]           # [4, 16] saves again what has every_hours = 12 or less
+minute = 40
+overdue_hours = 30
+
+[space]               # the larger one applies; below it nothing is written
+reserve_gib = 40
+reserve_percent = 5
+
+[limits]
+dump_minutes = 30
+run_minutes = 120
+restore_minutes = 60
+lock_timeout_seconds = 10
+lock_wait_minutes = 30
+digest_mib = 32       # tables up to this size are compared by content, not only by rows
+
+[[dataset]]
+key = "wallet-memory"
+name = "Wallet Memory und Market Intelligence"
+kind = "postgres"
+every_hours = 24
+modules = ["Wallet Memory", "Wallet Intelligence", "Strategy Research", "Exit Comparison", "Forward-Validierungen", "Market Intelligence"]
+url = "postgresql://solana_wi@/solana_wallet_intel_wglive01?host=/Users/OPERATOR/.local/share/rh-solana-intelligence/pgsock&port=55438"
+depends_on = ["provider-budget"]
+
+[[dataset]]
+key = "signal-store"
+name = "Signal Intelligence"
+kind = "postgres"
+every_hours = 24
+modules = ["Signale und Entscheidungen", "Eingefrorene Hypothesen D und E", "Urteile", "Checkpoints"]
+url = "postgresql://solana_wi@/solana_signal_intel_wglive01?host=/Users/OPERATOR/.local/share/rh-solana-intelligence/pgsock&port=55438"
+depends_on = ["wallet-memory"]
+
+[[dataset]]
+key = "provider-budget"
+name = "Provider-Budget"
+kind = "postgres"
+every_hours = 24
+modules = ["Budgetbuch", "Freigaben"]
+url = "postgresql://solana_budget_pilot@/solana_budget_wglive01?host=/Users/OPERATOR/.local/share/rh-solana-intelligence/pgsock&port=55438"
+
+[[dataset]]
+key = "operating-state"
+name = "Betriebszustände und Journale"
+kind = "files"
+every_hours = 24
+modules = ["Wallet-Betrieb", "Monitor", "Umgebungen der Dienste"]
+paths = [
+  "~/.local/share/rh-solana-intelligence/wallet-enrichment",
+  "~/.local/share/rh-solana-intelligence/wallet-monitor",
+  "~/.local/share/rh-solana-intelligence/market-intelligence",
+  "~/.local/share/rh-solana-intelligence/signal-intelligence",
+]
+
+[[dataset]]
+key = "configuration"
+name = "Nicht reproduzierbare Konfiguration"
+kind = "files"
+every_hours = 24
+modules = ["PostgreSQL-Zugriffsregeln", "launchd-Definitionen", "Startskripte"]
+paths = [
+  "~/.local/share/rh-solana-intelligence/pgdata/pg_hba.conf",
+  "~/.local/share/rh-solana-intelligence/pgdata/pg_ident.conf",
+  "~/.local/share/rh-solana-intelligence/pgdata/postgresql.conf",
+  "~/.local/share/rh-solana-intelligence/pgdata/postgresql.auto.conf",
+  "~/.local/share/rh-solana-runtime/cockpit.sh",
+  "~/.local/share/rh-solana-runtime/stop.sh",
+  "~/.local/share/rh-solana-observer/*.sh",
+  "~/.local/share/rh-local-model/serve.sh",
+  "~/Library/LaunchAgents/com.rh-agents.*.plist",
+]
+
+# Finished work that no longer changes: saved once (every_hours = 0), afterwards only
+# by hand with `run --only <key>`. Later backups refer to the one that holds it.
+
+[[dataset]]
+key = "paper-runs"
+name = "Abgeschlossene Papierläufe"
+kind = "files"
+every_hours = 0
+modules = ["Paper Trading"]
+paths = [
+  "~/.local/share/rh-solana-intelligence/state",
+  "~/.local/share/rh-solana-intelligence/paper-series",
+  "~/.local/share/rh-solana-intelligence/series-draft-*",
+  "~/.local/share/rh-solana-intelligence/stream-paper-pilot-*",
+  "~/.local/share/rh-solana-intelligence/stream-probe-*",
+  "~/.local/share/rh-solana-intelligence/version-probe-*",
+]
+
+[[dataset]]
+key = "agent-evidence"
+name = "Agent Intelligence"
+kind = "files"
+every_hours = 0
+modules = ["Agent Intelligence", "Lokales Modell"]
+paths = [
+  "~/.local/share/rh-local-model/evidence",
+  "~/.local/share/rh-agent-activation",
+  "~/.local/share/rh-solana-runtime/agent-offline",
+  "~/.local/share/rh-solana-runtime/pilots",
+  "~/.local/share/rh-solana-runtime/calibration",
+  "~/.local/share/rh-solana-runtime/evidence",
+  "~/.local/share/rh-solana-runtime/live0[345]",
+  "~/.local/share/rh-solana-runtime/pilot0[1234]*",
+]
+# Start scripts of finished runs without any permission (mode 000), on purpose.
+exclude = ["run-live0[34]*.sh", "start-live0[34].sh"]
+
+[[dataset]]
+key = "observer-live01"
+name = "Beobachtung LIVE01"
+kind = "postgres"
+every_hours = 0
+modules = ["Discovery"]
+url = "postgresql://solana_observer@/solana_discovery_live?host=/Users/OPERATOR/.local/share/rh-solana-observer/pgsock&port=55433"
+
+[[dataset]]
+key = "observer-live02"
+name = "Beobachtung LIVE02"
+kind = "postgres"
+every_hours = 0
+modules = ["Discovery"]
+url = "postgresql://solana_observer@/solana_discovery_live02?host=/Users/OPERATOR/.local/share/rh-solana-observer/pgsock&port=55433"
+
+[[dataset]]
+key = "observer-live04"
+name = "Beobachtung LIVE04"
+kind = "postgres"
+every_hours = 0
+modules = ["Discovery"]
+url = "postgresql://solana_observer@/solana_discovery_live04?host=/Users/OPERATOR/.local/share/rh-solana-observer/pgsock&port=55433"
+
+[[dataset]]
+key = "observer-live05"
+name = "Beobachtung LIVE05"
+kind = "postgres"
+every_hours = 0
+modules = ["Discovery"]
+url = "postgresql://solana_observer@/solana_discovery_live05?host=/Users/OPERATOR/.local/share/rh-solana-observer/pgsock&port=55433"
+
+[[dataset]]
+key = "observer-pilot01"
+name = "Beobachtung Pilot 01"
+kind = "postgres"
+every_hours = 0
+modules = ["Discovery"]
+url = "postgresql://solana_observer@/solana_continuous_pilot01?host=/Users/OPERATOR/.local/share/rh-solana-observer/pgsock&port=55433"
+
+[[dataset]]
+key = "observer-pilot02"
+name = "Beobachtung Pilot 02"
+kind = "postgres"
+every_hours = 0
+modules = ["Discovery"]
+url = "postgresql://solana_observer@/solana_continuous_pilot02?host=/Users/OPERATOR/.local/share/rh-solana-observer/pgsock&port=55433"
+
+[[dataset]]
+key = "observer-pilot03"
+name = "Beobachtung Pilot 03"
+kind = "postgres"
+every_hours = 0
+modules = ["Discovery"]
+url = "postgresql://solana_observer@/solana_continuous_pilot03?host=/Users/OPERATOR/.local/share/rh-solana-observer/pgsock&port=55433"
+
+[[dataset]]
+key = "observer-pilot04"
+name = "Beobachtung Pilot 04"
+kind = "postgres"
+every_hours = 0
+modules = ["Discovery"]
+url = "postgresql://solana_observer@/solana_continuous_pilot04?host=/Users/OPERATOR/.local/share/rh-solana-observer/pgsock&port=55433"

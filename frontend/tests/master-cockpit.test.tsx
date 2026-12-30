@@ -54,7 +54,7 @@ describe("Hauptnavigation", () => {
     expect(links.map((link) => link.getAttribute("href"))).toEqual([
       "/#dashboard",
       "/scout",
-      "/solana",
+      "/solana/intelligence",
       "/solana/paper-trading",
       "/agents",
       "/#trades",

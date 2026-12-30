@@ -26,6 +26,7 @@ import { useRead } from "../shell";
 import { Performance, Spark, type ChartMetric } from "./charts";
 import { Matrix, type MatrixView } from "./matrix";
 import { ResearchPanel } from "./panel";
+import { FiveStrategies } from "../hub/strategies";
 import { Box, Choice, Kept, Letter, Segments, Stat, Track } from "./parts";
 
 // Strategy Research: three approaches and their baselines on recorded markets.
@@ -148,10 +149,7 @@ export function StrategyResearch() {
       <header className="sr-head">
         <div>
           <h1>Strategy Research</h1>
-          <p>
-            Drei Ansätze im Vergleich · Aufgezeichnete Märkte · Keine
-            Handelsfreigabe
-          </p>
+          <p>Fünf Strategien · Aufgezeichnete Märkte · Keine Handelsfreigabe</p>
         </div>
         <Segments
           label="Zeitraum"
@@ -162,6 +160,11 @@ export function StrategyResearch() {
           onChange={(period) => nav.set({ period })}
         />
       </header>
+      <FiveStrategies
+        value={nav.extra("strategie")}
+        onChange={(strategie) => nav.set({ strategie })}
+      />
+      <h2>Forschung zu A, B und C im Einzelnen</h2>
       <nav className="sr-nav" aria-label="Ansichten der Strategieforschung">
         {NAV.map(([key, text]) => (
           <button key={key} type="button" onClick={() => nav.open(key)}>

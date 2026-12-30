@@ -237,6 +237,62 @@ def _judge(
     }
 
 
+def _wait() -> timedelta:
+    """After its span a look waits for the last exit in it and for that outcome's storage."""
+    return timedelta(seconds=rules.FINAL_AFTER) + SETTLED
+
+
+def _followed(verdicts: Mapping[str, str]) -> bool:
+    """Whether a confirmation is checked again after each further 30 days."""
+    return verdicts.get(expectancy.LAST_LOOK) == "SUPPORTED" and not expectancy.taken_back(verdicts)
+
+
+def schedule(
+    frozen: Mapping[str, datetime], judged: Mapping[str, Mapping[str, Any]], now: datetime, *,
+    missing: int = 0,
+) -> list[dict[str, Any]]:  # fmt: skip
+    """Every planned look: the end of its span, the earliest moment it can be taken, the
+    latest one while markets are missing, and what it waits for."""
+    out: list[dict[str, Any]] = []
+    for strategy, start in frozen.items():
+        name = rules.hypothesis(strategy)["id"]
+        taken = judged.get(name, {})
+        planned = list(research.HORIZONS_HOURS)
+        if _followed({k: v.verdict for k, v in taken.items()}):
+            planned.append(max(map(int, taken)) + rules.FOLLOW_UP_HOURS)
+        for hours in planned:
+            until = start + timedelta(hours=hours)
+            earliest = until + _wait()
+            latest = earliest + PATIENCE
+            found = taken.get(str(hours))
+            if found is not None:
+                state = "TAKEN"
+            elif now < until:
+                state = "OBSERVING"
+            elif now < earliest:
+                state = "WAITING_FOR_EXITS"
+            elif missing and now < latest:
+                state = "WAITING_FOR_MARKETS"
+            else:
+                state = "DUE"
+            out.append(
+                {
+                    "hypothesis": name, "strategy": strategy, "look": str(hours),
+                    "frozen_at": start, "until": until, "earliest": earliest, "latest": latest,
+                    "missing_markets": missing, "state": state,
+                    "judged_at": None if found is None else found.judged_at,
+                    "verdict": None if found is None else found.verdict,
+                }
+            )  # fmt: skip
+    return out
+
+
+async def due(session: AsyncSession, now: datetime, *, missing: int) -> bool:
+    """Whether a planned look can be taken now. It needs no new signal for that."""
+    planned = schedule(await frozen(session), await judged(session), now, missing=missing)
+    return any(x["state"] == "DUE" for x in planned)
+
+
 def looks(
     cases: Mapping[str, Sequence[Case]], groups: Mapping[str, Sequence[Case]],
     frozen: Mapping[str, datetime], known: Mapping[str, Mapping[str, str]], now: datetime,
@@ -248,7 +304,7 @@ def looks(
     `missing` markets could not be computed a look waits for them, but not for ever; then
     it says how many it went without."""
     out: list[Look] = []
-    wait = timedelta(seconds=rules.FINAL_AFTER) + SETTLED
+    wait = _wait()
     for strategy, start in frozen.items():
         about = rules.hypothesis(strategy)
         name, taken, other = about["id"], known.get(about["id"], {}), about["against"]
@@ -262,7 +318,7 @@ def looks(
             verdict = expectancy.verdict(found["facts"], found["against"])
             about_look = {**found, "versus": other, "missing_markets": missing}
             out.append(Look(name, strategy, look, verdict, until, about_look))
-        if taken.get(expectancy.LAST_LOOK) != "SUPPORTED" or expectancy.taken_back(taken):
+        if not _followed(taken):
             continue
         step = timedelta(hours=rules.FOLLOW_UP_HOURS)
         until = start + timedelta(hours=int(expectancy.LAST_LOOK)) + step
@@ -561,12 +617,18 @@ async def frozen(session: AsyncSession) -> dict[str, datetime]:
     return {r.strategy: utc(r.frozen_at) for r in rows}
 
 
-async def _taken(session: AsyncSession) -> dict[str, dict[str, str]]:
-    found: dict[str, dict[str, str]] = defaultdict(dict)
+async def judged(session: AsyncSession) -> dict[str, dict[str, Any]]:
+    """The looks that were taken, per hypothesis: each stands once and for good."""
+    found: dict[str, dict[str, Any]] = defaultdict(dict)
     v = s.verdicts.c
-    for r in await session.execute(select(v.hypothesis, v.look, v.verdict)):
-        found[r.hypothesis][r.look] = r.verdict
+    for r in await session.execute(select(v.hypothesis, v.look, v.verdict, v.judged_at)):
+        found[r.hypothesis][r.look] = r
     return found
+
+
+async def _taken(session: AsyncSession) -> dict[str, dict[str, str]]:
+    rows = await judged(session)
+    return {name: {look: r.verdict for look, r in own.items()} for name, own in rows.items()}
 
 
 async def compute(
@@ -605,9 +667,9 @@ async def compute(
                 "strategies": period(chosen, name),
             }
         out["deep"] = deep(cases, groups)
-        due = looks(cases, groups, starts, taken, now) if settled else []
-        for look in due:
-            taken[look.hypothesis][look.name] = look.verdict
+        planned = looks(cases, groups, starts, taken, now, missing) if settled else []
+        for look in planned:
+            taken.setdefault(look.hypothesis, {})[look.name] = look.verdict
         stages = _forward(cases, starts, taken)
         for strategy in ("A", "B", "C"):
             variant = rules.STRATEGIES[strategy]["variant"]
@@ -643,11 +705,11 @@ async def compute(
                 Counter(execution.primary(c.outcome).status for v in cases.values() for c in v)
             ),
         }
-        return out, due
+        return out, planned
 
-    found, due = await asyncio.to_thread(work)
+    found, planned = await asyncio.to_thread(work)
     async with store.begin() as session:
-        for look in due:
+        for look in planned:
             await session.execute(
                 insert(s.verdicts).values(
                     hypothesis=look.hypothesis, look=look.name, verdict=look.verdict,
