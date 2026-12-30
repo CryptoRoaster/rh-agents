@@ -36,10 +36,10 @@ simulated comparison; without it the hub says that there is none.
 
 | Window | Time with a market | Market hours, with trades | Markets | Usable trades | Credits per market hour |
 | --- | --- | --- | --- | --- | --- |
-| 1 h | 34.1 % | 1.1, 0.3 | 35 | 32 | 73 |
-| 6 h | 33.7 % | 7.1, 2.3 | 168 | 917 | 70 |
-| 24 h | 35.3 % | 28.9, 11.1 | 608 | 2,298 | 70 |
-| 72 h, 7 days | 35.6 % of the recorded 48 h | 57.5, 22.0 | 1,203 | 5,046 | 73 |
+| 1 h | 34.1 % | 1.2, 0.4 | 35 | 42 | 59 |
+| 6 h | 33.7 % | 7.1, 2.4 | 168 | 927 | 67 |
+| 24 h | 35.3 % | 28.9, 11.2 | 608 | 2,308 | 69 |
+| 72 h, 7 days | 35.6 % of the recorded 48 h | 57.6, 22.1 | 1,203 | 5,056 | 73 |
 
 - How many trades the markets had is recorded nowhere: the share of all trades is UNKNOWN.
 - Nearly the whole rest of the day is budget pause: 15.0 of 24 hours, in pauses up to 57 minutes.
@@ -146,37 +146,43 @@ strategy.
 
 | | Rules | Time | Market hours, with trades | Usable trades | Decided in time |
 | --- | --- | --- | --- | --- | --- |
-| S0 | as it runs | 42 % | 39, 11 | 2,128 | 99 |
-| S1 | refill free slots after silence | 43 % | 40, 11 | 2,405 | 113 |
-| S2 | connections of half the size | 47 % | 44, 11 | 2,097 | 111 |
-| S3 | credits evenly over the day | 42 % | 39, 11 | 2,126 | 99 |
-| S4 | low-yield markets make room, productive ones stay | 51 % | 48, 15 | 2,090 | 122 |
-| S5 | two markets, longer | 23 % | 11, 3 | 790 | 35 |
-| S6 | safety readings by urgency | 42 % | 39, 11 | 2,128 | 99 |
-| S7 | fast detection | 42 % | 39, 11 | 2,128 | 238 |
-| S8 | half the credits for known pools | n/a | 41 | n/a | n/a |
-| S9 | S1, S3, S4 and S7 together, three slots | 59 % | 41, 14 | 2,338 | 347 |
-| S10 | S9 with 10 % held back until 18:00 UTC | 57 % | 40, 14 | 2,284 | 338 |
+| S0 | as it runs | 41 % | 38, 10 | 1,954 | 97 |
+| S1 | refill free slots after silence | 40 % | 37, 11 | 2,064 | 106 |
+| S2 | connections of half the size | 46 % | 43, 11 | 2,011 | 109 |
+| S3 | credits evenly over the day | 41 % | 38, 10 | 1,954 | 97 |
+| S4 | low-yield markets make room, productive ones stay | 49 % | 45, 15 | 2,064 | 117 |
+| S5 | two markets, longer | 27 % | 13, 4 | 789 | 40 |
+| S6 | safety readings by urgency | 41 % | 38, 10 | 1,954 | 97 |
+| S7 | fast detection | 41 % | 38, 10 | 1,954 | 234 |
+| S8 | half the credits for known pools | n/a | 40 | n/a | n/a |
+| S9 | S1, S3, S4 and S7 together | 51 % | 47, 16 | 2,179 | 346 |
+| S10 | S9 with 10 % held back until 18:00 UTC | 51 % | 47, 16 | 2,169 | 344 |
 | S11 to S13 | time model, realistic entry, late evidence | see the two sections above | | | |
-| S14 | S15 with three times the disconnects | 48 % | 33, 11 | 1,880 | 289 |
-| S15 | everything | 59 % | 41, 14 | 2,338 | 347 |
+| S14 | S15 with three times the disconnects | 43 % | 40, 13 | 1,869 | 294 |
+| S15 | everything | 51 % | 47, 16 | 2,179 | 346 |
 
-**The model is optimistic.** For the same hours S0 gives 1.2 times the measured time coverage
-in both halves and 1.4 times the market hours. Real connections fall silent more often and
-slots are sometimes empty. The targets are therefore judged by the lower end of the simulated
-days divided by 1.21:
+**The model is optimistic.** For the same hours S0 gives 1.17 times the measured time coverage
+and 1.3 times the market hours. Real connections fall silent more often and slots are
+sometimes empty. The targets are therefore judged by the lower end of the simulated days
+divided by 1.17:
 
 | Target | State |
 | --- | --- |
-| 50 % | not reached: S15 comes to 49 % on average and 43 % at the lower end |
+| 50 % | not reached: S15 comes to 44 % on average and 37 % at the lower end |
 | 60 % | not reached |
 | 70 % | not reached |
 | 80 % | not reached |
 
-- The clear gain is speed: S7 alone decides 2.4 times as many signals in time, S15 3.5 times.
-- More time is mostly time in quieter markets. Usable trades grow by 10 %, all trades by 45 %,
-  the hours with trades from 11 to 14.
-- With 30 % more bytes per message S15 falls to 48 %, with 30 % fewer it rises to 73 %.
+- The clear gain is speed: S7 alone decides 2.4 times as many signals in time, S15 3.6 times.
+- More time is mostly time in quieter markets. Usable trades grow by 12 %, all trades by 48 %,
+  the hours with trades from 10 to 16.
+- Refilling alone (S1) and the even release (S3) change no coverage. S3 halves the longest
+  pause from 53 to 29 minutes.
+- **The choice of the policy is nearly a tie.** The four best of the earlier half differ by 4 %
+  in usable trades. With the next three S15 reaches 59, 59 and 68 % of the time instead of
+  51 %. The one with 68 % would just pass the 50 % target after the reduction (50.5 %). It
+  is not counted: preferring it now would choose by the half that is meant to judge.
+- With 30 % more bytes per message S15 falls to 40 %, with 30 % fewer it rises to 68 %.
 - The chosen policy depends on the byte prices. An earlier version of this model used one
   price for every message and promised 77 %; the review found it.
 - Watches are drawn repeatedly. Whether the market offers that many equal ones is not shown.

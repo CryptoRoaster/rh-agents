@@ -92,6 +92,16 @@ def _inside(a: datetime, b: datetime, start: datetime, end: datetime) -> float:
     return max(0.0, (min(b, end) - max(a, start)).total_seconds())
 
 
+def _spent(connection: Mapping[str, Any], start: datetime, end: datetime) -> float:
+    """The part of a reservation that belongs to the window. An attempt that failed within
+    a second reserved its credits all the same: it counts whole where it started."""
+    a, b, reserved = connection["start"], connection["end"], float(connection["reserved"])
+    length: float = (b - a).total_seconds()
+    if length < 1:
+        return reserved if start <= a < end else 0.0
+    return reserved * (_inside(a, b, start, end) / float(length))
+
+
 def efficiency(
     seen: Observed, signals: Sequence[study.Signal], start: datetime, end: datetime
 ) -> dict[str, Any]:
@@ -100,11 +110,7 @@ def efficiency(
     idle = float(sum(c["reserved"] for c in own if c["outcome"] == "IDLE")) if own else None
     # For a ratio both sides belong to the window: a connection or a watch that reaches
     # over its edge counts with the part inside.
-    share = [
-        c["reserved"] * _inside(c["start"], c["end"], start, end)
-        / max(1.0, (c["end"] - c["start"]).total_seconds())
-        for c in seen.connections if c["start"] < end and c["end"] > start
-    ]  # fmt: skip
+    share = [_spent(c, start, end) for c in seen.connections]
     spent = round(sum(share), 2) if seen.connections else None
     every = (*seen.watches, *seen.running)
     watches = [w for w in every if w.watched.start < end and w.watched.end > start]

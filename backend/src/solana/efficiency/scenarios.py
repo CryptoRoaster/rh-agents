@@ -139,7 +139,10 @@ class _Slot:
         silence or after its end. Beyond the recording trades are paid for at the rate the
         market had, though none of them is counted as seen."""
         trace = self.trace
-        sending = max(STEP, trace.seconds - trace.silent)
+        # The assumed silence never swallows a recorded trade, and a watch shorter than a
+        # step still sent all it sent.
+        latest = min(trace.seconds, trace.trades[-1]) if trace.trades else 0.0
+        sending = max(1.0, trace.seconds - trace.silent, latest)
         left = (self.until if not trace.silent else sending) - self.age
         span = max(0.0, min(step, left))
         plain = _arrivals(rng, max(0, trace.messages - len(trace.trades)) / sending * span)
@@ -488,6 +491,12 @@ def chosen(rows: Sequence[Mapping[str, Any]]) -> watchpolicy.WatchPolicy:
     return next(p for p in GRID if p.key == best["policy"])
 
 
+def rivals(rows: Sequence[Mapping[str, Any]], count: int = 3) -> list[watchpolicy.WatchPolicy]:
+    """The next best policies: where they come close, the choice between them is chance."""
+    own = sorted(rows, key=lambda r: (r["usable_trades"], r["policy"]), reverse=True)
+    return [next(p for p in GRID if p.key == r["policy"]) for r in own[1 : count + 1]]
+
+
 def targets(results: Mapping[str, dict[str, Any]], optimism: float = 1.0) -> list[dict[str, Any]]:
     """Which simulated rules reach a share of the day, at the unchanged credits. The
     lower end of the days counts, less what S0 promised beyond the measured time."""
@@ -515,5 +524,5 @@ def targets(results: Mapping[str, dict[str, Any]], optimism: float = 1.0) -> lis
 
 __all__ = [
     "CLASSES", "Day", "Prices", "Raised", "Setup", "Trace", "cut", "grouped", "report", "run",
-    "chosen", "rated", "scenarios", "simulate_day", "targets",
+    "chosen", "rated", "rivals", "scenarios", "simulate_day", "targets",
 ]  # fmt: skip

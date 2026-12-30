@@ -823,6 +823,27 @@ def test_a_ratio_takes_only_the_part_inside_the_window() -> None:
     assert found["credits_per"]["market_hour"]["value"] == 123.0  # 20.5 credits, 600 seconds
 
 
+def test_an_attempt_that_failed_at_once_still_cost_its_reservation() -> None:
+    failed = [link(10, 10, "DISCONNECTED"), link(20, 20, "DISCONNECTED")]
+    found = baseline.efficiency(seen_with(failed), [], at(0), at(3_600))
+    assert found["credits"]["in_window"] == found["credits"]["reserved"] == 82
+
+
+def test_every_recorded_message_is_paid_for() -> None:
+    rng = random.Random(3)
+    late = scenarios.Trace("fresh", 200.0, 40, (10.0, 190.0), (), (), silent=150.0)
+    short = scenarios.Trace("fresh", 4.0, 40, (1.0,), (), ())
+    for trace in (late, short):
+        plain = trades = 0
+        for _ in range(300):
+            slot = scenarios._Slot(trace, trace.seconds)
+            while slot.age < slot.until:
+                a, b = slot.sent(rng, scenarios.STEP)
+                plain, trades, slot.age = plain + a, trades + b, slot.age + scenarios.STEP
+        assert trades == 300 * len(trace.trades)
+        assert plain / 300 == pytest.approx(trace.messages - len(trace.trades), rel=0.05)
+
+
 def test_the_start_of_the_service_is_not_the_first_signal_of_the_window() -> None:
     one = study.Signal("k", "D", "m", at(10), at(11), at(40), at(40), {}, True)
     found = baseline.latencies([one], at(0), at(100), at(-5_000))["D"]

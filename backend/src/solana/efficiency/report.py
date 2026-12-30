@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
@@ -79,6 +80,10 @@ def simulation(
     ]
     jobs += [(f"S15:{share}", later, named["S15"][1], prices.times(share), days)
              for share in (0.7, 1.3)]  # fmt: skip
+    jobs += [
+        (f"S15:{p.key}", later, replace(named["S15"][1], policy=p), prices, days)
+        for p in scenarios.rivals(grid)
+    ]
     jobs.append(("S15:tuning", earlier, named["S15"][1], prices, days))
     jobs.append(("S0:tuning", earlier, named["S0"][1], prices, days))
     results: dict[str, dict[str, Any]] = dict(apply(_simulate, jobs))
