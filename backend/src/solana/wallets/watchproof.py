@@ -1,0 +1,220 @@
+"""What a running observation has proven so far. Off by default.
+
+`wi_market_watches` gets its row when a watch ends. Until then nothing in the store says
+that the market is observed, however long it already is. A proof here is written while the
+watch runs: from the confirmed subscription up to the connection's last received frame,
+or to the first trade that could not be decoded, never up to the clock.
+
+Rows are only added. Each says how far the observation had reached (`confirmed_until`, the
+event side) and when that was written down (`recorded_at`, the side of what could be
+known), so a reader asking for a moment gets what was provable then. The final row of the
+watch has the same key and replaces them for readers that come after it.
+
+The table has a metadata of its own: it belongs to no installed schema version, and no
+running process creates, reads or writes it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Final, Protocol
+
+from sqlalchemy import Boolean, Column, DateTime, Index, Integer, MetaData, String, Table, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from src.solana.wallets import sql as t
+from src.solana.wallets.store import insert_ignore
+
+CHAIN: Final = "solana"
+EVERY: Final = timedelta(seconds=15)  # without a new trade, at most this often
+COMMIT: Final = timedelta(seconds=1)  # assumed until another process can read a row
+
+metadata = MetaData(schema=t.SCHEMA)
+watch_proofs = Table(
+    "wi_watch_proofs",
+    metadata,
+    Column("watch_key", String(64), primary_key=True),
+    Column("confirmed_until", DateTime(timezone=True), primary_key=True),
+    Column("chain", String(20), nullable=False),
+    Column("mint", t.Address, nullable=False),
+    Column("source_key", String(80), nullable=False),
+    Column("subscribed_at", DateTime(timezone=True), nullable=False),
+    Column("messages", Integer, nullable=False),
+    Column("trades", Integer, nullable=False),
+    Column("blind", Boolean, nullable=False),
+    Column("recorded_at", DateTime(timezone=True), nullable=False),
+    Column("is_fixture", Boolean, nullable=False),
+    Index("ix_wi_watch_proofs_mint", "chain", "mint", "recorded_at"),
+)
+
+
+def watch_key(mint: str, source_key: str, start: datetime) -> str:
+    """One subscription of one market; its running proofs and its final row share it."""
+    return hashlib.sha256(f"{CHAIN}|{mint}|{source_key}|{start.isoformat()}".encode()).hexdigest()
+
+
+class Watching(Protocol):
+    @property
+    def mint(self) -> str: ...
+    @property
+    def confirmed_at(self) -> datetime | None: ...
+    @property
+    def blind_at(self) -> datetime | None: ...
+    @property
+    def messages(self) -> int: ...
+    @property
+    def trades(self) -> int: ...
+
+
+def reached(watch: Watching, last_frame_at: datetime | None) -> datetime | None:
+    """How far a watch is proven. None: not subscribed yet, or nothing received since."""
+    if watch.confirmed_at is None or last_frame_at is None:
+        return None
+    until = last_frame_at if watch.blind_at is None else min(last_frame_at, watch.blind_at)
+    return until if until > watch.confirmed_at else None
+
+
+@dataclass(frozen=True)
+class Proof:
+    """One statement about one subscription, with the moment it was written down."""
+
+    key: str
+    mint: str
+    start: datetime
+    until: datetime
+    recorded_at: datetime
+    final: bool = False
+    blind: bool = False
+
+
+def known(proofs: Iterable[Proof], moment: datetime, commit: timedelta = COMMIT) -> list[Proof]:
+    """One proof per subscription, as a reader at `moment` could have had it. A stamp is
+    taken before its commit, so a row counts only strictly after stamp plus `commit`."""
+    best: dict[str, Proof] = {}
+    for proof in proofs:
+        if proof.recorded_at + commit >= moment or proof.until <= proof.start:
+            continue
+        old = best.get(proof.key)
+        if old is None:
+            best[proof.key] = proof
+        elif proof.final and old.final:
+            best[proof.key] = min(old, proof, key=lambda p: p.until)  # contradicting: the less
+        elif proof.final or (not old.final and proof.until > old.until):
+            best[proof.key] = proof
+    return sorted(best.values(), key=lambda p: (p.start, p.key))
+
+
+def spans(proofs: Iterable[Proof]) -> list[tuple[datetime, datetime]]:
+    """The proven time. Overlaps count once; a gap, however short, stays one."""
+    out: list[tuple[datetime, datetime]] = []
+    for start, end in sorted((p.start, p.until) for p in proofs):
+        if out and start <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], end))
+        else:
+            out.append((start, end))
+    return out
+
+
+def covers(proven: Sequence[tuple[datetime, datetime]], start: datetime, end: datetime) -> bool:
+    return any(a <= start and end <= b for a, b in proven)
+
+
+class Recorder(Protocol):
+    """What the discovery calls after it has stored the trades it received."""
+
+    async def note(
+        self, watches: Sequence[Watching], *, source_key: str, last_frame_at: datetime | None,
+        now: datetime, traded: bool, fixture: bool,
+    ) -> int: ...  # fmt: skip
+
+
+class ProofStore:
+    """Writes running proofs. A watch gets a new one only after new frames: with a trade
+    at once, otherwise every `EVERY`."""
+
+    def __init__(
+        self, sessions: async_sessionmaker[AsyncSession], every: timedelta = EVERY
+    ) -> None:
+        self.sessions, self.every = sessions, every
+        self._last: dict[str, tuple[datetime, datetime]] = {}  # key: (reached, written)
+
+    async def note(
+        self, watches: Sequence[Watching], *, source_key: str, last_frame_at: datetime | None,
+        now: datetime, traded: bool, fixture: bool,
+    ) -> int:  # fmt: skip
+        rows: list[tuple[str, dict[str, Any]]] = []
+        kept: dict[str, tuple[datetime, datetime]] = {}
+        for watch in watches:
+            until, start = reached(watch, last_frame_at), watch.confirmed_at
+            if until is None or start is None:
+                continue
+            key = watch_key(watch.mint, source_key, start)
+            before = self._last.get(key)
+            if before is not None:
+                kept[key] = before
+                if until <= before[0] or (not traded and now - before[1] < self.every):
+                    continue
+            rows.append(
+                (
+                    key,
+                    {
+                        "watch_key": key, "confirmed_until": until, "chain": CHAIN,
+                        "mint": watch.mint, "source_key": source_key[:80], "subscribed_at": start,
+                        "messages": watch.messages, "trades": watch.trades,
+                        "blind": watch.blind_at is not None, "recorded_at": now,
+                        "is_fixture": fixture,
+                    },
+                )
+            )  # fmt: skip
+        if rows:
+            async with self.sessions.begin() as session:
+                for _, row in rows:
+                    await insert_ignore(
+                        session, watch_proofs, row, ["watch_key", "confirmed_until"]
+                    )
+        # Only after the commit: a write that failed is tried again with the next frame.
+        self._last = {**kept, **{key: (row["confirmed_until"], now) for key, row in rows}}
+        return len(rows)
+
+
+def _utc(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+async def running(session: AsyncSession, mints: Sequence[str]) -> list[Proof]:
+    p = watch_proofs.c
+    rows = await session.execute(
+        select(p.watch_key, p.mint, p.subscribed_at, p.confirmed_until, p.recorded_at, p.blind)
+        .where(p.chain == CHAIN, p.mint.in_(list(mints)))
+    )  # fmt: skip
+    return [
+        Proof(
+            r.watch_key, r.mint, _utc(r.subscribed_at), _utc(r.confirmed_until),
+            _utc(r.recorded_at), blind=bool(r.blind),
+        )
+        for r in rows
+    ]  # fmt: skip
+
+
+async def finals(session: AsyncSession, mints: Sequence[str]) -> list[Proof]:
+    w = t.market_watches.c
+    rows = await session.execute(
+        select(w.watch_key, w.mint, w.subscribed_at, w.ended_at, w.recorded_at)
+        .where(w.chain == CHAIN, w.mint.in_(list(mints)))
+    )  # fmt: skip
+    return [
+        Proof(
+            r.watch_key, r.mint, _utc(r.subscribed_at), _utc(r.ended_at), _utc(r.recorded_at),
+            final=True,
+        )
+        for r in rows
+    ]  # fmt: skip
+
+
+__all__ = [
+    "COMMIT", "EVERY", "Proof", "ProofStore", "Recorder", "covers", "finals", "known", "metadata",
+    "reached", "running", "spans", "watch_key", "watch_proofs",
+]  # fmt: skip

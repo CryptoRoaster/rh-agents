@@ -105,10 +105,18 @@ def discovery_caps(
 class DiscoveryLedger:
     """The discovery's reservations under the controller's series."""
 
-    def __init__(self, controller: "Controller", pacing: Pacing | None = None) -> None:
+    def __init__(
+        self, controller: "Controller", pacing: Pacing | None = None,
+        *, smallest: int = dc.SESSION_RESERVED,
+    ) -> None:  # fmt: skip
         self.controller = controller
+        # The smallest reservation this gate is asked for. The day's approval counts its
+        # requests, too: with extensions of a few credits it needs more of them for the
+        # same credits. The running operation asks for whole connections only.
+        self.smallest = max(1, min(smallest, dc.SESSION_RESERVED))
         # None in the running operation: the hourly shares of `paced_allowance`.
         self.pacing = pacing
+        self.wanted: frozenset[str] = frozenset()  # what the next connection would serve
         self._last_start: datetime | None = None
         self.last_refusal: str | None = None
         self.binding: str | None = None
@@ -165,7 +173,7 @@ class DiscoveryLedger:
                     methods=(dc.WS_METHOD,),
                     max_duration_seconds=max(1, int((ends - now).total_seconds())),
                     wallet_limit=0,
-                    request_limit=left // dc.SESSION_RESERVED + 1,
+                    request_limit=left // self.smallest + 1,
                     credit_limit=left,
                     starts_at=now,
                     ends_at=ends,
@@ -192,8 +200,9 @@ class DiscoveryLedger:
             return None
         limit = int(self._terms()["day_credit_limit"])
         return allowance(
-            self.pacing, limit, now, used=used, cost=credits, last_start=self._last_start
-        )
+            self.pacing, limit, now, used=used, cost=credits, last_start=self._last_start,
+            wanted=self.wanted,
+        )  # fmt: skip
 
     @property
     def recheck_seconds(self) -> float | None:
@@ -287,6 +296,14 @@ class DiscoveryLedger:
                 )
         return (budget, reservation)
 
+    async def extend_session(self, credits: int) -> Any | None:
+        """More credits for the connection that is open, under every cap of a new one. Its
+        seconds are counted with the first reservation, not again with this one."""
+        handle = await self.reserve_session(credits)
+        if handle is not None:
+            self._opened_at.pop(str(handle[1].id), None)
+        return handle
+
     async def settle_session(
         self, handle: Any, *, received_bytes: int, outcome: str, messages: int = 0
     ) -> None:
@@ -302,7 +319,10 @@ class DiscoveryLedger:
                 dc.HELIUS_SOURCE,
                 now,
                 messages=messages,
-                estimated=Decimal(dc.estimated_credits(received_bytes)),
+                # An extension is no connection of its own: its bytes are in the first one.
+                estimated=Decimal(
+                    0 if outcome == "EXTENDED" else dc.estimated_credits(received_bytes)
+                ),
                 connected_seconds=int((now - opened).total_seconds()),
                 fixture=self.controller.is_fixture,
             )

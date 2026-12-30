@@ -29,6 +29,27 @@ class Pacing:
     carry: int | None = None  # credits saved up from unused shares, at most
     reserve: float = 0.0  # share of the day held back ...
     reserve_hour: int = 24  # ... until this UTC hour
+    # Shares of the day by purpose, each released evenly. BASE is for anything; another one
+    # only for a connection that serves it, until `reserve_hour`: then what is left is free.
+    quotas: tuple[tuple[str, float], ...] = ()
+    borrow: int = 0  # credits of later shares for a market that is just being watched
+
+
+BASE: Final = "BASE"
+EXTEND: Final = "EXTEND"  # a market that trades or is close to a full window
+NEW: Final = "NEW"  # a fresh launch waits for a slot
+COMPARE: Final = "COMPARE"  # the draw by chance is due
+RUNNING: Final = "RUNNING"  # the connection before this one ended inside a watch
+
+
+OF_ROTATION: Final[Mapping[str, str]] = {"FRESH": NEW, "COMPARISON": COMPARE, "REWATCH": EXTEND}
+
+
+def purposes(following: str, running: bool) -> frozenset[str]:
+    """What the next connection serves: the reason its first slot is filled for, and
+    whether the one before it ended while a market was trading."""
+    own = {OF_ROTATION[following]}
+    return frozenset(own | {EXTEND, RUNNING} if running else own)
 
 
 def _start(now: datetime) -> datetime:
@@ -47,11 +68,12 @@ def allowance(
     used: int,
     cost: int,
     last_start: datetime | None = None,
+    wanted: frozenset[str] = frozenset(),
 ) -> int:
     """The credits that may have been reserved by `now`, never above the day's limit.
 
     `used` is what the day has reserved so far, `cost` one connection, `last_start` the
-    start of the newest one."""
+    start of the newest one, `wanted` what the next connection would serve."""
     elapsed = _elapsed(now)
     usable = day_credits
     if elapsed < pacing.reserve_hour * HOUR:
@@ -68,7 +90,13 @@ def allowance(
                 return min(used, day_credits)
         return min(used + cost, usable)
     steps = DAY // pacing.step
+    if pacing.quotas:
+        late = elapsed >= pacing.reserve_hour * HOUR
+        share_open = sum(q for name, q in pacing.quotas if late or name == BASE or name in wanted)
+        usable = min(day_credits, math.floor(day_credits * share_open + 1e-9))
     released = usable * min(steps, int(elapsed // pacing.step) + 1) // steps
+    if pacing.borrow and RUNNING in wanted:
+        released = min(usable, released + pacing.borrow)
     if pacing.carry is not None:
         # What earlier shares left unused is lost beyond this much; the day only gets smaller.
         share = math.ceil(usable / steps)
@@ -87,7 +115,15 @@ PLANS: Final[Mapping[str, Pacing]] = {
     for p in (
         Pacing("HOURLY", "Stundenweise Freigabe (heutige Regel)"),
         Pacing("QUARTER", "Freigabe je Viertelstunde", step=900),
+        Pacing("FIVE", "Freigabe je fünf Minuten", step=300),
         Pacing("SPREAD", "Gleichmäßig über den Rest des Tages", spread=True),
+        Pacing(
+            "ADAPTIVE", "50/25/15/5 nach Zweck, 5 % Reserve bis 18 Uhr UTC", step=300,
+            quotas=((BASE, 0.50), (EXTEND, 0.25), (NEW, 0.15), (COMPARE, 0.05), ("LATE", 0.05)),
+            reserve_hour=18,
+        ),
+        Pacing("CONTINUITY", "Je fünf Minuten, zwei Verbindungen Vorgriff für laufende Märkte",
+               step=300, borrow=82),
         Pacing("CARRY", "Stundenweise, höchstens eine Verbindung angespart", carry=41),
         Pacing(
             "RESERVE", "Gleichmäßig, 10 % bis 18 Uhr UTC zurückgehalten",
@@ -96,4 +132,7 @@ PLANS: Final[Mapping[str, Pacing]] = {
     )
 }  # fmt: skip
 
-__all__ = ["PLANS", "Pacing", "allowance", "next_release"]
+__all__ = [
+    "BASE", "COMPARE", "EXTEND", "NEW", "PLANS", "RUNNING", "Pacing", "allowance", "next_release",
+    "purposes",
+]  # fmt: skip

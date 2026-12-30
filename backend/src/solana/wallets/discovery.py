@@ -60,7 +60,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from src.solana.address import b58decode, b58encode, decode_fixed
 from src.solana.live.tradestream import StreamTrade
 from src.solana.programs import PUMP_FUN_PROGRAM
-from src.solana.wallets import register, watchpolicy
+from src.solana.wallets import dayplan, register, watchpolicy, watchproof
 from src.solana.wallets.address import (
     PDA_MARKER,
     AddressError,
@@ -123,6 +123,8 @@ IDLE_SECONDS: Final = 120.0  # a subscribed socket silent this long is replaced
 FLUSH_SECONDS: Final = 2.0
 FLUSH_TRADES: Final = 200
 TICK_SECONDS: Final = 1.0
+TRADING_SECONDS: Final = 60  # a market with a trade this recent is running
+EXTEND_MARGIN_BYTES: Final = 16_000  # room for one more usual frame while credits are asked for
 BUDGET_RECHECK_SECONDS: Final = 300.0  # the ledger refused a connection: look again
 IDLE_RECHECK_SECONDS: Final = 60.0  # no market ready to watch
 
@@ -780,9 +782,7 @@ async def record_watch(
     ends = [t for t in (last_frame_at, watch.blind_at) if t is not None]
     if start is None or last_frame_at is None or min(ends) <= start:
         return False
-    key = hashlib.sha256(
-        f"{CHAIN}|{watch.mint}|{source_key}|{start.isoformat()}".encode()
-    ).hexdigest()
+    key = watchproof.watch_key(watch.mint, source_key, start)
     async with sessions.begin() as session:
         return await insert_ignore(
             session,
@@ -906,9 +906,14 @@ class TradeWatcher:
         screened: Callable[[datetime], Awaitable[Mapping[str, str]]] | None = None,
         refill_on_idle: bool = False,
         policy: watchpolicy.WatchPolicy | None = None,
+        proofs: watchproof.Recorder | None = None,
+        extend_bytes: int = 0,
     ) -> None:
         # Off in the running operation, like `refill_on_idle`: see `watchpolicy`.
         self.policy = policy
+        # Off in the running operation: what a watch has proven before it ends, and
+        # further credits for a connection that has used up its bytes.
+        self.proofs, self.extend_bytes = proofs, extend_bytes
         self.screened = screened
         # Off in the running operation. IDLE_SECONDS ends a connection before
         # QUIET_SECONDS could free a slot, so four quiet markets give away the rest
@@ -934,6 +939,8 @@ class TradeWatcher:
         self.request_id = 100
         self.watches_before: dict[str, int] = {}
         self.last_frame_at: datetime | None = None
+        self.byte_limit = session_bytes
+        self.running = False  # the last connection ended while a market was trading
 
     # one connection --------------------------------------------------------------
 
@@ -992,6 +999,44 @@ class TradeWatcher:
         if self.on_ingest is not None:
             await self.on_ingest(report)
 
+    async def _prove(self, now: datetime, traded: bool) -> None:
+        """Only with an empty buffer: a proof never precedes the trades it speaks of."""
+        if self.proofs is None or self.buffer:
+            return
+        try:
+            await self.proofs.note(
+                list(self.watches.values()),
+                source_key=self.source.source_key,
+                last_frame_at=self.last_frame_at,
+                now=now,
+                traded=traded,
+                fixture=self.fixture,
+            )
+        except Exception:  # noqa: BLE001 - evidence only: the capture goes on
+            self.status.errors["PROOF_NOT_RECORDED"] += 1
+
+    async def _more_credits(self) -> Any | None:
+        """A further reservation for this connection, or None: then it ends as before."""
+        extend = getattr(self.ledger, "extend_session", None)
+        if not self.extend_bytes or extend is None or not self.watches:
+            return None
+        self._say_wanted(self._trading(self.clock()))
+        return await extend(estimated_credits(self.extend_bytes))
+
+    def _trading(self, now: datetime) -> bool:
+        recent = timedelta(seconds=TRADING_SECONDS)
+        return any(
+            w.last_trade_at is not None and now - w.last_trade_at <= recent
+            for w in self.watches.values()
+        )
+
+    def _say_wanted(self, running: bool) -> None:
+        """Tells a gate that shares the day by purpose what the credits would serve."""
+        if hasattr(self.ledger, "wanted"):
+            rotation = (self.policy and self.policy.rotation) or ROTATION
+            following = rotation[self.started % len(rotation)]
+            self.ledger.wanted = dayplan.purposes(following, running)
+
     def _on_notification(self, message: Mapping[str, Any], received: datetime) -> None:
         params = message.get("params")
         if not isinstance(params, dict):
@@ -1030,7 +1075,7 @@ class TradeWatcher:
         chosen = pick(
             markets,
             watching={mint: watch.kind for mint, watch in self.watches.items()},
-            slots=self.slots,
+            slots=self._slots(),
             now=now,
             started=self.started,
             screened=None if self.screened is None else await self.screened(now),
@@ -1045,13 +1090,18 @@ class TradeWatcher:
             await self._send_subscribe(connection, watch)
         self.status.watching = sorted(self.watches)
 
+    def _slots(self) -> int:
+        left = 1 - self.status.session_bytes / max(1, self.byte_limit)
+        return watchpolicy.slots_now(self.policy, self.slots, left)
+
     async def _end_due(self, connection: WsConnectionLike | None, now: datetime) -> None:
         for mint, watch in list(self.watches.items()):
             if mint not in self.watches_before:
                 self.watches_before[mint] = await self._watches_before(mint)
             end = watch_due_end(watch, now, watches_before=self.watches_before[mint])
-            if self.policy is not None:
-                end = self._by_policy(self.policy, watch, end, now)
+            rule = watchpolicy.rules_for(self.policy, watch.reason)
+            if rule is not None:
+                end = self._by_policy(rule, watch, end, now)
             if end is not None:
                 self.watches_before.pop(mint, None)
                 await self._end(connection, watch, end, now)
@@ -1065,9 +1115,14 @@ class TradeWatcher:
             if now < until:
                 return None  # a position observed so far keeps its market
             self.held.pop(watch.mint)
+        early = watchpolicy.ends_early(policy, watch, now)
+        if early == "LOW_YIELD":
+            return early if end is None else end  # what a flood costs, no window is worth
+        if (end or early) and watchpolicy.holds(policy, watch, now):
+            return None
         if end is not None:
             return None if watchpolicy.goes_on(policy, watch, now, end) else end
-        return watchpolicy.ends_early(policy, watch, now)
+        return early
 
     async def _watches_before(self, mint: str) -> int:
         async with self.sessions() as session:
@@ -1114,10 +1169,13 @@ class TradeWatcher:
 
     async def session(self) -> str:
         """One connection under one reservation; returns why it ended."""
+        self._say_wanted(self.running)
         reservation = await self.ledger.reserve_session(estimated_credits(self.session_bytes))
         if reservation is None:
-            return "BUDGET"
+            return "BUDGET"  # asked again later, still for the market that was running
+        self.running = False
         received = 0
+        further: list[Any] = []
         self.messages = 0
         self.last_frame_at = None
         outcome = "ENDED"
@@ -1144,6 +1202,9 @@ class TradeWatcher:
                 wait = min(IDLE_SECONDS, policy.refill_after)
             refill = self.refill_on_idle or wait < IDLE_SECONDS
             byte_limit = self.session_bytes - (0 if policy is None else policy.margin_bytes)
+            if self.extend_bytes:  # asked for before the reserved bytes are used up
+                byte_limit = min(byte_limit, self.session_bytes - EXTEND_MARGIN_BYTES)
+            self.byte_limit = byte_limit
             await self._start_watches(connection, self.clock())
             while not self.stop.is_set():
                 try:
@@ -1178,13 +1239,21 @@ class TradeWatcher:
                     len(self.buffer) >= FLUSH_TRADES
                     or self.monotonic() - last_flush >= FLUSH_SECONDS
                 ):
+                    traded = bool(self.buffer)
                     await self._flush()
                     last_flush = self.monotonic()
+                    # Stamped now, not at the frame: the trades were written in between.
+                    await self._prove(self.clock(), traded)
                 await self._end_due(connection, now)
                 if received >= byte_limit:
-                    outcome = "SESSION_BYTES"
-                    break
-                if len(self.watches) < self.slots:
+                    more = await self._more_credits()
+                    if more is None:
+                        outcome, self.running = "SESSION_BYTES", self._trading(now)
+                        break
+                    further.append(more)
+                    byte_limit += self.extend_bytes
+                    self.byte_limit = byte_limit
+                if len(self.watches) < self._slots():
                     await self._start_watches(connection, now)
                 if not self.watches and frame is None:
                     # nothing to watch: keep the connection only while markets may come
@@ -1205,9 +1274,17 @@ class TradeWatcher:
             if connection is not None:
                 with contextlib.suppress(Exception):
                     await connection.close()
-            await self.ledger.settle_session(
-                reservation, received_bytes=received, outcome=outcome, messages=self.messages
-            )
+            try:
+                await self.ledger.settle_session(
+                    reservation, received_bytes=received, outcome=outcome, messages=self.messages
+                )
+            finally:
+                # Each on its own: a fault with one leaves no other reservation open.
+                for more in further:  # the bytes are counted once, with the first one
+                    try:
+                        await self.ledger.settle_session(more, received_bytes=0, outcome="EXTENDED")
+                    except Exception:  # noqa: BLE001 - counted; its credits stay reserved
+                        self.status.errors["EXTENSION_NOT_SETTLED"] += 1
             self.status.session_bytes = 0
         return outcome
 

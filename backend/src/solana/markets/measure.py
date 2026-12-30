@@ -118,15 +118,22 @@ async def connections(
             )
             .order_by(rv.c.created_at)
         )
-        return [
-            {
-                "start": utc(r.created_at),
-                "end": utc(r.settled_at),
-                "outcome": str(r.outcome),
-                "reserved": int(r.reserved),
-            }
-            for r in rows
-        ]
+        found: list[dict[str, Any]] = []
+        for r in rows:
+            if str(r.outcome) == "EXTENDED" and found:
+                # More credits for the connection that was open: no connection of its own.
+                found[-1]["reserved"] += int(r.reserved)
+                found[-1]["extensions"] = found[-1].get("extensions", 0) + 1
+                continue
+            found.append(
+                {
+                    "start": utc(r.created_at),
+                    "end": utc(r.settled_at),
+                    "outcome": str(r.outcome),
+                    "reserved": int(r.reserved),
+                }
+            )
+        return found
 
 
 def actual(items: Sequence[dict[str, Any]], market_seconds: float) -> dict[str, Any]:

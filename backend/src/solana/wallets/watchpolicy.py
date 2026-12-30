@@ -44,6 +44,19 @@ class WatchPolicy:
     slots: int | None = None  # markets at once; never more than the caller's own limit
     rotation: tuple[str, ...] | None = None
     margin_bytes: int = 0  # end this far below the reserved bytes, for one last usual frame
+    hold_seconds: int = 0  # a market keeps its slot at least so long ...
+    hold_trades: int = 0  # ... once it has shown so many trades
+    near_seconds: int = 0  # a window this close to being full is not cut off
+    slots_low: int | None = None  # fewer markets at once ...
+    low_share: float = 0.0  # ... while less than this share of the reserved bytes is left
+    # Reasons of a watch this policy leaves to the ordinary rules. The draw by chance is the
+    # sample other choices are judged against: ended by what it showed, it would be none.
+    spares: tuple[str, ...] = ("COMPARISON",)
+
+
+def rules_for(policy: WatchPolicy | None, reason: str) -> WatchPolicy | None:
+    """The policy of one watch: none for the reasons it spares."""
+    return None if policy is None or reason in policy.spares else policy
 
 
 def ends_early(policy: WatchPolicy, watch: Watched, now: datetime) -> str | None:
@@ -68,6 +81,28 @@ def goes_on(policy: WatchPolicy, watch: Watched, now: datetime, end: str) -> boo
     return recent and watch.trades >= policy.extend_trades
 
 
+WINDOWS: Final = (300, 600, 900)  # seconds; what a full window means to the checks
+
+
+def holds(policy: WatchPolicy, watch: Watched, now: datetime) -> bool:
+    """Whether a market keeps its slot though its look is over: for a guaranteed time, or
+    because a window is nearly full. Counted from the confirmed subscription, where the
+    proof begins. Floods and the caps of the budget are not affected by this."""
+    began = getattr(watch, "confirmed_at", None) or watch.started_at
+    age = (now - began).total_seconds()
+    if policy.hold_seconds and watch.trades >= policy.hold_trades and age < policy.hold_seconds:
+        return True
+    return bool(watch.trades) and any(0 < n - age <= policy.near_seconds for n in WINDOWS)
+
+
+def slots_now(policy: WatchPolicy | None, slots: int, left_share: float) -> int:
+    """Markets at once, by the share of the reserved bytes that is left. A market that is
+    running is never ended for this: only its slot is not filled again."""
+    if policy is None or policy.slots_low is None or left_share >= policy.low_share:
+        return slots
+    return min(slots, policy.slots_low)
+
+
 # The comparison draw keeps its place in every rotation: without markets chosen by chance
 # nothing could tell a better market from a better selection.
 ROTATION_FRESH: Final = ("FRESH", "COMPARISON", "FRESH", "FRESH", "REWATCH", "FRESH")
@@ -85,4 +120,7 @@ POLICIES: Final[Mapping[str, WatchPolicy]] = {
     )
 }  # fmt: skip
 
-__all__ = ["POLICIES", "ROTATION_FRESH", "WatchPolicy", "ends_early", "goes_on"]
+__all__ = [
+    "POLICIES", "ROTATION_FRESH", "WINDOWS", "WatchPolicy", "ends_early", "goes_on", "holds",
+    "rules_for", "slots_now",
+]  # fmt: skip
