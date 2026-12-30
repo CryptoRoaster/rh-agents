@@ -186,6 +186,7 @@ export function MarketIntelligence() {
   const known = overview.kept?.available ? overview.kept : null;
   const settled = known !== null || overview.polled.state === "error";
   const dollarsKnown = Number(known?.summary?.liquidity_known ?? 0) > 0;
+  const unpriced = known !== null && !dollarsKnown;
   const unit: Unit =
     view.unit === "usd" || view.unit === "sol"
       ? view.unit
@@ -359,10 +360,11 @@ export function MarketIntelligence() {
               <QuickFilters
                 query={query}
                 watched={watchlist.length}
+                unpriced={unpriced}
                 nav={nav}
               />
             </header>
-            <Filters query={query} nav={nav} />
+            <Filters query={query} unpriced={unpriced} nav={nav} />
             <Live {...rows} what="Token-Screener">
               {(data) => (
                 <Rows

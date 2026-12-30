@@ -365,15 +365,24 @@ function useColumns(): [string[], (key: string) => void] {
 
 // --- filters ----------------------------------------------------------------------------
 
+// Without a proven SOL/USD price no market has a value in USD. What asks for one
+// is then closed and says why, instead of an empty list that looks like a result.
+const NO_USD =
+  "Nicht wählbar: Es liegt kein belegter SOL/USD-Kurs vor. Filter in SOL sind möglich.";
+const DOLLAR_QUICK = ["older_liquid", "established"];
+
 export function QuickFilters({
   query,
   watched,
+  unpriced,
   nav,
 }: {
   query: Query;
   watched: number;
+  unpriced: boolean;
   nav: MarketNavigation;
 }) {
+  const closed = (key: string) => unpriced && DOLLAR_QUICK.includes(key);
   return (
     <div className="mi-chips" role="group" aria-label="Schnellfilter">
       {QUICK.map(([key, text]) => (
@@ -381,6 +390,8 @@ export function QuickFilters({
           key={key}
           type="button"
           aria-pressed={query.quick === key}
+          disabled={closed(key) && query.quick !== key}
+          title={closed(key) ? NO_USD : undefined}
           onClick={() => nav.filter({ quick: key === "all" ? "" : key })}
         >
           {key === "watch" ? <Star size={13} aria-hidden="true" /> : null}
@@ -441,10 +452,12 @@ function Search({ nav, query }: { nav: MarketNavigation; query: Query }) {
 function Choice({
   name,
   query,
+  unpriced,
   nav,
 }: {
   name: ChoiceKey;
   query: Query;
+  unpriced: boolean;
   nav: MarketNavigation;
 }) {
   return (
@@ -460,7 +473,11 @@ function Choice({
       }
     >
       {CHOICES[name].options.map(([key, text]) => (
-        <option key={key} value={key}>
+        <option
+          key={key}
+          value={key}
+          disabled={unpriced && text.includes("$") && query[name] !== key}
+        >
           {text}
         </option>
       ))}
@@ -470,9 +487,11 @@ function Choice({
 
 export function Filters({
   query,
+  unpriced,
   nav,
 }: {
   query: Query;
+  unpriced: boolean;
   nav: MarketNavigation;
 }) {
   const more = MORE_CHOICES.filter((key) => query[key] !== neutral(key));
@@ -484,7 +503,13 @@ export function Filters({
       <div className="mi-filters">
         <Search key={nav.resets} nav={nav} query={query} />
         {MAIN_CHOICES.map((key) => (
-          <Choice key={key} name={key} query={query} nav={nav} />
+          <Choice
+            key={key}
+            name={key}
+            query={query}
+            unpriced={unpriced}
+            nav={nav}
+          />
         ))}
         <button
           type="button"
@@ -502,7 +527,13 @@ export function Filters({
       </div>
       <div className="mi-filters" id="mi-more" hidden={!visible}>
         {MORE_CHOICES.map((key) => (
-          <Choice key={key} name={key} query={query} nav={nav} />
+          <Choice
+            key={key}
+            name={key}
+            query={query}
+            unpriced={unpriced}
+            nav={nav}
+          />
         ))}
         <fieldset className="mi-columns">
           <legend>Weitere Spalten</legend>
@@ -518,6 +549,12 @@ export function Filters({
           ))}
         </fieldset>
       </div>
+      {unpriced ? (
+        <p className="mi-note">
+          Filter in USD sind geschlossen: Es liegt kein belegter SOL/USD-Kurs
+          vor. Grenzen in SOL sind wählbar.
+        </p>
+      ) : null}
       {query.wallet ? (
         <p className="mi-note">
           Nur Token, die dieses Wallet gehandelt hat:{" "}

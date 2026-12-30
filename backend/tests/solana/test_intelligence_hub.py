@@ -34,6 +34,7 @@ from src.solana.hub import flow, forward, links, operations, overview, quality
 from src.solana.hub.api import BASE
 from src.solana.hub.parts import spread
 from src.solana.markets import persistence as market_store
+from src.solana.markets import sql as m
 from src.solana.signals import evaluation, gates, operate, rules, runner
 from src.solana.signals import sql as s
 from src.solana.wallets import sql as t
@@ -621,6 +622,27 @@ async def test_market_wallet_and_signal_lead_to_each_other_by_their_own_keys(pai
         assert (await get(http, "/markets?q=nothing-like-it"))["items"] == []
         await get(http, "/market/not-an-address", 422)
         await get(http, "/markets?filter=profitable", 422)
+
+
+async def test_a_filter_in_usd_without_any_price_is_named_unanswerable(pair):
+    await ready(pair)
+    async with client(pair) as http:
+        async with pair.source.begin() as session:
+            await session.execute(update(m.markets).values(liquidity_usd=None))
+        unknown = await get(http, "/markets?filter=liquid")
+        assert unknown["usd_known"] is False and unknown["total"] == 0
+        async with pair.source.begin() as session:
+            await session.execute(
+                insert(m.markets).values(
+                    chain="solana", mint="1" * 43, origin="TEST", origins={}, in_sample=False,
+                    first_seen_at=WHEN, pools=0, stage="TEST",
+                    stage_reason="TEST", stage_since=WHEN, liquidity_usd=1.0,
+                    updated_at=WHEN, is_fixture=False,
+                )
+            )  # fmt: skip
+        # A price that is too low is an answer; no price at all is none.
+        empty = await get(http, "/markets?filter=liquid")
+        assert empty["usd_known"] is True and empty["total"] == 0
 
 
 async def test_the_group_names_what_speaks_against_it(pair):

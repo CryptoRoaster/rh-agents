@@ -30,6 +30,8 @@ const SORTS = {
   wallets: "Beteiligte Wallets",
 };
 const PAGE = 25;
+const NO_USD =
+  "Nicht wählbar: Es liegt kein belegter SOL/USD-Kurs vor, daher ist die Liquidität in USD bei keinem Markt bekannt.";
 
 // Only markets that ever had a signal candidate, never mixed with the whole stock.
 // The filters choose what is shown; they change no rule and select nothing for it.
@@ -53,6 +55,9 @@ export function SignalMarketTable({
   const polled = useLive<Answer>(
     hubPath("markets", { filter, sort, q, offset, limit: PAGE }),
   );
+  const [last, setLast] = useState<Answer | null>(null);
+  if (polled.state === "ready" && polled.data !== last) setLast(polled.data);
+  const unpriced = last?.available === true && last.usd_known === false;
   return (
     <div className="hb">
       <div className="si-filterbar hb-bar">
@@ -60,6 +65,7 @@ export function SignalMarketTable({
           label="Filter der Signalmärkte"
           options={MARKET_FILTERS}
           value={filter}
+          closed={unpriced ? { liquid: NO_USD } : {}}
           onChange={(value) => {
             setFilter(value);
             setOffset(0);
@@ -86,6 +92,7 @@ export function SignalMarketTable({
           }}
         />
       </div>
+      {unpriced ? <p className="sr-muted">USD-Filter: {NO_USD}</p> : null}
       <Shown polled={polled} what="Signalmärkte">
         {(part) => (
           <Source part={part} what="Signalmärkte">
@@ -97,11 +104,15 @@ export function SignalMarketTable({
                     „Alle“ ist beantwortbar.
                   </p>
                 ) : null}
-                {data.items.length === 0 ? (
+                {filter === "liquid" && data.usd_known === false ? (
+                  <div className="ck-state" role="status">
+                    <strong>Dieser Filter ist nicht beantwortbar.</strong> Ohne
+                    belegten SOL/USD-Kurs ist unbekannt, welche Märkte 250.000
+                    USD erreichen. Das ist kein leeres Ergebnis.
+                  </div>
+                ) : data.items.length === 0 ? (
                   <div className="sr-empty">
-                    {filter === "liquid"
-                      ? "Kein Signalmarkt mit belegter Liquidität ab 250.000 USD. Ohne belegten SOL/USD-Kurs bleibt die Liquidität in USD unbekannt."
-                      : "Kein Signalmarkt passt zu dieser Auswahl."}
+                    Kein Signalmarkt passt zu dieser Auswahl.
                   </div>
                 ) : (
                   <Rows data={data} onOpen={onOpen} />

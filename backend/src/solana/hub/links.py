@@ -93,12 +93,18 @@ async def signal_markets(
         passed: set[str] = set(mints)
 
         async def described() -> dict[str, Any]:
-            """The names to search and the markets a filter lets through."""
+            """The names to search, the markets a filter lets through, and whether any
+            market has a value in USD: without one that filter can select nothing."""
             chosen_: set[str] = set()
             async with given(source)() as session:
                 missing = await market_views.ready(session)
                 if missing is not None:
                     raise NotAvailable(str(missing["reason"]))
+                priced = await session.scalar(
+                    select(k.mint)
+                    .where(k.chain == rules.CHAIN, k.liquidity_usd.is_not(None))
+                    .limit(1)
+                )
                 for part_ in _parts(mints) if not plain else []:
                     if text:
                         for r in await session.execute(
@@ -115,7 +121,7 @@ async def signal_markets(
                             )
                         )
                         chosen_ |= set(found.scalars())
-            return {"passed": chosen_}
+            return {"passed": chosen_, "usd_known": priced is not None}
 
         # The list is the signal store's. Without the market figures it is still true;
         # a filter on them is not.
@@ -124,6 +130,7 @@ async def signal_markets(
             if not stock_["available"]:
                 raise NotAvailable(stock_["reason"])
             passed = stock_["passed"]
+        usd_known = stock_.get("usd_known")
 
         def hit(mint: str) -> bool:
             known = (rows[mint].symbol, *names.get(mint, ()))
@@ -169,7 +176,7 @@ async def signal_markets(
         return {
             "total": stock if plain else len(kept), "signal_markets": stock,
             "limit": limit, "offset": offset, "filter": chosen, "filters": FILTERS,
-            "market_missing": stock_.get("reason"),
+            "market_missing": stock_.get("reason"), "usd_known": usd_known,
             "items": [
                 {
                     "mint": x, "symbol": (facts.get(x) or {}).get("symbol") or rows[x].symbol,

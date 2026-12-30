@@ -655,6 +655,7 @@ export type SignalMarkets = Part<{
   offset: number;
   filter: MarketFilter;
   market_missing: string | null; // the list stands, the market figures do not
+  usd_known?: boolean | null; // false: no market has a value in USD
   items: SignalMarket[];
 }>;
 
