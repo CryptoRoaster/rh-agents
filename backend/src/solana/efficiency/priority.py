@@ -32,6 +32,22 @@ class Want:
     refused: bool = False  # a check already refused it on its merits
     expires_at: datetime | None = None
     last_trade_at: datetime | None = None
+    buyers: int = 0  # independent buyer groups lately; without groups: wallets, too many
+    window_left: float | None = None  # seconds until its first full window
+    known_wallets: int = 0  # of the buyers, known from before
+
+
+OTHER: Final = 5
+TIERS: Final[dict[str, str]] = {
+    "0": "Signal, dem nur dieser Nachweis fehlt",
+    "1": "anderes offenes Signal",
+    "2": "mehrere unabhängige Käufer",
+    "3": "Fenster fast vollständig",
+    "4": "bekannte Wallets",
+    "5": "anderer aktiver Markt",
+}
+MIN_BUYERS: Final = 3
+NEAR_SECONDS: Final = 90.0
 
 
 def rank(want: Want, now: datetime) -> tuple[int, float] | None:
@@ -46,7 +62,11 @@ def rank(want: Want, now: datetime) -> tuple[int, float] | None:
             return None  # the answer would come after the end
         return (0 if want.open_checks <= SECURITY_CHECKS else 1), left
     quiet = 1e9 if want.last_trade_at is None else (now - want.last_trade_at).total_seconds()
-    return 2, quiet
+    if want.buyers >= MIN_BUYERS:
+        return 2, quiet
+    if want.window_left is not None and 0 <= want.window_left <= NEAR_SECONDS:
+        return 3, want.window_left
+    return (4 if want.known_wallets else OTHER), quiet
 
 
 def choose(
@@ -74,4 +94,4 @@ def choose(
     return [mint for _, _, mint in sorted(best.values())[: max(0, min(room, QUEUE_LIMIT))]]
 
 
-__all__ = ["READ_SECONDS", "SECURITY_CHECKS", "Want", "choose", "rank"]
+__all__ = ["OTHER", "READ_SECONDS", "SECURITY_CHECKS", "TIERS", "Want", "choose", "rank"]

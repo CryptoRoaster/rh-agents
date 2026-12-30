@@ -1,7 +1,7 @@
 """Measures and simulates; prints or writes one JSON file. No store is written.
 
     verify   the digests of the protocols in force, and the proposed ones
-    report   baseline, replay of the arrivals, S0 to S15, causal comparison
+    report   baseline, replay of the arrivals, S0 to S13, causal comparison
 
 It reads `SOLANA_WALLET_DATABASE_URL`, `SOLANA_SIGNAL_DATABASE_URL` and, for connections
 and credits, `SOLANA_BUDGET_DATABASE_URL`, each in read-only transactions.
@@ -21,7 +21,7 @@ from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
-from src.solana.efficiency import protocols, report
+from src.solana.efficiency import export, protocols, report
 from src.solana.providerbudget.persistence import budget_url
 from src.solana.signals.persistence import database_url
 from src.solana.wallets.persistence import read_only, wallet_url
@@ -46,6 +46,7 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     whole.add_argument("--days", type=int, default=40, help="simulated days per scenario")
     whole.add_argument("--workers", type=int, default=4)
     whole.add_argument("--out", type=Path)
+    whole.add_argument("--csv", type=Path, help="the scenarios as a table")
     args = parser.parse_args(argv)
     if args.command == "verify":
         same = protocols.unchanged()
@@ -74,6 +75,9 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     else:
         with args.out.open("x") as file:  # never over an earlier one
             file.write(text)
+    if args.csv is not None:
+        with args.csv.open("x") as file:
+            file.write(export.table(found["simulation"]))
     return 0
 
 

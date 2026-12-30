@@ -20,17 +20,16 @@ from datetime import datetime, timedelta
 from statistics import median
 from typing import Any, Final
 
-from src.solana.efficiency import timing
 from src.solana.hub.quality import OPEN
-from src.solana.signals import execution, rules
+from src.solana.signals import execution, rules, timing
 from src.solana.signals.gates import NAMES
 from src.solana.wallets.exits.evidence import Evidence
 from src.solana.wallets.research import stats
 
-DELAYS: Final = (5, 15, 30, 60, 120)
+DELAYS: Final = (1, 2, 3, 5, 8, 10, 15, 30, 60, 120, 300)
 PRIMARY: Final = int(rules.PRIMARY["delay"])
 EXIT: Final = str(rules.PRIMARY["exit"])
-STORED: Final = timedelta(seconds=3)  # a trade is written at most this long after receipt
+STORED: Final = timing.STORED
 BASES: Final[dict[str, str]] = {
     "BLOCK": "bisherige Rechnung: ab Blockzeit oder Empfang",
     "OPERATED": "ab gespeicherter Entscheidung des laufenden Betriebs",
@@ -73,6 +72,9 @@ class Signal:
     supported: bool
     market_at: datetime | None = None  # the market evaluation it used, when written ...
     market_done: datetime | None = None  # ... and the end of the run that wrote it
+    imported_at: datetime | None = None  # its trade, when the row was stamped
+    detected_at: datetime | None = None  # the signal itself, when it was written or found
+    market_class: str | None = None
 
     @property
     def valid_until(self) -> datetime:
@@ -130,6 +132,7 @@ def early_market_readings(signals: Iterable[Signal]) -> dict[str, int]:
 class Priced:
     status: str
     position: stats.Position | None = None
+    adverse: int | None = None  # the net result under the worst cost assumptions
 
 
 def price(evidence: Evidence, s: Signal, start: datetime, delay: int, now: datetime) -> Priced:
@@ -145,6 +148,7 @@ def price(evidence: Evidence, s: Signal, start: datetime, delay: int, now: datet
     if settled.status != execution.PROVEN or settled.parts is None:
         return Priced(settled.status)
     assert settled.entry_at is not None and settled.exit_at is not None
+    worst = execution.settle(found, delay=delay, size=size, cost="adverse", leave=EXIT)
     parts: dict[str, Any] = {
         k: int(v) for k, v in settled.parts.items() if k not in ("tip", "rent")
     }
@@ -153,7 +157,24 @@ def price(evidence: Evidence, s: Signal, start: datetime, delay: int, now: datet
         stats.Position(
             s.key, s.mint, s.mint, None, settled.entry_at, settled.exit_at, size, **parts
         ),
+        worst.net,
     )
+
+
+def whole(found: Mapping[str, Priced], seed: str) -> dict[str, Any]:
+    """Every case that could be entered, not only the priced ones. An entry without a proven
+    exit is unresolved: left out of the mean, and once more with its whole stake lost."""
+    priced = [p for p in found.values() if p.position is not None]
+    lost = sum(1 for p in found.values() if p.status == execution.UNRESOLVED)
+    size = int(rules.PRIMARY["size"])
+    out = {**result([p.position for p in priced if p.position], seed), "unresolved": lost}
+    worst = [p.adverse for p in priced if p.adverse is not None]
+    if worst:
+        out["mean_adverse"] = round(sum(worst) / len(worst) / size, 4)
+    if priced or lost:
+        nets = sum(p.position.net for p in priced if p.position) - lost * size
+        out["mean_unresolved_lost"] = round(nets / (len(priced) + lost) / size, 4)
+    return out
 
 
 def result(positions: Sequence[stats.Position], seed: str) -> dict[str, Any]:
@@ -166,6 +187,10 @@ def result(positions: Sequence[stats.Position], seed: str) -> dict[str, Any]:
         "positions": len(nets), "tokens": len({p.mint for p in positions}),
         "mean": round(sum(nets) / len(nets) / size, 4), "median": round(median(nets) / size, 4),
         "won": sum(1 for n in nets if n > 0), "state": "EXPLORATORY",
+        "net_lamports": sum(nets),
+        # Of the total, not of a mean over the rest: one lucky market must not carry it.
+        "without_best": None if len(nets) < 2
+        else round((sum(nets) - max(nets)) / (len(nets) - 1) / size, 4),
     }  # fmt: skip
     if bounds["status"] == "COMPUTED":
         out["interval"] = [round(bounds["low"] / size, 4), round(bounds["high"] / size, 4)]
@@ -202,6 +227,8 @@ def compare(
     """Every starting point, strategy and delay. `signals` by starting point (OPERATED,
     FAST); BLOCK uses the operated ones with the existing base moment."""
     kept: dict[tuple[str, str, int], dict[str, stats.Position]] = {}
+    entered_: dict[tuple[str, str, int], dict[str, Priced]] = defaultdict(dict)
+    reasons: dict[str, dict[str, Counter[str]]] = defaultdict(lambda: defaultdict(Counter))
     classes: dict[str, dict[str, Any]] = defaultdict(dict)
     funnels: dict[str, dict[str, Any]] = defaultdict(dict)
     sources = {"BLOCK": signals["OPERATED"], **signals}
@@ -230,8 +257,16 @@ def compare(
                         counted[delay][str(class_)] += 1
                     if delay == PRIMARY:
                         at_primary[s.key], prices[s.key] = class_, found
+                        if basis != "BLOCK":
+                            told = timing.reach(
+                                case, delay=delay, price_proven=entered,
+                                safety=s.checks.get("security"),
+                            )  # fmt: skip
+                            reasons[basis][strategy].update([told.answer, *told.reasons])
                     # The existing measure asks no validity: that is what it is compared for.
                     allowed = basis == "BLOCK" or class_ is timing.Class.ON_TIME
+                    if allowed and entered:
+                        entered_[basis, strategy, delay][s.key] = found
                     if found.position is not None and allowed:
                         kept.setdefault((basis, strategy, delay), {})[s.key] = found.position
             if basis != "BLOCK":
@@ -241,6 +276,18 @@ def compare(
         "bases": BASES,
         "classes": classes,
         "funnel": funnels,
+        "reach": {k: {s: dict(c) for s, c in v.items()} for k, v in reasons.items()},
+        "reasons": timing.REASONS,
+        "full_samples": [
+            {
+                "basis": b,
+                "strategy": s,
+                "delay": d,
+                "signals": len(by),
+                **whole(by, f"{b}:{s}:{d}:full"),
+            }
+            for (b, s, d), by in sorted(entered_.items())
+        ],
         "delays": _delays(kept),
         "same_cases": _same(kept),
         "note": "Explorativ, kleine Stichproben, mehrere Vergleiche. Keine Verzögerung und "

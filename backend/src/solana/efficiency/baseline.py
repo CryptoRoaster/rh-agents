@@ -9,17 +9,31 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final
 
-from src.solana.efficiency import observation, study, timing
+from src.solana.efficiency import observation, study
 from src.solana.efficiency.load import Observed
 from src.solana.hub.flow import Span, clipped, merged
-from src.solana.hub.parts import iso
+from src.solana.hub.parts import iso, share
+from src.solana.signals import timing
 from src.solana.signals.rules import SUPPORTED_KINDS
 from src.solana.wallets import discovery as dc
 
 WINDOWS: Final = (1, 6, 24, 72, 168)
+DAY_CREDITS: Final = 2_000  # the discovery's day limit in its approval
+LIMITS: Final[dict[str, str]] = {
+    "PACED": "stündliche Freigabe erschöpft, Tagesgrenze noch nicht",
+    "REST_BELOW_ONE_CONNECTION": "Tagesrest kleiner als eine Verbindung",
+    "SERIES_DISCOVERY_DAY": "Tagesgrenze der Entdeckung erreicht",
+    "CONSUMER_DAY": "Tagesanteil des Verbrauchers",
+    "LEDGER_DAY": "Tagesgrenze des Ledgers",
+    "DISCOVERY_MONTH": "Monatsgrenze der Entdeckung",
+    "MONTH": "Monatsgrenze des Ledgers",
+    "BILLING": "Abrechnungsperiode",
+    "UNKNOWN": "Ledger nicht gelesen oder widersprüchlich",
+}
 
 
 def per(credits: float | None, count: float | None) -> dict[str, Any]:
@@ -38,8 +52,8 @@ def quantiles(values: Sequence[float]) -> dict[str, Any]:
         return {"n": 0, "min": None, **dict.fromkeys(names), "max": None}
     own = sorted(values)
     out: dict[str, Any] = {"n": len(own), "min": round(own[0], 1)}
-    for name, share in names.items():
-        out[name] = round(own[max(0, -(-share * len(own) // 100) - 1)], 1)
+    for name, rank in names.items():
+        out[name] = round(own[max(0, -(-rank * len(own) // 100) - 1)], 1)
     return {**out, "max": round(own[-1], 1)}
 
 
@@ -48,19 +62,39 @@ def connected(seen: Observed) -> list[Span] | None:
     return [(c["start"], c["end"]) for c in seen.connections] if seen.connections else None
 
 
-def pauses(seen: Observed, start: datetime, end: datetime) -> dict[str, Any]:
-    """The time without a connection, by why the one before it ended."""
+@dataclass(frozen=True)
+class Stretch:
+    """Time without a connection, by why the one before it ended."""
+
+    start: datetime
+    end: datetime
+    kind: str  # BUDGET / RECONNECT / STOPPED / UNKNOWN
+
+    @property
+    def seconds(self) -> float:
+        return (self.end - self.start).total_seconds()
+
+
+def short_of_credits(seen: Observed, at: datetime) -> bool:
+    """Whether the allowance of the running rule refused a connection at `at`."""
+    day = at.strftime("%Y-%m-%d")
+    used = sum(c["reserved"] for c in seen.connections if c["start"] < at
+               and c["start"].strftime("%Y-%m-%d") == day)  # fmt: skip
+    most: int = min(DAY_CREDITS, dc.paced_allowance(DAY_CREDITS, at))
+    return bool(most - used < dc.SESSION_RESERVED)
+
+
+def stretches(seen: Observed, start: datetime, end: datetime) -> list[Stretch]:
     spans = connected(seen)
     if spans is None:
-        return {"state": "NOT_DETERMINABLE", "reason": "LEDGER_NOT_READ"}
+        return []  # without the ledger no pause has a known kind
     held = clipped(merged(spans), start, end)
     ends = {c["end"]: str(c["outcome"]).split(":")[0] for c in seen.connections}
     # What ended before the window tells why it opens with a pause.
     earlier = max((e for e in ends if e <= start), default=None)
     if earlier is not None:
         ends.setdefault(start, ends[earlier])
-    found: Counter[str] = Counter()
-    longest = 0.0
+    found = []
     points = [(start, start), *held, (end, end)]
     for (_, last), (following, _) in zip(points, points[1:], strict=False):
         gap = (following - last).total_seconds()
@@ -70,22 +104,158 @@ def pauses(seen: Observed, start: datetime, end: datetime) -> dict[str, Any]:
         # A connection that ended by its bytes or by silence is followed at once unless the
         # allowance refused the next one.
         kind = "BUDGET" if cause in ("SESSION_BYTES", "IDLE") and gap >= 30 else "RECONNECT"
-        if gap > dc.BACKOFF_SECONDS[-1] + 30:
-            kind = "BUDGET"  # longer than any pause between two attempts
+        if kind == "RECONNECT" and gap > dc.BACKOFF_SECONDS[-1] + 30:
+            # Longer than any pause between two attempts: the credits, or nobody knows.
+            short = short_of_credits(seen, last + timedelta(seconds=1))
+            kind = "BUDGET" if short else "UNKNOWN"
         if cause.startswith("STOPPED"):
             kind = "STOPPED"
-        found[kind] += round(gap)
-        longest = max(longest, gap)
+        found.append(Stretch(last, following, kind))
+    return found
+
+
+def pauses(seen: Observed, start: datetime, end: datetime) -> dict[str, Any]:
+    """The time without a connection, by its kind."""
+    if connected(seen) is None:
+        return {"state": "NOT_DETERMINABLE", "reason": "LEDGER_NOT_READ"}
+    own = stretches(seen, start, end)
+    found: Counter[str] = Counter()
+    for one in own:
+        found[one.kind] += round(one.seconds)
     return {
         "state": "MEASURED",
         "seconds": dict(found),
-        "longest_seconds": round(longest),
+        "longest_seconds": round(max((x.seconds for x in own), default=0.0)),
         "outcomes": dict(
             Counter(
                 str(c["outcome"]).split(":")[0] for c in seen.connections if start < c["end"] <= end
             )
         ),
     }
+
+
+def limit_of(seen: Observed, at: datetime, cost: int = dc.SESSION_RESERVED) -> str:
+    """Which cap refused a connection at `at`, from the reservations of that UTC day. The
+    ledger does not record refusals: this is the rule applied to what it did record. A
+    counter only grows, so one with room for a connection at its last reading cannot have
+    been the reason earlier."""
+    if not seen.counters:
+        return "UNKNOWN"
+    day = at.strftime("%Y-%m-%d")
+    used = sum(c["reserved"] for c in seen.connections if c["start"] < at
+               and c["start"].strftime("%Y-%m-%d") == day)  # fmt: skip
+    counted = seen.counters.get(("CONSUMER_DAY", f"{day}:DISCOVERY"), (None, 0))[1]
+    if used > counted:
+        return "UNKNOWN"  # more reservations than the ledger counts: contradicting
+    for name, kind, key in (
+        ("BILLING", "BILLING", None), ("MONTH", "MONTH", at.strftime("%Y-%m")),
+        ("LEDGER_DAY", "DAY", day),
+    ):  # fmt: skip
+        for (own, label), (limit, spent) in seen.counters.items():
+            if own != kind or limit is None or (key is not None and label != key):
+                continue
+            if key is None and not label[:10] <= day < label[-10:]:
+                continue
+            if limit - spent < cost:
+                return name
+    if DAY_CREDITS - used < cost:
+        return "SERIES_DISCOVERY_DAY" if used >= DAY_CREDITS else "REST_BELOW_ONE_CONNECTION"
+    if dc.paced_allowance(DAY_CREDITS, at) - used < cost:
+        return "PACED"
+    return "UNKNOWN"
+
+
+def limits(seen: Observed, start: datetime, end: datetime) -> dict[str, Any]:
+    """The binding cap of every budget pause, with the credits the day still had."""
+    if connected(seen) is None:
+        return {"state": "NOT_DETERMINABLE", "names": LIMITS, "rows": {}}
+    rows: dict[str, dict[str, float]] = {}
+    for one in stretches(seen, start, end):
+        if one.kind != "BUDGET":
+            continue
+        # Asked just after the pause began: with the day's change a new day begins.
+        name = limit_of(seen, one.start + timedelta(seconds=1))
+        row = rows.setdefault(name, {"pauses": 0, "seconds": 0.0})
+        row["pauses"] += 1
+        row["seconds"] += round(one.seconds)
+    return {"state": "MEASURED", "names": LIMITS, "rows": rows}
+
+
+def markets(seen: Observed, start: datetime, end: datetime) -> dict[str, Any]:
+    """Which markets the observation reached. The class is that of the first watch in the
+    window, by a launch record; "first seen here" is only a lower bound of an age."""
+    own = [w for w in (*seen.watches, *seen.running)
+           if w.watched.start < end and w.watched.end > start]  # fmt: skip
+    first: dict[str, Any] = {}
+    times: Counter[str] = Counter()
+    for w in sorted(own, key=lambda x: x.watched.start):
+        first.setdefault(w.watched.mint, w)
+        times[w.watched.mint] += 1
+    classes: Counter[str] = Counter()
+    for w in first.values():
+        classes[market_class(w.watched.start, w.launched_at, w.first_seen_at)] += 1
+    fresh = sum(1 for w in first.values()
+                if w.first_seen_at is not None and w.first_seen_at >= start)  # fmt: skip
+    return {
+        "registered": seen.registered, "observed": len(first),
+        "share_of_registered": None if not seen.registered
+        else round(len(first) / seen.registered, 4),
+        "new": fresh, "known": len(first) - fresh,
+        "watched_before": sum(1 for w in first.values() if w.earlier),
+        "watched_again": sum(1 for n in times.values() if n > 1),
+        "by_class": dict(classes),
+    }  # fmt: skip
+
+
+def market_class(at: datetime, launched: datetime | None, seen: datetime | None) -> str:
+    known = launched if launched is not None and launched <= at else None
+    if known is None:
+        old = seen is not None and at - seen >= timedelta(days=1)
+        return "OLDER" if old else "UNKNOWN"
+    age = at - known
+    if age < timedelta(hours=1):
+        return "NEW"
+    return "YOUNG" if age < timedelta(days=1) else "OLDER"
+
+
+def candidates(
+    signals: Sequence[study.Signal], start: datetime, end: datetime, credits: float | None
+) -> dict[str, Any]:
+    """The central figure: candidates with every answer, and in time, per 1,000 reserved
+    credits. A signal is one case whatever delay or exit is later computed for it; signals
+    of several strategies on one market are one independent market."""
+    once = {s.key: s for s in signals}  # the same case handed in twice is one
+    own = [s for s in once.values() if start <= s.received_at < end]
+    live = [s for s in own
+            if (s.received_at - s.signal_at).total_seconds() <= timing.LIVE_SECONDS]  # fmt: skip
+
+    def timely(s: study.Signal) -> bool:
+        return s.persisted_at is not None and s.persisted_at <= s.valid_until
+
+    groups = {
+        "all": live,
+        "complete": [s for s in live if not s.open],
+        "complete_in_time": [s for s in live if not s.open and timely(s)],
+        # Refused on its merits: no missing answer could have saved it.
+        "decided_in_time": [s for s in live if timely(s) and (s.refused or not s.open)],
+        "refused_with_every_answer": [s for s in live if not s.open and s.refused],
+        "qualified": [s for s in live if not s.open and not s.refused],
+        "safety_in_time": [s for s in live if timely(s)
+                           and s.checks.get("security") in ("PASS", "REJECTED")],
+    }  # fmt: skip
+    return {
+        "rows": {
+            name: {
+                "signals": len(found), "markets": len({s.mint for s in found}),
+                "per_1000": None if not credits else round(1_000 * len(found) / credits, 2),
+                "markets_per_1000": None if not credits
+                else round(1_000 * len({s.mint for s in found}) / credits, 2),
+            }
+            for name, found in groups.items()
+        },
+        "late_share": share(sum(1 for s in live if not timely(s)), len(live)),
+        "reconstructed_share": share(len(own) - len(live), len(own)),
+    }  # fmt: skip
 
 
 def _inside(a: datetime, b: datetime, start: datetime, end: datetime) -> float:
@@ -110,8 +280,8 @@ def efficiency(
     idle = float(sum(c["reserved"] for c in own if c["outcome"] == "IDLE")) if own else None
     # For a ratio both sides belong to the window: a connection or a watch that reaches
     # over its edge counts with the part inside.
-    share = [_spent(c, start, end) for c in seen.connections]
-    spent = round(sum(share), 2) if seen.connections else None
+    parts = [_spent(c, start, end) for c in seen.connections]
+    spent = round(sum(parts), 2) if seen.connections else None
     every = (*seen.watches, *seen.running)
     watches = [w for w in every if w.watched.start < end and w.watched.end > start]
     trades = [x for w in watches for x in w.trades if start <= x[0] < end]
@@ -153,6 +323,25 @@ def efficiency(
             ),
         },
     }  # fmt: skip
+
+
+def per_credit(
+    seen: Observed, found: Mapping[str, Any], start: datetime, end: datetime
+) -> dict[str, Any]:
+    """What one reserved credit brought. A market counts with its longest unbroken watch,
+    once for every length it reaches."""
+    spent = found["credits"]["in_window"]
+    covered = observation.coverage(seen.spans, start, end, slots=dc.WATCH_SLOTS)
+
+    def each(count: float) -> float | None:
+        return None if not spent else round(count / spent, 4)
+
+    return {
+        "market_minutes": each(covered["market_hours"] * 60),
+        **{f"windows_{n}": each(covered["at_least"][str(n)]) for n in (300, 600, 3_600)},
+        "new_wallets": each(found["new_wallets"]),
+        "usable_trades": each(found["usable_trades"]),
+    }
 
 
 def latencies(
@@ -201,6 +390,7 @@ def window(
     start = wanted if seen.since is None else max(wanted, seen.since)
     if seen.since is None or start >= now:
         return {"hours": hours, "state": "NO_RECORDING", "from": iso(wanted), "until": iso(now)}
+    found = efficiency(seen, signals, start, now)
     return {
         "hours": hours,
         "state": "MEASURED" if start == wanted else "PARTIALLY_RECORDED",
@@ -208,11 +398,16 @@ def window(
         "coverage": observation.coverage(
             seen.spans, start, now, slots=dc.WATCH_SLOTS, connected=connected(seen)
         ),
+        "parallel": observation.parallel(seen.spans, start, now),
+        "markets": markets(seen, start, now),
         "ends": observation.ends(
             w for w in seen.spans if w.start < now and w.end > start
         ),
         "pauses": pauses(seen, start, now),
-        "efficiency": efficiency(seen, signals, start, now),
+        "limits": limits(seen, start, now),
+        "efficiency": found,
+        "candidates": candidates(signals, start, now, found["credits"]["in_window"]),
+        "per_credit": per_credit(seen, found, start, now),
         "latency": latencies(signals, start, now, begun),
     }  # fmt: skip
 
@@ -223,4 +418,7 @@ def table(
     return {str(h): window(seen, signals, hours=h, now=now, begun=begun) for h in WINDOWS}
 
 
-__all__ = ["WINDOWS", "efficiency", "latencies", "pauses", "per", "quantiles", "table", "window"]
+__all__ = [
+    "LIMITS", "WINDOWS", "Stretch", "candidates", "efficiency", "latencies", "limit_of", "limits",
+    "markets", "pauses", "per", "per_credit", "quantiles", "stretches", "table", "window",
+]  # fmt: skip

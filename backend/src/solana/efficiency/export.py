@@ -1,0 +1,54 @@
+"""The scenarios as one flat table, for a spreadsheet. Pure."""
+
+from __future__ import annotations
+
+import csv
+from collections.abc import Mapping
+from io import StringIO
+from typing import Any, Final
+
+RANGES: Final = (
+    "credits", "connections", "extensions", "time_share", "market_hours",
+    "market_hours_with_trades", "markets", "usable_trades", "new_wallets", "signals", "timely",
+    "decided", "checkable", "readable", "positions", "executable", "pause_hours",
+)  # fmt: skip
+
+
+def rows(simulation: Mapping[str, Any]) -> list[dict[str, Any]]:
+    names = simulation.get("names") or {}
+    out = []
+    for group in ("results", "variants", "sensitivity"):
+        for key, found in (simulation.get(group) or {}).items():
+            row: dict[str, Any] = {
+                "group": group, "key": key,
+                "name": names.get(key) or found.get("name") or names.get(key.split(":")[0], ""),
+                "class": found.get("state"), "days": found.get("days"),
+            }  # fmt: skip
+            for name in RANGES:
+                for part in ("mean", "low", "high"):
+                    row[f"{name}_{part}"] = (found.get(name) or {}).get(part)
+            for name in ("full_windows", "signal_windows", "provable_windows"):
+                for length in ("300", "600", "3600"):
+                    row[f"{name}_{length}"] = ((found.get(name) or {}).get(length) or {}).get(
+                        "mean"
+                    )
+            for name, value in (found.get("per_1000_credits") or {}).items():
+                row[f"per_1000_{name}"] = value
+            for name, value in (found.get("by_kind") or {}).items():
+                row[f"share_{name}"] = value
+            out.append(row)
+    return out
+
+
+def table(simulation: Mapping[str, Any]) -> str:
+    own = rows(simulation)
+    if not own:
+        return ""
+    text = StringIO()
+    writer = csv.DictWriter(text, list(own[0]), lineterminator="\n", extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(own)
+    return text.getvalue()
+
+
+__all__ = ["rows", "table"]

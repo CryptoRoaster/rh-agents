@@ -16,10 +16,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 
-from src.solana.efficiency import baseline, load, observation, study, timing
+from src.solana.efficiency import baseline, load, observation, study
 from src.solana.efficiency.scenarios import TARGETS
 from src.solana.hub.parts import Sessions, given, iso, ready, together
-from src.solana.signals import rules
+from src.solana.signals import rules, timing
 from src.solana.signals.views import NotAvailable
 from src.solana.wallets import discovery as dc
 
@@ -33,9 +33,11 @@ CLASSES: Final[dict[str, str]] = {
     "INSUFFICIENT_TIMESTAMP_EVIDENCE": "Zeitpunkte reichen nicht",
     "RECONSTRUCTED": "aus importierter Historie",
 }
+LENGTHS: Final = ("60", "300", "600", "3600")
 SHOWN: Final = (
     "time_share", "market_hours", "market_hours_with_trades", "usable_trades", "new_wallets",
-    "signals", "timely", "decided", "checkable", "credits", "pause_hours",
+    "signals", "timely", "decided", "checkable", "credits", "pause_hours", "at_least_300",
+    "executable",
 )  # fmt: skip
 
 
@@ -48,6 +50,7 @@ async def _observed(source: Sessions | None, start: datetime, now: datetime) -> 
     return {
         "from": iso(begun), "complete": begun == start,
         "coverage": observation.coverage(seen.spans, begun, now, slots=dc.WATCH_SLOTS),
+        "parallel": observation.parallel(seen.spans, begun, now),
         "ends": observation.ends(w for w in seen.spans if w.start < now and w.end > begun),
         "trades": figures["trades"], "usable_trades": figures["usable_trades"],
         "wallets": figures["wallets"], "new_wallets": figures["new_wallets"],
@@ -82,14 +85,8 @@ async def _signals(
 
 
 def _read(environ: Mapping[str, str]) -> dict[str, Any]:
-    name = environ.get(REPORT_ENV, "").strip()
-    if not name:
-        raise NotAvailable("NO_SIMULATION_REPORT")
-    path = Path(name)
+    whole = _file(environ)
     try:
-        if path.stat().st_size > MAX_BYTES:
-            raise NotAvailable("SIMULATION_REPORT_UNREADABLE")
-        whole = json.loads(path.read_text())
         simulation = whole["simulation"]
         if simulation.get("state") != "SIMULATED":
             raise NotAvailable("SIMULATION_NOT_COMPUTABLE")
@@ -106,6 +103,7 @@ def _read(environ: Mapping[str, str]) -> dict[str, Any]:
                     "key": key, "name": simulation["names"][key],
                     **{k: own[k] for k in SHOWN},
                     "credits_per_decided": own["credits_per_decided"],
+                    "executable_per_1000": own["per_1000_credits"]["executable"],
                 }
                 for key, own in simulation["results"].items()
             ],
@@ -120,6 +118,86 @@ def _read(environ: Mapping[str, str]) -> dict[str, Any]:
         raise NotAvailable("SIMULATION_REPORT_UNREADABLE") from error
 
 
+def _file(environ: Mapping[str, str]) -> dict[str, Any]:
+    name = environ.get(REPORT_ENV, "").strip()
+    if not name:
+        raise NotAvailable("NO_SIMULATION_REPORT")
+    path = Path(name)
+    try:
+        if path.stat().st_size > MAX_BYTES:
+            raise NotAvailable("SIMULATION_REPORT_UNREADABLE")
+        found = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise NotAvailable("SIMULATION_REPORT_UNREADABLE") from error
+    if not isinstance(found, dict):
+        raise NotAvailable("SIMULATION_REPORT_UNREADABLE")
+    return found
+
+
+def _evidence(environ: Mapping[str, str]) -> dict[str, Any]:
+    """What only the stored report can say: it read the budget and replayed the arrivals.
+    Every block keeps its own class of evidence and the report's moment, never today's."""
+    whole = _file(environ)
+    try:
+        day = whole["baseline"]["24"]
+        windows = whole["windows"]
+        return {
+            "at": whole["at"],
+            "day": {
+                "state": day["state"], "from": day["from"], "until": day["until"],
+                "pauses": day["pauses"], "limits": day["limits"], "markets": day["markets"],
+                "parallel": day["parallel"], "candidates": day["candidates"],
+                "per_credit": day["per_credit"], "credits": day["efficiency"]["credits"],
+            },
+            "windows": {
+                "states": windows["operated"]["states"],
+                "markets": windows["markets"], "markets_seen": windows["markets_seen"],
+                **{
+                    key: {
+                        "state": windows[key]["state"],
+                        "strategies": {
+                            s: {"signals": own["signals"],
+                                "lengths": {n: own["lengths"][n] for n in LENGTHS}}
+                            for s, own in windows[key]["strategies"].items()
+                        },
+                    }
+                    for key in ("operated", "fast", "fast_with_running_proofs")
+                },
+            },
+            "stages": {
+                key: {
+                    "state": own["state"], "names": own["names"], "unknown": own["unknown"],
+                    "rows": [
+                        {
+                            "strategy": r["strategy"], "class": r["class"],
+                            "signals": r["signals"], "within": r["within"],
+                            "total": r["steps"]["T0-T6"],
+                            "steps": {
+                                k: {"p50": v["p50"], "unknown_share": v["unknown_share"]}
+                                for k, v in r["steps"].items()
+                            },
+                        }
+                        for r in own["rows"]
+                    ],
+                }
+                for key, own in (
+                    ("operated", whole["stages"]), ("fast", whole["detection"]["stages"])
+                )
+            },
+            "reach": {
+                "reasons": whole["timing"]["reasons"], "rows": whole["timing"]["reach"],
+                "operated": whole["timing"]["operated_signals"],
+            },
+            "safety": {
+                "operated": whole["security"]["operated"],
+                "orders": whole["security"]["orders"]["rows"],
+            },
+            "dollar": whole["dollar_reference"],
+        }  # fmt: skip
+    except (KeyError, TypeError, AttributeError) as error:
+        raise NotAvailable("SIMULATION_REPORT_UNREADABLE") from error
+
+
 async def efficiency(
     source: Sessions | None, store: Sessions | None, *, hours: int, now: datetime
 ) -> dict[str, Any]:
@@ -128,12 +206,16 @@ async def efficiency(
     async def simulation() -> dict[str, Any]:
         return await asyncio.to_thread(_read, os.environ)
 
+    async def evidence() -> dict[str, Any]:
+        return await asyncio.to_thread(_evidence, os.environ)
+
     return {
         "hours": hours, "from": iso(start), "until": iso(now),
         **await together(
             observation=_observed(source, start, now),
             signals=_signals(store, source, start, now),
             simulation=simulation(),
+            evidence=evidence(),
         ),
         "active": False,  # none of the compared rules runs
     }  # fmt: skip

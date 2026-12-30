@@ -14,10 +14,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Final
 
-from src.solana.efficiency import timing
 from src.solana.markets import rules as markets
 from src.solana.signals import operate as signal_operation
 from src.solana.signals import rules as signals
+from src.solana.signals import timing
 from src.solana.wallets.exits import rules as exits
 from src.solana.wallets.research import rules as research
 
@@ -30,7 +30,7 @@ IN_FORCE: Final[dict[str, str]] = {
     "si-d1": "3ae61e0ffd5f",
     "si-e1": "30a48d7c4b04",
 }
-DELAYS: Final = (5, 15, 30, 60, 120)
+DELAYS: Final = (1, 2, 3, 5, 8, 10, 15, 30, 60, 120, 300)
 STATE: Final = "NOT_FROZEN"
 
 
@@ -65,6 +65,14 @@ _CAUSAL: Final[dict[str, Any]] = {
     "imported_later": "RECONSTRUCTED; eigene Zeile, nie mit LIVE zusammengerechnet",
     "gaps": "ohne belegten Marktzustand kein Einstieg und kein Ausstieg",
     "delays": list(DELAYS),
+    "watch_proofs": "eine laufende Beobachtung belegt nur die Zeit bis zu ihrem letzten "
+    "gespeicherten Nachweis; sie zählt ab dessen Speicherung, nie über eine Lücke hinweg",
+    "tallies": "Stunden und Schritte lesen nur Beobachtungen, deren Zeile schon geschrieben war",
+    "redecision": "ein Nachweis, der innerhalb der Gültigkeit eintrifft, führt zu genau einer "
+    "neuen Entscheidung mit eigenem Zeitpunkt; die frühere bleibt gespeichert",
+    "control": "eine Prüfung mit absichtlich vorgezogenem Nachweis muss ihn finden",
+    "observation": "jede Änderung von Reservierung, Freigabe, Auswahl oder Verlängerung beginnt "
+    "einen eigenen Beobachtungsabschnitt; Stichproben davor und danach werden nie addiert",
     "excluded_for": [str(c) for c in timing.Class if c is not timing.Class.ON_TIME],
     "looks": "jeder Termin genau einmal, nur der letzte entscheidet",
 }

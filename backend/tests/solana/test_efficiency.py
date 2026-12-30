@@ -34,13 +34,12 @@ from src.solana.efficiency import (
     report,
     scenarios,
     study,
-    timing,
 )
 from src.solana.efficiency.observation import Course, Pause, Watched
-from src.solana.efficiency.timing import Basis, Case, Class
-from src.solana.signals import runner, sources
+from src.solana.signals import runner, sources, timing
 from src.solana.signals.contracts import State
 from src.solana.signals.marketport import Book
+from src.solana.signals.timing import Basis, Case, Class
 from src.solana.wallets import dayplan, watchpolicy
 from src.solana.wallets import discovery as dc
 from src.solana.wallets import sql as t
@@ -170,6 +169,24 @@ async def test_the_watcher_changes_only_with_a_policy(db, policy) -> None:  # no
     assert await run.session() == "IDLE"
     assert (connection.sent.count("logsSubscribe") > 1) is (policy is not None)
     assert gate.allow == 0 and len(gate.settled) == 1  # one reservation either way
+
+
+async def test_the_draw_by_chance_is_never_ended_by_what_it_shows(db) -> None:  # noqa: F811
+    """It is the sample other choices are judged against."""
+    policy = watchpolicy.WatchPolicy("T", "T", yield_messages=75, yield_share=0.1)
+    run = watcher(db, FakePort([]), FakeLedger(allow=0), asyncio.Event())
+    await candidate(db, TOKEN)
+    run.policy, left = policy, dict[str, bool]()
+    for reason in ("FRESH", "COMPARISON", "REWATCH"):
+        run.watches = {TOKEN: dc.Watch(TOKEN, OTHER, "STANDARD", reason, NOW, NOW, 500, 1)}
+        run.watches_before = {TOKEN: 0}
+        await run._end_due(None, NOW + timedelta(seconds=30))
+        left[reason] = TOKEN in run.watches
+    assert left == {"FRESH": False, "COMPARISON": True, "REWATCH": False}
+    flood = [scenarios.Trace(kind, 300.0, 900, (), (), ()) for kind in scenarios.CLASSES]
+    for trace in flood:  # and in the simulation
+        rule = watchpolicy.rules_for(policy, scenarios.REASON_OF[trace.kind])
+        assert (scenarios.cut(trace, rule) == 300.0) is (trace.kind == "comparison")
 
 
 async def test_a_limit_ends_a_watch_whatever_the_policy(db) -> None:  # noqa: F811
@@ -396,8 +413,10 @@ PRICES = scenarios.Prices(552.0, 3_363.0)
 
 def test_every_scenario_keeps_the_day_and_repeats_itself() -> None:
     pool = scenarios.grouped(traces())
-    named = scenarios.scenarios(watchpolicy.POLICIES["EFFICIENT"], disconnects=0.5)
-    assert set(named) >= {"S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S9", "S10", "S14", "S15"}
+    named = scenarios.scenarios(
+        scenarios.Choice(watchpolicy.POLICIES["EFFICIENT"]), disconnects=0.5
+    )
+    assert set(named) | {"S8"} == {f"S{n}" for n in range(14)}
     for _, setup in named.values():
         found = scenarios.run(pool, setup, PRICES, days=2)
         assert found["worst_case_credits"] <= scenarios.DAY_CREDITS

@@ -570,6 +570,27 @@ async def test_the_wallet_profiles_of_today_stand_apart_from_the_decision(pair):
     assert "profiles" not in found["candidate"] and "profiles" not in (found["decision"] or {})
 
 
+async def test_a_signal_shows_its_way_and_whether_an_entry_was_possible(pair: Pair) -> None:  # noqa: F811
+    await fill(pair)
+    await go(pair)
+    async with pair.store() as session:
+        keys = (await session.execute(select(s.signals.c.key))).scalars().all()
+    pair.writes.clear()
+    assert keys
+    for key in keys:
+        found = await views.Views(pair.store).detail(key)
+        assert found is not None
+        told = found["timing"]
+        assert told["received_at"] == found["candidate"]["available_at"]
+        assert told["visible_at"] is None  # nobody records it: never guessed
+        assert told["reachable"] in ("NO", "UNKNOWN")  # the price is not looked up here
+        assert told["earliest_entry_at"] > told["stored_at"] >= told["received_at"]
+        assert [p["name"] for p in told["proofs"]][-1] == "Fenster vor dem Signal"
+        if found["decision"]["state"] != "PAPER_SIGNAL":
+            assert told["reasons"]
+    assert pair.writes == []
+
+
 # --- what the second review found ----------------------------------------------------------
 
 

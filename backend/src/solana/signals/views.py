@@ -29,6 +29,7 @@ from src.solana.signals import (
     rules,
     runner,
     service,
+    timing,
 )
 from src.solana.signals import sql as s
 from src.solana.signals.contracts import State, plain
@@ -150,6 +151,49 @@ class Filter:
         if self.until is not None:
             out.append(c.signal_at < self.until)
         return out
+
+
+def _timing(signal: Any, first: Any) -> dict[str, Any]:
+    """The way of a signal up to its first decision: later ones only close it. What the
+    market evaluation added is not a condition of an entry and left out."""
+    gates_ = {str(g["key"]): g for g in first.document["gates"]}
+    received, decided = utc(signal.available_at), utc(first.decided_at)
+    evidence = timing.available(recorded_at=received, bound=timing.STORED, source="wi_trades")
+    assert evidence.at is not None
+    decided = max(decided, evidence.at)
+    end = utc(signal.signal_at) + timedelta(seconds=rules.VALID_SECONDS[signal.strategy])
+    case_ = timing.Case(
+        utc(signal.signal_at), end, evidence, decided, max(utc(first.recorded_at), decided)
+    )
+    safety = gates_.get("security")
+    found = timing.timeline(
+        case_, received_at=received, detected_at=utc(signal.recorded_at),
+        delay=rules.PRIMARY["delay"], safety=None if safety is None else str(safety["status"]),
+        stored_at=utc(first.recorded_at),
+    )  # fmt: skip
+    return {
+        **{k: _iso(v) if isinstance(v, datetime) else v for k, v in found.items()},
+        # The entry the evaluation prices: counted from the receipt, not from the decision.
+        "modelled_entry_at": _iso(received + timedelta(seconds=rules.PRIMARY["delay"])),
+        "proofs": [
+            *(
+                []
+                if safety is None
+                else [
+                    {
+                        "name": "Sicherheitsnachweis", "status": str(safety["status"]),
+                        "reason": safety["reason"], "at": safety["at"],
+                    }
+                ]
+            ),
+            {
+                # Five unbroken minutes before the signal; not proven is not refuted.
+                "name": "Fenster vor dem Signal",
+                "status": "PASS" if signal.document["features"].get("course_proven") else "UNKNOWN",
+                "reason": None, "at": None,
+            },
+        ],
+    }  # fmt: skip
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -446,6 +490,7 @@ class Views:
             }  # fmt: skip
         return {
             "signal": item(row),
+            "timing": _timing(signal, decided[0]) if decided else None,
             "candidate": document,
             "price_before": before,
             "computed_at": _iso(signal.recorded_at),

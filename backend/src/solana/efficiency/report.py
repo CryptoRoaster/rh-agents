@@ -13,15 +13,20 @@ from sqlalchemy import select
 
 from src.solana.efficiency import (
     baseline,
+    feasible,
     load,
     observation,
     priority,
     protocols,
     reference,
     replay,
+    safety,
     scenarios,
+    sensitivity,
+    stages,
     study,
     watchrules,
+    windows,
 )
 from src.solana.efficiency.load import Sessions
 from src.solana.hub.parts import iso
@@ -29,6 +34,7 @@ from src.solana.markets import measure, simulate
 from src.solana.signals.rules import SECURITY_MAX_AGE, SUPPORTED_KINDS
 from src.solana.wallets import discovery as dc
 from src.solana.wallets import sql as t
+from src.solana.wallets import watchproof
 from src.solana.wallets.exits import runner as exits
 from src.solana.wallets.research.history import utc
 
@@ -53,9 +59,43 @@ def _simulate(job: tuple[str, Any, Any, scenarios.Prices, int]) -> tuple[str, di
     return name, scenarios.run(traces, setup, prices, days=days)
 
 
-def _rate(job: tuple[Any, Any, scenarios.Prices, int, float]) -> dict[str, Any]:
-    policy, traces, prices, days, breaks = job
-    return scenarios.rated(policy, traces, prices, days=days, disconnects=breaks)
+def _rate(job: tuple[scenarios.Choice, Any, scenarios.Prices, int, float]) -> dict[str, Any]:
+    best, traces, prices, days, breaks = job
+    return scenarios.rated(best, traces, prices, days=days, disconnects=breaks)
+
+
+def choose(
+    traces: Any, prices: scenarios.Prices, days: int, breaks: float, apply: Callable[..., Any]
+) -> tuple[scenarios.Choice, dict[str, Any]]:
+    """One thing after the other, each on the earlier part alone: which markets stay, the
+    size with the release, then how long a market is held. Every step keeps the row with
+    the most full windows of trading markets among those that watch nearly the most."""
+
+    def rate(options: Sequence[scenarios.Choice]) -> list[dict[str, Any]]:
+        return list(apply(_rate, [(o, traces, prices, days, breaks) for o in options]))
+
+    steps: dict[str, Any] = {}
+    grid = rate([scenarios.Choice(p) for p in scenarios.GRID])
+    best = scenarios.Choice(scenarios.chosen(grid))
+    steps["policy"] = grid
+    sizes = [
+        scenarios.Choice(best.policy, size, more, plan)
+        for size, more in scenarios.SIZES.values()
+        for plan in ("HOURLY", "FIVE", "SPREAD", "ADAPTIVE", "CONTINUITY")
+    ]
+    steps["size_and_release"] = rate(sizes)
+    best = sizes[scenarios.better(steps["size_and_release"])]
+    held = [
+        replace(best, policy=scenarios.held(best.policy, name, f"{best.policy.key}_{name}"))
+        for name in scenarios.HOLDS
+    ]
+    steps["hold"] = rate(held)
+    place = scenarios.better(steps["hold"])
+    other = scenarios.chosen(grid, by="usable_trades")
+    hold = list(scenarios.HOLDS)[place]
+    return replace(
+        held[place], trades=scenarios.held(other, hold, f"{other.key}_{hold}")
+    ), steps  # fmt: skip
 
 
 def simulation(
@@ -71,20 +111,40 @@ def simulation(
     breaks = 0.0 if seen is None else disconnects(seen)
     pool = ProcessPoolExecutor(workers) if workers > 1 else None
     apply: Callable[..., Any] = map if pool is None else pool.map
-    grid = list(apply(_rate, [(p, earlier, prices, days, breaks) for p in scenarios.GRID]))
-    best = scenarios.chosen(grid)
+    few = max(2, days // 2)  # for choosing and for the single dimensions
+    best, steps = choose(earlier, prices, few, breaks, apply)
+    grid = steps["policy"]
+    single = scenarios.variants(best, breaks)
     named = scenarios.scenarios(best, breaks)
     jobs: list[Any] = [(key, later, setup, prices, days) for key, (_, setup) in named.items()]
     jobs += [
         (f"S0:{share}", later, named["S0"][1], prices.times(share), days) for share in (0.7, 1.3)
     ]
-    jobs += [(f"S15:{share}", later, named["S15"][1], prices.times(share), days)
+    last_one = named["S13"][1]
+    jobs += [(f"S13:{share}", later, last_one, prices.times(share), days)
              for share in (0.7, 1.3)]  # fmt: skip
     jobs += [
-        (f"S15:{p.key}", later, replace(named["S15"][1], policy=p), prices, days)
+        # Another choice of markets under the same guaranteed time.
+        (
+            f"S13:{p.key}",
+            later,
+            replace(
+                last_one,
+                policy=replace(
+                    p,
+                    hold_seconds=best.policy.hold_seconds,
+                    hold_trades=best.policy.hold_trades,
+                    near_seconds=best.policy.near_seconds,
+                ),
+            ),
+            prices,
+            days,
+        )
         for p in scenarios.rivals(grid)
     ]
-    jobs.append(("S15:tuning", earlier, named["S15"][1], prices, days))
+    jobs.append(("S13:breaks_x3", later, replace(last_one, disconnects=3 * breaks), prices, days))
+    jobs.append(("S13:tuning", earlier, last_one, prices, days))
+    jobs += [(key, later, setup, prices, few) for key, (_, _, setup) in single.items()]
     jobs.append(("S0:tuning", earlier, named["S0"][1], prices, days))
     results: dict[str, dict[str, Any]] = dict(apply(_simulate, jobs))
     if pool is not None:
@@ -97,15 +157,23 @@ def simulation(
         }
     optimism = max([1.0, *(v["time_share"]["ratio"] or 1.0 for v in (validation or {}).values())])
     main = {k: v for k, v in results.items() if ":" not in k}
+    for key, (dimension, name, _) in single.items():
+        results[key] = {"dimension": dimension, "name": name, **results[key]}
     return {
         "state": "SIMULATED",
         "tuning": {"from": iso(first), "until": iso(border), "watches": _sizes(earlier)},
         "evaluation": {"from": iso(border), "until": iso(last), "watches": _sizes(later)},
-        "chosen": watchrules.describe(best),
+        "chosen": {
+            **watchrules.describe(best.policy), "session_bytes": best.session_bytes,
+            "extend_bytes": best.extend_bytes, "pacing": best.pacing,
+        },
         "grid": grid,
+        "steps": {k: v for k, v in steps.items() if k != "policy"},
+        "variants": {k: results[k] for k in single},
+        "bias": bias(main),
         "names": {k: n for k, (n, _) in named.items()},
         "results": main,
-        "sensitivity": {k: v for k, v in results.items() if ":" in k},
+        "sensitivity": {k: v for k, v in results.items() if ":" in k and k not in single},
         "targets": scenarios.targets(main, optimism),
         "disconnects_per_hour": round(breaks, 3),
         "validation": validation,
@@ -120,7 +188,33 @@ def simulation(
             "Zeit über das Aufgezeichnete hinaus zählt ohne Trades.",
             "Zeitabdeckung heißt: eine Verbindung mit mindestens einem Markt. Ein ruhiger Markt "
             "zählt mit, in den Marktstunden mit Trades dagegen nicht.",
+            "Ein Signal behält seinen Abstand zum Beginn seiner Beobachtung: längeres Halten "
+            "kann hier keine neuen Signale mit vollem Fenster erzeugen, nur mehr volle Fenster.",
         ],
+    }  # fmt: skip
+
+
+def bias(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """How each set of rules shifts which markets are seen, against S0. The draw by chance
+    keeps its place in every rotation: its share must never reach zero."""
+    base = results["S0"]["by_kind"]
+    rows = {}
+    for key, found in results.items():
+        own = found["by_kind"]
+        rows[key] = {
+            "by_kind": own,
+            "shift": round(sum(abs((own[k] or 0) - (base[k] or 0)) for k in own) / 2, 4),
+            "markets": found["markets"]["mean"],
+            "watches_per_market": None if not found["markets"]["mean"]
+            else round(found["watches"]["mean"] / found["markets"]["mean"], 2),
+            "comparison_kept": bool(own["comparison"]),
+        }  # fmt: skip
+    return {
+        "state": "SIMULATED",
+        "rows": rows,
+        "note": "Regeln sehen nur, was die Verbindung bisher zeigte, nie ein Ergebnis. Wer "
+        "nachrichtenlastige Märkte früh beendet, sieht deren späteren Verlauf nicht: "
+        "Aussagen gelten für die beobachteten Märkte, nicht für alle Starts.",
     }
 
 
@@ -249,6 +343,68 @@ def established(measured: simulate.Measured, days: int) -> dict[str, Any]:
     }  # fmt: skip
 
 
+def _look(job: tuple[Any, Any, Any]) -> dict[str, list[sensitivity.Look]]:
+    return sensitivity.examine(job)
+
+
+def looked(
+    rec: replay.Recording, found: dict[str, replay.Found], model: replay.Model, workers: int
+) -> tuple[list[sensitivity.Look], list[sensitivity.Look]]:
+    jobs = []
+    for part in replay.parts(rec, workers):
+        own = set(part.mints)
+        jobs.append((part, {k: f for k, f in found.items() if f.candidate.mint in own}, model))
+    if len(jobs) < 2:
+        parts = [_look(j) for j in jobs]
+    else:
+        with ProcessPoolExecutor(len(jobs)) as pool:
+            parts = list(pool.map(_look, jobs))
+    return [x for p in parts for x in p["looks"]], [x for p in parts for x in p["control"]]
+
+
+def window_table(
+    seen: load.Observed, rec: replay.Recording, evidence: Callable[[str], Any],
+    signals: Sequence[study.Signal], fast: Sequence[study.Signal], start: datetime, now: datetime,
+) -> tuple[dict[str, Any], dict[str, windows.Market]]:  # fmt: skip
+    """The stretch before every signal, as it could be proven: by the running operation,
+    by the fast detection, and by it with running proofs."""
+    begun = max(start, seen.since or start)
+    gaps = baseline.stretches(seen, begun, now)
+    markets = load.windowed(
+        seen, rec, evidence, [(g.start, g.end) for g in gaps if g.kind == "BUDGET"],
+        [(g.start, g.end) for g in gaps if g.kind in ("RECONNECT", "STOPPED")],
+        # Without the ledger no gap has a known cause.
+        [(g.start, g.end) for g in gaps if g.kind == "UNKNOWN"]
+        if seen.connections else [(begun, now)],
+    )  # fmt: skip
+
+    def triggers(
+        own: Sequence[study.Signal], commit: timedelta = watchproof.COMMIT
+    ) -> list[windows.Trigger]:
+        return [
+            windows.Trigger(
+                s.key, s.strategy, s.mint, s.signal_at,
+                # `decided_at` of a stored one says from when it holds, not when it read: its
+                # stamp is the latest that can have been.
+                s.persisted_at if commit == watchproof.COMMIT else s.decided_at,
+                s.valid_until, commit,
+            )
+            for s in own if s.received_at >= begun
+        ]  # fmt: skip
+
+    return {
+        "from": iso(begun),
+        "markets": windows.per_market(markets.values(), begun, now),
+        "markets_seen": sum(1 for m in markets.values() if m.proofs),
+        "operated": {"state": "MEASURED", **windows.per_signal(triggers(signals), markets)},
+        "fast": {"state": "REPLAYED", **windows.per_signal(triggers(fast, load.READ), markets)},
+        "fast_with_running_proofs": {
+            "state": "SIMULATED",
+            **windows.per_signal(triggers(fast, load.READ), load.with_running(seen, markets)),
+        },
+    }, markets  # fmt: skip
+
+
 async def everything(
     source: Sessions, store: Sessions, budget: Sessions | None, *, now: datetime,
     hours: int = 168, days: int = 40, workers: int = 4, say: Callable[[str], None] = print,
@@ -278,6 +434,7 @@ async def everything(
     out["detection"] = {
         **replay.summary(found),
         "model": model.__dict__,
+        "stages": stages.table(fast, simulated=True),
         "latency": baseline.latencies(fast, start, now, start),
     }
     by_key = {s.key: s for s in signals}
@@ -296,26 +453,65 @@ async def everything(
             {"OPERATED": [by_key[k] for k in sorted(live)], "FAST": fast}, {}, evidence, now
         ),
     }
+    out["timing"]["operated_signals"] = {
+        # The comparison needs both sides: a stored signal the replay did not find is left out.
+        "all": len(signals), "compared": len(live), "left_out": len(signals) - len(live),
+    }  # fmt: skip
     out["causes"] = {
         "live": study.causes(s for s in signals if s.key in live),
         "fast": study.causes(fast),
     }
+    imported = {k: f.imported_at for k, f in found.found.items()}
+    out["stages"] = stages.table(
+        stages.with_import(signals, imported), simulated=False, begun=begun
+    )
     span = (now - max(start, seen.since or start)).total_seconds() / 86_400
-    out["security"] = security(fast, found.found, span)
+    out["security"] = {
+        **security(fast, found.found, span),
+        "operated": safety.operated(signals, rec.batch.base.security),
+        "fast": {**safety.operated(fast, rec.batch.base.security), "state": "REPLAYED"},
+        "orders": safety.compare(seen, fast),
+    }  # fmt: skip
     step("compared")
+    out["windows"], markets = window_table(seen, rec, evidence, signals, fast, start, now)
+    out["audit"] = sensitivity.audit(signals, rec)
+    step("windows and audit")
+    out["sensitivity"] = sensitivity.summary(
+        *looked(rec, found.found, model, workers), {s.key: s for s in fast}, evidence, now
+    )
+    step("delayed information")
+    hours = observation.coverage(
+        seen.spans, max(start, seen.since or start), now, slots=dc.WATCH_SLOTS
+    )["market_hours"]
+    spent = sum(c["reserved"] for c in seen.connections)
+    out["feasibility"] = feasible.strategies(
+        fast, span, spent / hours if hours else None, out["dollar_reference"]
+    )
     prices = load.byte_prices(seen, dc.SESSION_BYTES)
     if prices is None:
         out["simulation"] = {"state": "NOT_COMPUTABLE", "reason": "BYTE_PRICES_NOT_MEASURED"}
         return out
-    traces = load.traces(seen, fast, found.found, by_key, begun)
+    traces = load.traces(seen, fast, found.found, by_key, begun, markets)
+    drawn = [w.by_chance for w in seen.watches]
     out["simulation"] = {
+        # Why a market was picked is not recorded: its key tells it, checked by the rotation.
+        "by_chance": {
+            "found": round(sum(drawn) / len(drawn), 4) if drawn else None,
+            "rotation": dc.ROTATION.count("COMPARISON") / len(dc.ROTATION),
+        },
         "bytes": {"plain": round(prices.plain), "trade": round(prices.trade)},
         "signal_service_since": iso(begun),
         **simulation(traces, prices, days=days, workers=workers, seen=seen, until=now),
     }
     full = [(c["start"], c["end"]) for c in seen.connections if c["outcome"] == "SESSION_BYTES"]
     async with source() as session:
-        out["established"] = established(await measure.measured(session, full), days)
+        pools = await measure.measured(session, full)
+    out["established"] = {
+        **established(pools, days),
+        "graded": feasible.pools(
+            pools.pool_bytes_per_hour, pools.pool_markets, scenarios.DAY_CREDITS
+        ),
+    }
     out["states"] = observation.STATES
     step("simulated")
     return out

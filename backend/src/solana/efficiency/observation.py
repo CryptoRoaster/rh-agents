@@ -17,7 +17,7 @@ from typing import Any, Final
 from src.solana.hub.flow import Span, clipped, gaps, merged, seconds
 from src.solana.hub.parts import share
 
-LENGTHS: Final = (30, 60, 120, 300, 600, 900)
+LENGTHS: Final = (30, 60, 120, 300, 600, 900, 1_800, 3_600)
 SETTLE: Final = timedelta(seconds=5)  # a notification may still be on its way
 
 OBSERVED: Final = "OBSERVED"
@@ -188,6 +188,26 @@ def coverage(
     }
 
 
+def parallel(watches: Sequence[Watched], start: datetime, end: datetime) -> dict[str, float]:
+    """Seconds with exactly 0, 1, 2, ... markets under observation at once."""
+    per_market: dict[str, list[Span]] = {}
+    for watch in watches:
+        per_market.setdefault(watch.mint, []).append(watch.span)
+    edges: list[tuple[datetime, int]] = []
+    for spans in per_market.values():
+        for a, b in merged(clipped(spans, start, end)):
+            edges += [(a, 1), (b, -1)]
+    out: dict[str, float] = {}
+    at, held = start, 0
+    for moment, step in sorted(edges):
+        if moment > at:
+            out[str(held)] = out.get(str(held), 0.0) + (moment - at).total_seconds()
+        at, held = max(at, moment), held + step
+    if end > at:
+        out[str(held)] = out.get(str(held), 0.0) + (end - at).total_seconds()
+    return {k: round(v, 1) for k, v in sorted(out.items())}
+
+
 def ends(watches: Iterable[Watched]) -> dict[str, dict[str, Any]]:
     """Why watches ended, with the time and the trades each reason stands for."""
     found: dict[str, list[Watched]] = {}
@@ -212,5 +232,6 @@ def tallied(states: Iterable[str]) -> Mapping[str, int]:
 
 __all__ = [
     "BUDGET_PAUSE", "DISCONNECTED", "FAULT", "LENGTHS", "NOT_OBSERVED", "OBSERVED", "PARTIAL",
-    "QUIET", "STATES", "UNKNOWN", "Course", "Pause", "Watched", "coverage", "ends", "tallied",
+    "QUIET", "STATES", "UNKNOWN", "Course", "Pause", "Watched", "coverage", "ends", "parallel",
+    "tallied",
 ]  # fmt: skip

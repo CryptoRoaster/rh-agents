@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right, insort
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Final
@@ -13,7 +13,7 @@ from typing import Any, Final
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from src.solana.efficiency import observation, replay, scenarios, study
+from src.solana.efficiency import observation, replay, scenarios, study, windows
 from src.solana.hub.flow import LIVE, discovery
 from src.solana.markets import measure
 from src.solana.markets import sql as m
@@ -22,12 +22,15 @@ from src.solana.signals import sql as s
 from src.solana.signals.rules import SUPPORTED_KINDS
 from src.solana.wallets import discovery as dc
 from src.solana.wallets import sql as t
+from src.solana.wallets import watchproof
+from src.solana.wallets.exits.evidence import Evidence
 from src.solana.wallets.research.history import utc
 
 Sessions = async_sessionmaker[AsyncSession]
 SETTLE: Final = timedelta(seconds=3)
-FRESH: Final = timedelta(seconds=21_600)  # the discovery's own limit for a fresh launch
+CHANCE: Final = 0.005  # of all keys: recorded draws end at 0.0049, the next one is at 0.0055
 CHUNK: Final = 500
+READ: Final = timedelta(seconds=replay.Model.commit)  # as the replay has it
 MIN_FULL: Final = 10  # full connections the two byte prices need
 BEFORE: Final = timedelta(hours=6)  # connections from before a window, to know what led in
 
@@ -38,6 +41,9 @@ class Watch:
     messages: int
     first_seen_at: datetime | None
     trades: list[tuple[datetime, str, str]] = field(default_factory=list)  # receipt, wallet, kind
+    launched_at: datetime | None = None  # by a launch record, else unknown
+    earlier: bool = False  # this market had been watched before
+    by_chance: bool = False  # the draw no result decides: see `chance`
 
 
 @dataclass
@@ -49,6 +55,8 @@ class Observed:
     # A watch is recorded when it ends. One that is running counts from the last change of
     # its market, which can only be too late; its messages are not known yet.
     running: list[Watch] = field(default_factory=list)
+    registered: int | None = None  # markets the discovery knew at the end
+    counters: Mapping[tuple[str, str], tuple[int | None, int]] = field(default_factory=dict)
 
     @property
     def spans(self) -> list[observation.Watched]:
@@ -67,9 +75,10 @@ async def observed(
             await session.execute(
                 select(
                     w.mint, w.subscribed_at, w.ended_at, w.end_reason, w.messages, w.trades,
-                    dm.first_seen_at,
+                    dm.first_seen_at, dm.source, t.launches.c.launched_at,
                 )
                 .join(t.discovery_markets, dm.mint == w.mint, isouter=True)
+                .join(t.launches, t.launches.c.mint == w.mint, isouter=True)
                 .where(
                     w.recorded_at >= start, w.subscribed_at < end, w.source_key.like(LIVE),
                     w.is_fixture.is_(False),
@@ -77,6 +86,24 @@ async def observed(
                 .order_by(w.subscribed_at, w.mint)
             )
         ).all()  # fmt: skip
+        before = set(
+            (
+                await session.execute(
+                    select(w.mint)
+                    .where(w.recorded_at < start, w.source_key.like(LIVE), w.is_fixture.is_(False))
+                    .distinct()
+                )
+            ).scalars()
+        )
+        known_markets = [
+            (r.mint, utc(r.first_seen_at))
+            for r in await session.execute(
+                select(dm.mint, dm.first_seen_at)
+                .where(dm.first_seen_at < end, dm.is_fixture.is_(False))
+                .order_by(dm.first_seen_at)
+            )
+        ]
+        registered = len(known_markets)
         watches = [
             Watch(
                 observation.Watched(
@@ -84,9 +111,17 @@ async def observed(
                 ),
                 int(r.messages),
                 None if r.first_seen_at is None else utc(r.first_seen_at),
+                launched_at=_launched(r),
             )
             for r in rows
         ]
+        for watch, drawn in zip(
+            watches, chance([(w.watched.mint, w.watched.start) for w in watches], known_markets),
+            strict=True,
+        ):  # fmt: skip
+            watch.earlier = watch.watched.mint in before
+            watch.by_chance = drawn
+            before.add(watch.watched.mint)
         running = []
         state = await discovery(source, end)
         if state["fresh"] and state.get("state") == "WATCHING":
@@ -129,8 +164,44 @@ async def observed(
         found += await _open_connections(budget, end)
     return Observed(
         None if first is None else utc(first), watches, known,
-        [c for c in found if c["start"] < end], running,
+        [c for c in found if c["start"] < end], running, registered,
+        {} if budget is None else await _counters(budget),
     )  # fmt: skip
+
+
+def chance(
+    watches: Sequence[tuple[str, datetime]], registered: Sequence[tuple[str, datetime]]
+) -> list[bool]:
+    """Which watches were the draw by chance. Why a market was picked is not recorded, but
+    that draw always takes the smallest `market_key` of all markets, and the key is a hash:
+    a market picked for another reason lies in the lowest `CHANCE` only by accident, in one
+    of two hundred. `watches` in order of start, `registered` in order of first sight."""
+    keys: list[str] = []
+    out, place = [], 0
+    for mint, at in watches:
+        while place < len(registered) and registered[place][1] <= at:
+            insort(keys, dc.market_key(registered[place][0]))
+            place += 1
+        out.append(bool(keys) and bisect_left(keys, dc.market_key(mint)) < CHANCE * len(keys))
+    return out
+
+
+def _launched(row: Any) -> datetime | None:
+    """As `sources._subject` has it: the launch feed saw it start, or a launch record."""
+    if row.first_seen_at is not None and str(row.source).endswith("NEW_TOKEN"):
+        return utc(row.first_seen_at)
+    return None if row.launched_at is None else utc(row.launched_at)
+
+
+async def _counters(budget: Sessions) -> dict[tuple[str, str], tuple[int | None, int]]:
+    """Every spend row: (limit, reserved). They only grow, so what is left at the end of a
+    period was left at every moment of it."""
+    from src.solana.providerbudget.sql import counters
+
+    c = counters.c
+    async with budget() as session:
+        rows = await session.execute(select(c.kind, c.key, c.reserved_limit, c.reserved_used))
+        return {(r.kind, r.key): (r.reserved_limit, int(r.reserved_used)) for r in rows}
 
 
 async def _open_connections(budget: Sessions, end: datetime) -> list[dict[str, Any]]:
@@ -188,9 +259,65 @@ def byte_prices(seen: Observed, session_bytes: int) -> scenarios.Prices | None:
     return scenarios.Prices(plain, trade) if plain > 0 and trade > 0 else None
 
 
+def windowed(
+    seen: Observed, rec: replay.Recording, proof: Callable[[str], Evidence | None],
+    pauses: Sequence[tuple[datetime, datetime]], breaks: Sequence[tuple[datetime, datetime]],
+    dark: Sequence[tuple[datetime, datetime]] = (),
+) -> dict[str, windows.Market]:  # fmt: skip
+    """Every market with its chain of trades and its recorded watches."""
+    out: dict[str, windows.Market] = {}
+    for mint in rec.mints:
+        found = proof(mint)
+        if found is None:
+            continue
+        tape, links = found.tape, []
+        before = {b: a for a, b in tape._next.items()}
+        for index, trade in enumerate(tape.trades):
+            key = trade.signature, trade.event_index
+            links.append(
+                windows.Link(
+                    trade.at, rec.imported.get(key, trade.at), before.get(index) == index - 1 >= 0,
+                    first=index == 0 and tape._starts_initial,
+                )
+            )  # fmt: skip
+        out[mint] = windows.Market(mint, links, [], pauses, breaks, seen.since, dark)
+    for watch in seen.watches:
+        w = watch.watched
+        market = out.setdefault(
+            w.mint, windows.Market(w.mint, [], [], pauses, breaks, seen.since, dark)
+        )
+        written = rec.written.get(("watch", w.mint, w.start), w.end)
+        name = watchproof.watch_key(w.mint, "", w.start)
+        market.proofs = [
+            *market.proofs, watchproof.Proof(name, w.mint, w.start, w.end, written, final=True),
+        ]  # fmt: skip
+    return out
+
+
+def with_running(
+    seen: Observed, markets: Mapping[str, windows.Market]
+) -> dict[str, windows.Market]:
+    """The same markets as if every watch had recorded its running proofs: one at each
+    received trade, there after a flush. Other frames also prove; when they came was not
+    recorded, so this is the least it would have been. SIMULATED."""
+    late = timedelta(seconds=dc.FLUSH_SECONDS)
+    more: dict[str, list[watchproof.Proof]] = defaultdict(list)
+    for watch in seen.watches:
+        w = watch.watched
+        key = watchproof.watch_key(w.mint, "", w.start)
+        for at, _, _ in watch.trades:
+            if w.start < at <= w.end:
+                more[w.mint].append(watchproof.Proof(key, w.mint, w.start, at, at + late))
+    return {
+        mint: replace(market, proofs=[*market.proofs, *more.get(mint, [])])
+        for mint, market in markets.items()
+    }
+
+
 def traces(
     seen: Observed, signals: Sequence[study.Signal], fast: Mapping[str, replay.Found],
     operated: Mapping[str, study.Signal], begun: datetime | None = None,
+    markets: Mapping[str, windows.Market] | None = None,
 ) -> list[tuple[datetime, scenarios.Trace]]:  # fmt: skip
     """Every recorded watch as the simulation draws it, with its start. `signals` are the
     ones the replay found: each belongs to the watch that received its trade. One received
@@ -200,14 +327,29 @@ def traces(
     for signal in signals:
         of_mint[signal.mint].append(signal)
     tally: dict[str, list[bool]] = defaultdict(list)
+    entries: dict[str, list[bool]] = defaultdict(list)
+    wait = timedelta(seconds=study.PRIMARY)
 
-    def in_time(key: str) -> bool:
+    def in_time(key: str, more: timedelta = timedelta(0)) -> bool:
         now = operated.get(key)
         return (
             now is not None
             and now.persisted_at is not None
-            and (now.persisted_at <= now.valid_until)
+            and (now.persisted_at + more <= now.valid_until)
         )
+
+    def chain(
+        signal: study.Signal, by: datetime | None = None, commit: timedelta = watchproof.COMMIT
+    ) -> float:
+        """The longest stretch before it that its trades prove; with `by` only from rows
+        that could be read strictly before that moment."""
+        own, longest = (markets or {}).get(signal.mint), 0
+        for n in windows.LENGTHS if own is not None else ():
+            assert own is not None
+            at = own.chain(signal.signal_at - timedelta(seconds=n), signal.signal_at, by, commit)
+            if at is not None and (by is None or at + commit < by):
+                longest = max(longest, n)
+        return float(longest)
 
     def rated(signal: study.Signal) -> bool:
         return begun is not None and signal.received_at >= begun
@@ -215,8 +357,9 @@ def traces(
     for signal in signals:
         if rated(signal):
             tally[signal.strategy].append(in_time(signal.key))
+            entries[signal.strategy].append(in_time(signal.key, wait))
     shares = {k: sum(v) / len(v) for k, v in tally.items()}
-    before: set[str] = set()
+    entered = {k: sum(v) / len(v) for k, v in entries.items()}
     idle = [(c["start"], c["end"]) for c in seen.connections if c["outcome"] == "IDLE"]
     out = []
     for watch in seen.watches:
@@ -235,13 +378,12 @@ def traces(
             silent = float(dc.QUIET_SECONDS)
             long += dc.IDLE_SECONDS + (dc.QUIET_SECONDS - dc.IDLE_SECONDS)
             cut_off = False
-        fresh = watch.first_seen_at is not None and w.start - watch.first_seen_at <= FRESH
-        kind = "rewatch" if w.mint in before else "fresh" if fresh else "comparison"
-        before.add(w.mint)
+        kind = "comparison" if watch.by_chance else "rewatch" if watch.earlier else "fresh"
         raised = []
         for signal in of_mint.get(w.mint, []):
             if w.start <= signal.received_at <= w.end + SETTLE:
-                own = fast.get(signal.key)
+                own, now = fast.get(signal.key), operated.get(signal.key)
+                decided = None if now is None else now.persisted_at  # it had read before
                 raised.append(
                     scenarios.Raised(
                         (signal.received_at - w.start).total_seconds(),
@@ -250,6 +392,12 @@ def traces(
                         float(in_time(signal.key)) if rated(signal)
                         else shares.get(signal.strategy, 0.0),
                         own is not None and own.persisted_at <= own.valid_until,
+                        chain(signal),
+                        float(in_time(signal.key, wait)) if rated(signal)
+                        else entered.get(signal.strategy, 0.0),
+                        own is not None and own.persisted_at + wait <= own.valid_until,
+                        chain(signal, decided) if decided is not None else 0.0,
+                        chain(signal, own.detected_at, READ) if own is not None else 0.0,
                     )
                 )  # fmt: skip
 
@@ -290,6 +438,8 @@ async def operated(
                     g.key, g.strategy, g.mint, g.signal_at, g.available_at,
                     g.document[("market", "market_intelligence")].label("reading"),
                     g.document[("market", "market_kind")].as_string().label("kind"),
+                    g.document[("market", "market_class")].as_string().label("market_class"),
+                    g.recorded_at.label("written_at"),
                     d.decided_at, d.recorded_at, d.document["gates"].label("gates"),
                 )
                 .join(first, first.c.key == g.key)
@@ -334,6 +484,7 @@ def _operated(rows: Sequence[Any], runs: Sequence[tuple[datetime, datetime]]) ->
                 {str(x["key"]): str(x["status"]) for x in row.gates},
                 row.kind in SUPPORTED_KINDS,
                 written, done,
+                detected_at=utc(row.written_at), market_class=row.market_class,
             )
         )  # fmt: skip
     return out
@@ -351,6 +502,8 @@ def replayed(found: Mapping[str, replay.Found]) -> list[study.Signal]:
             key, f.candidate.strategy, f.candidate.mint, f.candidate.signal_at,
             f.candidate.available_at, f.detected_at, f.persisted_at, f.checks,
             f.candidate.market.market_kind in SUPPORTED_KINDS,
+            imported_at=f.imported_at, detected_at=f.detected_at,
+            market_class=f.candidate.market.market_class,
         )
         for key, f in sorted(found.items())
     ]  # fmt: skip
@@ -358,4 +511,5 @@ def replayed(found: Mapping[str, replay.Found]) -> list[study.Signal]:
 
 __all__ = [
     "Observed", "Watch", "began", "byte_prices", "observed", "operated", "replayed", "traces",
+    "windowed", "with_running",
 ]  # fmt: skip

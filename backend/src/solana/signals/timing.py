@@ -21,6 +21,7 @@ from typing import Any, Final
 from src.solana.signals import rules
 
 LIVE_SECONDS: Final = rules.LIVE_SECONDS
+STORED: Final = timedelta(seconds=3)  # a trade is written at most this long after receipt
 
 # name: (meaning, where it is or comes from, written before or after its commit, reliability,
 # what a missing one means)
@@ -199,6 +200,112 @@ def classify(case: Case, *, delay: int, price_proven: bool | None) -> Class:
     return Class.ON_TIME if price_proven else Class.UNEXECUTABLE
 
 
+# Why a signal cannot be entered as modelled. Several may hold; each is said.
+REASONS: Final[dict[str, str]] = {
+    "ENTRY_AFTER_VALIDITY": "gespeichert, aber kein Einstieg mehr innerhalb der Gültigkeit",
+    "EXPIRED": "vor Entscheidung oder Speicherung abgelaufen",
+    "HINDSIGHT_ONLY": "nur rückblickend auswertbar",
+    "NO_PRICE": "kein belegter Marktzustand beim Einstieg",
+    "PRICE_NOT_CHECKED": "Kurs beim Einstieg nicht geprüft",
+    "NO_SAFETY_PROOF": "kein gültiger Sicherheitsnachweis zur Entscheidung",
+    "MOMENT_MISSING": "ein nötiger Zeitpunkt fehlt",
+}
+
+
+@dataclass(frozen=True)
+class Reach:
+    """Whether the modelled entry could have been made, and what stood against it."""
+
+    answer: str  # YES / NO / UNKNOWN
+    class_: Class
+    reasons: tuple[str, ...]
+    entry_at: datetime | None  # the earliest one; None if a moment is missing
+
+
+def reach(case: Case, *, delay: int, price_proven: bool | None, safety: str | None) -> Reach:
+    """`safety`: the status of the safety check of the stored decision. An unknown answer is
+    never a yes; one certain obstacle is a no, whatever else is unknown."""
+    class_ = classify(case, delay=delay, price_proven=price_proven)
+    reasons: list[str] = []
+    if class_ is Class.LATE:
+        reasons.append("ENTRY_AFTER_VALIDITY")
+    elif class_ in (Class.EXPIRED_BEFORE_DECISION, Class.EXPIRED_BEFORE_PERSISTENCE):
+        reasons.append("EXPIRED")
+    elif class_ is Class.RECONSTRUCTED:
+        reasons.append("HINDSIGHT_ONLY")
+    elif class_ is Class.INSUFFICIENT:
+        reasons.append("MOMENT_MISSING")
+    elif class_ is Class.UNEXECUTABLE:
+        reasons.append("PRICE_NOT_CHECKED" if price_proven is None else "NO_PRICE")
+    if safety != "PASS":
+        reasons.append("NO_SAFETY_PROOF")
+    if not reasons:
+        answer = "YES"
+    elif set(reasons) <= {"PRICE_NOT_CHECKED", "MOMENT_MISSING"}:
+        answer = "UNKNOWN"
+    else:
+        answer = "NO"
+    return Reach(answer, class_, tuple(reasons), entry_at(case, delay))
+
+
+LABELS: Final[dict[str, str]] = {
+    "IN_TIME": "rechtzeitig erkannt",
+    "TOO_LATE": "verspätet erkannt",
+    "IN_HINDSIGHT": "nachträglich rekonstruiert",
+    "NOT_EXECUTABLE": "zeitlich nicht ausführbar",
+    "UNCERTAIN": "zeitlich unsicher",
+    "NO_PROOF": "fehlender Nachweis",
+}
+_LABEL: Final[dict[Class, str]] = {
+    Class.ON_TIME: "IN_TIME", Class.UNEXECUTABLE: "IN_TIME", Class.LATE: "NOT_EXECUTABLE",
+    Class.EXPIRED_BEFORE_DECISION: "TOO_LATE", Class.EXPIRED_BEFORE_PERSISTENCE: "TOO_LATE",
+    Class.RECONSTRUCTED: "IN_HINDSIGHT", Class.INSUFFICIENT: "UNCERTAIN",
+}  # fmt: skip
+STAGES: Final[dict[str, str]] = {
+    "RECEIPT": "vom Ereignis bis zum Empfang",
+    "DETECTION": "vom Empfang bis zur Erkennung (Takt der Auswertung)",
+    "STORAGE": "von der Erkennung bis zur Speicherung",
+}
+
+
+def timeline(
+    case: Case, *, received_at: datetime | None, detected_at: datetime | None,
+    delay: int, safety: str | None, stored_at: datetime | None = None,
+) -> dict[str, Any]:  # fmt: skip
+    """`stored_at`: the stamp of the stored decision, where the case has a later bound.
+    The way of one stored signal for its reader: every moment with what it says, how
+    much validity was left, and whether the modelled entry could have been made. The price
+    at that entry is not looked up here, so an unobstructed way is UNKNOWN, never YES."""
+    told = reach(case, delay=delay, price_proven=None, safety=safety)
+    stored = stored_at or case.persisted_at
+    steps = {
+        "RECEIPT": (case.signal_at, received_at),
+        "DETECTION": (received_at, detected_at),
+        "STORAGE": (detected_at, stored),
+    }
+    seconds = {
+        k: (b - a).total_seconds() for k, (a, b) in steps.items() if a is not None and b is not None
+    }
+    slowest = max(seconds, key=lambda k: seconds[k], default=None)
+    labels = [_LABEL[told.class_]]
+    if safety != "PASS":
+        labels.append("NO_PROOF")
+    return {
+        "event_at": case.signal_at, "received_at": received_at,
+        "detected_at": detected_at, "decided_at": case.decided_at,
+        "stored_at": stored,
+        "visible_at": None,  # nobody records when a page showed it
+        "valid_until": case.valid_until,
+        "left_when_stored": None if case.valid_until is None or stored is None
+        else (case.valid_until - stored).total_seconds(),
+        "delay": delay, "earliest_entry_at": told.entry_at,
+        "reachable": told.answer, "reasons": [REASONS[r] for r in told.reasons],
+        "labels": [{"key": k, "text": LABELS[k]} for k in labels],
+        "slowest": None if slowest is None
+        else {"text": STAGES[slowest], "seconds": round(seconds[slowest], 1)},
+    }  # fmt: skip
+
+
 def counted(classes: Iterable[Class]) -> Mapping[str, int]:
     out = {str(c): 0 for c in Class}
     for item in classes:
@@ -218,6 +325,6 @@ def document() -> dict[str, Any]:
 
 
 __all__ = [
-    "CLASSES", "MOMENTS", "Available", "Basis", "Case", "Class", "available", "classify",
-    "counted", "document", "entry_at", "together",
+    "CLASSES", "MOMENTS", "REASONS", "Available", "Basis", "Case", "Class", "Reach", "available",
+    "classify", "counted", "document", "entry_at", "reach", "timeline", "together",
 ]  # fmt: skip

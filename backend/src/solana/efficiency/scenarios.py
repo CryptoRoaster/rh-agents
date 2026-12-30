@@ -1,4 +1,4 @@
-"""What other rules would have made of the same credits: S0 to S15. Pure, seeded.
+"""What other rules would have made of the same credits: S0 to S13. Pure, seeded.
 
 An extension of `markets.simulate`, whose arrival process and constants it uses. A slot
 draws a watch that was really recorded; its trades, new wallets and signals count only
@@ -15,9 +15,10 @@ from __future__ import annotations
 import random
 from bisect import bisect_right
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from statistics import mean
 from typing import Any, Final
 
@@ -30,9 +31,12 @@ DAY: Final = 86_400
 DAY_CREDITS: Final = 2_000
 CLASSES: Final = ("fresh", "comparison", "rewatch")
 OF_ROTATION: Final = {"FRESH": "fresh", "COMPARISON": "comparison", "REWATCH": "rewatch"}
+REASON_OF: Final = {kind: reason for reason, kind in OF_ROTATION.items()}
 TARGETS: Final = (0.50, 0.60, 0.70, 0.80)
 AFTER: Final = 90.0  # seconds of observation the primary entry and exit need: 30 s and 60 s
+LATE: Final = 2.0  # assumed seconds from the end of a watch to its last message: tick and way
 MIN_WATCHES: Final = 20
+LENGTHS: Final = (30, 60, 120, 300, 600, 900, 1_800, 3_600)
 NEAR: Final = 3.0  # a similar flow of messages: within this factor ...
 FLOOR: Final = 0.02  # ... above one message in 50 seconds, below which all are alike
 
@@ -61,6 +65,14 @@ class Raised:
     # that operation existed the measured share of its strategy.
     timely_now: float
     timely_fast: bool  # by the event-driven detection of the replay
+    # Seconds before it that its trades alone prove without a gap, back to before the watch.
+    chain: float = 0.0
+    # Stored early enough for an entry 30 seconds later, still inside its validity.
+    exec_now: float = 0.0
+    exec_fast: bool = False
+    # Of `chain`, what the rows there at the decision proved: as it runs, and detected fast.
+    chain_now: float = 0.0
+    chain_fast: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -92,11 +104,17 @@ class Setup:
     security_first: bool = False
     disconnects: float = 0.0  # chance per hour of a connection to break
     rotation: tuple[str, ...] = dc.ROTATION
+    extend_bytes: int = 0  # a running connection may reserve this much more, again and again
+    proofs: bool = False  # what a running watch has proven counts at the decision
 
     @property
     def cost(self) -> int:
         """Always the whole maximum: a cheaper reservation needs a smaller connection."""
         return dc.estimated_credits(self.session_bytes)
+
+    @property
+    def more(self) -> int:
+        return dc.estimated_credits(self.extend_bytes)
 
 
 @dataclass
@@ -111,6 +129,16 @@ class Day:
     markets: set[str] = field(default_factory=set)
     watches: int = 0
     long: Counter[int] = field(default_factory=Counter)
+    long_active: Counter[int] = field(default_factory=Counter)  # of them with trades
+    kinds: Counter[str] = field(default_factory=Counter)
+    # Of them with the whole length inside the recording: nothing of it is assumed.
+    recorded: Counter[int] = field(default_factory=Counter)
+    extensions: int = 0
+    # Signals with an unbroken stretch of this length directly before them, and those whose
+    # stretch could be proven when they were decided, in time.
+    before: Counter[int] = field(default_factory=Counter)
+    provable: dict[int, float] = field(default_factory=lambda: defaultdict(float))
+    executable: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     trades: int = 0
     usable: int = 0
     new_wallets: int = 0
@@ -156,6 +184,42 @@ class _Slot:
         return plain, trades
 
 
+def _flooded(trace: Trace, policy: watchpolicy.WatchPolicy | None) -> float | None:
+    """When the yield rule ends it: the one end that no guaranteed time puts off."""
+    if policy is None or not policy.yield_messages or trace.messages < policy.yield_messages:
+        return None
+    rate = trace.messages / trace.seconds
+    for count in range(policy.yield_messages, trace.messages + 1, 25):
+        if bisect_right(trace.trades, count / rate) < policy.yield_share * count:
+            return count / rate
+    return None
+
+
+def _held(trace: Trace, policy: watchpolicy.WatchPolicy | None, until: float) -> float:
+    """The same end with a guaranteed time and nearly full windows kept, never beyond what
+    the storm rule allows."""
+    if policy is None or not (policy.hold_seconds or policy.near_seconds):
+        return until
+    if _flooded(trace, policy) is not None:
+        return until
+    share = len(trace.trades) / trace.messages if trace.messages else 1.0
+    if policy.yield_messages and not trace.silent and share < policy.yield_share:
+        # Too few messages for the yield rule so far; going on, it ends the watch then.
+        most = max(until, policy.yield_messages * trace.seconds / trace.messages)
+    else:
+        most = float(dc.MAX_WATCH_SECONDS)
+    shown, longer = bisect_right(trace.trades, until), until
+    if policy.hold_seconds and shown >= policy.hold_trades:
+        longer = max(longer, float(policy.hold_seconds))
+    for length in watchpolicy.WINDOWS:
+        if shown and 0 < length - longer <= policy.near_seconds:
+            longer = float(length)
+            break
+    if trace.messages:
+        longer = min(longer, dc.STORM_MESSAGES * trace.seconds / trace.messages)
+    return max(until, min(longer, most))
+
+
 def cut(trace: Trace, policy: watchpolicy.WatchPolicy | None) -> float:
     """When a policy would have ended this watch, by what it had shown until then."""
     end = trace.seconds
@@ -165,14 +229,8 @@ def cut(trace: Trace, policy: watchpolicy.WatchPolicy | None) -> float:
         # Without a trade the first message is unknown: a watch with messages stays.
         if not trace.messages:
             end = min(end, float(policy.probe_seconds))
-    if policy.yield_messages and trace.messages >= policy.yield_messages:
-        rate = trace.messages / trace.seconds
-        for count in range(policy.yield_messages, trace.messages + 1, 25):
-            at = count / rate
-            if bisect_right(trace.trades, at) < policy.yield_share * count:
-                end = min(end, at)
-                break
-    return end
+    flooded = _flooded(trace, policy)
+    return end if flooded is None else min(end, flooded)
 
 
 def _life(
@@ -192,7 +250,7 @@ def _life(
         )
     )  # fmt: skip
     if not open_end:
-        return end
+        return _held(trace, policy, end)
     rate = trace.messages / trace.seconds
     alike = [
         t for t in pool
@@ -203,7 +261,7 @@ def _life(
     until = max(end, cut(rng.choice(alike), policy)) if alike else longest
     if rate:
         until = min(until, max(end, dc.STORM_MESSAGES / rate))
-    return min(until, longest)
+    return _held(trace, policy, min(until, longest))
 
 
 def _close(day: Day, slot: _Slot, setup: Setup) -> None:
@@ -215,8 +273,11 @@ def _close(day: Day, slot: _Slot, setup: Setup) -> None:
     traded = bisect_right(trace.trades, seen)
     if traded:
         day.active_seconds += seen
-    for length in (30, 60, 120, 300, 600, 900):
+    day.kinds[trace.kind] += 1
+    for length in LENGTHS:
         day.long[length] += slot.age >= length
+        day.long_active[length] += slot.age >= length and traded > 0
+        day.recorded[length] += seen >= length and traded > 0
     day.trades += traded
     day.usable += bisect_right(trace.usable, seen)
     day.new_wallets += bisect_right(trace.new_wallets, seen)
@@ -225,9 +286,17 @@ def _close(day: Day, slot: _Slot, setup: Setup) -> None:
             continue
         name = raised.strategy
         day.signals[name] += 1
-        timely = raised.timely_fast if setup.fast else raised.timely_now
+        timely = float(raised.timely_fast) if setup.fast else raised.timely_now
+        for length in LENGTHS:
+            watched, chained = raised.offset >= length, raised.chain >= length
+            day.before[length] += watched or chained
+            there = (raised.chain_fast if setup.fast else raised.chain_now) >= length
+            # A running proof is there seconds after its frame: in the validity, but only a
+            # decision made again (see `protocols`) can use it.
+            day.provable[length] += timely * (there or (setup.proofs and watched))
         if raised.offset + AFTER <= seen:
             day.positions[name] += 1
+            day.executable[name] += raised.exec_fast if setup.fast else raised.exec_now
         if not timely:
             continue
         day.timely[name] += timely
@@ -243,32 +312,55 @@ def _close(day: Day, slot: _Slot, setup: Setup) -> None:
 
 def _connection(
     rng: random.Random, traces: Mapping[str, Sequence[Trace]], setup: Setup, prices: Prices,
-    day: Day, room: float, position: int,
-) -> tuple[float, int]:  # fmt: skip
+    day: Day, room: float, position: int, grant: Callable[[float, bool, int], bool] | None = None,
+) -> tuple[float, int, bool]:  # fmt: skip
+    """`grant`: asks for the credits of an extension, by the seconds into the connection."""
     policy = setup.policy
     limit = setup.session_bytes - (0 if policy is None else policy.margin_bytes)
     refill = policy is not None and policy.refill_after is not None
     wait = min(dc.IDLE_SECONDS, policy.refill_after or 1e9) if policy else dc.IDLE_SECONDS
-    slots = setup.slots if policy is None or policy.slots is None else policy.slots
+    most = setup.slots if policy is None or policy.slots is None else policy.slots
+    if setup.extend_bytes:
+        limit = min(limit, setup.session_bytes - dc.EXTEND_MARGIN_BYTES)
     rotation = (policy and policy.rotation) or setup.rotation
     held: list[_Slot] = []
     received = clock = quiet = 0.0
-    outcome = "DAY_ENDED"
+    outcome, running = "DAY_ENDED", False
     while clock < room:
+        slots = watchpolicy.slots_now(policy, most, 1 - received / limit)
         while len(held) < slots:
             pool = traces[OF_ROTATION[rotation[position % len(rotation)]]]
             position += 1
             trace = rng.choice(pool)
-            held.append(_Slot(trace, _life(rng, pool, trace, policy)))
+            rule = watchpolicy.rules_for(policy, REASON_OF[trace.kind])
+            held.append(_Slot(trace, _life(rng, pool, trace, rule)))
             quiet = 0.0  # the answer to the subscription is a message too
         clock += STEP
-        messages = 0
+        messages, before = 0, received
         for slot in held:
             plain, trades = slot.sent(rng, STEP)
             messages += plain + trades
             received += plain * prices.plain + trades * prices.trade
             slot.age += STEP
         quiet = 0.0 if messages else quiet + STEP
+        full = received >= limit
+        if full:
+            running = any(_trading(s) for s in held)
+            # A burst may need more than one extension: every one is asked for.
+            while (
+                full
+                and setup.extend_bytes
+                and grant is not None
+                and grant(clock, running, position)
+            ):
+                limit += setup.extend_bytes
+                full = received >= limit
+        if full and received > before:
+            # The bytes were used up inside the step: what came after them was never sent.
+            unused = min(float(STEP), STEP * (received - limit) / (received - before))
+            clock -= unused
+            for slot in held:
+                slot.age = max(0.0, slot.age - unused)
         done = [s for s in held if s.age >= s.until]
         if quiet >= wait:
             day.silent += quiet
@@ -282,7 +374,14 @@ def _connection(
             slot.age = min(slot.age, slot.until)
             held.remove(slot)
             _close(day, slot, setup)
-        if received >= limit:
+            if not slot.trace.silent:
+                # It still sends until the end of its subscription has arrived: paid, unseen.
+                rate = LATE / max(1.0, slot.trace.seconds)
+                trades = len(slot.trace.trades)
+                received += rate * (
+                    max(0, slot.trace.messages - trades) * prices.plain + trades * prices.trade
+                )
+        if full:
             outcome = "SESSION_BYTES"
             break
         if setup.disconnects and rng.random() < setup.disconnects * STEP / 3_600:
@@ -293,7 +392,12 @@ def _connection(
         _close(day, slot, setup)
     day.outcomes[outcome] += 1
     day.connected += clock
-    return clock, position
+    return clock, position, running and outcome == "SESSION_BYTES"
+
+
+def _trading(slot: _Slot) -> bool:
+    recent = bisect_right(slot.trace.trades, slot.age - dc.TRADING_SECONDS)
+    return bisect_right(slot.trace.trades, slot.age) > recent
 
 
 def simulate_day(
@@ -308,12 +412,34 @@ def simulate_day(
     pacing = setup.pacing or dayplan.PLANS["HOURLY"]
     last: datetime | None = None
     idle_from: float | None = None
+    running = False
+    rotation = (setup.policy and setup.policy.rotation) or setup.rotation
+
+    def allowed(at: float, cost: int, runs: bool, place: int) -> bool:
+        wanted = dayplan.purposes(rotation[place % len(rotation)], runs)
+        most = dayplan.allowance(
+            pacing, day_credits, start + timedelta(seconds=at), used=day.credits, cost=cost,
+            last_start=last, wanted=wanted,
+        )  # fmt: skip
+        return day.credits + cost <= min(most, day_credits)
+
+    def spend(at: float, cost: int) -> None:
+        nonlocal last
+        day.credits += cost
+        day.by_hour[int(at // 3_600)] += cost
+        last = start + timedelta(seconds=at)
+
+    def extended(into: float, runs: bool, place: int, opened: float) -> bool:
+        at = opened + into
+        if at >= DAY or not allowed(at, setup.more, runs, place):
+            return False
+        spend(at, setup.more)
+        day.extensions += 1
+        return True
+
     while clock < DAY - STEP:
         now = start + timedelta(seconds=clock)
-        allowed = dayplan.allowance(
-            pacing, day_credits, now, used=day.credits, cost=setup.cost, last_start=last
-        )
-        if day.credits + setup.cost > min(allowed, day_credits):
+        if not allowed(clock, setup.cost, running, position):
             idle_from = clock if idle_from is None else idle_from
             following = (dayplan.next_release(pacing, now) - start).total_seconds()
             clock = min(float(DAY), following)
@@ -321,12 +447,11 @@ def simulate_day(
         if idle_from is not None:
             day.pauses.append((idle_from, clock))
             idle_from = None
-        day.credits += setup.cost
+        spend(clock, setup.cost)
         day.connections += 1
-        day.by_hour[int(clock // 3_600)] += setup.cost
-        last = now
-        took, position = _connection(
-            rng, traces, setup, prices, day, DAY - clock, position
+        took, position, running = _connection(
+            rng, traces, setup, prices, day, DAY - clock, position,
+            partial(extended, opened=clock),
         )  # fmt: skip
         clock += took
         if setup.disconnects:
@@ -353,6 +478,11 @@ def _per(days: Sequence[Day], part: Any, unit: float = 1.0) -> float | None:
     return round(sum(d.credits for d in days) / whole, 2) if whole else None
 
 
+def _per_1000(days: Sequence[Day], part: Callable[[Day], float]) -> float | None:
+    credits = sum(d.credits for d in days)
+    return round(1_000 * sum(part(d) for d in days) / credits, 2) if credits else None
+
+
 def report(days: Sequence[Day]) -> dict[str, Any]:
     def total(name: str) -> Any:
         return lambda d: sum(getattr(d, name).values())
@@ -373,7 +503,33 @@ def report(days: Sequence[Day]) -> dict[str, Any]:
         ),
         "markets": _range([len(d.markets) for d in days], 1),
         "watches": _range([d.watches for d in days], 1),
+        "recorded_windows": {
+            str(n): _range([d.recorded[n] for d in days], 1) for n in LENGTHS
+        },
         "at_least_300": _range([d.long[300] for d in days], 1),
+        "full_windows": {str(n): _range([d.long[n] for d in days], 1) for n in LENGTHS},
+        "full_windows_with_trades": {
+            str(n): _range([d.long_active[n] for d in days], 1) for n in LENGTHS
+        },
+        "signal_windows": {str(n): _range([d.before[n] for d in days]) for n in LENGTHS},
+        "provable_windows": {str(n): _range([d.provable[n] for d in days]) for n in LENGTHS},
+        "executable": _range([total("executable")(d) for d in days]),
+        "extensions": _range([d.extensions for d in days], 1),
+        "by_kind": {
+            k: share(sum(d.kinds[k] for d in days), sum(d.watches for d in days)) for k in CLASSES
+        },
+        "per_1000_credits": {
+            name: _per_1000(days, part)
+            for name, part in (
+                ("signals", total("signals")), ("timely", total("timely")),
+                ("decided", total("decided")), ("checkable", evaluable),
+                ("executable", total("executable")), ("positions", total("positions")),
+                ("usable_trades", lambda d: d.usable), ("new_wallets", lambda d: d.new_wallets),
+                ("windows_300", lambda d: d.long[300]),
+                ("windows_300_with_trades", lambda d: d.long_active[300]),
+                ("market_minutes", lambda d: d.market_seconds / 60),
+            )
+        },
         "trades": _range([d.trades for d in days], 1),
         "usable_trades": _range([d.usable for d in days], 1),
         "new_wallets": _range([d.new_wallets for d in days], 1),
@@ -439,62 +595,149 @@ GRID: Final = [
 ]  # fmt: skip
 
 
-def scenarios(
-    best: watchpolicy.WatchPolicy, disconnects: float = 0.0
-) -> dict[str, tuple[str, Setup]]:
-    """Each one changes one thing against S0; the combinations are simulated as a whole.
-    `disconnects`: breaks per connected hour as measured, the same for all but S14."""
+@dataclass(frozen=True)
+class Choice:
+    """What the earlier part of the recording chose, one thing after the other."""
+
+    policy: watchpolicy.WatchPolicy
+    session_bytes: int = dc.SESSION_BYTES
+    extend_bytes: int = 0
+    pacing: str = "SPREAD"
+    # The rules with the most usable trades in the earlier part, shown beside the choice.
+    trades: watchpolicy.WatchPolicy | None = None
+
+
+SIZES: Final[dict[str, tuple[int, int]]] = {
+    "0.25": (250_000, 0), "0.5": (500_000, 0), "1.0": (1_000_000, 0), "1.5": (1_500_000, 0),
+    "2.0": (2_000_000, 0),
+    "0.5+0.5": (500_000, 500_000), "1.0+0.5": (1_000_000, 500_000),
+    "2.0+0.5": (2_000_000, 500_000),
+}  # fmt: skip
+HOLDS: Final[dict[str, dict[str, int]]] = {
+    "NONE": {}, "NEAR_60": {"near_seconds": 60},
+    "300": {"hold_seconds": 300}, "600": {"hold_seconds": 600}, "900": {"hold_seconds": 900},
+    "300_AFTER_3": {"hold_seconds": 300, "hold_trades": 3},
+    "600_AFTER_3": {"hold_seconds": 600, "hold_trades": 3},
+    "900_AFTER_3": {"hold_seconds": 900, "hold_trades": 3},
+}  # fmt: skip
+
+
+def variants(best: Choice, disconnects: float = 0.0) -> dict[str, tuple[str, str, Setup]]:
+    """One dimension at a time, as (dimension, name, rules): against today's rules for the
+    size, the release and the number of markets, against the chosen ones for the rest."""
+    found: dict[str, tuple[str, str, Setup]] = {}
+    refill = watchpolicy.POLICIES["REFILL"]
+    for key, (size, more) in SIZES.items():
+        found[f"size:{key}"] = "size", f"{key} MB", Setup(session_bytes=size, extend_bytes=more)
+        found[f"size_refill:{key}"] = (
+            "size_refill", f"{key} MB, nachbesetzt",
+            Setup(refill, session_bytes=size, extend_bytes=more),
+        )  # fmt: skip
+    for key, plan in dayplan.PLANS.items():
+        found[f"pacing:{key}"] = "pacing", plan.name, Setup(pacing=plan)
+        found[f"pacing_best:{key}"] = (
+            "pacing_best", plan.name,
+            replace(whole(best), pacing=plan),
+        )  # fmt: skip
+    for count in (1, 2, 3, 4):
+        found[f"slots:{count}"] = "slots", f"{count} Märkte", Setup(slots=count)
+    low = replace(refill, key="LOW", refill_after=None, margin_bytes=0, slots_low=2, low_share=0.5)
+    found["slots:DYNAMIC"] = "slots", "4, unter halbem Rest 2", Setup(low)
+    for key in HOLDS:
+        own = held(best.policy, key, f"HOLD_{key}")
+        found[f"hold:{key}"] = "hold", f"Mindestdauer {key}", replace(whole(best), policy=own)
+    if best.trades is not None:
+        found["goal:TRADES"] = (
+            "goal", "Nach nutzbaren Trades gewählt", replace(whole(best), policy=best.trades),
+        )  # fmt: skip
+    return {k: (d, n, replace(s, disconnects=disconnects)) for k, (d, n, s) in found.items()}
+
+
+def held(policy: watchpolicy.WatchPolicy, name: str, key: str) -> watchpolicy.WatchPolicy:
+    own = HOLDS[name]
+    return replace(
+        policy, key=key, hold_seconds=own.get("hold_seconds", 0),
+        hold_trades=own.get("hold_trades", 0), near_seconds=own.get("near_seconds", 0),
+    )  # fmt: skip
+
+
+def whole(best: Choice) -> Setup:
+    return Setup(
+        best.policy, dayplan.PLANS[best.pacing], session_bytes=best.session_bytes,
+        extend_bytes=best.extend_bytes, fast=True, security_first=True, proofs=True,
+    )  # fmt: skip
+
+
+def scenarios(best: Choice, disconnects: float = 0.0) -> dict[str, tuple[str, Setup]]:
+    """Each one changes one thing against S0; the combinations are simulated as a whole. S8
+    follows accounts of established pools, a different source: `report.established`.
+    `disconnects`: breaks per connected hour as measured, the same for all."""
     refill = watchpolicy.POLICIES["REFILL"]
     plans = dayplan.PLANS
-    choice = replace(best, refill_after=None, slots=None, key="CHOICE")
-    robust = replace(best, key="ROBUST")
-    everything = Setup(best, plans["SPREAD"], fast=True, security_first=True)
+    choice = replace(best.policy, refill_after=None, slots=None, margin_bytes=0, key="CHOICE")
+    size = Setup(session_bytes=best.session_bytes, extend_bytes=best.extend_bytes)
+    if size == Setup():  # today's size was the best one: the nearest other one is shown
+        size = Setup(session_bytes=1_500_000)
+    # Likewise: where today's release was the best one, the even one shows what it would do.
+    even = best.pacing if best.pacing != "HOURLY" else "SPREAD"
+    combined = replace(whole(best), security_first=False, proofs=False)
     found = {
         "S0": ("Bestand", Setup()),
         "S1": ("Freie Plätze nachbesetzen", Setup(refill)),
-        "S2": ("Kleinere Verbindung, kleinere Reservierung", Setup(session_bytes=1_000_000)),
-        "S3": ("Budget gleichmäßig über den Tag", Setup(pacing=plans["SPREAD"])),
+        "S2": ("Andere Reservierungsgröße", size),
+        "S3": ("Budget gleichmäßiger über den Tag", Setup(pacing=plans[even])),
         "S4": ("Marktauswahl und Verlängerung", Setup(choice)),
         "S5": ("Weniger Märkte, länger", Setup(slots=2)),
         "S6": ("Sicherheitsprüfung nach Dringlichkeit", Setup(security_first=True)),
         "S7": ("Schnelle lokale Erkennung", Setup(fast=True)),
-        "S9": ("Beste Kombination", Setup(best, plans["SPREAD"], fast=True)),
-        "S10": ("Robuste Kombination mit Reserve", Setup(robust, plans["RESERVE"], fast=True)),
-        "S14": ("Gesamtsystem bei dreifach so vielen Abbrüchen", everything),
-        "S15": ("Gesamtsystem", everything),
+        "S9": ("Beste Kombination", combined),
+        "S10": ("Robuste Kombination mit Reserve", replace(combined, pacing=plans["RESERVE"])),
+        "S11": ("Laufende Beobachtungsnachweise", Setup(proofs=True)),
+        "S12": ("Korrekte Verfügbarkeit, realistischer Einstieg", Setup(fast=True, proofs=True)),
+        "S13": ("Gesamtkonfiguration, Kandidat für einen Versuch", whole(best)),
     }
-    return {
-        k: (name, replace(s, disconnects=disconnects * (3 if k == "S14" else 1)))
-        for k, (name, s) in found.items()
-    }
+    return {k: (name, replace(s, disconnects=disconnects)) for k, (name, s) in found.items()}
 
 
 def rated(
-    policy: watchpolicy.WatchPolicy, traces: Mapping[str, Sequence[Trace]], prices: Prices,
+    best: Choice, traces: Mapping[str, Sequence[Trace]], prices: Prices,
     *, days: int, disconnects: float = 0.0,
 ) -> dict[str, Any]:  # fmt: skip
-    setup = Setup(policy, dayplan.PLANS["SPREAD"], disconnects=disconnects)
+    setup, policy = replace(whole(best), disconnects=disconnects), best.policy
     found = run(traces, setup, prices, days=days)
     return {
         "policy": policy.key, "usable_trades": found["usable_trades"]["mean"],
         "time_share": found["time_share"]["mean"],
         "hours_with_trades": found["market_hours_with_trades"]["mean"],
         "signals": found["signals"]["mean"],
+        "windows_300": found["recorded_windows"]["300"]["mean"],
+        "size": best.session_bytes, "more": best.extend_bytes, "pacing": best.pacing,
     }  # fmt: skip
 
 
-def chosen(rows: Sequence[Mapping[str, Any]]) -> watchpolicy.WatchPolicy:
-    """The policy with the most trades on supported curves per credit in the earlier part.
-    Trades, not signals or results: those are too few, and choosing by them would be
-    choosing the outcome."""
-    best = max(rows, key=lambda r: (r["usable_trades"], r["policy"]))
+def better(rows: Sequence[Mapping[str, Any]], least: float = 0.95) -> int:
+    """The place of the row with the most full windows of trading markets, among those that
+    watch nearly as much of the day as the best one. Only windows that lie inside the
+    recording count, or holding a market would pay itself. Neither looks at a result."""
+    most = max(r["time_share"] for r in rows)
+    kept = [n for n, r in enumerate(rows) if r["time_share"] >= least * most]
+    return max(kept, key=lambda n: (rows[n]["windows_300"], rows[n]["time_share"], -n))
+
+
+def chosen(rows: Sequence[Mapping[str, Any]], by: str = "") -> watchpolicy.WatchPolicy:
+    """The policy of the grid, by the rule of `better`: coverage and full windows are what
+    is asked for. Never by signals or results: those are too few, and choosing by them would
+    be choosing the outcome. `by`: another figure alone, for comparison."""
+    best = max(rows, key=lambda r: (r[by], r["policy"])) if by else rows[better(rows)]
     return next(p for p in GRID if p.key == best["policy"])
 
 
 def rivals(rows: Sequence[Mapping[str, Any]], count: int = 3) -> list[watchpolicy.WatchPolicy]:
     """The next best policies: where they come close, the choice between them is chance."""
-    own = sorted(rows, key=lambda r: (r["usable_trades"], r["policy"]), reverse=True)
-    return [next(p for p in GRID if p.key == r["policy"]) for r in own[1 : count + 1]]
+    first = chosen(rows).key
+    own = sorted(rows, key=lambda r: (r["time_share"], r["policy"]), reverse=True)
+    names = [r["policy"] for r in own if r["policy"] != first][:count]
+    return [next(p for p in GRID if p.key == name) for name in names]
 
 
 def targets(results: Mapping[str, dict[str, Any]], optimism: float = 1.0) -> list[dict[str, Any]]:
@@ -523,6 +766,7 @@ def targets(results: Mapping[str, dict[str, Any]], optimism: float = 1.0) -> lis
 
 
 __all__ = [
-    "CLASSES", "Day", "Prices", "Raised", "Setup", "Trace", "cut", "grouped", "report", "run",
-    "chosen", "rated", "rivals", "scenarios", "simulate_day", "targets",
+    "CLASSES", "HOLDS", "LENGTHS", "SIZES", "Choice", "Day", "Prices", "Raised", "Setup",
+    "Trace", "better", "chosen", "cut", "grouped", "held", "rated", "report", "rivals", "run",
+    "scenarios", "simulate_day", "targets", "variants", "whole",
 ]  # fmt: skip

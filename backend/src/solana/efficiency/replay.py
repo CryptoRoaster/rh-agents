@@ -31,8 +31,11 @@ from src.solana.signals.marketport import Book
 from src.solana.signals.measure import Hint
 from src.solana.wallets import sql as t
 from src.solana.wallets.exits import runner as exits
+from src.solana.wallets.exits.evidence import Watch
 from src.solana.wallets.research import runner as research
-from src.solana.wallets.research.history import WalletHistory, build, utc
+from src.solana.wallets.research.history import WalletHistory, build
+from src.solana.wallets.research.history import utc as utc
+from src.solana.wallets.watchproof import Proof, known
 
 BATCH: Final = 20
 MAX_MINTS: Final = 2_000
@@ -178,6 +181,17 @@ class View:
     def _all(self, wallet: str) -> Sequence[Mapping[Any, Any]]:
         return self.rec.batch.base.wallets.get(wallet) or []
 
+    def _delayed(self, wallet: str, moment: datetime, last: datetime) -> WalletHistory | None:
+        """The record of a wallet with its trades elsewhere known only up to `last`; those
+        in this market are the trades that arrived, and stay."""
+        self._history(wallet, moment)
+        stamps, rows = self.wallets[wallet]
+        own = [
+            r for at, r in zip(stamps, rows, strict=True)
+            if at <= last or (at <= moment and str(r["mint"]) == self.mint)
+        ]  # fmt: skip
+        return build(wallet, own) if own else None
+
     def _market(self, last: datetime) -> dict[str, Any]:
         found = self.rec.batch.base.markets.get(self.mint)
         return {} if found is None or utc(found.first_seen_at) > last else {self.mint: found}
@@ -192,12 +206,17 @@ class View:
             return found
         return SimpleNamespace(**{**found._mapping, "creator_address": None})
 
-    def at(self, moment: datetime | None) -> sources.Loaded:
+    def at(
+        self, moment: datetime | None, lag: timedelta = timedelta(0),
+        proofs: Sequence[Proof] | None = None,
+    ) -> sources.Loaded:  # fmt: skip
         """Everything written by `moment`; with None the whole recording. A running watch
-        had no row yet: only ended ones are seen."""
+        had no row yet: only ended ones are seen, unless running `proofs` are given. With
+        `lag` everything but the trades of this market was readable that much later."""
         rec, mint, base = self.rec, self.mint, self.rec.batch.base
         last = datetime.max.replace(tzinfo=self.stamps[0].tzinfo) if moment is None else moment
         rows = [x[2] for x in self.rows[: bisect_right(self.stamps, last)]]
+        last = last if moment is None else last - lag
         security = [
             s
             for s in base.security.get(mint, [])
@@ -208,8 +227,18 @@ class View:
             return max(end, rec.written.get((name, mint, start), end)) <= last
 
         watches = [w for w in rec.batch.watches.get(mint, []) if there("watch", w.start, w.end)]
+        if proofs is not None:
+            ended = {w.start for w in watches}
+            watches += [
+                Watch(p.start, p.until, "RUNNING") for p in known(proofs, last)
+                if p.start not in ended
+            ]  # fmt: skip
         wallets = sorted({str(r["wallet"]) for r in rows})
-        histories = {w: h for w in wallets if (h := self._history(w, last)) is not None}
+        histories = {
+            w: h for w in wallets
+            if (h := self._delayed(w, moment, last) if moment is not None and lag
+                else self._history(w, last)) is not None
+        }  # fmt: skip
         own = exits.Batch(
             research.Batch(
                 {mint: rows}, {}, self._market(last),
