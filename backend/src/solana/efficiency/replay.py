@@ -17,6 +17,7 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, Final
 
 from sqlalchemy import select
@@ -39,9 +40,10 @@ MAX_MINTS: Final = 2_000
 
 @dataclass(frozen=True)
 class Model:
-    """What a detector would need beside the recorded stamps, in seconds. `commit` is an
-    upper assumption (no commit is recorded), `compute` the slowest of the markets read
-    from the running database when this was written (median 0.023)."""
+    """What a detector would need beside the recorded stamps, in seconds. `poll` is the
+    detector's default. `commit` is an upper assumption (no commit is recorded),
+    `compute` the slowest of the markets read from the running database when this was
+    written (median 0.023)."""
 
     commit: float = 0.5  # from the stamp of a row until another process can read it
     poll: float = 0.5
@@ -58,6 +60,8 @@ class Recording:
     recorded: Mapping[tuple[str, datetime], datetime]  # readings, when they were written
     live: Mapping[str, list[datetime]]  # import stamps of the live trades, per market
     fixtures: set[str] = field(default_factory=set)
+    # (table, market, start or stamp): when that row was written. It can be read from then.
+    written: Mapping[tuple[str, str, datetime], datetime] = field(default_factory=dict)
 
     @property
     def mints(self) -> list[str]:
@@ -88,6 +92,7 @@ async def record(
         launches: dict[str, Any] = {}
         imported: dict[tuple[str, int], datetime] = {}
         recorded: dict[tuple[str, datetime], datetime] = {}
+        written: dict[tuple[str, str, datetime], datetime] = {}
         for start in range(0, len(mints), BATCH):
             part = mints[start : start + BATCH]
             found = await exits.load(session, part)
@@ -118,10 +123,20 @@ async def record(
                 select(ms.mint, ms.known_at, ms.recorded_at).where(ms.mint.in_(part))
             ):
                 recorded[r.mint, utc(r.known_at)] = utc(r.recorded_at)
-        hints = await sources.hints(session)
+            for name, table, stamp in (
+                ("watch", t.market_watches.c, t.market_watches.c.subscribed_at),
+                ("interval", t.state_watches.c, t.state_watches.c.subscribed_at),
+                ("state", t.market_states.c, t.market_states.c.known_at),
+            ):
+                for r in await session.execute(
+                    select(table.mint, stamp, table.recorded_at).where(table.mint.in_(part))
+                ):
+                    key = (name, str(r[0]), utc(r[1]))
+                    written[key] = max(utc(r[2]), written.get(key, utc(r[2])))
+        hints = await detect.hints(session)
     return Recording(
         whole, launches, hints, imported, recorded,
-        {m: sorted(live[m]) for m in mints}, set(mints) if fixture else set(),
+        {m: sorted(live[m]) for m in mints}, set(mints) if fixture else set(), written,
     )  # fmt: skip
 
 
@@ -163,6 +178,20 @@ class View:
     def _all(self, wallet: str) -> Sequence[Mapping[Any, Any]]:
         return self.rec.batch.base.wallets.get(wallet) or []
 
+    def _market(self, last: datetime) -> dict[str, Any]:
+        found = self.rec.batch.base.markets.get(self.mint)
+        return {} if found is None or utc(found.first_seen_at) > last else {self.mint: found}
+
+    def _launch(self, last: datetime) -> Any:
+        """The launch record, if it was there. Its creator has no moment of its own: before
+        the record's last change nothing proves that it was known."""
+        found = self.rec.launches.get(self.mint)
+        if found is None or utc(found.first_known_at) > last:
+            return None
+        if utc(found.updated_at) <= last:
+            return found
+        return SimpleNamespace(**{**found._mapping, "creator_address": None})
+
     def at(self, moment: datetime | None) -> sources.Loaded:
         """Everything written by `moment`; with None the whole recording. A running watch
         had no row yet: only ended ones are seen."""
@@ -174,23 +203,29 @@ class View:
             for s in base.security.get(mint, [])
             if rec.recorded.get((mint, s.known_at), s.known_at) <= last
         ]
-        watches = [w for w in rec.batch.watches.get(mint, []) if w.end <= last]
+
+        def there(name: str, start: datetime, end: datetime) -> bool:
+            return max(end, rec.written.get((name, mint, start), end)) <= last
+
+        watches = [w for w in rec.batch.watches.get(mint, []) if there("watch", w.start, w.end)]
         wallets = sorted({str(r["wallet"]) for r in rows})
         histories = {w: h for w in wallets if (h := self._history(w, last)) is not None}
         own = exits.Batch(
             research.Batch(
-                {mint: rows}, {}, base.markets,
+                {mint: rows}, {}, self._market(last),
                 {mint: [(w.start, w.end) for w in watches]}, {mint: security},
             ),
             {}, {mint: watches},
-            {mint: [i for i in rec.batch.intervals.get(mint, []) if i.end <= last]},
-            {mint: [s for s in rec.batch.states.get(mint, []) if s.known_at <= last]},
+            {mint: [i for i in rec.batch.intervals.get(mint, [])
+                    if there("interval", i.start, i.end)]},
+            {mint: [s for s in rec.batch.states.get(mint, [])
+                    if there("state", s.known_at, s.known_at)]},
             rec.batch.pools,
         )  # fmt: skip
         hints = [h for h in rec.hints if h.seen_at <= last]
         loaded = sources.Loaded({}, {}, {}, Book("UNAVAILABLE"), {}, set())
         if rows:
-            launch = rec.launches.get(mint)
+            launch = self._launch(last)
             loaded.subjects[mint] = sources._subject(mint, own, histories, hints, launch)
         loaded.readings[mint] = sorted(security, key=lambda s: s.known_at)
         return loaded
@@ -225,9 +260,13 @@ class Result:
     slowest: float = 0.0
 
 
-def _judged(candidate: SignalCandidate, loaded: sources.Loaded, now: datetime) -> Any:
-    found = detect.judge(candidate, loaded, max(now, candidate.available_at))
-    return found[0] if found else None
+def _judged(
+    candidate: SignalCandidate, loaded: sources.Loaded, now: datetime, stored: datetime
+) -> Any:
+    """The first decision, and its end if it was stored too late to be one."""
+    found = detect.judge(candidate, loaded, max(now, candidate.available_at))[:1]
+    until = candidate.signal_at + timedelta(seconds=rules.VALID_SECONDS[candidate.strategy])
+    return detect.timely(found, until, stored)[-1] if found else None
 
 
 def replay(rec: Recording, model: Model, *, tick: datetime) -> Result:
@@ -257,10 +296,10 @@ def replay(rec: Recording, model: Model, *, tick: datetime) -> Result:
                 key = (trade.signature, trade.event_index)
                 if (detected - c.signal_at).total_seconds() > rules.LIVE_SECONDS:
                     continue  # older than this pass: history, not a detection
-                decision = _judged(c, loaded, detected)
+                stored = detected + timedelta(seconds=model.persist)
+                decision = _judged(c, loaded, detected, stored)
                 out.found[c.key] = Found(
-                    c, subject.known_at(trade), rec.imported.get(key, stamp), detected,
-                    detected + timedelta(seconds=model.persist),
+                    c, subject.known_at(trade), rec.imported.get(key, stamp), detected, stored,
                     State.WAITING_FOR_EVIDENCE if decision is None else decision.state,
                     {} if decision is None
                     else {str(g["key"]): str(g["status"]) for g in decision.gates},
@@ -351,12 +390,24 @@ def _differences(rec: Recording, view: View, mint: str, out: Result) -> list[dic
                 why = "GROUP_FOUND_LATER"
             elif near:
                 why = "OTHER_TRIGGER_OF_THE_SAME_CASE"
-            elif c.strategy == "A":
+            elif c.strategy == "A" and _grew_later(view, wallets, c.signal_at, detected):
                 why = "WALLET_HISTORY_IMPORTED_LATER"
             else:
                 why = "UNEXPLAINED"
             items.append({"kind": kind, "strategy": c.strategy, "key": key, "cause": why})
     return items
+
+
+def _grew_later(view: View, wallets: set[str], signal: datetime, detected: datetime) -> bool:
+    """Whether trades of these wallets from before the signal were read in after it."""
+    for wallet in wallets:
+        stamps, rows = view.wallets.get(wallet, ([], []))
+        for stamp, row in zip(stamps, rows, strict=True):
+            at = utc(row["event_time"])
+            late = (stamp - at).total_seconds() > rules.LIVE_SECONDS
+            if at <= signal and stamp > detected and late:
+                return True
+    return False
 
 
 def summary(out: Result) -> dict[str, Any]:

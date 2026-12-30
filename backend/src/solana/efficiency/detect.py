@@ -27,7 +27,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Final, Protocol
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.signals import decide, measure, rules, runner, scoring, sources
@@ -36,19 +36,52 @@ from src.solana.signals.measure import Hint, Subject, Trigger
 from src.solana.wallets import sql as t
 from src.solana.wallets.research import engine
 from src.solana.wallets.research import rules as research
+from src.solana.wallets.research.engine import Groups
 from src.solana.wallets.research.history import utc
 
 OVERLAP: Final = timedelta(minutes=2)
-POLL_SECONDS: Final = 1.0
+POLL_SECONDS: Final = 0.5
 QUEUE_LIMIT: Final = 500
 RECENT: Final = timedelta(minutes=15)  # older trades are imported history: not this path
 GIVE_UP: Final = timedelta(minutes=15)  # no signal is valid for longer
 KNOWN_LIMIT: Final = 50_000
 HINT_SECONDS: Final = 60.0
 CLOSED: Final = (State.REJECTED, State.EXPIRED, State.PAPER_SIGNAL)
+OVER: Final = "STORED_AFTER_VALIDITY"
 
 
 # ------------------------------------------------------------------------ pure rules
+
+
+@dataclass(frozen=True)
+class Known(Hint):
+    """A hint with its end. The research groups wallets only by hints its newest pass still
+    found; the checks of a signal use every hint ever found, as the signal service does."""
+
+    until: datetime | None = None  # None: found by the newest pass
+
+
+def research_groups(hints: Sequence[Hint], now: datetime) -> Groups:
+    return Groups(
+        h.members
+        for h in hints
+        if h.kind not in measure.OTHER_KINDS and h.seen_at <= now
+        and ((until := getattr(h, "until", None)) is None or until >= now)
+    )  # fmt: skip
+
+
+async def hints(session: AsyncSession) -> list[Hint]:
+    rh = t.relation_hints.c
+    rows = await session.execute(
+        select(rh.kind, rh.members, rh.first_seen_at, rh.last_seen_at, rh.current)
+    )
+    return [
+        Known(
+            r.kind, tuple(sorted(str(m) for m in r.members)), utc(r.first_seen_at),
+            None if r.current else utc(r.last_seen_at),
+        )
+        for r in rows
+    ]  # fmt: skip
 
 
 def triggers(subject: Subject, now: datetime) -> list[Trigger]:
@@ -61,7 +94,9 @@ def triggers(subject: Subject, now: datetime) -> list[Trigger]:
             lead_wallet=s.lead,
             signal_key=engine.signal_key(protocol, s, subject.tape.mint),
         )
-        for s in engine.find_signals(subject.tape, subject.histories, subject.groups_at(now))
+        for s in engine.find_signals(
+            subject.tape, subject.histories, research_groups(subject.hints, now)
+        )
         if s.variant in sources.STRATEGY_VARIANTS
     ]
     found = [trigger for trigger, _ in runner._research_triggers(subject, rows)]
@@ -120,13 +155,23 @@ def judge(
     return decide.decide(candidate, readings, scoring.Record(), now=now, mode="PROBE")
 
 
+def timely(
+    decisions: Sequence[SignalDecision], valid_until: datetime, moment: datetime
+) -> list[SignalDecision]:
+    """A signal nobody could read before its end is none, whatever its evidence said."""
+    if not decisions or moment <= valid_until or decisions[-1].state is not State.PAPER_SIGNAL:
+        return list(decisions)
+    last = decisions[-1]
+    return [*decisions, replace(last, state=State.EXPIRED, reason=f"{OVER};{last.reason}")]
+
+
 # ----------------------------------------------------------------------------- seams
 
 
 @dataclass(frozen=True)
 class Change:
     mint: str
-    print: tuple[Any, ...]  # another one means: something new about this market
+    print: frozenset[Any]  # the rows seen; one that was not there before is news
     urgent: float = 0.0  # higher first
 
 
@@ -144,6 +189,9 @@ class Sink(Protocol):
     async def update(self, detection: Detection) -> None: ...
 
     async def known(self) -> Sequence[str]: ...
+
+    async def open(self) -> Sequence[Detection]:
+        """What was stored without a final decision: after a restart it waits on."""
 
 
 class MemorySink:
@@ -164,6 +212,9 @@ class MemorySink:
     async def known(self) -> Sequence[str]:
         return list(self.found)
 
+    async def open(self) -> Sequence[Detection]:
+        return [d for d in self.found.values() if d.state not in CLOSED]
+
 
 class DatabaseFeed:
     """Reads the wallet memory. Few markets at a time, by the indexes on the stamps."""
@@ -174,25 +225,29 @@ class DatabaseFeed:
         self._hints_at: float | None = None
 
     async def changes(self, since: datetime) -> tuple[list[Change], datetime]:
-        prints: dict[str, list[Any]] = {}
+        prints: dict[str, set[Any]] = {}
         newest = since
         async with self.source() as session:
-            for mint, stamp, happened in (
-                (t.trades.c.mint, t.trades.c.imported_at, t.trades.c.event_time),
-                (t.market_security.c.mint, t.market_security.c.recorded_at, None),
+            tr, ms = t.trades.c, t.market_security.c
+            # Every row by its own key: a count and a newest stamp stay the same when one
+            # row leaves the window while an older one is committed late.
+            for query in (
+                select(tr.mint, tr.imported_at, tr.signature, tr.event_index).where(
+                    tr.imported_at > since, tr.event_time > since - RECENT
+                ),
+                select(ms.mint, ms.recorded_at, ms.known_at, ms.recorded_at).where(
+                    ms.recorded_at > since
+                ),
             ):
-                query = select(mint, func.max(stamp), func.count()).where(stamp > since)
-                if happened is not None:
-                    query = query.where(happened > since - RECENT)
-                for r in await session.execute(query.group_by(mint)):
-                    prints.setdefault(str(r[0]), []).append((utc(r[1]).isoformat(), int(r[2])))
+                for r in await session.execute(query):
+                    prints.setdefault(str(r[0]), set()).add((str(r[2]), str(r[3])))
                     newest = max(newest, utc(r[1]))
-        return [Change(m, tuple(p)) for m, p in prints.items()], newest
+        return [Change(m, frozenset(p)) for m, p in prints.items()], newest
 
     async def load(self, mint: str) -> sources.Loaded:
         async with self.source() as session:
             if self._hints_at is None or time.monotonic() - self._hints_at >= HINT_SECONDS:
-                self._hints, self._hints_at = await sources.hints(session), time.monotonic()
+                self._hints, self._hints_at = await hints(session), time.monotonic()
             return await sources.load(session, [mint], self._hints)
 
 
@@ -214,7 +269,7 @@ class Detector:
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     limit: int = QUEUE_LIMIT
     queue: dict[str, _Item] = field(default_factory=dict)
-    prints: OrderedDict[str, tuple[Any, ...]] = field(default_factory=OrderedDict)
+    prints: OrderedDict[str, frozenset[Any]] = field(default_factory=OrderedDict)
     seen: OrderedDict[str, None] = field(default_factory=OrderedDict)
     waiting: dict[str, Detection] = field(default_factory=dict)
     failed: dict[str, _Item] = field(default_factory=dict)  # tried again with the next poll
@@ -226,6 +281,8 @@ class Detector:
         """After a restart: what was found stays found, and the mark is looked behind."""
         for key in await self.sink.known():
             self.seen[key] = None
+        for detection in await self.sink.open():
+            self.waiting[detection.key] = detection
 
     async def poll(self) -> int:
         for mint, item in self.failed.items():
@@ -241,7 +298,7 @@ class Detector:
         now = self.clock()
         added = 0
         for change in changes:
-            if self.prints.get(change.mint) == change.print:
+            if change.print <= self.prints.get(change.mint, frozenset()):
                 continue
             if change.mint not in self.queue and len(self.queue) >= self.limit:
                 self.counts["polls_held"] += 1
@@ -284,9 +341,10 @@ class Detector:
         mint, started, began = item.change.mint, self.clock(), time.monotonic()
         try:
             loaded = await self.feed.load(mint)
+            seen = self.clock()  # only now is it proven that these rows could be read
             found = await asyncio.to_thread(examine, mint, loaded, self.seen.__contains__, started)
             for candidate in found:
-                await self._new(candidate, loaded, item.seen_at, started)
+                await self._new(candidate, loaded, seen, started)
             for detection in [d for d in self.waiting.values() if d.candidate.mint == mint]:
                 await self._again(detection, loaded)
         except Exception as error:  # noqa: BLE001 - named, and tried again with the next poll
@@ -307,12 +365,14 @@ class Detector:
         detection = Detection(
             candidate, [], subject.known_at(trade), seen, started, detected,
         )  # fmt: skip
-        detection.decisions = judge(candidate, loaded, detected)
+        until = detection.valid_until
+        detection.decisions = timely(judge(candidate, loaded, detected), until, self.clock())
         if detection.decisions:
             detection.decided_at = max(detected, detection.decisions[-1].decided_at)
         if await self.sink.put(detection):
             detection.persisted_at = self.clock()
             self.counts["found"] += 1
+            await self._ended_while_stored(detection)
         else:
             self.counts["duplicates"] += 1
         # Known only once it is stored: a failed store is tried again.
@@ -322,16 +382,36 @@ class Detector:
         if detection.state not in CLOSED:
             self.waiting[candidate.key] = detection
 
+    async def _ended_while_stored(self, detection: Detection) -> None:
+        """The store took it past its end: it is ended there too."""
+        stored = detection.persisted_at
+        assert stored is not None
+        ended = timely(detection.decisions, detection.valid_until, stored)
+        if len(ended) > len(detection.decisions):
+            detection.decisions = ended
+            await self.sink.update(detection)
+            self.counts["expired_while_stored"] += 1
+
     async def _again(self, detection: Detection, loaded: sources.Loaded) -> None:
+        """Judged again with what can be read now. A reading may carry an older stamp than
+        the last decision and still be news, so what it says is compared, not how many
+        decisions there are. What was decided before stays; the new one comes behind it."""
         now = self.clock()
-        decisions = judge(detection.candidate, loaded, now)
-        if len(decisions) <= len(detection.decisions):
+        decisions = timely(judge(detection.candidate, loaded, now), detection.valid_until, now)
+        if not decisions:
+            return
+        last, before = decisions[-1], detection.decisions[-1] if detection.decisions else None
+        if before is not None and (last.state, last.reason, last.gates) == (
+            before.state, before.reason, before.gates,
+        ):  # fmt: skip
             return
         fresh = replace(
-            detection, decisions=decisions, decided_at=max(now, decisions[-1].decided_at)
-        )
+            detection, decisions=[*detection.decisions, last],
+            decided_at=max(now, last.decided_at),
+        )  # fmt: skip
         await self.sink.update(fresh)
         fresh.persisted_at = self.clock()
+        await self._ended_while_stored(fresh)
         self.counts["decided_again"] += 1
         if fresh.state in CLOSED:
             self.waiting.pop(detection.key, None)
@@ -354,9 +434,13 @@ class Detector:
                     reason=f"VALIDITY_ENDED;{last.reason}",
                     decided_at=detection.valid_until,
                 )
-                await self.sink.update(
-                    replace(detection, decisions=[*detection.decisions, over], decided_at=now)
-                )
+                try:
+                    await self.sink.update(
+                        replace(detection, decisions=[*detection.decisions, over], decided_at=now)
+                    )
+                except Exception as error:  # noqa: BLE001 - tried again; the others end now
+                    self.counts[f"expire_failed:{type(error).__name__}"] += 1
+                    continue
                 del self.waiting[key]
                 self.counts["expired_waiting"] += 1
                 ended += 1
@@ -372,8 +456,12 @@ class Detector:
                     await part()
                 except Exception as error:  # noqa: BLE001 - one part never stops the other
                     self.counts[f"{part.__name__}_failed:{type(error).__name__}"] += 1
-            while self.queue and not stop.is_set() and time.monotonic() - began < poll_seconds:
+            # The poll does not count: however slow it is, at least one market has its turn.
+            working = time.monotonic()
+            while self.queue and not stop.is_set():
                 await self.step()
+                if time.monotonic() - working >= poll_seconds:
+                    break
             rest = poll_seconds - (time.monotonic() - began)
             if rest > 0:
                 try:
@@ -391,5 +479,5 @@ class Detector:
 
 __all__ = [
     "Change", "DatabaseFeed", "Detection", "Detector", "Feed", "MemorySink", "Sink", "examine",
-    "judge", "triggers",
+    "Known", "hints", "judge", "research_groups", "timely", "triggers",
 ]  # fmt: skip
