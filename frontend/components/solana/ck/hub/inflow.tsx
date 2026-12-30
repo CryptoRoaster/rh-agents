@@ -212,14 +212,16 @@ function Inflow({ data }: { data: InflowData }) {
         {last?.open
           ? `Zurzeit nicht beobachtet: ${CAUSE[last.cause] ?? last.cause}. `
           : ""}
-        In Lücken ist unbekannt, was gehandelt wurde; sie zählen weder als Null
-        noch im Durchschnitt.
-        {data.history_imported > 0
-          ? ` Nachgeladene Historie (${num(data.history_imported)} Trades) ist nicht enthalten.`
-          : ""}
       </p>
       <details className="hb-table">
-        <summary>Als Tabelle</summary>
+        <summary>Als Tabelle, mit Lesehilfe</summary>
+        <p className="sr-muted">
+          In Lücken ist unbekannt, was gehandelt wurde; sie zählen weder als
+          Null noch im Durchschnitt.
+          {data.history_imported > 0
+            ? ` Nachgeladene Historie (${num(data.history_imported)} Trades) ist nicht enthalten.`
+            : ""}
+        </p>
         <div className="ck-table-wrap">
           <table>
             <thead>

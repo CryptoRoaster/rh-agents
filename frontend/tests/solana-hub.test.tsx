@@ -180,7 +180,8 @@ describe("Leitstelle", () => {
     render(<IntelligenceHub />);
     expect(await screen.findByText(/Handel gesperrt/)).toBeTruthy();
     const card = screen.getByRole("region", { name: "Signal Intelligence" });
-    expect(card.textContent).toContain("0Qualifizierte Paper-Signale");
+    const link = within(card).getByTitle(/^Qualifizierte Paper-Signale, von/);
+    expect(link.querySelector("b")?.textContent).toBe("0");
     expect(card.textContent).toContain("getrennt gezählt");
     expect(screen.getByText(/Kein Signal hat bisher alle/)).toBeTruthy();
   });
@@ -209,14 +210,17 @@ describe("Leitstelle", () => {
     const card = await screen.findByRole("region", {
       name: "Strategy Research",
     });
-    expect(card.textContent).toContain("0 / 5Vorwärtsprüfung bestanden");
+    const passed = (within_: HTMLElement) =>
+      within(within_)
+        .getByTitle(/^Vorwärtsprüfung bestanden/)
+        .querySelector("b")?.textContent;
+    expect(passed(card)).toBe("0 / 5");
     cleanup();
     items[0].confirmed = true;
     render(<IntelligenceHub />);
     expect(
-      (await screen.findByRole("region", { name: "Strategy Research" }))
-        .textContent,
-    ).toContain("1 / 5Vorwärtsprüfung bestanden");
+      passed(await screen.findByRole("region", { name: "Strategy Research" })),
+    ).toBe("1 / 5");
   });
 
   it("bleibt lesbar, wenn der Marktbestand einen anderen Schemastand hat", async () => {
@@ -235,9 +239,34 @@ describe("Leitstelle", () => {
       name: "Signal Intelligence",
     });
     expect(within(card).getByRole("status").textContent).toMatch(/erreichbar/i);
-    expect(card.textContent).not.toContain("0Qualifizierte");
+    expect(within(card).queryByTitle(/^Qualifizierte/)).toBeNull();
     const market = screen.getByRole("region", { name: "Market Intelligence" });
     expect(market.textContent).toContain("Dauerhaft aktive Märkte");
+  });
+
+  it("zeigt die höchsten Prioritäten als Liste und öffnet das Signal", async () => {
+    render(<IntelligenceHub />);
+    const box = (await screen.findByText("Priorisierte Signale")).closest(
+      "section",
+    )!;
+    const rows = await vi.waitFor(() => {
+      const found = box.querySelectorAll("ol > li");
+      expect(found.length).toBeGreaterThan(0);
+      return found;
+    });
+    expect(rows.length).toBeLessThanOrEqual(6);
+    const first = signals.radar.items[0];
+    fireEvent.click(within(rows[0] as HTMLElement).getByRole("button"));
+    expect(
+      [...nav.push.mock.calls, ...nav.replace.mock.calls].some(([url]) =>
+        String(url).includes(`signal=${encodeURIComponent(first.key)}`),
+      ),
+    ).toBe(true);
+    // The large radar is on the page of the signals; the hub leads there.
+    expect(screen.queryByText("Signal-Radar")).toBeNull();
+    expect(
+      hrefs(box).some((x) => /^\/solana\/signal-intelligence\??$/.test(x)),
+    ).toBe(true);
   });
 
   it("öffnet aus jeder Phase das gefilterte Archiv und lässt keine Phase weg", async () => {
@@ -556,6 +585,26 @@ describe("Fünf Strategien", () => {
   });
 });
 
+describe("Navigation", () => {
+  it("hat eine Navigationsspalte mit allen Wegen, nicht zwei", async () => {
+    render(
+      <CockpitShell>
+        <p>Inhalt</p>
+      </CockpitShell>,
+    );
+    expect(document.querySelectorAll("aside")).toHaveLength(1);
+    const areas = screen.getByRole("navigation", { name: "Solana-Bereiche" });
+    for (const item of MAIN) expect(hrefs(areas)).toContain(item.href);
+    const product = screen.getByRole("navigation", { name: "Hauptnavigation" });
+    expect(hrefs(product)).toEqual([
+      "/",
+      "/scout",
+      "/solana/paper-trading",
+      "/agents",
+    ]);
+  });
+});
+
 describe("Verknüpfungen", () => {
   it("zeigt nur Märkte mit Signalkandidaten und fragt jeden Filter beim Server", async () => {
     const open = vi.fn();
@@ -576,6 +625,19 @@ describe("Verknüpfungen", () => {
     });
     fireEvent.click(within(rows[0] as HTMLElement).getByRole("button"));
     expect(open).toHaveBeenCalledWith(recorded.markets.items[0].mint);
+  });
+
+  it("schließt den USD-Filter ohne belegten Kurs und sagt warum", async () => {
+    data.markets = { ...data.markets, usd_known: false };
+    render(<SignalMarketTable onOpen={vi.fn()} />);
+    await screen.findByText(/Märkten mit/);
+    const button = screen.getByRole("button", {
+      name: "Liquidität ab 250.000 USD",
+    }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText(/^USD-Filter: .*SOL\/USD-Kurs/)).toBeTruthy();
+    fireEvent.click(button);
+    expect(asked.some((x) => x.includes("filter=liquid"))).toBe(false);
   });
 
   it("führt vom Markt zu Signal und Wallet und von der Wallet zurück", async () => {

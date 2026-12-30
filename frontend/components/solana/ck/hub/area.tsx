@@ -19,6 +19,7 @@ import {
   signalPath,
   signalQuery,
   signalsHref,
+  since,
   SPANS,
   STRATEGIES,
   STRATEGY,
@@ -41,9 +42,15 @@ import {
   type Part,
 } from "@/lib/intelligence";
 import { Box } from "../strategy/parts";
-import { Kept, Select, useLive, type Nav } from "../signals/parts";
+import {
+  Kept,
+  Select,
+  StateBadge,
+  StrategyMark,
+  useLive,
+  type Nav,
+} from "../signals/parts";
 import { useNav } from "../signals/area";
-import { RadarView } from "../signals/radar";
 import { SignalPanel } from "../signals/detail";
 import { Activities, AgentLog } from "./feed";
 import { InflowBox } from "./inflow";
@@ -58,7 +65,7 @@ export function IntelligenceHub() {
   const nav = useHubNav();
   const polled = useLive<Hub>(hubPath(""), 30_000);
   return (
-    <div className="sr si hb">
+    <div className="sr si hb hb-hub">
       <Shown polled={polled} what="Leitstelle">
         {(data) => (
           <>
@@ -67,14 +74,14 @@ export function IntelligenceHub() {
             <Cards data={data} />
             <div className="hb-row" data-cols="wide">
               <InflowBox />
-              <OperationsBrief />
+              <Priorities nav={nav} now={Date.parse(data.now)} hub={data} />
             </div>
-            <HubRadar nav={nav} now={Date.parse(data.now)} hub={data} />
             <Pipeline part={data.signals} />
             <Books part={data.strategies} />
-            <div className="hb-row">
+            <div className="hb-row" data-cols="three">
               <Activities />
               <AgentLog />
+              <OperationsBrief />
             </div>
           </>
         )}
@@ -124,7 +131,7 @@ function Head({ data }: { data: Hub }) {
       <div>
         <h1>Intelligence Hub</h1>
         <p>
-          Stand {dayTime(data.now)} Uhr (Berlin) · letzter Trade{" "}
+          Stand {dayTime(data.now)} Uhr · letzter Trade{" "}
           {markets.available ? dayTime(markets.capture.last_trade_at) : "–"} ·
           letztes Signal {signals.available ? dayTime(signals.until) : "–"}
         </p>
@@ -167,11 +174,14 @@ function Alerts({ alerts }: { alerts: Alert[] }) {
   );
 }
 
+// One figure: a short name on the card, the whole one with its basis for the
+// pointer and for the screen reader.
 type Figure = [
-  label: string,
+  short: string,
   value: ReactNode,
   href: string,
-  hint?: string | null,
+  basis: string,
+  full: string,
 ];
 
 function Card({
@@ -192,9 +202,9 @@ function Card({
   return (
     <section className="sr-box hb-card" aria-label={title}>
       <Link href={href} className="hb-card-title">
-        <Icon size={17} aria-hidden="true" />
+        <Icon size={16} aria-hidden="true" />
         <h2>{title}</h2>
-        <ArrowRight size={15} aria-hidden="true" />
+        <ArrowRight size={14} aria-hidden="true" />
       </Link>
       {away ? (
         <p className="sr-muted" role="status">
@@ -202,14 +212,13 @@ function Card({
         </p>
       ) : (
         <ul>
-          {figures.map(([label, value, target, hint]) => (
-            <li key={label}>
-              <Link href={target}>
+          {figures.map(([short, value, target, about, full]) => (
+            <li key={short}>
+              <Link href={target} title={full}>
                 <b>{value}</b>
-                <span>
-                  {label}
-                  {hint ? <small>{hint}</small> : null}
-                </span>
+                <span aria-hidden="true">{short}</span>
+                <small aria-hidden="true">{about}</small>
+                <span className="ck-sr">{full}</span>
               </Link>
             </li>
           ))}
@@ -232,6 +241,7 @@ function Cards({ data }: { data: Hub }) {
   const w = wallets.available ? wallets : null;
   const books = strategies.available ? strategies.items : [];
   const ready = books.filter((book) => book.confirmed).length;
+  const frozen = books.filter((book) => book.frozen_at).length;
   const stock = s ? `Signalbestand seit ${dayTime(s.from)}` : "";
   return (
     <div className="hb-cards" role="group" aria-label="Kennzahlen der Module">
@@ -240,27 +250,28 @@ function Cards({ data }: { data: Hub }) {
         href={HREF.markets}
         icon={ChartScatter}
         away={s || m ? null : missing(markets)}
-        basis="Signalmärkte: gesamter Signalbestand. Abdeckung: letzte 24 h."
+        basis="Signalmärkte: ganzer Bestand · Abdeckung: 24 h"
         figures={[
           [
             "Signalmärkte",
             s ? num(s.markets) : "–",
             `${HREF.markets}?bestand=signale`,
-            m ? `von ${num(m.registered)} erfassten Märkten` : null,
+            m ? `von ${num(m.registered)}` : "",
+            `Märkte mit mindestens einem Signalkandidaten${m ? `, von ${num(m.registered)} erfassten` : ""}`,
           ],
           [
-            "Dauerhaft aktive Märkte",
+            "Dauerhaft aktiv",
             m ? num(m.persistent) : "–",
             `${HREF.markets}?quick=persistent`,
-            m?.persistent_open
-              ? `${num(m.persistent_open)} noch nicht entscheidbar`
-              : null,
+            m?.persistent_open ? `${num(m.persistent_open)} offen` : "",
+            `Dauerhaft aktive Märkte${m?.persistent_open ? `, ${num(m.persistent_open)} noch nicht entscheidbar` : ""}`,
           ],
           [
-            "Datenabdeckung",
+            "Abdeckung",
             m ? share(m.observed_share_24h, 0) : "–",
             `${HREF.operations}#qualitaet`,
-            "der letzten 24 h beobachtet",
+            "letzte 24 h",
+            "Datenabdeckung: Anteil der letzten 24 h, in dem Handel beobachtet wurde",
           ],
         ]}
       />
@@ -272,24 +283,27 @@ function Cards({ data }: { data: Hub }) {
         basis={stock}
         figures={[
           [
-            "Beteiligte Wallets",
+            "Beteiligt",
             s ? num(s.wallets) : "–",
             HREF.wallets,
-            w ? `von ${num(w.traders)} beobachteten` : null,
+            w ? `von ${num(w.traders)}` : "",
+            `An Signalen beteiligte Wallets${w ? `, von ${num(w.traders)} beobachteten` : ""}`,
           ],
           [
-            "Marktübergreifend aktiv",
+            "Übergreifend",
             s ? num(s.wallets_across) : "–",
             HREF.wallets,
-            "Signale in mindestens 2 Märkten",
+            "ab 2 Märkten",
+            "Marktübergreifend aktive Wallets: Signale in mindestens 2 Märkten",
           ],
           [
-            "Unabhängige Gruppen",
+            "Gruppen",
             s ? num(s.groups) : "–",
             `${HREF.wallets}?gruppe=1`,
             s && s.conspicuous_group > 1
-              ? `größte vermutete Gruppe: ${num(s.conspicuous_group)} Wallets`
-              : "soweit nachgewiesen",
+              ? `größte: ${num(s.conspicuous_group)}`
+              : "unabhängig",
+            `Unabhängige Gruppen, soweit nachgewiesen${s && s.conspicuous_group > 1 ? `; größte vermutete Gruppe: ${num(s.conspicuous_group)} Wallets` : ""}`,
           ],
         ]}
       />
@@ -298,7 +312,7 @@ function Cards({ data }: { data: Hub }) {
         href={HREF.strategies}
         icon={FlaskConical}
         away={missing(strategies)}
-        basis="Simulationen sind hypothetisch; Strategien werden nicht addiert."
+        basis="Hypothetische Simulationen, nie addiert"
         figures={[
           [
             "Strategien",
@@ -306,19 +320,22 @@ function Cards({ data }: { data: Hub }) {
               ? `${books[0].key}–${books[books.length - 1].key}`
               : "–",
             `${HREF.strategies}#strategien`,
-            `${books.filter((book) => book.frozen_at).length} mit eingefrorener Regel`,
+            `${frozen} eingefroren`,
+            `Strategien, ${frozen} mit eingefrorener Regel`,
           ],
           [
-            "Abgeschlossene Simulationen",
+            "Simuliert",
             s ? num(s.simulated) : "–",
             signalsHref({ ansicht: "performance" }),
-            s ? `${num(s.unresolved)} ohne belegten Ausstieg` : null,
+            s ? `${num(s.unresolved)} ungeklärt` : "",
+            `Abgeschlossene Simulationen${s ? `, ${num(s.unresolved)} weitere ohne belegten Ausstieg` : ""}`,
           ],
           [
-            "Vorwärtsprüfung bestanden",
+            "Bestanden",
             `${ready} / ${books.length}`,
             `${HREF.strategies}#strategien`,
-            "gespeichertes Urteil, alle Kriterien",
+            "vorwärts geprüft",
+            "Vorwärtsprüfung bestanden: gespeichertes Urteil, alle Kriterien",
           ],
         ]}
       />
@@ -332,22 +349,25 @@ function Cards({ data }: { data: Hub }) {
           s
             ? [
                 [
-                  "Qualifizierte Paper-Signale",
+                  "Qualifiziert",
                   num(s.qualified),
                   signalsHref({ ansicht: "pipeline" }),
-                  `von ${num(s.signals)} Kandidaten`,
+                  `von ${num(s.signals)}`,
+                  `Qualifizierte Paper-Signale, von ${num(s.signals)} Kandidaten`,
                 ],
                 [
-                  "Paper offen / beendet",
+                  "Paper",
                   `${num(s.paper.open)} / ${num(s.paper.closed)}`,
                   signalsHref({ column: "OPEN" }),
-                  null,
+                  "offen / beendet",
+                  "Paper-Positionen offen / beendet",
                 ],
                 [
-                  "Abgelehnt / abgelaufen",
+                  "Verworfen",
                   `${num(s.rejected)} / ${num(s.expired)}`,
                   signalsHref({ ansicht: "rejected" }),
-                  "getrennt gezählt",
+                  "abgelehnt / abgel.",
+                  "Abgelehnt / abgelaufen, getrennt gezählt",
                 ],
               ]
             : []
@@ -357,36 +377,24 @@ function Cards({ data }: { data: Hub }) {
   );
 }
 
-function HubRadar({ nav, now, hub }: { nav: Nav; now: number; hub: Hub }) {
+const SHOWN = 6;
+
+// The signals in the order of their observation priority. The radar over the same
+// signals is on the page of the signals.
+function Priorities({ nav, now, hub }: { nav: Nav; now: number; hub: Hub }) {
   const filters = {
     span: nav.filters.span ?? "",
     strategy: nav.filters.strategy ?? "",
   };
-  // The minute of the page's clock: the same radar is not read again each time.
+  // The minute of the page's clock: the same list is not read again each time.
   const polled = useLive<Answer<Radar>>(
     signalPath("radar", signalQuery(filters, [], now)),
   );
   const best = hub.signals.available ? hub.signals.best_refused : null;
   return (
-    <section className="hb-radar" aria-label="Aktuell relevante Signale">
-      <div className="sr-box si-filterbar">
-        <Select
-          label="Zeitraum"
-          all="Gesamt"
-          value={filters.span}
-          options={SPANS}
-          onChange={(value) => nav.set({ span: value, punkt: "" })}
-        />
-        <Select
-          label="Strategie"
-          all="Alle"
-          value={filters.strategy}
-          options={Object.fromEntries(
-            STRATEGIES.map((id) => [id, `${id} ${STRATEGY[id].name}`]),
-          )}
-          onChange={(value) => nav.set({ strategy: value, punkt: "" })}
-        />
-        {best ? <BestRefused item={best} nav={nav} /> : null}
+    <Box
+      title="Priorisierte Signale"
+      aside={
         <Link
           className="hb-more"
           href={signalsHref(
@@ -395,17 +403,79 @@ function HubRadar({ nav, now, hub }: { nav: Nav; now: number; hub: Hub }) {
             ),
           )}
         >
-          Signalarchiv <ArrowRight size={14} aria-hidden="true" />
+          Radar & Archiv <ArrowRight size={14} aria-hidden="true" />
         </Link>
+      }
+    >
+      <div className="si-filterbar hb-filter">
+        <Select
+          label="Zeitraum"
+          all="Gesamt"
+          value={filters.span}
+          options={SPANS}
+          onChange={(value) => nav.set({ span: value })}
+        />
+        <Select
+          label="Strategie"
+          all="Alle"
+          value={filters.strategy}
+          options={Object.fromEntries(
+            STRATEGIES.map((id) => [id, `${id} ${STRATEGY[id].name}`]),
+          )}
+          onChange={(value) => nav.set({ strategy: value })}
+        />
       </div>
       <Kept<Radar>
         polled={polled}
-        what="Radar"
+        what="Priorisierte Signale"
         of={`${filters.span}:${filters.strategy}`}
       >
-        {(data) => <RadarView data={data} nav={nav} now={now} />}
+        {(data) =>
+          data.items.length === 0 ? (
+            <div className="sr-empty">Kein Signal passt zu dieser Auswahl.</div>
+          ) : (
+            <>
+              <ol className="hb-prio">
+                {data.items.slice(0, SHOWN).map((item) => (
+                  <Priority key={item.key} item={item} nav={nav} now={now} />
+                ))}
+              </ol>
+              <p className="sr-muted">
+                {num(Math.min(SHOWN, data.items.length))} von {num(data.total)}{" "}
+                nach Beobachtungspriorität. Keine Handelsempfehlung.
+              </p>
+            </>
+          )
+        }
       </Kept>
-    </section>
+      {best ? <BestRefused item={best} nav={nav} /> : null}
+    </Box>
+  );
+}
+
+function Priority({ item, nav, now }: { item: Item; nav: Nav; now: number }) {
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={() => nav.set({ signal: item.key }, true)}
+        title={`${item.mint} · Strategie ${STRATEGY[item.strategy].name}`}
+      >
+        <StrategyMark id={item.strategy} />
+        <b>{tokenName(item)}</b>
+        <StateBadge column={item.column} text={item.state_name} />
+        <span className="hb-score">
+          {decimal(item.score)}
+          <small>/ {item.possible ?? "–"}</small>
+        </span>
+        <small>
+          <span>{item.reason_text}</span>
+          <time dateTime={item.signal_at}>
+            vor {since(item.signal_at, now)}
+          </time>
+        </small>
+      </button>
+    </li>
   );
 }
 

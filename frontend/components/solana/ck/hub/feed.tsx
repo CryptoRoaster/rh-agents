@@ -37,7 +37,7 @@ const ICON: Record<Activity["kind"], LucideIcon> = {
   wallet: Wallet,
   signal: RadarIcon,
 };
-const PAGE = 12;
+const PAGE = 8;
 
 export function Activities() {
   const [kind, setKind] = useState<Kind>("");

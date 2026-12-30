@@ -39,6 +39,19 @@ const PAGES: Record<string, string> = {
   agents: "/agents",
 };
 
+// The Solana pages have a navigation of their own; it takes these from here, so
+// that no page shows two columns of navigation beside each other.
+export const PRODUCT = [
+  { href: "/", title: "Dashboard", icon: LayoutDashboard },
+  { href: PAGES.scout, title: "Discovery", icon: Radar },
+  {
+    href: PAGES["paper-trading"],
+    title: "Paper Trading",
+    icon: ChartCandlestick,
+  },
+  { href: PAGES.agents, title: "Agents", icon: UsersRound },
+] as const;
+
 export function Sidebar({ current = "dashboard" }: { current?: ConsolePage }) {
   return (
     <aside className="sidebar">

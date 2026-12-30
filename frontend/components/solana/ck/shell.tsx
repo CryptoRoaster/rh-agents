@@ -33,7 +33,7 @@ import {
   type RunCatalog,
 } from "@/lib/cockpit";
 import type { SolanaStatus, StatusDatabase } from "@/lib/solana";
-import { Sidebar } from "@/components/console/sidebar";
+import { PRODUCT } from "@/components/console/sidebar";
 import { usePoll, type Polled } from "../use-poll";
 
 // The six areas of the intelligence, in the order of the control centre.
@@ -153,13 +153,68 @@ export function CockpitShell({ children }: { children: ReactNode }) {
   };
   return (
     <Cockpit.Provider value={value}>
-      <div className="workspace">
+      <div className="workspace ck-one-nav">
         <a className="skip-link" href="#ck-main">
           Zum Inhalt springen
         </a>
-        <Sidebar current={paper ? "paper-trading" : "solana"} />
+        <aside className="ck-side" lang="de">
+          <Link
+            href="/"
+            className="brand-mark"
+            aria-label="RH Agents Dashboard"
+          >
+            rh<span>/</span>
+          </Link>
+          <nav className="ck-rail" aria-label="Solana-Bereiche">
+            <ul>
+              {MAIN.map((item, index) => (
+                <AreaLink
+                  key={item.href}
+                  item={item}
+                  number={index + 1}
+                  suffix={suffix}
+                  current={!paper && item.href === area.href}
+                />
+              ))}
+            </ul>
+            <details key={past ? area.href : "closed"} open={past && !paper}>
+              <summary>Einzelne Läufe</summary>
+              <ul>
+                {MORE.map((item) => (
+                  <AreaLink
+                    key={item.href}
+                    item={item}
+                    suffix={suffix}
+                    current={!paper && item.href === area.href}
+                  />
+                ))}
+              </ul>
+            </details>
+          </nav>
+          <nav className="ck-rail ck-product" aria-label="Hauptnavigation">
+            <ul>
+              {PRODUCT.map(({ href, title, icon: Icon }) => (
+                <li key={href}>
+                  <Link
+                    href={href}
+                    aria-current={
+                      paper && href === PAPER.href ? "page" : undefined
+                    }
+                  >
+                    <Icon size={16} aria-hidden="true" />
+                    {title}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </nav>
+          <p className="ck-rail-note">
+            <ShieldCheck size={15} aria-hidden="true" /> Nur lesend: kein
+            Handel, keine Freigabe, keine Signatur, keine Provider-Abfrage.
+          </p>
+        </aside>
         <div className="main-wrap">
-          <div className="ck ck-railed" lang="de">
+          <div className="ck" lang="de">
             <header className="ck-top">
               <div className="ck-title">
                 <p className="ck-eyebrow">
@@ -212,42 +267,6 @@ export function CockpitShell({ children }: { children: ReactNode }) {
                 </button>
               </div>
             </header>
-            <nav className="ck-rail" aria-label="Solana-Bereiche">
-              <div>
-                <ul>
-                  {MAIN.map((item, index) => (
-                    <AreaLink
-                      key={item.href}
-                      item={item}
-                      number={index + 1}
-                      suffix={suffix}
-                      current={!paper && item.href === area.href}
-                    />
-                  ))}
-                </ul>
-                <details
-                  key={past ? area.href : "closed"}
-                  open={past && !paper}
-                >
-                  <summary>Einzelne Läufe</summary>
-                  <ul>
-                    {MORE.map((item) => (
-                      <AreaLink
-                        key={item.href}
-                        item={item}
-                        suffix={suffix}
-                        current={!paper && item.href === area.href}
-                      />
-                    ))}
-                  </ul>
-                </details>
-                <p className="ck-rail-note">
-                  <ShieldCheck size={15} aria-hidden="true" /> Nur lesend: kein
-                  Handel, keine Freigabe, keine Signatur, keine
-                  Provider-Abfrage.
-                </p>
-              </div>
-            </nav>
             <main id="ck-main" className="ck-main" tabIndex={-1}>
               {research ? null : area.href === "/solana/wallets" ? (
                 // The discovery runs' data mode is history here: the wallet
