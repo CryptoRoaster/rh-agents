@@ -10,6 +10,7 @@ preflight, and nothing here may touch the exit supervisor's own units.
 
 import configparser
 import re
+import signal
 import subprocess
 from pathlib import Path
 
@@ -90,10 +91,17 @@ def stand_ins(tmp_path: Path, *, states=None, codes=None, flock=0, preflight="")
     }
 
 
+def default_signals() -> None:
+    """As systemd starts a unit. A test run started with `&` ignores SIGINT, its
+    children inherit that, and a shell can not trap what it was started ignoring."""
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+
 def run(script: str, env, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["/bin/bash", str(JOBS / script), *args],
         env=env,
+        preexec_fn=default_signals,
         capture_output=True,
         text=True,
         timeout=30,
