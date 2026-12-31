@@ -8,13 +8,12 @@ and counted as such: the interface keeps no log of answers and a browser none at
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any, Final
 
 from src.solana.efficiency.baseline import quantiles
-from src.solana.efficiency.study import Signal
+from src.solana.efficiency.study import Signal, case_of, in_time
 from src.solana.hub.parts import share
 from src.solana.signals import timing
 
@@ -34,15 +33,16 @@ COMMIT: Final = timedelta(seconds=0.5)  # the replay's assumption, no commit is 
 
 
 def moments(s: Signal, simulated: bool) -> dict[str, datetime | None]:
-    """T3 is an upper assumption after T2. T5 has no stamp of its own in the running
-    service: checks and storage are one transaction there."""
-    stored = s.imported_at
+    """T3 is an assumption after T2. T5 has no stamp of its own in the running service:
+    checks and storage are one transaction there. T6 is the latest the decision was stored
+    by; its own stamp is the beginning of the run, which is T4."""
+    stored, last = s.imported_at, case_of(s).stored[1]
     return {
         "T0": s.signal_at, "T1": s.received_at, "T2": stored,
         "T3": None if stored is None else stored + COMMIT,
         "T4": s.detected_at,
         "T5": s.persisted_at if simulated else None,
-        "T6": s.persisted_at,
+        "T6": last,
         "T7": None, "T8": None,
     }  # fmt: skip
 
@@ -83,19 +83,15 @@ def table(
             steps[f"{a}-{b}"] = {
                 **quantiles(values), "unknown_share": share(len(own) - len(values), len(own)),
             }  # fmt: skip
-        waits = [None if s.persisted_at is None else (s.persisted_at - s.signal_at).total_seconds()
-                 for s in own]  # fmt: skip
+        waits = [None if m["T6"] is None else (m["T6"] - s.signal_at).total_seconds()
+                 for s, m in zip(own, found, strict=True)]  # fmt: skip
         rows.append(
             {
                 "strategy": strategy, "class": class_, "signals": len(own), "steps": steps,
                 "within": {
                     **{str(n): share(sum(1 for w in waits if w is not None and w <= n), len(own))
                        for n in WITHIN},
-                    "validity": share(
-                        sum(1 for s in own
-                            if s.persisted_at is not None and s.persisted_at <= s.valid_until),
-                        len(own),
-                    ),
+                    "validity": share(sum(1 for s in own if in_time(s)), len(own)),
                 },
             }
         )  # fmt: skip
@@ -110,9 +106,4 @@ def table(
     }  # fmt: skip
 
 
-def with_import(signals: Sequence[Signal], imported: Mapping[str, datetime]) -> list[Signal]:
-    """The stored signals with the stamp of their trade's row, where it is known."""
-    return [replace(s, imported_at=imported.get(s.key, s.imported_at)) for s in signals]
-
-
-__all__ = ["NAMES", "WITHIN", "evidence_class", "moments", "table", "with_import"]
+__all__ = ["NAMES", "WITHIN", "evidence_class", "moments", "table"]
