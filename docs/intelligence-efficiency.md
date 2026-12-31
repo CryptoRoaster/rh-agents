@@ -307,8 +307,8 @@ Such checks are open: they count as 0 at least and as all at most, and are never
 the knowledge of the running system. Only S0, S7, S11 and S12 keep that knowledge.
 
 **The requests.** The approval of a day is 2,000 credits *and* 49 requests. Small connections with
-extensions need up to 181. Merging or switching them on without a new approval would stop the
-discovery after 539 credits. S13 is therefore shown both ways.
+extensions need up to 181. Switched on without a new approval they would stop the discovery after
+539 credits; merging alone switches nothing on. S13 is therefore shown both ways.
 
 **No procedure beats the others in everything.** Not outdone by another on coverage, quality of
 the windows, usable trades, complete candidates, credits and requests: S1, S4, S5, S7, S12 and seven
