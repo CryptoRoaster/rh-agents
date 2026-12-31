@@ -1,0 +1,210 @@
+"use client";
+import { num } from "@/lib/cockpit";
+import { dayTime, type MethodReport } from "@/lib/intelligence";
+import { Block, EvidenceClass, Strategy, Table } from "./evidence";
+
+// How far the figures carry. What somebody could have acted on, what only has a price and
+// what nobody can tell stand apart, and no reader has to add them up.
+
+const SIDE = {
+  RUNNING: "Betrieb, gemessen",
+  FAST: "schnelle Erkennung, simuliert",
+  MIXED: "beide zusammen, teils gemessen, teils simuliert",
+} as const;
+const SLOW: Record<string, string> = {
+  ASSUMED: "angenommene Dauer",
+  SLOW_5: "jeder Schritt fünfmal langsamer",
+  SLOW_10: "jeder Schritt zehnmal langsamer",
+  SLOW_STEP: "nur alle 30 s nachgesehen",
+};
+const WAY: Record<string, string> = {
+  FASTER_AND_EXISTING: "Verarbeitung und vorhandene Daten zusammen",
+  WITHOUT_A_NEW_SOURCE: "alles ohne neue Quelle",
+  EVERYTHING: "alles zusammen",
+};
+
+const answers = (value: { yes: number; unknown: number }) => (
+  <>
+    {num(value.yes)}
+    <small>
+      {value.unknown ? `${num(value.unknown)} unsicher` : "keiner unsicher"}
+    </small>
+  </>
+);
+
+export function Method({ data }: { data: MethodReport }) {
+  return (
+    <>
+      <p className="sr-muted">
+        Aus dem gespeicherten Bericht vom {dayTime(data.at)} Uhr.
+      </p>
+      <Groups data={data} />
+      <Lookahead data={data.lookahead} />
+      <Obstacles data={data.obstacles} />
+      <Block title="Hängt die schnelle Erkennung an der angenommenen Dauer?">
+        <p>
+          <EvidenceClass state="SIMULATED" /> Jede Zeile ist neu nachgespielt.
+          Gemessen ist im Betrieb keine davon.
+        </p>
+        <Table
+          head={["Annahme", "gefunden", "vor Ablauf gespeichert", "verloren"]}
+          rows={Object.entries(data.slower).map(([key, row]) => ({
+            key,
+            cells: [
+              SLOW[key] ?? key,
+              num(row.found),
+              num(row.in_time),
+              num(row.lost),
+            ],
+          }))}
+        />
+      </Block>
+      <p>
+        Unabhängige Prüfung der gewählten Regeln:{" "}
+        {data.holdout.state === "READY"
+          ? "genug ungesehene Daten, noch nicht ausgewertet."
+          : data.holdout.reason === "RULE_NOT_REPRODUCIBLE"
+            ? "nicht durchführbar, die festgelegte Regel ist mit diesem Stand nicht mehr nachstellbar."
+            : `nicht durchgeführt, zu wenig ungesehene Daten. Frühestens ${dayTime(data.holdout.earliest)} Uhr.`}
+      </p>
+    </>
+  );
+}
+
+function Groups({ data }: { data: MethodReport }) {
+  return (
+    <>
+      <p>
+        Ausführbar heißt: jede Pflichtprüfung bestanden, rechtzeitig
+        gespeichert, Belege vorher da, Einstieg belegt. Explorativ bepreisbar
+        heißt nur: Ein- und Ausstieg haben einen Kurs. Das ist kein Signal, dem
+        jemand hätte folgen können.
+      </p>
+      <Table
+        head={[
+          "Vergleichsgruppe",
+          "Signale",
+          "davon unabhängig",
+          "qualifiziert",
+          "ausführbar",
+          "explorativ bepreisbar",
+        ]}
+        rows={data.groups.map((row) => ({
+          key: `${row.group}-${row.side}`,
+          cells: [
+            <span key="name">
+              <b>
+                {row.group} {row.name}
+              </b>
+              <small>{SIDE[row.side] ?? "Herkunft unbekannt"}</small>
+            </span>,
+            num(row.signals),
+            num(row.independent),
+            num(row.qualified),
+            answers(row.executable),
+            answers(row.exploratory),
+          ],
+        }))}
+      />
+    </>
+  );
+}
+
+function Lookahead({ data }: { data: MethodReport["lookahead"] }) {
+  const kinds = Object.keys(data.kinds);
+  return (
+    <Block title="Belege, die erst nach der Entscheidung entstanden">
+      <p>
+        <EvidenceClass state={data.state} /> {num(data.signals)} Signale
+        geprüft. Ohne die späteren Belege ändern sich{" "}
+        <b>{num(data.verdict_changed)}</b> Urteile und{" "}
+        {num(data.checks_changed)} einzelne Prüfungen
+        {data.trigger_gone === undefined
+          ? ""
+          : `; bei ${num(data.trigger_gone)} Signalen fehlt dann der Auslöser`}
+        .
+        {data.verdict_not_comparable
+          ? ` ${num(data.verdict_not_comparable)} Urteile sind nicht vergleichbar, weil eine ihrer Quellen nicht nachgespielt wird.`
+          : ""}
+      </p>
+      <Table
+        head={["Einordnung des stärksten Befunds", "Signale"]}
+        rows={kinds.map((key) => ({
+          key,
+          cells: [data.kinds[key], num(data.strongest[key])],
+        }))}
+      />
+      <Table
+        head={["Strategie und Beleg", "genutzt", "später", "unsicher", "offen"]}
+        rows={data.rows
+          .filter((row) => row.CONFIRMED || row.POSSIBLE || row.NO_PROOF)
+          .map((row) => ({
+            key: `${row.strategy}-${row.source}`,
+            cells: [
+              <span key="name">
+                <Strategy id={row.strategy} />
+                <small>{data.sources[row.source]}</small>
+              </span>,
+              num(row.used),
+              num(row.CONFIRMED as number),
+              num(row.POSSIBLE as number),
+              num(row.NO_PROOF as number),
+            ],
+          }))}
+      />
+      <p className="sr-muted">{data.note}</p>
+    </Block>
+  );
+}
+
+function Obstacles({ data }: { data: MethodReport["obstacles"] }) {
+  return (
+    <Block title="Was einer vollständigen Prüfung im Weg steht">
+      {(["OPERATED", "FAST"] as const).map((side) => {
+        const own = data[side];
+        if (!own) return null;
+        return (
+          <div key={side}>
+            <h4>
+              {side === "FAST" ? "Schnelle Erkennung, nicht aktiv" : "Betrieb"}{" "}
+              <EvidenceClass
+                state={side === "FAST" ? "SIMULATED" : "MEASURED"}
+              />
+            </h4>
+            <Table
+              head={[
+                "Hindernis",
+                "betroffen",
+                "allein",
+                "dann prüfbar",
+                "Abhilfe",
+              ]}
+              rows={own.rows.map((row) => ({
+                key: row.obstacle,
+                cells: [
+                  row.name,
+                  num(row.affected),
+                  num(row.alone),
+                  row.if_removed ? num(row.if_removed.fully_checkable) : "–",
+                  <span key="way" className="hb-wrap">
+                    {own.ways[row.way]}
+                  </span>,
+                ],
+              }))}
+            />
+            <p>
+              Höchstens zusätzlich vollständig prüfbar, von {num(own.signals)}:{" "}
+              {Object.entries(own.if_improved)
+                .map(
+                  ([key, value]) =>
+                    `${WAY[key] ?? own.ways[key]} ${num(value.fully_checkable)}`,
+                )
+                .join(" · ")}
+            </p>
+            <p className="sr-muted">{own.note}</p>
+          </div>
+        );
+      })}
+    </Block>
+  );
+}

@@ -42,7 +42,7 @@ const seconds = (value: number | null | undefined) =>
       ? `${decimal(value)} s`
       : span(value);
 
-function Strategy({ id }: { id: StrategyId }) {
+export function Strategy({ id }: { id: StrategyId }) {
   return (
     <span className="si-strategy">
       <StrategyMark id={id} /> <span>{STRATEGY[id].name}</span>
@@ -50,7 +50,7 @@ function Strategy({ id }: { id: StrategyId }) {
   );
 }
 
-function Block({
+export function Block({
   title,
   children,
 }: {
@@ -65,7 +65,7 @@ function Block({
   );
 }
 
-function Table({
+export function Table({
   head,
   rows,
 }: {

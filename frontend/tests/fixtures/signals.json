@@ -1109,14 +1109,11 @@
       "stored_at": "2026-12-29T10:19:55.811538+00:00",
       "visible_at": null,
       "valid_until": "2026-12-29T06:04:01+00:00",
-      "left_when_stored": -15354.8,
+      "left_when_stored": -15354.811538,
       "delay": 30,
-      "earliest_entry_at": "2026-12-29T10:20:25.811538+00:00",
+      "earliest_entry_at": "2026-12-29T10:20:30.011538+00:00",
       "reachable": "NO",
-      "reasons": [
-        "Entscheidung nach Ablauf gespeichert",
-        "Einstieg nach Ablauf der Gültigkeit"
-      ],
+      "reasons": ["vor Entscheidung oder Speicherung abgelaufen"],
       "labels": [
         {
           "key": "TOO_LATE",
@@ -1124,7 +1121,7 @@
         }
       ],
       "slowest": {
-        "text": "vom Empfang bis zur Erkennung (Takt der Auswertung)",
+        "text": "vom Empfang bis zum Lauf, der es fand (Takt der Auswertung)",
         "seconds": 15474.2
       },
       "modelled_entry_at": "2026-12-29T06:02:31.592237+00:00",
@@ -1141,7 +1138,16 @@
           "reason": null,
           "at": null
         }
-      ]
+      ],
+      "stored_by": "2026-12-29T10:20:00.011538+00:00",
+      "stored_basis": "BOUNDED",
+      "evidence_at": "2026-12-29T06:02:04.592237+00:00",
+      "evidence_basis": "ESTIMATED",
+      "basis": "BOUNDED",
+      "basis_text": "durch eine belegte obere Schranke gedeckt",
+      "order": "ADMISSIBLE",
+      "class": "EXPIRED_BEFORE_DECISION",
+      "class_text": "Entscheidung erst nach Ablauf"
     },
     "available": true,
     "signal": {

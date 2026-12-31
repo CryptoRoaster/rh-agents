@@ -9,11 +9,13 @@ import {
   WATCH_END,
   type Efficiency,
   type EfficiencyRow,
+  type Procedure,
   type Quantiles,
 } from "@/lib/intelligence";
 import { Segments } from "../strategy/parts";
 import { StrategyMark, useLive } from "../signals/parts";
 import { Evidence } from "./evidence";
+import { Method } from "./method";
 import { Section } from "./operations";
 import { Meter, Shown, Source } from "./parts";
 
@@ -73,6 +75,10 @@ export function EfficiencyBox() {
             <h3>Datenqualität und Nachweise</h3>
             <Source part={data.evidence} what="Bericht">
               {(part) => <Evidence data={part} />}
+            </Source>
+            <h3>Belastbarkeit der Zahlen</h3>
+            <Source part={data.method} what="Prüfung der Methode">
+              {(part) => <Method data={part} />}
             </Source>
             <h3>Verfahrensvergleich</h3>
             <Source part={data.simulation} what="Simulation">
@@ -246,10 +252,21 @@ function Signals({
                   className="ck-num"
                 >
                   {num(row.in_time)}
+                  <small>
+                    {row.in_time_open === undefined
+                      ? "Unsicherheit nicht angegeben"
+                      : row.in_time_open
+                        ? `${num(row.in_time_open)} zeitlich unsicher`
+                        : "keiner zeitlich unsicher"}
+                  </small>
                 </td>
                 <td data-label="Eingang bis Speicherung" className="ck-num">
-                  {seconds(row.receipt_to_stored.p50)}
-                  <small>{quantiles(row.receipt_to_stored)}</small>
+                  {row.receipt_to_stored_at_least
+                    ? `${seconds(row.receipt_to_stored_at_least.p50)} bis ${seconds(row.receipt_to_stored.p50)}`
+                    : `höchstens ${seconds(row.receipt_to_stored.p50)}`}
+                  <small>
+                    spätestens gespeichert: {quantiles(row.receipt_to_stored)}
+                  </small>
                 </td>
               </tr>
             ))}
@@ -294,7 +311,27 @@ function Signals({
   );
 }
 
+// What a row takes for granted, in words: never only a better number.
+const assumption = (row: Procedure) =>
+  [
+    row.approval === "NONE" ? null : "braucht eine höhere Anfragegrenze",
+    row.checks === "VERIFIED"
+      ? null
+      : "ändert, was vor der Entscheidung bekannt wäre: Prüfungen offen",
+  ]
+    .filter(Boolean)
+    .join("; ") || "innerhalb der bestehenden Grenzen";
+
 function Procedures({ data }: { data: Ready<"simulation"> }) {
+  // A report of an older kind says nothing of limits and open checks. Its figures alone
+  // would look better than they are, so none of them is shown.
+  if (!data.primary || data.rows.some((row) => !row.checkable_possible))
+    return (
+      <p>
+        Verfahrensvergleich nicht verfügbar: Die Schnittstelle liefert noch den
+        älteren Bericht ohne Angabe, was darin ungeprüft ist.
+      </p>
+    );
   return (
     <>
       <p>
@@ -304,6 +341,15 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
         dieser Regeln. Zeitlich noch möglich heißt: 30 Sekunden nach der
         Speicherung lief die Gültigkeit noch und der Markt wurde weiter
         beobachtet. Kurs und Sicherheit sind dabei nicht geprüft.
+      </p>
+      <p>
+        <b>Explorativ:</b> Die Regeln wurden an derselben Aufzeichnung gewählt,
+        an der sie hier gemessen sind. Hauptmaß bleibt „{data.primary.name}“.{" "}
+        {data.primary.state === "COMPARABLE"
+          ? "Es ist hier vergleichbar."
+          : `Es ist hier nicht vergleichbar: ${num(data.primary.cases_in_the_recording.running)} solche Fälle im Betrieb, ${num(data.primary.cases_in_the_recording.fast)} nachgespielt, nötig sind je ${num(data.primary.needed)}.`}{" "}
+        Eine hohe Zeitabdeckung ist kein Vorzug für sich: sie kann aus ruhigen
+        Märkten mit weniger Trades stammen.
       </p>
       <div className="ck-table-wrap ck-stacked">
         <table>
@@ -323,6 +369,12 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
                 Rechtzeitig entschieden
               </th>
               <th scope="col" className="ck-num">
+                Vollständig prüfbar
+              </th>
+              <th scope="col" className="ck-num">
+                Anfragen je Tag
+              </th>
+              <th scope="col" className="ck-num">
                 Beobachtungen ab fünf Minuten
               </th>
               <th scope="col" className="ck-num">
@@ -339,6 +391,7 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
                 <td data-label="Verfahren">
                   <b>{row.name}</b>
                   <small>{row.key}</small>
+                  <small>{assumption(row)}</small>
                 </td>
                 <td data-label="Zeitabdeckung" className="ck-num">
                   {share(row.time_share.mean)}
@@ -361,6 +414,22 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
                     {row.credits_per_decided === null
                       ? "Credits je Fall nicht bestimmbar"
                       : `${one(row.credits_per_decided)} Credits je Fall`}
+                  </small>
+                </td>
+                <td data-label="Vollständig prüfbar" className="ck-num">
+                  {one(row.checkable.mean)}
+                  <small>
+                    {row.checks === "VERIFIED"
+                      ? "mit dem Wissen des Verfahrens"
+                      : `höchstens ${one(row.checkable_possible.mean)}, nicht geprüft`}
+                  </small>
+                </td>
+                <td data-label="Anfragen je Tag" className="ck-num">
+                  {num(row.most_requests)}
+                  <small>
+                    {row.approval === "NONE"
+                      ? `freigegeben sind ${num(row.requests_allowed)}`
+                      : `Freigabe nötig, erlaubt sind ${num(row.requests_allowed)}`}
                   </small>
                 </td>
                 <td

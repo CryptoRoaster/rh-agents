@@ -6458,284 +6458,377 @@
     }
   },
   "efficiency": {
-    "hours": 168,
-    "from": "2026-12-23T08:00:00+00:00",
-    "until": "2026-12-30T08:00:00+00:00",
+    "hours": 24,
+    "from": "2026-12-29T08:22:56.278540+00:00",
+    "until": "2026-12-30T08:22:56.278540+00:00",
     "observation": {
       "available": true,
-      "from": "2026-12-28T08:31:13.503480+00:00",
-      "complete": false,
+      "from": "2026-12-29T08:22:56.278540+00:00",
+      "complete": true,
       "coverage": {
-        "seconds": 119648.55,
-        "covered_seconds": 42113.68,
-        "share": 0.352,
-        "market_hours": 39.47,
-        "market_hours_with_trades": 15.17,
-        "watches": 1188,
-        "markets": 829,
-        "slot_hours_day": 132.94,
+        "seconds": 86400.0,
+        "covered_seconds": 30461.4,
+        "share": 0.3526,
+        "market_hours": 28.94,
+        "market_hours_with_trades": 11.15,
+        "watches": 856,
+        "markets": 608,
+        "slot_hours_day": 96.0,
         "slot_hours_connected": null,
         "slot_use": null,
         "slot_use_with_trades": null,
         "idle_slot_hours": null,
         "at_least": {
-          "30": 768,
-          "60": 714,
-          "120": 527,
-          "300": 23,
-          "600": 6,
-          "900": 2
+          "30": 562,
+          "60": 531,
+          "120": 385,
+          "300": 16,
+          "600": 3,
+          "900": 0,
+          "1800": 0,
+          "3600": 0
         },
-        "pauses": 49,
-        "longest_pause_seconds": 2396,
+        "pauses": 34,
+        "longest_pause_seconds": 3421,
         "trade_coverage_total": "UNKNOWN"
+      },
+      "parallel": {
+        "0": 55938.6,
+        "1": 1880.2,
+        "2": 1751.2,
+        "3": 8511.8,
+        "4": 18318.1
       },
       "ends": {
         "QUIET": {
-          "watches": 845,
-          "hours": 45.06,
-          "trades": 2424
+          "watches": 607,
+          "hours": 22.63,
+          "trades": 1349
         },
         "CONNECTION_ENDED": {
-          "watches": 265,
-          "hours": 7.49,
-          "trades": 3601
+          "watches": 185,
+          "hours": 4.1,
+          "trades": 1862
         },
         "STORM_CAP": {
-          "watches": 61,
-          "hours": 1.73,
-          "trades": 1915
+          "watches": 49,
+          "hours": 1.21,
+          "trades": 1346
         },
         "FIRST_LOOK_DONE": {
-          "watches": 21,
-          "hours": 2.11,
-          "trades": 786
+          "watches": 15,
+          "hours": 1.16,
+          "trades": 463
         }
       },
-      "trades": 8724,
-      "usable_trades": 3511,
-      "wallets": 1843,
-      "new_wallets": 1640,
+      "trades": 5010,
+      "usable_trades": 2308,
+      "wallets": 1154,
+      "new_wallets": 920,
       "targets": [0.5, 0.6, 0.7, 0.8],
-      "trade_share": null,
-      "parallel": {
-        "0": 77534.9,
-        "1": 2300.1,
-        "2": 2900.0,
-        "3": 11900.0,
-        "4": 25013.5
-      }
+      "trade_share": null
     },
     "signals": {
       "available": true,
       "classes": {
         "ON_TIME": "vor Ablauf gespeichert, Preis hier nicht geprüft",
-        "LATE": "gespeichert, aber zu spät für einen Einstieg nach 30 s",
-        "EXPIRED_BEFORE_DECISION": "vor der Entscheidung abgelaufen",
-        "EXPIRED_BEFORE_PERSISTENCE": "vor der Speicherung abgelaufen",
-        "INSUFFICIENT_TIMESTAMP_EVIDENCE": "Zeitpunkte reichen nicht",
-        "RECONSTRUCTED": "aus importierter Historie"
+        "LATE": "gespeichert, aber der Einstieg läge nach Ablauf der Gültigkeit",
+        "EXPIRED_BEFORE_DECISION": "Entscheidung erst nach Ablauf",
+        "EXPIRED_BEFORE_PERSISTENCE": "entschieden, aber erst nach Ablauf gespeichert",
+        "INSUFFICIENT_TIMESTAMP_EVIDENCE": "ein nötiger Zeitpunkt fehlt",
+        "CONTRADICTORY_TIMESTAMPS": "Zeitpunkte widersprechen sich",
+        "ORDER_NOT_PROVEN": "nicht belegt, dass die Belege vor der Entscheidung da waren",
+        "DECIDED_BEFORE_EVIDENCE": "ein Beleg entstand nachweislich erst nach der Entscheidung",
+        "END_WITHIN_BOUNDS": "Speicherung nur auf eine Spanne genau, das Ende liegt darin",
+        "IN_TIME_BY_ASSUMPTION": "rechtzeitig nur unter einer Annahme über Schreibdauer oder Commit",
+        "UNEXECUTABLE": "rechtzeitig, aber ohne belegten Marktzustand beim Einstieg",
+        "RECONSTRUCTED": "Belege erst nachträglich eingelesen"
       },
       "rows": [
         {
           "strategy": "A",
-          "live": 79,
-          "reconstructed": 202,
-          "before_operation": 211,
+          "live": 119,
+          "reconstructed": 175,
+          "before_operation": 22,
           "missing_moments": 0,
           "event_to_receipt": {
-            "n": 79,
-            "min": 0.28,
-            "p50": 0.7,
-            "p75": 0.84,
-            "p90": 0.91,
-            "p95": 0.98,
-            "p99": 1.05,
-            "max": 1.12
+            "n": 119,
+            "min": 0.4,
+            "p50": 1.0,
+            "p75": 1.2,
+            "p90": 1.3,
+            "p95": 1.4,
+            "p99": 1.5,
+            "max": 1.6
           },
           "receipt_to_stored": {
-            "n": 79,
-            "min": 2.59,
-            "p50": 316.54,
-            "p75": 541.73,
-            "p90": 609.0,
-            "p95": 645.4,
-            "p99": 19623.66,
-            "max": 32819.64
+            "n": 119,
+            "min": 64.8,
+            "p50": 582.9,
+            "p75": 885.6,
+            "p90": 1066.5,
+            "p95": 3063.5,
+            "p99": 28115.3,
+            "max": 46966.8
           },
           "event_to_stored": {
-            "n": 79,
-            "min": 3.08,
-            "p50": 317.1,
-            "p75": 542.36,
-            "p90": 609.35,
-            "p95": 645.96,
-            "p99": 19624.08,
-            "max": 32820.48
+            "n": 119,
+            "min": 65.5,
+            "p50": 583.9,
+            "p75": 886.2,
+            "p90": 1067.5,
+            "p95": 3064.3,
+            "p99": 28115.9,
+            "max": 46967.9
           },
-          "in_time": 11,
+          "receipt_to_stored_at_least": {
+            "n": 119,
+            "min": 3.7,
+            "p50": 435.8,
+            "p75": 767.2,
+            "p90": 870.0,
+            "p95": 922.0,
+            "p99": 28033.8,
+            "max": 46885.2
+          },
+          "event_to_stored_at_least": {
+            "n": 119,
+            "min": 4.4,
+            "p50": 436.5,
+            "p75": 768.5,
+            "p90": 870.5,
+            "p95": 922.8,
+            "p99": 28034.4,
+            "max": 46886.4
+          },
+          "in_time": 7,
+          "in_time_open": 8,
           "by_class": {
-            "RECONSTRUCTED": 202,
-            "EXPIRED_BEFORE_PERSISTENCE": 279,
-            "ON_TIME": 7,
-            "LATE": 5
+            "RECONSTRUCTED": 175,
+            "EXPIRED_BEFORE_DECISION": 126,
+            "END_WITHIN_BOUNDS": 4,
+            "ON_TIME": 5,
+            "LATE": 6
           },
           "valid_seconds": 120
         },
         {
           "strategy": "B",
-          "live": 41,
-          "reconstructed": 70,
-          "before_operation": 111,
+          "live": 60,
+          "reconstructed": 59,
+          "before_operation": 14,
           "missing_moments": 0,
           "event_to_receipt": {
-            "n": 41,
-            "min": 0.35,
-            "p50": 0.7,
-            "p75": 0.84,
-            "p90": 0.98,
-            "p95": 1.05,
-            "p99": 1.12,
-            "max": 1.12
+            "n": 60,
+            "min": 0.5,
+            "p50": 1.0,
+            "p75": 1.2,
+            "p90": 1.4,
+            "p95": 1.5,
+            "p99": 1.6,
+            "max": 1.6
           },
           "receipt_to_stored": {
-            "n": 41,
-            "min": 10.36,
-            "p50": 316.82,
-            "p75": 486.5,
-            "p90": 594.79,
-            "p95": 612.29,
-            "p99": 655.9,
-            "max": 655.9
+            "n": 60,
+            "min": 75.9,
+            "p50": 569.5,
+            "p75": 867.3,
+            "p90": 996.6,
+            "p95": 2006.3,
+            "p99": 3092.9,
+            "max": 3092.9
           },
           "event_to_stored": {
-            "n": 41,
-            "min": 11.48,
-            "p50": 317.38,
-            "p75": 487.34,
-            "p90": 595.49,
-            "p95": 612.85,
-            "p99": 656.67,
-            "max": 656.67
+            "n": 60,
+            "min": 77.5,
+            "p50": 570.6,
+            "p75": 868.1,
+            "p90": 997.4,
+            "p95": 2007.0,
+            "p99": 3094.3,
+            "max": 3094.3
           },
-          "in_time": 4,
+          "receipt_to_stored_at_least": {
+            "n": 60,
+            "min": 14.8,
+            "p50": 440.2,
+            "p75": 692.1,
+            "p90": 837.1,
+            "p95": 859.6,
+            "p99": 937.0,
+            "max": 937.0
+          },
+          "event_to_stored_at_least": {
+            "n": 60,
+            "min": 16.4,
+            "p50": 440.9,
+            "p75": 692.7,
+            "p90": 838.3,
+            "p95": 861.0,
+            "p99": 938.1,
+            "max": 938.1
+          },
+          "in_time": 1,
+          "in_time_open": 3,
           "by_class": {
-            "RECONSTRUCTED": 70,
-            "EXPIRED_BEFORE_PERSISTENCE": 148,
-            "ON_TIME": 4
+            "RECONSTRUCTED": 63,
+            "EXPIRED_BEFORE_DECISION": 70,
+            "END_WITHIN_BOUNDS": 3,
+            "ON_TIME": 1
           },
           "valid_seconds": 120
         },
         {
           "strategy": "C",
-          "live": 18,
-          "reconstructed": 21,
-          "before_operation": 55,
+          "live": 26,
+          "reconstructed": 14,
+          "before_operation": 5,
           "missing_moments": 0,
           "event_to_receipt": {
-            "n": 18,
-            "min": 0.28,
-            "p50": 0.7,
-            "p75": 0.84,
-            "p90": 0.91,
-            "p95": 0.98,
-            "p99": 1.26,
-            "max": 1.26
+            "n": 26,
+            "min": 0.4,
+            "p50": 1.0,
+            "p75": 1.2,
+            "p90": 1.3,
+            "p95": 1.4,
+            "p99": 1.8,
+            "max": 1.8
           },
           "receipt_to_stored": {
-            "n": 18,
-            "min": 22.89,
-            "p50": 348.95,
-            "p75": 486.01,
-            "p90": 510.3,
-            "p95": 616.63,
-            "p99": 651.91,
-            "max": 651.91
+            "n": 26,
+            "min": 93.6,
+            "p50": 590.4,
+            "p75": 817.6,
+            "p90": 2007.4,
+            "p95": 2017.0,
+            "p99": 2982.2,
+            "max": 2982.2
           },
           "event_to_stored": {
-            "n": 18,
-            "min": 23.66,
-            "p50": 349.65,
-            "p75": 486.92,
-            "p90": 511.07,
-            "p95": 617.61,
-            "p99": 652.68,
-            "max": 652.68
+            "n": 26,
+            "min": 94.6,
+            "p50": 591.8,
+            "p75": 819.3,
+            "p90": 2008.0,
+            "p95": 2018.0,
+            "p99": 2983.3,
+            "max": 2983.3
           },
-          "in_time": 3,
+          "receipt_to_stored_at_least": {
+            "n": 26,
+            "min": 32.7,
+            "p50": 437.7,
+            "p75": 694.3,
+            "p90": 729.0,
+            "p95": 880.9,
+            "p99": 931.3,
+            "max": 931.3
+          },
+          "event_to_stored_at_least": {
+            "n": 26,
+            "min": 33.8,
+            "p50": 438.5,
+            "p75": 695.6,
+            "p90": 730.1,
+            "p95": 882.3,
+            "p99": 932.4,
+            "max": 932.4
+          },
+          "in_time": 1,
+          "in_time_open": 2,
           "by_class": {
-            "RECONSTRUCTED": 21,
-            "EXPIRED_BEFORE_PERSISTENCE": 70,
-            "ON_TIME": 3
+            "RECONSTRUCTED": 15,
+            "EXPIRED_BEFORE_DECISION": 28,
+            "END_WITHIN_BOUNDS": 3
           },
           "valid_seconds": 120
         },
         {
           "strategy": "D",
-          "live": 43,
-          "reconstructed": 75,
-          "before_operation": 112,
+          "live": 64,
+          "reconstructed": 73,
+          "before_operation": 14,
           "missing_moments": 0,
           "event_to_receipt": {
-            "n": 43,
-            "min": 0.35,
-            "p50": 0.7,
-            "p75": 0.84,
-            "p90": 0.98,
-            "p95": 1.05,
-            "p99": 1.12,
-            "max": 1.12
+            "n": 64,
+            "min": 0.5,
+            "p50": 1.0,
+            "p75": 1.2,
+            "p90": 1.4,
+            "p95": 1.5,
+            "p99": 1.6,
+            "max": 1.6
           },
           "receipt_to_stored": {
-            "n": 43,
-            "min": 0.84,
-            "p50": 19.25,
-            "p75": 29.4,
-            "p90": 35.35,
-            "p95": 38.78,
-            "p99": 46.13,
-            "max": 46.13
+            "n": 64,
+            "min": 64.3,
+            "p50": 119.0,
+            "p75": 156.1,
+            "p90": 187.2,
+            "p95": 227.3,
+            "p99": 336.9,
+            "max": 336.9
           },
           "event_to_stored": {
-            "n": 43,
-            "min": 1.47,
-            "p50": 20.3,
-            "p75": 29.96,
-            "p90": 35.84,
-            "p95": 39.69,
-            "p99": 46.9,
-            "max": 46.9
+            "n": 64,
+            "min": 65.4,
+            "p50": 120.1,
+            "p75": 156.7,
+            "p90": 188.3,
+            "p95": 228.2,
+            "p99": 338.1,
+            "max": 338.1
           },
-          "in_time": 43,
+          "receipt_to_stored_at_least": {
+            "n": 64,
+            "min": 1.2,
+            "p50": 27.5,
+            "p75": 42.5,
+            "p90": 52.1,
+            "p95": 55.4,
+            "p99": 65.9,
+            "max": 65.9
+          },
+          "event_to_stored_at_least": {
+            "n": 64,
+            "min": 2.1,
+            "p50": 29.0,
+            "p75": 43.4,
+            "p90": 53.1,
+            "p95": 56.7,
+            "p99": 67.0,
+            "max": 67.0
+          },
+          "in_time": 64,
+          "in_time_open": 0,
           "by_class": {
-            "RECONSTRUCTED": 76,
-            "EXPIRED_BEFORE_PERSISTENCE": 112,
-            "ON_TIME": 43
+            "RECONSTRUCTED": 78,
+            "EXPIRED_BEFORE_DECISION": 14,
+            "ON_TIME": 60,
+            "ORDER_NOT_PROVEN": 4
           },
           "valid_seconds": 600
         }
       ],
-      "early_market_readings": {
-        "with_reading": 123,
-        "run_ended_later": 5,
-        "end_unknown": 0,
-        "same_moment": 0
+      "order": {
+        "ADMISSIBLE": 651,
+        "NOT_PROVEN": 4
       }
     },
     "simulation": {
       "available": true,
       "state": "SIMULATED",
-      "at": "2026-12-30T10:00:49.729914+00:00",
+      "at": "2026-12-30T08:22:56.278540+00:00",
       "evaluation": {
-        "from": "2026-12-29T08:49:18.841505+00:00",
-        "until": "2026-12-30T09:07:24.179530+00:00",
+        "from": "2026-12-29T08:26:54.995956+00:00",
+        "until": "2026-12-30T08:22:36.488431+00:00",
         "watches": {
-          "fresh": 469,
-          "comparison": 216,
-          "rewatch": 169
+          "fresh": 464,
+          "comparison": 213,
+          "rewatch": 166
         }
       },
-      "optimism": 1.107,
+      "optimism": 1.045,
       "targets": [
         {
           "share": 0.5,
@@ -6749,8 +6842,8 @@
         },
         {
           "share": 0.7,
-          "state": "NOT_REACHED",
-          "by": []
+          "state": "SIMULATED_REACHED",
+          "by": ["S13", "S9"]
         },
         {
           "share": 0.8,
@@ -6762,55 +6855,77 @@
         "Der simulierte Bestand liegt über der gemessenen Zeitabdeckung. Nur die Zielstufen sind um diesen Faktor gekürzt, die Zeilen der Tabelle nicht.",
         "Gezogen werden aufgezeichnete Beobachtungen, auch mehrfach: ob der Markt so viele gleichwertige weitere hergibt, ist nicht belegt.",
         "Nachrichten verteilen sich gleichmäßig über eine Beobachtung; Schübe darin sind nicht aufgezeichnet.",
+        "Simulierte Tage sind Ziehungen aus denselben Beobachtungen, keine Handelstage: ihre Spannen sagen nichts über andere Tage.",
         "Zeit über das Aufgezeichnete hinaus zählt ohne Trades.",
         "Zeitabdeckung heißt: eine Verbindung mit mindestens einem Markt. Ein ruhiger Markt zählt mit, in den Marktstunden mit Trades dagegen nicht.",
         "Ein Signal behält seinen Abstand zum Beginn seiner Beobachtung: längeres Halten kann hier keine neuen Signale mit vollem Fenster erzeugen, nur mehr volle Fenster."
       ],
+      "status": "EXPLORATORY",
+      "primary": {
+        "name": "vollständig, rechtzeitig und kausal korrekt bewertbare Kandidaten je 1.000 Credits",
+        "state": "NOT_COMPARABLE",
+        "cases_in_the_recording": {
+          "running": 0,
+          "fast": 3
+        },
+        "needed": 30,
+        "note": "Das Kriterium bleibt, auch wenn es hier nichts entscheidet. Keine andere Zahl tritt an seine Stelle."
+      },
       "rows": [
         {
           "key": "S0",
           "name": "Bestand",
           "time_share": {
-            "mean": 0.3635,
-            "low": 0.3149,
-            "high": 0.4128
+            "mean": 0.362,
+            "low": 0.292,
+            "high": 0.417
           },
           "market_hours": {
-            "mean": 33.9,
-            "low": 29.38,
-            "high": 38.52
+            "mean": 33.74,
+            "low": 27.24,
+            "high": 38.9
           },
           "market_hours_with_trades": {
-            "mean": 10.08,
-            "low": 8.8,
-            "high": 12.15
+            "mean": 10.07,
+            "low": 7.95,
+            "high": 11.47
           },
           "usable_trades": {
-            "mean": 1765.8,
-            "low": 1377,
-            "high": 2215
+            "mean": 1779.6,
+            "low": 1366,
+            "high": 2199
           },
           "new_wallets": {
-            "mean": 790.8,
-            "low": 640,
-            "high": 943
+            "mean": 805.2,
+            "low": 590,
+            "high": 986
           },
           "signals": {
-            "mean": 294.4,
-            "low": 243,
-            "high": 336
+            "mean": 287.8,
+            "low": 242,
+            "high": 335
           },
           "timely": {
-            "mean": 98.2,
-            "low": 81.1,
-            "high": 126.8
+            "mean": 83.6,
+            "low": 69.0,
+            "high": 96.1
           },
           "decided": {
-            "mean": 90.6,
-            "low": 73.3,
-            "high": 113.1
+            "mean": 81.6,
+            "low": 68.2,
+            "high": 95.4
+          },
+          "decided_possible": {
+            "mean": 81.6,
+            "low": 68.2,
+            "high": 95.4
           },
           "checkable": {
+            "mean": 0,
+            "low": 0,
+            "high": 0
+          },
+          "checkable_possible": {
             "mean": 0,
             "low": 0,
             "high": 0
@@ -6820,254 +6935,1325 @@
             "low": 1968,
             "high": 1968
           },
+          "requests": {
+            "mean": 48,
+            "low": 48,
+            "high": 48
+          },
           "pause_hours": {
-            "mean": 15.04,
-            "low": 13.79,
-            "high": 16.03
+            "mean": 15.07,
+            "low": 13.73,
+            "high": 16.39
           },
           "at_least_300": {
-            "mean": 15.3,
-            "low": 10,
-            "high": 22
+            "mean": 14.2,
+            "low": 7,
+            "high": 19
           },
           "executable": {
-            "mean": 30.03,
-            "low": 18.56,
-            "high": 41.16
+            "mean": 28.44,
+            "low": 16.21,
+            "high": 38.39
           },
-          "credits_per_decided": 21.71,
-          "executable_per_1000": 15.26
+          "credits_per_decided": 24.13,
+          "executable_per_1000": 14.45,
+          "checks": "VERIFIED",
+          "most_requests": 48,
+          "whole_watch_share": 0.0105,
+          "requests_allowed": 49,
+          "approval": "NONE"
         },
         {
           "key": "S1",
           "name": "Freie Plätze nachbesetzen",
           "time_share": {
-            "mean": 0.3725,
-            "low": 0.3265,
-            "high": 0.4301
+            "mean": 0.3635,
+            "low": 0.3056,
+            "high": 0.4245
           },
           "market_hours": {
-            "mean": 34.74,
-            "low": 30.47,
-            "high": 40.14
+            "mean": 33.91,
+            "low": 28.44,
+            "high": 39.58
           },
           "market_hours_with_trades": {
-            "mean": 10.65,
-            "low": 9.14,
-            "high": 12.14
+            "mean": 10.53,
+            "low": 8.69,
+            "high": 12.17
           },
           "usable_trades": {
-            "mean": 1903.8,
-            "low": 1617,
-            "high": 2306
+            "mean": 1997.0,
+            "low": 1558,
+            "high": 2587
           },
           "new_wallets": {
-            "mean": 871.1,
-            "low": 711,
-            "high": 1088
+            "mean": 850.4,
+            "low": 720,
+            "high": 1008
           },
           "signals": {
-            "mean": 319.5,
-            "low": 272,
-            "high": 359
+            "mean": 320.2,
+            "low": 267,
+            "high": 357
           },
           "timely": {
-            "mean": 109.2,
-            "low": 95.6,
-            "high": 120.9
+            "mean": 94.7,
+            "low": 76.5,
+            "high": 111.1
           },
           "decided": {
-            "mean": 102.7,
-            "low": 90.5,
-            "high": 112.7
+            "mean": 92.4,
+            "low": 76.0,
+            "high": 108.7
+          },
+          "decided_possible": {
+            "mean": 94.7,
+            "low": 76.5,
+            "high": 111.1
           },
           "checkable": {
             "mean": 0,
             "low": 0,
             "high": 0
           },
+          "checkable_possible": {
+            "mean": 8.59,
+            "low": 0.44,
+            "high": 18.27
+          },
           "credits": {
             "mean": 1968,
             "low": 1968,
             "high": 1968
           },
+          "requests": {
+            "mean": 48,
+            "low": 48,
+            "high": 48
+          },
           "pause_hours": {
-            "mean": 14.3,
-            "low": 12.86,
-            "high": 15.41
+            "mean": 14.53,
+            "low": 12.87,
+            "high": 15.79
           },
           "at_least_300": {
             "mean": 15.9,
-            "low": 11,
-            "high": 21
+            "low": 9,
+            "high": 24
           },
           "executable": {
-            "mean": 33.9,
-            "low": 24.03,
-            "high": 48.89
+            "mean": 32.89,
+            "low": 18.46,
+            "high": 48.64
           },
-          "credits_per_decided": 19.16,
-          "executable_per_1000": 17.22
+          "credits_per_decided": 21.31,
+          "executable_per_1000": 16.71,
+          "checks": "NOT_VERIFIED",
+          "most_requests": 48,
+          "whole_watch_share": 0.0116,
+          "requests_allowed": 49,
+          "approval": "NONE"
+        },
+        {
+          "key": "S2",
+          "name": "Andere Reservierungsgröße",
+          "time_share": {
+            "mean": 0.4603,
+            "low": 0.4019,
+            "high": 0.5046
+          },
+          "market_hours": {
+            "mean": 43.08,
+            "low": 37.71,
+            "high": 47.19
+          },
+          "market_hours_with_trades": {
+            "mean": 11.75,
+            "low": 9.78,
+            "high": 13.22
+          },
+          "usable_trades": {
+            "mean": 1765.0,
+            "low": 1510,
+            "high": 2043
+          },
+          "new_wallets": {
+            "mean": 842.8,
+            "low": 704,
+            "high": 996
+          },
+          "signals": {
+            "mean": 362.8,
+            "low": 313,
+            "high": 423
+          },
+          "timely": {
+            "mean": 111.8,
+            "low": 92.5,
+            "high": 131.7
+          },
+          "decided": {
+            "mean": 111.4,
+            "low": 91.9,
+            "high": 131.1
+          },
+          "decided_possible": {
+            "mean": 111.8,
+            "low": 92.5,
+            "high": 131.7
+          },
+          "checkable": {
+            "mean": 0,
+            "low": 0,
+            "high": 0
+          },
+          "checkable_possible": {
+            "mean": 10.73,
+            "low": 0.32,
+            "high": 25.16
+          },
+          "credits": {
+            "mean": 1991,
+            "low": 1991,
+            "high": 1991
+          },
+          "requests": {
+            "mean": 181,
+            "low": 181,
+            "high": 181
+          },
+          "pause_hours": {
+            "mean": 12.22,
+            "low": 10.42,
+            "high": 13.38
+          },
+          "at_least_300": {
+            "mean": 6.8,
+            "low": 2,
+            "high": 12
+          },
+          "executable": {
+            "mean": 20.7,
+            "low": 12.46,
+            "high": 27.12
+          },
+          "credits_per_decided": 17.88,
+          "executable_per_1000": 10.4,
+          "checks": "NOT_VERIFIED",
+          "most_requests": 181,
+          "whole_watch_share": 0.0037,
+          "requests_allowed": 49,
+          "approval": "HIGHER_REQUEST_LIMIT"
+        },
+        {
+          "key": "S3",
+          "name": "Budget gleichmäßiger über den Tag",
+          "time_share": {
+            "mean": 0.3618,
+            "low": 0.292,
+            "high": 0.417
+          },
+          "market_hours": {
+            "mean": 33.73,
+            "low": 27.24,
+            "high": 38.9
+          },
+          "market_hours_with_trades": {
+            "mean": 10.06,
+            "low": 7.95,
+            "high": 11.47
+          },
+          "usable_trades": {
+            "mean": 1778.4,
+            "low": 1366,
+            "high": 2199
+          },
+          "new_wallets": {
+            "mean": 804.2,
+            "low": 590,
+            "high": 986
+          },
+          "signals": {
+            "mean": 287.8,
+            "low": 242,
+            "high": 335
+          },
+          "timely": {
+            "mean": 83.6,
+            "low": 69.0,
+            "high": 96.1
+          },
+          "decided": {
+            "mean": 81.6,
+            "low": 68.2,
+            "high": 95.4
+          },
+          "decided_possible": {
+            "mean": 83.6,
+            "low": 69.0,
+            "high": 96.1
+          },
+          "checkable": {
+            "mean": 0,
+            "low": 0,
+            "high": 0
+          },
+          "checkable_possible": {
+            "mean": 6.37,
+            "low": 0.11,
+            "high": 14.21
+          },
+          "credits": {
+            "mean": 1968,
+            "low": 1968,
+            "high": 1968
+          },
+          "requests": {
+            "mean": 48,
+            "low": 48,
+            "high": 48
+          },
+          "pause_hours": {
+            "mean": 15.07,
+            "low": 13.73,
+            "high": 16.39
+          },
+          "at_least_300": {
+            "mean": 14.2,
+            "low": 7,
+            "high": 19
+          },
+          "executable": {
+            "mean": 28.42,
+            "low": 16.21,
+            "high": 38.39
+          },
+          "credits_per_decided": 24.13,
+          "executable_per_1000": 14.44,
+          "checks": "NOT_VERIFIED",
+          "most_requests": 48,
+          "whole_watch_share": 0.0105,
+          "requests_allowed": 49,
+          "approval": "NONE"
+        },
+        {
+          "key": "S4",
+          "name": "Marktauswahl und Verlängerung",
+          "time_share": {
+            "mean": 0.5119,
+            "low": 0.4368,
+            "high": 0.5797
+          },
+          "market_hours": {
+            "mean": 47.61,
+            "low": 40.51,
+            "high": 54.01
+          },
+          "market_hours_with_trades": {
+            "mean": 12.13,
+            "low": 10.23,
+            "high": 14.01
+          },
+          "usable_trades": {
+            "mean": 1129.8,
+            "low": 572,
+            "high": 1818
+          },
+          "new_wallets": {
+            "mean": 423.0,
+            "low": 343,
+            "high": 506
+          },
+          "signals": {
+            "mean": 276.7,
+            "low": 231,
+            "high": 314
+          },
+          "timely": {
+            "mean": 79.6,
+            "low": 59.4,
+            "high": 98.6
+          },
+          "decided": {
+            "mean": 79.6,
+            "low": 59.4,
+            "high": 98.5
+          },
+          "decided_possible": {
+            "mean": 79.6,
+            "low": 59.4,
+            "high": 98.6
+          },
+          "checkable": {
+            "mean": 0,
+            "low": 0,
+            "high": 0
+          },
+          "checkable_possible": {
+            "mean": 15.11,
+            "low": 0.73,
+            "high": 33.26
+          },
+          "credits": {
+            "mean": 1968,
+            "low": 1968,
+            "high": 1968
+          },
+          "requests": {
+            "mean": 48,
+            "low": 48,
+            "high": 48
+          },
+          "pause_hours": {
+            "mean": 11.35,
+            "low": 9.5,
+            "high": 12.97
+          },
+          "at_least_300": {
+            "mean": 67.6,
+            "low": 50,
+            "high": 82
+          },
+          "executable": {
+            "mean": 40.83,
+            "low": 24.7,
+            "high": 69.77
+          },
+          "credits_per_decided": 24.74,
+          "executable_per_1000": 20.75,
+          "checks": "NOT_VERIFIED",
+          "most_requests": 48,
+          "whole_watch_share": 0.0076,
+          "requests_allowed": 49,
+          "approval": "NONE"
+        },
+        {
+          "key": "S5",
+          "name": "Weniger Märkte, länger",
+          "time_share": {
+            "mean": 0.2761,
+            "low": 0.1988,
+            "high": 0.3416
+          },
+          "market_hours": {
+            "mean": 12.84,
+            "low": 9.21,
+            "high": 15.89
+          },
+          "market_hours_with_trades": {
+            "mean": 4.25,
+            "low": 3.02,
+            "high": 5.12
+          },
+          "usable_trades": {
+            "mean": 791.7,
+            "low": 459,
+            "high": 1293
+          },
+          "new_wallets": {
+            "mean": 345.6,
+            "low": 222,
+            "high": 487
+          },
+          "signals": {
+            "mean": 130.9,
+            "low": 83,
+            "high": 163
+          },
+          "timely": {
+            "mean": 37.0,
+            "low": 23.3,
+            "high": 48.6
+          },
+          "decided": {
+            "mean": 36.2,
+            "low": 23.3,
+            "high": 46.3
+          },
+          "decided_possible": {
+            "mean": 37.0,
+            "low": 23.3,
+            "high": 48.6
+          },
+          "checkable": {
+            "mean": 0,
+            "low": 0,
+            "high": 0
+          },
+          "checkable_possible": {
+            "mean": 3.5,
+            "low": 0.02,
+            "high": 12.24
+          },
+          "credits": {
+            "mean": 1968,
+            "low": 1968,
+            "high": 1968
+          },
+          "requests": {
+            "mean": 48,
+            "low": 48,
+            "high": 48
+          },
+          "pause_hours": {
+            "mean": 16.16,
+            "low": 14.47,
+            "high": 17.44
+          },
+          "at_least_300": {
+            "mean": 7.1,
+            "low": 1,
+            "high": 11
+          },
+          "executable": {
+            "mean": 14.35,
+            "low": 8.0,
+            "high": 23.06
+          },
+          "credits_per_decided": 54.35,
+          "executable_per_1000": 7.29,
+          "checks": "NOT_VERIFIED",
+          "most_requests": 48,
+          "whole_watch_share": 0.0134,
+          "requests_allowed": 49,
+          "approval": "NONE"
+        },
+        {
+          "key": "S6",
+          "name": "Sicherheitsprüfung nach Dringlichkeit",
+          "time_share": {
+            "mean": 0.362,
+            "low": 0.292,
+            "high": 0.417
+          },
+          "market_hours": {
+            "mean": 33.74,
+            "low": 27.24,
+            "high": 38.9
+          },
+          "market_hours_with_trades": {
+            "mean": 10.07,
+            "low": 7.95,
+            "high": 11.47
+          },
+          "usable_trades": {
+            "mean": 1779.6,
+            "low": 1366,
+            "high": 2199
+          },
+          "new_wallets": {
+            "mean": 805.2,
+            "low": 590,
+            "high": 986
+          },
+          "signals": {
+            "mean": 287.8,
+            "low": 242,
+            "high": 335
+          },
+          "timely": {
+            "mean": 83.6,
+            "low": 69.0,
+            "high": 96.1
+          },
+          "decided": {
+            "mean": 81.6,
+            "low": 68.2,
+            "high": 95.4
+          },
+          "decided_possible": {
+            "mean": 83.6,
+            "low": 69.0,
+            "high": 96.1
+          },
+          "checkable": {
+            "mean": 0,
+            "low": 0,
+            "high": 0
+          },
+          "checkable_possible": {
+            "mean": 6.31,
+            "low": 0.11,
+            "high": 14.09
+          },
+          "credits": {
+            "mean": 1968,
+            "low": 1968,
+            "high": 1968
+          },
+          "requests": {
+            "mean": 48,
+            "low": 48,
+            "high": 48
+          },
+          "pause_hours": {
+            "mean": 15.07,
+            "low": 13.73,
+            "high": 16.39
+          },
+          "at_least_300": {
+            "mean": 14.2,
+            "low": 7,
+            "high": 19
+          },
+          "executable": {
+            "mean": 28.44,
+            "low": 16.21,
+            "high": 38.39
+          },
+          "credits_per_decided": 24.13,
+          "executable_per_1000": 14.45,
+          "checks": "NOT_VERIFIED",
+          "most_requests": 48,
+          "whole_watch_share": 0.0105,
+          "requests_allowed": 49,
+          "approval": "NONE"
         },
         {
           "key": "S7",
           "name": "Schnelle lokale Erkennung",
           "time_share": {
-            "mean": 0.3635,
-            "low": 0.3149,
-            "high": 0.4128
+            "mean": 0.362,
+            "low": 0.292,
+            "high": 0.417
           },
           "market_hours": {
-            "mean": 33.9,
-            "low": 29.38,
-            "high": 38.52
+            "mean": 33.74,
+            "low": 27.24,
+            "high": 38.9
           },
           "market_hours_with_trades": {
-            "mean": 10.08,
-            "low": 8.8,
-            "high": 12.15
+            "mean": 10.07,
+            "low": 7.95,
+            "high": 11.47
           },
           "usable_trades": {
-            "mean": 1765.8,
-            "low": 1377,
-            "high": 2215
+            "mean": 1779.6,
+            "low": 1366,
+            "high": 2199
           },
           "new_wallets": {
-            "mean": 790.8,
-            "low": 640,
-            "high": 943
+            "mean": 805.2,
+            "low": 590,
+            "high": 986
           },
           "signals": {
-            "mean": 294.4,
-            "low": 243,
-            "high": 336
+            "mean": 287.8,
+            "low": 242,
+            "high": 335
           },
           "timely": {
-            "mean": 294.4,
-            "low": 243.0,
-            "high": 336.0
+            "mean": 287.8,
+            "low": 242.0,
+            "high": 335.0
           },
           "decided": {
-            "mean": 218.2,
-            "low": 181.0,
-            "high": 260.0
+            "mean": 213.8,
+            "low": 178.0,
+            "high": 255.0
+          },
+          "decided_possible": {
+            "mean": 213.8,
+            "low": 178.0,
+            "high": 255.0
           },
           "checkable": {
-            "mean": 2.85,
+            "mean": 3.35,
             "low": 0,
-            "high": 6.0
+            "high": 7.0
+          },
+          "checkable_possible": {
+            "mean": 3.35,
+            "low": 0,
+            "high": 7.0
           },
           "credits": {
             "mean": 1968,
             "low": 1968,
             "high": 1968
           },
+          "requests": {
+            "mean": 48,
+            "low": 48,
+            "high": 48
+          },
           "pause_hours": {
-            "mean": 15.04,
-            "low": 13.79,
-            "high": 16.03
+            "mean": 15.07,
+            "low": 13.73,
+            "high": 16.39
           },
           "at_least_300": {
-            "mean": 15.3,
-            "low": 10,
-            "high": 22
+            "mean": 14.2,
+            "low": 7,
+            "high": 19
           },
           "executable": {
-            "mean": 110.4,
-            "low": 76.0,
-            "high": 150.0
+            "mean": 103.55,
+            "low": 71.0,
+            "high": 133.0
           },
-          "credits_per_decided": 9.02,
-          "executable_per_1000": 56.1
+          "credits_per_decided": 9.2,
+          "executable_per_1000": 52.62,
+          "checks": "VERIFIED",
+          "most_requests": 48,
+          "whole_watch_share": 0.0105,
+          "requests_allowed": 49,
+          "approval": "NONE"
         },
         {
-          "key": "S13",
-          "name": "Gesamtkonfiguration, Kandidat für einen Versuch",
+          "key": "S9",
+          "name": "Beste Kombination",
           "time_share": {
-            "mean": 0.805,
-            "low": 0.7453,
-            "high": 0.844
+            "mean": 0.7719,
+            "low": 0.7455,
+            "high": 0.8045
           },
           "market_hours": {
-            "mean": 55.72,
-            "low": 51.5,
-            "high": 58.46
+            "mean": 53.56,
+            "low": 51.72,
+            "high": 55.92
           },
           "market_hours_with_trades": {
-            "mean": 17.11,
-            "low": 15.4,
-            "high": 18.42
+            "mean": 15.4,
+            "low": 13.79,
+            "high": 16.51
           },
           "usable_trades": {
-            "mean": 1480.8,
-            "low": 972,
-            "high": 1903
+            "mean": 1264.4,
+            "low": 977,
+            "high": 1550
           },
           "new_wallets": {
-            "mean": 673.3,
-            "low": 608,
-            "high": 722
+            "mean": 661.7,
+            "low": 589,
+            "high": 740
           },
           "signals": {
-            "mean": 422.9,
-            "low": 364,
-            "high": 474
+            "mean": 404.8,
+            "low": 325,
+            "high": 455
           },
           "timely": {
-            "mean": 422.9,
-            "low": 364.0,
-            "high": 474.0
+            "mean": 404.8,
+            "low": 325.0,
+            "high": 455.0
           },
           "decided": {
-            "mean": 393.3,
-            "low": 336.0,
-            "high": 457.0
+            "mean": 375.4,
+            "low": 301.0,
+            "high": 427.0
+          },
+          "decided_possible": {
+            "mean": 404.8,
+            "low": 325.0,
+            "high": 455.0
           },
           "checkable": {
             "mean": 0,
             "low": 0,
             "high": 0
           },
+          "checkable_possible": {
+            "mean": 181.22,
+            "low": 144.0,
+            "high": 214.0
+          },
           "credits": {
-            "mean": 1906.0,
-            "low": 1701,
-            "high": 1995
+            "mean": 1846.0,
+            "low": 1650,
+            "high": 1980
+          },
+          "requests": {
+            "mean": 167.8,
+            "low": 150,
+            "high": 180
           },
           "pause_hours": {
-            "mean": 0.92,
-            "low": 0.07,
-            "high": 2.14
+            "mean": 0.48,
+            "low": 0.0,
+            "high": 1.33
           },
           "at_least_300": {
-            "mean": 42.2,
-            "low": 30,
-            "high": 52
+            "mean": 36.0,
+            "low": 26,
+            "high": 44
           },
           "executable": {
-            "mean": 156.78,
-            "low": 114.0,
-            "high": 199.0
+            "mean": 75.92,
+            "low": 54.0,
+            "high": 102.0
           },
-          "credits_per_decided": 4.85,
-          "executable_per_1000": 82.26
+          "credits_per_decided": 4.92,
+          "executable_per_1000": 41.13,
+          "checks": "NOT_VERIFIED",
+          "most_requests": 181,
+          "whole_watch_share": 0.0036,
+          "requests_allowed": 49,
+          "approval": "HIGHER_REQUEST_LIMIT"
+        },
+        {
+          "key": "S10",
+          "name": "Robuste Kombination mit Reserve",
+          "time_share": {
+            "mean": 0.6492,
+            "low": 0.6092,
+            "high": 0.6942
+          },
+          "market_hours": {
+            "mean": 45.05,
+            "low": 42.24,
+            "high": 48.17
+          },
+          "market_hours_with_trades": {
+            "mean": 12.95,
+            "low": 11.57,
+            "high": 14.36
+          },
+          "usable_trades": {
+            "mean": 1057.2,
+            "low": 836,
+            "high": 1300
+          },
+          "new_wallets": {
+            "mean": 557.9,
+            "low": 492,
+            "high": 605
+          },
+          "signals": {
+            "mean": 341.7,
+            "low": 274,
+            "high": 381
+          },
+          "timely": {
+            "mean": 341.7,
+            "low": 274.0,
+            "high": 381.0
+          },
+          "decided": {
+            "mean": 317.3,
+            "low": 249.0,
+            "high": 357.0
+          },
+          "decided_possible": {
+            "mean": 341.7,
+            "low": 274.0,
+            "high": 381.0
+          },
+          "checkable": {
+            "mean": 0,
+            "low": 0,
+            "high": 0
+          },
+          "checkable_possible": {
+            "mean": 153.0,
+            "low": 122.0,
+            "high": 185.0
+          },
+          "credits": {
+            "mean": 1556.0,
+            "low": 1441,
+            "high": 1628
+          },
+          "requests": {
+            "mean": 141.5,
+            "low": 131,
+            "high": 148
+          },
+          "pause_hours": {
+            "mean": 4.24,
+            "low": 2.9,
+            "high": 5.01
+          },
+          "at_least_300": {
+            "mean": 30.3,
+            "low": 18,
+            "high": 39
+          },
+          "executable": {
+            "mean": 64.03,
+            "low": 44.0,
+            "high": 94.0
+          },
+          "credits_per_decided": 4.9,
+          "executable_per_1000": 41.14,
+          "checks": "NOT_VERIFIED",
+          "most_requests": 153,
+          "whole_watch_share": 0.0038,
+          "requests_allowed": 49,
+          "approval": "HIGHER_REQUEST_LIMIT"
+        },
+        {
+          "key": "S11",
+          "name": "Laufende Beobachtungsnachweise",
+          "time_share": {
+            "mean": 0.362,
+            "low": 0.292,
+            "high": 0.417
+          },
+          "market_hours": {
+            "mean": 33.74,
+            "low": 27.24,
+            "high": 38.9
+          },
+          "market_hours_with_trades": {
+            "mean": 10.07,
+            "low": 7.95,
+            "high": 11.47
+          },
+          "usable_trades": {
+            "mean": 1779.6,
+            "low": 1366,
+            "high": 2199
+          },
+          "new_wallets": {
+            "mean": 805.2,
+            "low": 590,
+            "high": 986
+          },
+          "signals": {
+            "mean": 287.8,
+            "low": 242,
+            "high": 335
+          },
+          "timely": {
+            "mean": 83.6,
+            "low": 69.0,
+            "high": 96.1
+          },
+          "decided": {
+            "mean": 81.6,
+            "low": 68.2,
+            "high": 95.4
+          },
+          "decided_possible": {
+            "mean": 81.6,
+            "low": 68.2,
+            "high": 95.4
+          },
+          "checkable": {
+            "mean": 0,
+            "low": 0,
+            "high": 0
+          },
+          "checkable_possible": {
+            "mean": 0,
+            "low": 0,
+            "high": 0
+          },
+          "credits": {
+            "mean": 1968,
+            "low": 1968,
+            "high": 1968
+          },
+          "requests": {
+            "mean": 48,
+            "low": 48,
+            "high": 48
+          },
+          "pause_hours": {
+            "mean": 15.07,
+            "low": 13.73,
+            "high": 16.39
+          },
+          "at_least_300": {
+            "mean": 14.2,
+            "low": 7,
+            "high": 19
+          },
+          "executable": {
+            "mean": 28.44,
+            "low": 16.21,
+            "high": 38.39
+          },
+          "credits_per_decided": 24.13,
+          "executable_per_1000": 14.45,
+          "checks": "VERIFIED",
+          "most_requests": 48,
+          "whole_watch_share": 0.0105,
+          "requests_allowed": 49,
+          "approval": "NONE"
+        },
+        {
+          "key": "S12",
+          "name": "Korrekte Verfügbarkeit, realistischer Einstieg",
+          "time_share": {
+            "mean": 0.362,
+            "low": 0.292,
+            "high": 0.417
+          },
+          "market_hours": {
+            "mean": 33.74,
+            "low": 27.24,
+            "high": 38.9
+          },
+          "market_hours_with_trades": {
+            "mean": 10.07,
+            "low": 7.95,
+            "high": 11.47
+          },
+          "usable_trades": {
+            "mean": 1779.6,
+            "low": 1366,
+            "high": 2199
+          },
+          "new_wallets": {
+            "mean": 805.2,
+            "low": 590,
+            "high": 986
+          },
+          "signals": {
+            "mean": 287.8,
+            "low": 242,
+            "high": 335
+          },
+          "timely": {
+            "mean": 287.8,
+            "low": 242.0,
+            "high": 335.0
+          },
+          "decided": {
+            "mean": 213.8,
+            "low": 178.0,
+            "high": 255.0
+          },
+          "decided_possible": {
+            "mean": 213.8,
+            "low": 178.0,
+            "high": 255.0
+          },
+          "checkable": {
+            "mean": 3.35,
+            "low": 0,
+            "high": 7.0
+          },
+          "checkable_possible": {
+            "mean": 3.35,
+            "low": 0,
+            "high": 7.0
+          },
+          "credits": {
+            "mean": 1968,
+            "low": 1968,
+            "high": 1968
+          },
+          "requests": {
+            "mean": 48,
+            "low": 48,
+            "high": 48
+          },
+          "pause_hours": {
+            "mean": 15.07,
+            "low": 13.73,
+            "high": 16.39
+          },
+          "at_least_300": {
+            "mean": 14.2,
+            "low": 7,
+            "high": 19
+          },
+          "executable": {
+            "mean": 103.55,
+            "low": 71.0,
+            "high": 133.0
+          },
+          "credits_per_decided": 9.2,
+          "executable_per_1000": 52.62,
+          "checks": "VERIFIED",
+          "most_requests": 48,
+          "whole_watch_share": 0.0105,
+          "requests_allowed": 49,
+          "approval": "NONE"
+        },
+        {
+          "key": "S13",
+          "name": "Gesamtkonfiguration, Kandidat für einen Versuch",
+          "time_share": {
+            "mean": 0.7719,
+            "low": 0.7455,
+            "high": 0.8045
+          },
+          "market_hours": {
+            "mean": 53.56,
+            "low": 51.72,
+            "high": 55.92
+          },
+          "market_hours_with_trades": {
+            "mean": 15.4,
+            "low": 13.79,
+            "high": 16.51
+          },
+          "usable_trades": {
+            "mean": 1264.4,
+            "low": 977,
+            "high": 1550
+          },
+          "new_wallets": {
+            "mean": 661.7,
+            "low": 589,
+            "high": 740
+          },
+          "signals": {
+            "mean": 404.8,
+            "low": 325,
+            "high": 455
+          },
+          "timely": {
+            "mean": 404.8,
+            "low": 325.0,
+            "high": 455.0
+          },
+          "decided": {
+            "mean": 375.4,
+            "low": 301.0,
+            "high": 427.0
+          },
+          "decided_possible": {
+            "mean": 404.8,
+            "low": 325.0,
+            "high": 455.0
+          },
+          "checkable": {
+            "mean": 0,
+            "low": 0,
+            "high": 0
+          },
+          "checkable_possible": {
+            "mean": 181.22,
+            "low": 144.0,
+            "high": 214.0
+          },
+          "credits": {
+            "mean": 1846.0,
+            "low": 1650,
+            "high": 1980
+          },
+          "requests": {
+            "mean": 167.8,
+            "low": 150,
+            "high": 180
+          },
+          "pause_hours": {
+            "mean": 0.48,
+            "low": 0.0,
+            "high": 1.33
+          },
+          "at_least_300": {
+            "mean": 36.0,
+            "low": 26,
+            "high": 44
+          },
+          "executable": {
+            "mean": 75.92,
+            "low": 54.0,
+            "high": 102.0
+          },
+          "credits_per_decided": 4.92,
+          "executable_per_1000": 41.13,
+          "checks": "NOT_VERIFIED",
+          "most_requests": 181,
+          "whole_watch_share": 0.0036,
+          "requests_allowed": 49,
+          "approval": "HIGHER_REQUEST_LIMIT"
+        },
+        {
+          "key": "S13@49",
+          "name": "Gesamtkonfiguration mit den freigegebenen Anfragen",
+          "time_share": {
+            "mean": 0.2214,
+            "low": 0.1781,
+            "high": 0.2849
+          },
+          "market_hours": {
+            "mean": 15.36,
+            "low": 12.31,
+            "high": 19.79
+          },
+          "market_hours_with_trades": {
+            "mean": 4.46,
+            "low": 3.4,
+            "high": 5.82
+          },
+          "usable_trades": {
+            "mean": 363.6,
+            "low": 238,
+            "high": 459
+          },
+          "new_wallets": {
+            "mean": 189.8,
+            "low": 162,
+            "high": 228
+          },
+          "signals": {
+            "mean": 120.2,
+            "low": 101,
+            "high": 147
+          },
+          "timely": {
+            "mean": 120.2,
+            "low": 101.0,
+            "high": 147.0
+          },
+          "decided": {
+            "mean": 112.2,
+            "low": 90.0,
+            "high": 139.0
+          },
+          "decided_possible": {
+            "mean": 120.2,
+            "low": 101.0,
+            "high": 147.0
+          },
+          "checkable": {
+            "mean": 0,
+            "low": 0,
+            "high": 0
+          },
+          "checkable_possible": {
+            "mean": 53.92,
+            "low": 35.0,
+            "high": 69.0
+          },
+          "credits": {
+            "mean": 539,
+            "low": 539,
+            "high": 539
+          },
+          "requests": {
+            "mean": 49,
+            "low": 49,
+            "high": 49
+          },
+          "pause_hours": {
+            "mean": 17.24,
+            "low": 15.47,
+            "high": 18.51
+          },
+          "at_least_300": {
+            "mean": 10.1,
+            "low": 5,
+            "high": 18
+          },
+          "executable": {
+            "mean": 22.5,
+            "low": 9.0,
+            "high": 38.0
+          },
+          "credits_per_decided": 4.8,
+          "executable_per_1000": 41.74,
+          "checks": "NOT_VERIFIED",
+          "most_requests": 49,
+          "whole_watch_share": 0.0034,
+          "requests_allowed": 49,
+          "approval": "NONE"
+        },
+        {
+          "key": "goal:TRADES@49",
+          "name": "frühere Regel mit den freigegebenen Anfragen",
+          "time_share": {
+            "mean": 0.147,
+            "low": 0.1145,
+            "high": 0.1643
+          },
+          "market_hours": {
+            "mean": 10.3,
+            "low": 8.05,
+            "high": 11.56
+          },
+          "market_hours_with_trades": {
+            "mean": 3.41,
+            "low": 2.4,
+            "high": 4.08
+          },
+          "usable_trades": {
+            "mean": 491.6,
+            "low": 335,
+            "high": 630
+          },
+          "new_wallets": {
+            "mean": 247.9,
+            "low": 154,
+            "high": 337
+          },
+          "signals": {
+            "mean": 112.0,
+            "low": 83,
+            "high": 137
+          },
+          "timely": {
+            "mean": 112.0,
+            "low": 83.0,
+            "high": 137.0
+          },
+          "decided": {
+            "mean": 95.0,
+            "low": 67.0,
+            "high": 120.0
+          },
+          "decided_possible": {
+            "mean": 112.0,
+            "low": 83.0,
+            "high": 137.0
+          },
+          "checkable": {
+            "mean": 0,
+            "low": 0,
+            "high": 0
+          },
+          "checkable_possible": {
+            "mean": 45.55,
+            "low": 23.0,
+            "high": 60.0
+          },
+          "credits": {
+            "mean": 539,
+            "low": 539,
+            "high": 539
+          },
+          "requests": {
+            "mean": 49,
+            "low": 49,
+            "high": 49
+          },
+          "pause_hours": {
+            "mean": 19.56,
+            "low": 18.69,
+            "high": 20.14
+          },
+          "at_least_300": {
+            "mean": 8.9,
+            "low": 5,
+            "high": 14
+          },
+          "executable": {
+            "mean": 22.65,
+            "low": 12.0,
+            "high": 37.0
+          },
+          "credits_per_decided": 5.67,
+          "executable_per_1000": 42.02,
+          "checks": "NOT_VERIFIED",
+          "most_requests": 49,
+          "whole_watch_share": 0.0043,
+          "requests_allowed": 49,
+          "approval": "NONE"
         }
       ],
       "detection": {
         "A": {
-          "live": 354,
-          "in_time": 354,
+          "live": 427,
+          "in_time": 427,
           "receipt_to_stored": {
-            "n": 354,
+            "n": 427,
             "min": 0.7,
             "p50": 2.1,
             "p75": 2.7,
             "p90": 3.0,
-            "p95": 3.1,
+            "p95": 3.2,
             "p99": 3.5,
             "max": 3.7
           },
           "event_to_stored": {
-            "n": 354,
+            "n": 427,
             "min": 1.7,
             "p50": 3.2,
             "p75": 3.7,
@@ -7078,98 +8264,97 @@
           }
         },
         "B": {
-          "live": 191,
-          "in_time": 191,
+          "live": 258,
+          "in_time": 258,
           "receipt_to_stored": {
-            "n": 191,
-            "min": 0.8,
+            "n": 258,
+            "min": 0.7,
             "p50": 2.1,
             "p75": 2.7,
             "p90": 3.0,
             "p95": 3.2,
             "p99": 3.4,
-            "max": 3.4
+            "max": 3.9
           },
           "event_to_stored": {
-            "n": 191,
+            "n": 258,
             "min": 1.2,
             "p50": 3.2,
             "p75": 3.7,
             "p90": 4.2,
             "p95": 4.2,
-            "p99": 4.2,
+            "p99": 4.7,
             "max": 4.7
           }
         },
         "C": {
-          "live": 80,
-          "in_time": 80,
+          "live": 114,
+          "in_time": 114,
           "receipt_to_stored": {
-            "n": 80,
+            "n": 114,
             "min": 0.8,
-            "p50": 2.1,
-            "p75": 2.7,
-            "p90": 3.0,
+            "p50": 2.2,
+            "p75": 2.8,
+            "p90": 3.1,
             "p95": 3.2,
-            "p99": 3.5,
+            "p99": 3.4,
             "max": 3.5
           },
           "event_to_stored": {
-            "n": 80,
+            "n": 114,
             "min": 1.2,
             "p50": 3.2,
             "p75": 3.7,
             "p90": 4.2,
             "p95": 4.2,
-            "p99": 5.2,
+            "p99": 4.7,
             "max": 5.2
           }
         },
         "D": {
-          "live": 196,
-          "in_time": 196,
+          "live": 262,
+          "in_time": 262,
           "receipt_to_stored": {
-            "n": 196,
-            "min": 0.8,
+            "n": 262,
+            "min": 0.7,
             "p50": 2.1,
             "p75": 2.7,
             "p90": 3.0,
             "p95": 3.2,
             "p99": 3.4,
-            "max": 3.6
+            "max": 3.9
           },
           "event_to_stored": {
-            "n": 196,
+            "n": 262,
             "min": 1.2,
             "p50": 3.2,
             "p75": 3.7,
             "p90": 4.2,
             "p95": 4.2,
-            "p99": 4.2,
+            "p99": 4.7,
             "max": 4.7
           }
         }
       }
     },
-    "active": false,
     "evidence": {
       "available": true,
-      "at": "2026-12-30T10:00:49.729914+00:00",
+      "at": "2026-12-30T08:22:56.278540+00:00",
       "day": {
         "state": "MEASURED",
-        "from": "2026-12-29T10:00:49.729914+00:00",
-        "until": "2026-12-30T10:00:49.729914+00:00",
+        "from": "2026-12-29T08:22:56.278540+00:00",
+        "until": "2026-12-30T08:22:56.278540+00:00",
         "pauses": {
           "state": "MEASURED",
           "seconds": {
-            "RECONNECT": 15,
-            "BUDGET": 56086
+            "RECONNECT": 5,
+            "BUDGET": 54153
           },
           "longest_seconds": 3305,
           "outcomes": {
-            "SESSION_BYTES": 32,
-            "DISCONNECTED": 5,
-            "IDLE": 11
+            "SESSION_BYTES": 33,
+            "IDLE": 13,
+            "DISCONNECTED": 3
           }
         },
         "limits": {
@@ -7188,7 +8373,7 @@
           "rows": {
             "PACED": {
               "pauses": 23,
-              "seconds": 53986.0
+              "seconds": 52053.0
             },
             "REST_BELOW_ONE_CONNECTION": {
               "pauses": 1,
@@ -7197,39 +8382,39 @@
           }
         },
         "markets": {
-          "registered": 77552,
-          "observed": 571,
-          "share_of_registered": 0.0074,
-          "new": 470,
-          "known": 101,
-          "watched_before": 23,
-          "watched_again": 225,
+          "registered": 75521,
+          "observed": 608,
+          "share_of_registered": 0.0081,
+          "new": 503,
+          "known": 105,
+          "watched_before": 28,
+          "watched_again": 238,
           "by_class": {
-            "NEW": 463,
-            "YOUNG": 46,
-            "OLDER": 62
+            "NEW": 489,
+            "YOUNG": 53,
+            "OLDER": 66
           }
         },
         "parallel": {
-          "0": 57716.5,
-          "1": 1596.6,
-          "2": 1415.2,
-          "3": 7806.8,
-          "4": 17864.8
+          "0": 55938.6,
+          "1": 1880.2,
+          "2": 1751.2,
+          "3": 8511.8,
+          "4": 18318.1
         },
         "candidates": {
           "rows": {
             "all": {
-              "signals": 318,
-              "markets": 88,
-              "per_1000": 161.59,
-              "markets_per_1000": 44.72
+              "signals": 324,
+              "markets": 90,
+              "per_1000": 161.98,
+              "markets_per_1000": 44.99
             },
             "complete": {
               "signals": 3,
               "markets": 2,
-              "per_1000": 1.52,
-              "markets_per_1000": 1.02
+              "per_1000": 1.5,
+              "markets_per_1000": 1.0
             },
             "complete_in_time": {
               "signals": 0,
@@ -7238,16 +8423,16 @@
               "markets_per_1000": 0.0
             },
             "decided_in_time": {
-              "signals": 79,
+              "signals": 71,
               "markets": 63,
-              "per_1000": 40.14,
-              "markets_per_1000": 32.01
+              "per_1000": 35.49,
+              "markets_per_1000": 31.5
             },
             "refused_with_every_answer": {
               "signals": 3,
               "markets": 2,
-              "per_1000": 1.52,
-              "markets_per_1000": 1.02
+              "per_1000": 1.5,
+              "markets_per_1000": 1.0
             },
             "qualified": {
               "signals": 0,
@@ -7256,28 +8441,29 @@
               "markets_per_1000": 0.0
             },
             "safety_in_time": {
-              "signals": 14,
-              "markets": 10,
-              "per_1000": 7.11,
-              "markets_per_1000": 5.08
+              "signals": 9,
+              "markets": 9,
+              "per_1000": 4.5,
+              "markets_per_1000": 4.5
             }
           },
-          "late_share": 0.7296,
-          "reconstructed_share": 0.5023
+          "late_share": 0.7346,
+          "open_share": 0.0401,
+          "reconstructed_share": 0.4977
         },
         "per_credit": {
-          "market_minutes": 0.8412,
-          "windows_300": 0.0081,
+          "market_minutes": 0.8681,
+          "windows_300": 0.008,
           "windows_600": 0.0015,
           "windows_3600": 0.0,
-          "new_wallets": 0.4568,
-          "usable_trades": 1.1367
+          "new_wallets": 0.4599,
+          "usable_trades": 1.1538
         },
         "credits": {
-          "reserved": 1968.0,
-          "in_window": 1968.0,
+          "reserved": 2009.0,
+          "in_window": 2000.29,
           "billed": null,
-          "reserved_ended_by_silence": 451.0
+          "reserved_ended_by_silence": 533.0
         }
       },
       "windows": {
@@ -7292,16 +8478,16 @@
           "UNKNOWN": "Vollständigkeit unbekannt"
         },
         "markets": {
-          "30": 1123,
-          "60": 1042,
-          "120": 770,
+          "30": 1116,
+          "60": 1039,
+          "120": 767,
           "300": 31,
           "600": 7,
           "900": 2,
           "1800": 0,
           "3600": 0
         },
-        "markets_seen": 1210,
+        "markets_seen": 1203,
         "operated": {
           "state": "MEASURED",
           "strategies": {
@@ -7310,28 +8496,28 @@
               "lengths": {
                 "60": {
                   "ever_in_the_market": 365,
-                  "before_the_signal": 81,
-                  "PROVABLE_AT_DECISION": 81,
+                  "before_the_signal": 88,
+                  "PROVABLE_AT_DECISION": 88,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 21,
+                  "TECHNICAL_BREAK": 29,
                   "BUDGET_PAUSE": 3,
-                  "WATCH_BEGAN_LATER": 230,
+                  "WATCH_BEGAN_LATER": 222,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 5,
-                  "UNKNOWN": 248,
-                  "chain": 69,
+                  "UNKNOWN": 241,
+                  "chain": 76,
                   "watch": 81,
                   "watch_only": 12,
-                  "in_validity": 78
+                  "in_validity": 85
                 },
                 "300": {
                   "ever_in_the_market": 33,
                   "before_the_signal": 7,
                   "PROVABLE_AT_DECISION": 7,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 58,
+                  "TECHNICAL_BREAK": 71,
                   "BUDGET_PAUSE": 4,
-                  "WATCH_BEGAN_LATER": 266,
+                  "WATCH_BEGAN_LATER": 253,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 4,
                   "UNKNOWN": 249,
@@ -7345,9 +8531,9 @@
                   "before_the_signal": 3,
                   "PROVABLE_AT_DECISION": 3,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 66,
+                  "TECHNICAL_BREAK": 81,
                   "BUDGET_PAUSE": 4,
-                  "WATCH_BEGAN_LATER": 260,
+                  "WATCH_BEGAN_LATER": 245,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 4,
                   "UNKNOWN": 251,
@@ -7361,9 +8547,9 @@
                   "before_the_signal": 0,
                   "PROVABLE_AT_DECISION": 0,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 63,
+                  "TECHNICAL_BREAK": 80,
                   "BUDGET_PAUSE": 8,
-                  "WATCH_BEGAN_LATER": 241,
+                  "WATCH_BEGAN_LATER": 224,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 0,
                   "UNKNOWN": 276,
@@ -7375,16 +8561,16 @@
               }
             },
             "B": {
-              "signals": 250,
+              "signals": 255,
               "lengths": {
                 "60": {
-                  "ever_in_the_market": 171,
+                  "ever_in_the_market": 175,
                   "before_the_signal": 31,
                   "PROVABLE_AT_DECISION": 31,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 21,
+                  "TECHNICAL_BREAK": 28,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 118,
+                  "WATCH_BEGAN_LATER": 116,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 5,
                   "UNKNOWN": 74,
@@ -7398,9 +8584,9 @@
                   "before_the_signal": 9,
                   "PROVABLE_AT_DECISION": 9,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 34,
+                  "TECHNICAL_BREAK": 43,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 127,
+                  "WATCH_BEGAN_LATER": 123,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 5,
                   "UNKNOWN": 74,
@@ -7414,9 +8600,9 @@
                   "before_the_signal": 2,
                   "PROVABLE_AT_DECISION": 2,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 36,
+                  "TECHNICAL_BREAK": 45,
                   "BUDGET_PAUSE": 2,
-                  "WATCH_BEGAN_LATER": 131,
+                  "WATCH_BEGAN_LATER": 127,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 4,
                   "UNKNOWN": 75,
@@ -7430,9 +8616,9 @@
                   "before_the_signal": 0,
                   "PROVABLE_AT_DECISION": 0,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 33,
+                  "TECHNICAL_BREAK": 42,
                   "BUDGET_PAUSE": 6,
-                  "WATCH_BEGAN_LATER": 123,
+                  "WATCH_BEGAN_LATER": 119,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 0,
                   "UNKNOWN": 88,
@@ -7444,68 +8630,68 @@
               }
             },
             "C": {
-              "signals": 92,
+              "signals": 93,
               "lengths": {
                 "60": {
-                  "ever_in_the_market": 70,
-                  "before_the_signal": 37,
-                  "PROVABLE_AT_DECISION": 37,
+                  "ever_in_the_market": 71,
+                  "before_the_signal": 40,
+                  "PROVABLE_AT_DECISION": 40,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 2,
+                  "TECHNICAL_BREAK": 3,
                   "BUDGET_PAUSE": 0,
                   "WATCH_BEGAN_LATER": 29,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 1,
-                  "UNKNOWN": 23,
-                  "chain": 34,
+                  "UNKNOWN": 20,
+                  "chain": 37,
                   "watch": 37,
                   "watch_only": 3,
-                  "in_validity": 34
+                  "in_validity": 36
                 },
                 "300": {
                   "ever_in_the_market": 21,
-                  "before_the_signal": 6,
-                  "PROVABLE_AT_DECISION": 6,
+                  "before_the_signal": 7,
+                  "PROVABLE_AT_DECISION": 7,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 3,
+                  "TECHNICAL_BREAK": 5,
                   "BUDGET_PAUSE": 0,
-                  "WATCH_BEGAN_LATER": 58,
+                  "WATCH_BEGAN_LATER": 57,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 1,
-                  "UNKNOWN": 24,
-                  "chain": 6,
+                  "UNKNOWN": 23,
+                  "chain": 7,
                   "watch": 6,
                   "watch_only": 0,
                   "in_validity": 6
                 },
                 "600": {
                   "ever_in_the_market": 12,
-                  "before_the_signal": 3,
-                  "PROVABLE_AT_DECISION": 3,
+                  "before_the_signal": 4,
+                  "PROVABLE_AT_DECISION": 4,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 6,
+                  "TECHNICAL_BREAK": 8,
                   "BUDGET_PAUSE": 0,
-                  "WATCH_BEGAN_LATER": 58,
+                  "WATCH_BEGAN_LATER": 57,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 1,
-                  "UNKNOWN": 24,
-                  "chain": 3,
+                  "UNKNOWN": 23,
+                  "chain": 4,
                   "watch": 3,
                   "watch_only": 0,
                   "in_validity": 3
                 },
                 "3600": {
                   "ever_in_the_market": 0,
-                  "before_the_signal": 0,
-                  "PROVABLE_AT_DECISION": 0,
+                  "before_the_signal": 1,
+                  "PROVABLE_AT_DECISION": 1,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 8,
+                  "TECHNICAL_BREAK": 11,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 57,
+                  "WATCH_BEGAN_LATER": 55,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 0,
-                  "UNKNOWN": 26,
-                  "chain": 0,
+                  "UNKNOWN": 25,
+                  "chain": 1,
                   "watch": 0,
                   "watch_only": 0,
                   "in_validity": 0
@@ -7513,34 +8699,34 @@
               }
             },
             "D": {
-              "signals": 265,
+              "signals": 270,
               "lengths": {
                 "60": {
-                  "ever_in_the_market": 182,
-                  "before_the_signal": 39,
-                  "PROVABLE_AT_DECISION": 37,
+                  "ever_in_the_market": 185,
+                  "before_the_signal": 40,
+                  "PROVABLE_AT_DECISION": 38,
                   "PROVEN_ONLY_LATER": 2,
-                  "TECHNICAL_BREAK": 17,
+                  "TECHNICAL_BREAK": 24,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 124,
+                  "WATCH_BEGAN_LATER": 121,
                   "ENDED_BY_RULE": 0,
-                  "NOT_OBSERVED": 6,
-                  "UNKNOWN": 78,
-                  "chain": 29,
+                  "NOT_OBSERVED": 7,
+                  "UNKNOWN": 77,
+                  "chain": 30,
                   "watch": 39,
                   "watch_only": 10,
-                  "in_validity": 37
+                  "in_validity": 38
                 },
                 "300": {
                   "ever_in_the_market": 28,
                   "before_the_signal": 2,
                   "PROVABLE_AT_DECISION": 2,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 36,
+                  "TECHNICAL_BREAK": 45,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 142,
+                  "WATCH_BEGAN_LATER": 137,
                   "ENDED_BY_RULE": 0,
-                  "NOT_OBSERVED": 6,
+                  "NOT_OBSERVED": 7,
                   "UNKNOWN": 78,
                   "chain": 1,
                   "watch": 2,
@@ -7552,11 +8738,11 @@
                   "before_the_signal": 1,
                   "PROVABLE_AT_DECISION": 1,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 39,
+                  "TECHNICAL_BREAK": 48,
                   "BUDGET_PAUSE": 3,
-                  "WATCH_BEGAN_LATER": 139,
+                  "WATCH_BEGAN_LATER": 134,
                   "ENDED_BY_RULE": 0,
-                  "NOT_OBSERVED": 4,
+                  "NOT_OBSERVED": 5,
                   "UNKNOWN": 79,
                   "chain": 1,
                   "watch": 1,
@@ -7568,9 +8754,9 @@
                   "before_the_signal": 0,
                   "PROVABLE_AT_DECISION": 0,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 37,
-                  "BUDGET_PAUSE": 7,
-                  "WATCH_BEGAN_LATER": 130,
+                  "TECHNICAL_BREAK": 46,
+                  "BUDGET_PAUSE": 8,
+                  "WATCH_BEGAN_LATER": 125,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 0,
                   "UNKNOWN": 91,
@@ -7594,9 +8780,9 @@
                   "before_the_signal": 74,
                   "PROVABLE_AT_DECISION": 62,
                   "PROVEN_ONLY_LATER": 12,
-                  "TECHNICAL_BREAK": 12,
+                  "TECHNICAL_BREAK": 20,
                   "BUDGET_PAUSE": 3,
-                  "WATCH_BEGAN_LATER": 218,
+                  "WATCH_BEGAN_LATER": 210,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 5,
                   "UNKNOWN": 0,
@@ -7610,9 +8796,9 @@
                   "before_the_signal": 7,
                   "PROVABLE_AT_DECISION": 7,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 44,
+                  "TECHNICAL_BREAK": 57,
                   "BUDGET_PAUSE": 4,
-                  "WATCH_BEGAN_LATER": 252,
+                  "WATCH_BEGAN_LATER": 239,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 4,
                   "UNKNOWN": 1,
@@ -7626,9 +8812,9 @@
                   "before_the_signal": 3,
                   "PROVABLE_AT_DECISION": 3,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 50,
+                  "TECHNICAL_BREAK": 65,
                   "BUDGET_PAUSE": 4,
-                  "WATCH_BEGAN_LATER": 248,
+                  "WATCH_BEGAN_LATER": 233,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 4,
                   "UNKNOWN": 3,
@@ -7642,9 +8828,9 @@
                   "before_the_signal": 0,
                   "PROVABLE_AT_DECISION": 0,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 49,
+                  "TECHNICAL_BREAK": 66,
                   "BUDGET_PAUSE": 8,
-                  "WATCH_BEGAN_LATER": 230,
+                  "WATCH_BEGAN_LATER": 213,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 0,
                   "UNKNOWN": 25,
@@ -7663,9 +8849,9 @@
                   "before_the_signal": 33,
                   "PROVABLE_AT_DECISION": 24,
                   "PROVEN_ONLY_LATER": 9,
-                  "TECHNICAL_BREAK": 10,
+                  "TECHNICAL_BREAK": 13,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 118,
+                  "WATCH_BEGAN_LATER": 115,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 2,
                   "UNKNOWN": 0,
@@ -7679,9 +8865,9 @@
                   "before_the_signal": 9,
                   "PROVABLE_AT_DECISION": 8,
                   "PROVEN_ONLY_LATER": 1,
-                  "TECHNICAL_BREAK": 23,
+                  "TECHNICAL_BREAK": 28,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 129,
+                  "WATCH_BEGAN_LATER": 124,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 2,
                   "UNKNOWN": 0,
@@ -7695,9 +8881,9 @@
                   "before_the_signal": 2,
                   "PROVABLE_AT_DECISION": 2,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 25,
+                  "TECHNICAL_BREAK": 30,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 133,
+                  "WATCH_BEGAN_LATER": 128,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 2,
                   "UNKNOWN": 1,
@@ -7711,9 +8897,9 @@
                   "before_the_signal": 0,
                   "PROVABLE_AT_DECISION": 0,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 25,
+                  "TECHNICAL_BREAK": 31,
                   "BUDGET_PAUSE": 3,
-                  "WATCH_BEGAN_LATER": 125,
+                  "WATCH_BEGAN_LATER": 119,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 0,
                   "UNKNOWN": 11,
@@ -7748,9 +8934,9 @@
                   "before_the_signal": 6,
                   "PROVABLE_AT_DECISION": 6,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 2,
+                  "TECHNICAL_BREAK": 3,
                   "BUDGET_PAUSE": 0,
-                  "WATCH_BEGAN_LATER": 58,
+                  "WATCH_BEGAN_LATER": 57,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 1,
                   "UNKNOWN": 1,
@@ -7764,9 +8950,9 @@
                   "before_the_signal": 3,
                   "PROVABLE_AT_DECISION": 3,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 5,
+                  "TECHNICAL_BREAK": 6,
                   "BUDGET_PAUSE": 0,
-                  "WATCH_BEGAN_LATER": 58,
+                  "WATCH_BEGAN_LATER": 57,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 1,
                   "UNKNOWN": 1,
@@ -7780,9 +8966,9 @@
                   "before_the_signal": 0,
                   "PROVABLE_AT_DECISION": 0,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 7,
+                  "TECHNICAL_BREAK": 9,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 57,
+                  "WATCH_BEGAN_LATER": 55,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 0,
                   "UNKNOWN": 3,
@@ -7801,9 +8987,9 @@
                   "before_the_signal": 38,
                   "PROVABLE_AT_DECISION": 29,
                   "PROVEN_ONLY_LATER": 9,
-                  "TECHNICAL_BREAK": 10,
+                  "TECHNICAL_BREAK": 13,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 118,
+                  "WATCH_BEGAN_LATER": 115,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 2,
                   "UNKNOWN": 0,
@@ -7817,9 +9003,9 @@
                   "before_the_signal": 2,
                   "PROVABLE_AT_DECISION": 1,
                   "PROVEN_ONLY_LATER": 1,
-                  "TECHNICAL_BREAK": 23,
+                  "TECHNICAL_BREAK": 28,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 141,
+                  "WATCH_BEGAN_LATER": 136,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 2,
                   "UNKNOWN": 0,
@@ -7833,9 +9019,9 @@
                   "before_the_signal": 1,
                   "PROVABLE_AT_DECISION": 1,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 25,
+                  "TECHNICAL_BREAK": 30,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 139,
+                  "WATCH_BEGAN_LATER": 134,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 2,
                   "UNKNOWN": 1,
@@ -7849,9 +9035,9 @@
                   "before_the_signal": 0,
                   "PROVABLE_AT_DECISION": 0,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 25,
+                  "TECHNICAL_BREAK": 30,
                   "BUDGET_PAUSE": 3,
-                  "WATCH_BEGAN_LATER": 130,
+                  "WATCH_BEGAN_LATER": 125,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 0,
                   "UNKNOWN": 11,
@@ -7875,9 +9061,9 @@
                   "before_the_signal": 74,
                   "PROVABLE_AT_DECISION": 65,
                   "PROVEN_ONLY_LATER": 9,
-                  "TECHNICAL_BREAK": 12,
+                  "TECHNICAL_BREAK": 20,
                   "BUDGET_PAUSE": 3,
-                  "WATCH_BEGAN_LATER": 218,
+                  "WATCH_BEGAN_LATER": 210,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 5,
                   "UNKNOWN": 0,
@@ -7891,9 +9077,9 @@
                   "before_the_signal": 7,
                   "PROVABLE_AT_DECISION": 7,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 44,
+                  "TECHNICAL_BREAK": 57,
                   "BUDGET_PAUSE": 4,
-                  "WATCH_BEGAN_LATER": 252,
+                  "WATCH_BEGAN_LATER": 239,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 4,
                   "UNKNOWN": 1,
@@ -7907,9 +9093,9 @@
                   "before_the_signal": 3,
                   "PROVABLE_AT_DECISION": 3,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 50,
+                  "TECHNICAL_BREAK": 65,
                   "BUDGET_PAUSE": 4,
-                  "WATCH_BEGAN_LATER": 248,
+                  "WATCH_BEGAN_LATER": 233,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 4,
                   "UNKNOWN": 3,
@@ -7923,9 +9109,9 @@
                   "before_the_signal": 0,
                   "PROVABLE_AT_DECISION": 0,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 49,
+                  "TECHNICAL_BREAK": 66,
                   "BUDGET_PAUSE": 8,
-                  "WATCH_BEGAN_LATER": 230,
+                  "WATCH_BEGAN_LATER": 213,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 0,
                   "UNKNOWN": 25,
@@ -7944,9 +9130,9 @@
                   "before_the_signal": 33,
                   "PROVABLE_AT_DECISION": 27,
                   "PROVEN_ONLY_LATER": 6,
-                  "TECHNICAL_BREAK": 10,
+                  "TECHNICAL_BREAK": 13,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 118,
+                  "WATCH_BEGAN_LATER": 115,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 2,
                   "UNKNOWN": 0,
@@ -7960,9 +9146,9 @@
                   "before_the_signal": 9,
                   "PROVABLE_AT_DECISION": 8,
                   "PROVEN_ONLY_LATER": 1,
-                  "TECHNICAL_BREAK": 23,
+                  "TECHNICAL_BREAK": 28,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 129,
+                  "WATCH_BEGAN_LATER": 124,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 2,
                   "UNKNOWN": 0,
@@ -7976,9 +9162,9 @@
                   "before_the_signal": 2,
                   "PROVABLE_AT_DECISION": 2,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 25,
+                  "TECHNICAL_BREAK": 30,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 133,
+                  "WATCH_BEGAN_LATER": 128,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 2,
                   "UNKNOWN": 1,
@@ -7992,9 +9178,9 @@
                   "before_the_signal": 0,
                   "PROVABLE_AT_DECISION": 0,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 25,
+                  "TECHNICAL_BREAK": 31,
                   "BUDGET_PAUSE": 3,
-                  "WATCH_BEGAN_LATER": 125,
+                  "WATCH_BEGAN_LATER": 119,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 0,
                   "UNKNOWN": 11,
@@ -8029,9 +9215,9 @@
                   "before_the_signal": 6,
                   "PROVABLE_AT_DECISION": 6,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 2,
+                  "TECHNICAL_BREAK": 3,
                   "BUDGET_PAUSE": 0,
-                  "WATCH_BEGAN_LATER": 58,
+                  "WATCH_BEGAN_LATER": 57,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 1,
                   "UNKNOWN": 1,
@@ -8045,9 +9231,9 @@
                   "before_the_signal": 3,
                   "PROVABLE_AT_DECISION": 3,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 5,
+                  "TECHNICAL_BREAK": 6,
                   "BUDGET_PAUSE": 0,
-                  "WATCH_BEGAN_LATER": 58,
+                  "WATCH_BEGAN_LATER": 57,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 1,
                   "UNKNOWN": 1,
@@ -8061,9 +9247,9 @@
                   "before_the_signal": 0,
                   "PROVABLE_AT_DECISION": 0,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 7,
+                  "TECHNICAL_BREAK": 9,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 57,
+                  "WATCH_BEGAN_LATER": 55,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 0,
                   "UNKNOWN": 3,
@@ -8082,9 +9268,9 @@
                   "before_the_signal": 38,
                   "PROVABLE_AT_DECISION": 32,
                   "PROVEN_ONLY_LATER": 6,
-                  "TECHNICAL_BREAK": 10,
+                  "TECHNICAL_BREAK": 13,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 118,
+                  "WATCH_BEGAN_LATER": 115,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 2,
                   "UNKNOWN": 0,
@@ -8098,9 +9284,9 @@
                   "before_the_signal": 2,
                   "PROVABLE_AT_DECISION": 1,
                   "PROVEN_ONLY_LATER": 1,
-                  "TECHNICAL_BREAK": 23,
+                  "TECHNICAL_BREAK": 28,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 141,
+                  "WATCH_BEGAN_LATER": 136,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 2,
                   "UNKNOWN": 0,
@@ -8114,9 +9300,9 @@
                   "before_the_signal": 1,
                   "PROVABLE_AT_DECISION": 1,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 25,
+                  "TECHNICAL_BREAK": 30,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 139,
+                  "WATCH_BEGAN_LATER": 134,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 2,
                   "UNKNOWN": 1,
@@ -8130,9 +9316,9 @@
                   "before_the_signal": 0,
                   "PROVABLE_AT_DECISION": 0,
                   "PROVEN_ONLY_LATER": 0,
-                  "TECHNICAL_BREAK": 25,
+                  "TECHNICAL_BREAK": 30,
                   "BUDGET_PAUSE": 3,
-                  "WATCH_BEGAN_LATER": 130,
+                  "WATCH_BEGAN_LATER": 125,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 0,
                   "UNKNOWN": 11,
@@ -8171,26 +9357,71 @@
               "class": "LIVE",
               "signals": 119,
               "within": {
-                "5": 0.0084,
-                "10": 0.0084,
-                "15": 0.0084,
-                "30": 0.042,
-                "60": 0.0588,
-                "120": 0.1261,
-                "validity": 0.1261
+                "5": 0.0,
+                "10": 0.0,
+                "15": 0.0,
+                "30": 0.0,
+                "60": 0.0,
+                "120": 0.0588,
+                "validity": 0.0588
               },
               "total": {
                 "n": 119,
-                "min": 4.4,
-                "p50": 436.5,
-                "p75": 768.5,
-                "p90": 870.5,
-                "p95": 922.8,
-                "p99": 28034.4,
-                "max": 46886.4,
+                "min": 65.5,
+                "p50": 583.9,
+                "p75": 886.2,
+                "p90": 1067.5,
+                "p95": 3064.3,
+                "p99": 28115.9,
+                "max": 46967.9,
                 "unknown_share": 0.0
               },
-              "steps": {}
+              "steps": {
+                "T0-T1": {
+                  "p50": 1.0,
+                  "unknown_share": 0.0
+                },
+                "T1-T2": {
+                  "p50": 1.3,
+                  "unknown_share": 0.0
+                },
+                "T2-T3": {
+                  "p50": 0.5,
+                  "unknown_share": 0.0
+                },
+                "T3-T4": {
+                  "p50": 435.1,
+                  "unknown_share": 0.0
+                },
+                "T4-T5": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T5-T6": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T6-T7": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T7-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T0-T6": {
+                  "p50": 583.9,
+                  "unknown_share": 0.0
+                },
+                "T1-T6": {
+                  "p50": 582.9,
+                  "unknown_share": 0.0
+                },
+                "T0-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                }
+              }
             },
             {
               "strategy": "A",
@@ -8207,16 +9438,61 @@
               },
               "total": {
                 "n": 47,
-                "min": 63527.4,
-                "p50": 723195.3,
-                "p75": 730031.2,
-                "p90": 748257.4,
-                "p95": 753077.4,
-                "p99": 764610.7,
-                "max": 764610.7,
+                "min": 63608.9,
+                "p50": 723344.6,
+                "p75": 730161.5,
+                "p90": 748338.9,
+                "p95": 753158.9,
+                "p99": 764684.4,
+                "max": 764684.4,
                 "unknown_share": 0.0
               },
-              "steps": {}
+              "steps": {
+                "T0-T1": {
+                  "p50": 721723.5,
+                  "unknown_share": 0.0
+                },
+                "T1-T2": {
+                  "p50": -604557.1,
+                  "unknown_share": 0.0
+                },
+                "T2-T3": {
+                  "p50": 0.5,
+                  "unknown_share": 0.0
+                },
+                "T3-T4": {
+                  "p50": 604727.0,
+                  "unknown_share": 0.0
+                },
+                "T4-T5": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T5-T6": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T6-T7": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T7-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T0-T6": {
+                  "p50": 723344.6,
+                  "unknown_share": 0.0
+                },
+                "T1-T6": {
+                  "p50": 327.1,
+                  "unknown_share": 0.0
+                },
+                "T0-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                }
+              }
             },
             {
               "strategy": "B",
@@ -8226,28 +9502,73 @@
                 "5": 0.0,
                 "10": 0.0,
                 "15": 0.0,
-                "30": 0.0167,
-                "60": 0.0333,
-                "120": 0.0667,
-                "validity": 0.0667
+                "30": 0.0,
+                "60": 0.0,
+                "120": 0.0167,
+                "validity": 0.0167
               },
               "total": {
                 "n": 60,
-                "min": 16.4,
-                "p50": 440.9,
-                "p75": 692.7,
-                "p90": 838.3,
-                "p95": 861.0,
-                "p99": 938.1,
-                "max": 938.1,
+                "min": 77.5,
+                "p50": 570.6,
+                "p75": 868.1,
+                "p90": 997.4,
+                "p95": 2007.0,
+                "p99": 3094.3,
+                "max": 3094.3,
                 "unknown_share": 0.0
               },
-              "steps": {}
+              "steps": {
+                "T0-T1": {
+                  "p50": 1.0,
+                  "unknown_share": 0.0
+                },
+                "T1-T2": {
+                  "p50": 1.2,
+                  "unknown_share": 0.0
+                },
+                "T2-T3": {
+                  "p50": 0.5,
+                  "unknown_share": 0.0
+                },
+                "T3-T4": {
+                  "p50": 438.7,
+                  "unknown_share": 0.0
+                },
+                "T4-T5": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T5-T6": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T6-T7": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T7-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T0-T6": {
+                  "p50": 570.6,
+                  "unknown_share": 0.0
+                },
+                "T1-T6": {
+                  "p50": 569.5,
+                  "unknown_share": 0.0
+                },
+                "T0-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                }
+              }
             },
             {
               "strategy": "B",
               "class": "RECONSTRUCTED",
-              "signals": 22,
+              "signals": 26,
               "within": {
                 "5": 0.0,
                 "10": 0.0,
@@ -8258,17 +9579,62 @@
                 "validity": 0.0
               },
               "total": {
-                "n": 22,
-                "min": 9736.6,
-                "p50": 219473.6,
-                "p75": 297326.7,
-                "p90": 310879.7,
-                "p95": 318953.7,
-                "p99": 754149.4,
-                "max": 754149.4,
+                "n": 26,
+                "min": 9807.3,
+                "p50": 155399.6,
+                "p75": 296528.9,
+                "p90": 310953.4,
+                "p95": 319027.4,
+                "p99": 754230.9,
+                "max": 754230.9,
                 "unknown_share": 0.0
               },
-              "steps": {}
+              "steps": {
+                "T0-T1": {
+                  "p50": 154952.7,
+                  "unknown_share": 0.0
+                },
+                "T1-T2": {
+                  "p50": -164423.3,
+                  "unknown_share": 0.0
+                },
+                "T2-T3": {
+                  "p50": 0.5,
+                  "unknown_share": 0.0
+                },
+                "T3-T4": {
+                  "p50": 155388.1,
+                  "unknown_share": 0.0
+                },
+                "T4-T5": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T5-T6": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T6-T7": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T7-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T0-T6": {
+                  "p50": 155399.6,
+                  "unknown_share": 0.0
+                },
+                "T1-T6": {
+                  "p50": 446.9,
+                  "unknown_share": 0.0
+                },
+                "T0-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                }
+              }
             },
             {
               "strategy": "C",
@@ -8279,27 +9645,72 @@
                 "10": 0.0,
                 "15": 0.0,
                 "30": 0.0,
-                "60": 0.0385,
-                "120": 0.1154,
-                "validity": 0.1154
+                "60": 0.0,
+                "120": 0.0385,
+                "validity": 0.0385
               },
               "total": {
                 "n": 26,
-                "min": 33.8,
-                "p50": 438.5,
-                "p75": 695.6,
-                "p90": 730.1,
-                "p95": 882.3,
-                "p99": 932.4,
-                "max": 932.4,
+                "min": 94.6,
+                "p50": 591.8,
+                "p75": 819.3,
+                "p90": 2008.0,
+                "p95": 2018.0,
+                "p99": 2983.3,
+                "max": 2983.3,
                 "unknown_share": 0.0
               },
-              "steps": {}
+              "steps": {
+                "T0-T1": {
+                  "p50": 1.0,
+                  "unknown_share": 0.0
+                },
+                "T1-T2": {
+                  "p50": 1.2,
+                  "unknown_share": 0.0
+                },
+                "T2-T3": {
+                  "p50": 0.5,
+                  "unknown_share": 0.0
+                },
+                "T3-T4": {
+                  "p50": 435.1,
+                  "unknown_share": 0.0
+                },
+                "T4-T5": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T5-T6": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T6-T7": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T7-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T0-T6": {
+                  "p50": 591.8,
+                  "unknown_share": 0.0
+                },
+                "T1-T6": {
+                  "p50": 590.4,
+                  "unknown_share": 0.0
+                },
+                "T0-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                }
+              }
             },
             {
               "strategy": "C",
               "class": "RECONSTRUCTED",
-              "signals": 2,
+              "signals": 3,
               "within": {
                 "5": 0.0,
                 "10": 0.0,
@@ -8310,48 +9721,138 @@
                 "validity": 0.0
               },
               "total": {
-                "n": 2,
-                "min": 49080.6,
-                "p50": 49080.6,
-                "p75": 719352.3,
-                "p90": 719352.3,
-                "p95": 719352.3,
-                "p99": 719352.3,
-                "max": 719352.3,
+                "n": 3,
+                "min": 49151.3,
+                "p50": 100949.6,
+                "p75": 719501.6,
+                "p90": 719501.6,
+                "p95": 719501.6,
+                "p99": 719501.6,
+                "max": 719501.6,
                 "unknown_share": 0.0
               },
-              "steps": {}
+              "steps": {
+                "T0-T1": {
+                  "p50": 100518.3,
+                  "unknown_share": 0.0
+                },
+                "T1-T2": {
+                  "p50": -100516.2,
+                  "unknown_share": 0.0
+                },
+                "T2-T3": {
+                  "p50": 0.5,
+                  "unknown_share": 0.0
+                },
+                "T3-T4": {
+                  "p50": 100937.9,
+                  "unknown_share": 0.0
+                },
+                "T4-T5": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T5-T6": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T6-T7": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T7-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T0-T6": {
+                  "p50": 100949.6,
+                  "unknown_share": 0.0
+                },
+                "T1-T6": {
+                  "p50": 538.3,
+                  "unknown_share": 0.0
+                },
+                "T0-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                }
+              }
             },
             {
               "strategy": "D",
               "class": "LIVE",
               "signals": 64,
               "within": {
-                "5": 0.0938,
-                "10": 0.2031,
-                "15": 0.2969,
-                "30": 0.5469,
-                "60": 0.9844,
-                "120": 1.0,
+                "5": 0.0,
+                "10": 0.0,
+                "15": 0.0,
+                "30": 0.0,
+                "60": 0.0,
+                "120": 0.4844,
                 "validity": 1.0
               },
               "total": {
                 "n": 64,
-                "min": 2.1,
-                "p50": 29.0,
-                "p75": 43.4,
-                "p90": 53.1,
-                "p95": 56.7,
-                "p99": 67.0,
-                "max": 67.0,
+                "min": 65.4,
+                "p50": 120.1,
+                "p75": 156.7,
+                "p90": 188.3,
+                "p95": 228.2,
+                "p99": 338.1,
+                "max": 338.1,
                 "unknown_share": 0.0
               },
-              "steps": {}
+              "steps": {
+                "T0-T1": {
+                  "p50": 1.0,
+                  "unknown_share": 0.0
+                },
+                "T1-T2": {
+                  "p50": 1.2,
+                  "unknown_share": 0.0
+                },
+                "T2-T3": {
+                  "p50": 0.5,
+                  "unknown_share": 0.0
+                },
+                "T3-T4": {
+                  "p50": 25.3,
+                  "unknown_share": 0.0
+                },
+                "T4-T5": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T5-T6": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T6-T7": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T7-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T0-T6": {
+                  "p50": 120.1,
+                  "unknown_share": 0.0
+                },
+                "T1-T6": {
+                  "p50": 119.0,
+                  "unknown_share": 0.0
+                },
+                "T0-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                }
+              }
             },
             {
               "strategy": "D",
               "class": "RECONSTRUCTED",
-              "signals": 35,
+              "signals": 40,
               "within": {
                 "5": 0.0,
                 "10": 0.0,
@@ -8362,17 +9863,62 @@
                 "validity": 0.0
               },
               "total": {
-                "n": 35,
-                "min": 9294.7,
-                "p50": 141406.7,
-                "p75": 295908.0,
-                "p90": 303014.0,
-                "p95": 316638.0,
-                "p99": 318364.9,
-                "max": 318364.9,
+                "n": 40,
+                "min": 9357.2,
+                "p50": 133034.2,
+                "p75": 290885.7,
+                "p90": 299283.7,
+                "p95": 309154.7,
+                "p99": 318490.6,
+                "max": 318490.6,
                 "unknown_share": 0.0
               },
-              "steps": {}
+              "steps": {
+                "T0-T1": {
+                  "p50": 132935.0,
+                  "unknown_share": 0.0
+                },
+                "T1-T2": {
+                  "p50": -141177.0,
+                  "unknown_share": 0.0
+                },
+                "T2-T3": {
+                  "p50": 0.5,
+                  "unknown_share": 0.0
+                },
+                "T3-T4": {
+                  "p50": 132969.8,
+                  "unknown_share": 0.0
+                },
+                "T4-T5": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T5-T6": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T6-T7": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T7-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T0-T6": {
+                  "p50": 133034.2,
+                  "unknown_share": 0.0
+                },
+                "T1-T6": {
+                  "p50": 92.2,
+                  "unknown_share": 0.0
+                },
+                "T0-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                }
+              }
             }
           ]
         },
@@ -8398,7 +9944,7 @@
             {
               "strategy": "A",
               "class": "LIVE",
-              "signals": 354,
+              "signals": 427,
               "within": {
                 "5": 1.0,
                 "10": 1.0,
@@ -8409,7 +9955,7 @@
                 "validity": 1.0
               },
               "total": {
-                "n": 354,
+                "n": 427,
                 "min": 1.7,
                 "p50": 3.2,
                 "p75": 3.7,
@@ -8419,12 +9965,57 @@
                 "max": 4.7,
                 "unknown_share": 0.0
               },
-              "steps": {}
+              "steps": {
+                "T0-T1": {
+                  "p50": 0.9,
+                  "unknown_share": 0.0
+                },
+                "T1-T2": {
+                  "p50": 1.2,
+                  "unknown_share": 0.0
+                },
+                "T2-T3": {
+                  "p50": 0.5,
+                  "unknown_share": 0.0
+                },
+                "T3-T4": {
+                  "p50": 0.4,
+                  "unknown_share": 0.0
+                },
+                "T4-T5": {
+                  "p50": 0.1,
+                  "unknown_share": 0.0
+                },
+                "T5-T6": {
+                  "p50": 0.0,
+                  "unknown_share": 0.0
+                },
+                "T6-T7": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T7-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T0-T6": {
+                  "p50": 3.2,
+                  "unknown_share": 0.0
+                },
+                "T1-T6": {
+                  "p50": 2.1,
+                  "unknown_share": 0.0
+                },
+                "T0-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                }
+              }
             },
             {
               "strategy": "B",
               "class": "LIVE",
-              "signals": 191,
+              "signals": 258,
               "within": {
                 "5": 1.0,
                 "10": 1.0,
@@ -8435,24 +10026,69 @@
                 "validity": 1.0
               },
               "total": {
-                "n": 191,
+                "n": 258,
                 "min": 1.2,
                 "p50": 3.2,
                 "p75": 3.7,
                 "p90": 4.2,
                 "p95": 4.2,
-                "p99": 4.2,
+                "p99": 4.7,
                 "max": 4.7,
                 "unknown_share": 0.0
               },
-              "steps": {}
+              "steps": {
+                "T0-T1": {
+                  "p50": 0.9,
+                  "unknown_share": 0.0
+                },
+                "T1-T2": {
+                  "p50": 1.1,
+                  "unknown_share": 0.0
+                },
+                "T2-T3": {
+                  "p50": 0.5,
+                  "unknown_share": 0.0
+                },
+                "T3-T4": {
+                  "p50": 0.4,
+                  "unknown_share": 0.0
+                },
+                "T4-T5": {
+                  "p50": 0.1,
+                  "unknown_share": 0.0
+                },
+                "T5-T6": {
+                  "p50": 0.0,
+                  "unknown_share": 0.0
+                },
+                "T6-T7": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T7-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T0-T6": {
+                  "p50": 3.2,
+                  "unknown_share": 0.0
+                },
+                "T1-T6": {
+                  "p50": 2.1,
+                  "unknown_share": 0.0
+                },
+                "T0-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                }
+              }
             },
             {
               "strategy": "C",
               "class": "LIVE",
-              "signals": 80,
+              "signals": 114,
               "within": {
-                "5": 0.9875,
+                "5": 0.9912,
                 "10": 1.0,
                 "15": 1.0,
                 "30": 1.0,
@@ -8461,22 +10097,67 @@
                 "validity": 1.0
               },
               "total": {
-                "n": 80,
+                "n": 114,
                 "min": 1.2,
                 "p50": 3.2,
                 "p75": 3.7,
                 "p90": 4.2,
                 "p95": 4.2,
-                "p99": 5.2,
+                "p99": 4.7,
                 "max": 5.2,
                 "unknown_share": 0.0
               },
-              "steps": {}
+              "steps": {
+                "T0-T1": {
+                  "p50": 1.0,
+                  "unknown_share": 0.0
+                },
+                "T1-T2": {
+                  "p50": 1.2,
+                  "unknown_share": 0.0
+                },
+                "T2-T3": {
+                  "p50": 0.5,
+                  "unknown_share": 0.0
+                },
+                "T3-T4": {
+                  "p50": 0.4,
+                  "unknown_share": 0.0
+                },
+                "T4-T5": {
+                  "p50": 0.1,
+                  "unknown_share": 0.0
+                },
+                "T5-T6": {
+                  "p50": 0.0,
+                  "unknown_share": 0.0
+                },
+                "T6-T7": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T7-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T0-T6": {
+                  "p50": 3.2,
+                  "unknown_share": 0.0
+                },
+                "T1-T6": {
+                  "p50": 2.2,
+                  "unknown_share": 0.0
+                },
+                "T0-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                }
+              }
             },
             {
               "strategy": "D",
               "class": "LIVE",
-              "signals": 196,
+              "signals": 262,
               "within": {
                 "5": 1.0,
                 "10": 1.0,
@@ -8487,17 +10168,62 @@
                 "validity": 1.0
               },
               "total": {
-                "n": 196,
+                "n": 262,
                 "min": 1.2,
                 "p50": 3.2,
                 "p75": 3.7,
                 "p90": 4.2,
                 "p95": 4.2,
-                "p99": 4.2,
+                "p99": 4.7,
                 "max": 4.7,
                 "unknown_share": 0.0
               },
-              "steps": {}
+              "steps": {
+                "T0-T1": {
+                  "p50": 0.9,
+                  "unknown_share": 0.0
+                },
+                "T1-T2": {
+                  "p50": 1.1,
+                  "unknown_share": 0.0
+                },
+                "T2-T3": {
+                  "p50": 0.5,
+                  "unknown_share": 0.0
+                },
+                "T3-T4": {
+                  "p50": 0.4,
+                  "unknown_share": 0.0
+                },
+                "T4-T5": {
+                  "p50": 0.1,
+                  "unknown_share": 0.0
+                },
+                "T5-T6": {
+                  "p50": 0.0,
+                  "unknown_share": 0.0
+                },
+                "T6-T7": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T7-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                },
+                "T0-T6": {
+                  "p50": 3.2,
+                  "unknown_share": 0.0
+                },
+                "T1-T6": {
+                  "p50": 2.1,
+                  "unknown_share": 0.0
+                },
+                "T0-T8": {
+                  "p50": null,
+                  "unknown_share": 1.0
+                }
+              }
             }
           ]
         }
@@ -8507,97 +10233,117 @@
           "ENTRY_AFTER_VALIDITY": "gespeichert, aber kein Einstieg mehr innerhalb der Gültigkeit",
           "EXPIRED": "vor Entscheidung oder Speicherung abgelaufen",
           "HINDSIGHT_ONLY": "nur rückblickend auswertbar",
+          "EVIDENCE_AFTER_DECISION": "ein Beleg entstand nachweislich erst nach der Entscheidung",
           "NO_PRICE": "kein belegter Marktzustand beim Einstieg",
-          "PRICE_NOT_CHECKED": "Kurs beim Einstieg nicht geprüft",
           "NO_SAFETY_PROOF": "kein gültiger Sicherheitsnachweis zur Entscheidung",
-          "MOMENT_MISSING": "ein nötiger Zeitpunkt fehlt"
+          "PRICE_NOT_CHECKED": "Kurs beim Einstieg nicht geprüft",
+          "PRICE_ORDER_OPEN": "Trades in derselben Sekunde wie der Einstieg, Reihenfolge offen",
+          "MOMENT_MISSING": "ein nötiger Zeitpunkt fehlt",
+          "MOMENTS_CONTRADICT": "Zeitpunkte widersprechen sich",
+          "ORDER_NOT_PROVEN": "nicht belegt, dass alle Belege vor der Entscheidung lesbar waren",
+          "END_WITHIN_BOUNDS": "Speicherung nur auf eine Spanne genau, das Ende liegt darin",
+          "ESTIMATE_ONLY": "nur unter einer Annahme über die Schreibdauer rechtzeitig"
         },
         "rows": {
           "OPERATED": {
             "A": {
-              "NO": 352,
-              "EXPIRED": 314,
-              "NO_SAFETY_PROOF": 321,
-              "YES": 2,
-              "HINDSIGHT_ONLY": 25,
+              "NO": 421,
+              "EXPIRED": 366,
+              "NO_SAFETY_PROOF": 390,
+              "HINDSIGHT_ONLY": 42,
+              "UNKNOWN": 2,
+              "END_WITHIN_BOUNDS": 4,
               "ENTRY_AFTER_VALIDITY": 6,
-              "NO_PRICE": 7
+              "NO_PRICE": 5
             },
             "B": {
-              "NO": 184,
-              "EXPIRED": 169,
-              "NO_SAFETY_PROOF": 166,
-              "HINDSIGHT_ONLY": 11,
-              "NO_PRICE": 2
+              "NO": 232,
+              "EXPIRED": 211,
+              "NO_SAFETY_PROOF": 214,
+              "HINDSIGHT_ONLY": 17,
+              "NO_PRICE": 1,
+              "END_WITHIN_BOUNDS": 3
             },
             "C": {
-              "NO": 79,
-              "EXPIRED": 74,
-              "NO_SAFETY_PROOF": 71,
-              "HINDSIGHT_ONLY": 3,
-              "NO_PRICE": 2,
-              "YES": 1
+              "NO": 113,
+              "EXPIRED": 100,
+              "NO_SAFETY_PROOF": 105,
+              "HINDSIGHT_ONLY": 11,
+              "END_WITHIN_BOUNDS": 3,
+              "UNKNOWN": 1
             },
             "D": {
-              "NO": 176,
-              "NO_PRICE": 28,
-              "NO_SAFETY_PROOF": 166,
-              "EXPIRED": 118,
-              "HINDSIGHT_ONLY": 2,
-              "YES": 8
+              "NO": 220,
+              "NO_PRICE": 32,
+              "NO_SAFETY_PROOF": 208,
+              "EXPIRED": 159,
+              "HINDSIGHT_ONLY": 3,
+              "ORDER_NOT_PROVEN": 4,
+              "UNKNOWN": 1,
+              "YES": 5,
+              "PRICE_NOT_CHECKED": 1
             }
           },
           "FAST": {
             "A": {
-              "NO": 321,
-              "NO_SAFETY_PROOF": 316,
-              "NO_PRICE": 251,
-              "YES": 33
+              "NO": 394,
+              "NO_SAFETY_PROOF": 389,
+              "NO_PRICE": 323,
+              "YES": 30,
+              "PRICE_ORDER_OPEN": 9,
+              "PRICE_NOT_CHECKED": 3,
+              "UNKNOWN": 3
             },
             "B": {
-              "NO": 169,
-              "NO_PRICE": 102,
-              "NO_SAFETY_PROOF": 169,
-              "YES": 22
+              "NO": 236,
+              "NO_PRICE": 161,
+              "NO_SAFETY_PROOF": 236,
+              "PRICE_ORDER_OPEN": 7,
+              "YES": 21,
+              "UNKNOWN": 1,
+              "PRICE_NOT_CHECKED": 1
             },
             "C": {
-              "NO": 71,
-              "NO_PRICE": 49,
-              "NO_SAFETY_PROOF": 71,
+              "NO": 105,
+              "NO_PRICE": 80,
+              "NO_SAFETY_PROOF": 105,
               "YES": 9
             },
             "D": {
-              "NO": 176,
-              "NO_PRICE": 105,
-              "NO_SAFETY_PROOF": 176,
-              "YES": 20
+              "NO": 242,
+              "NO_PRICE": 163,
+              "NO_SAFETY_PROOF": 242,
+              "PRICE_ORDER_OPEN": 8,
+              "YES": 19,
+              "PRICE_NOT_CHECKED": 1,
+              "UNKNOWN": 1
             }
           }
         },
         "operated": {
-          "all": 1546,
-          "compared": 802,
-          "left_out": 744
+          "all": 1557,
+          "compared": 995,
+          "left_out": 562
         }
       },
       "safety": {
         "operated": {
           "state": "MEASURED",
-          "signals": 1546,
+          "signals": 1557,
           "by_signal": {
-            "never": 1389,
+            "never": 1400,
             "before_and_valid": 98,
             "too_late": 6,
             "after_but_in_validity": 33,
             "expired": 20
           },
-          "readings": 88,
-          "markets": 84,
+          "readings": 85,
+          "markets": 81,
           "repeated": 4,
           "used_by_a_signal": 30,
           "without_a_verdict": 0,
           "verdicts": {
-            "PASS": 80,
+            "PASS": 77,
             "FAIL": 8
           }
         },
@@ -8608,11 +10354,11 @@
             "readings": 150,
             "credits": 300,
             "worst_day_credits": 100,
-            "signals": 170,
+            "signals": 209,
             "before": 63,
             "in_time": 96,
             "complete": 0,
-            "in_time_share": 0.5647,
+            "in_time_share": 0.4593,
             "per_1000_credits": 320.0,
             "without_a_signal": 112,
             "repeated": 6,
@@ -8625,21 +10371,21 @@
           {
             "order": "NEWEST_EVEN",
             "name": "dieselbe Reihenfolge, gleichmäßig über den Tag",
-            "readings": 121,
-            "credits": 242,
+            "readings": 119,
+            "credits": 238,
             "worst_day_credits": 100,
-            "signals": 170,
+            "signals": 209,
             "before": 47,
             "in_time": 70,
             "complete": 0,
-            "in_time_share": 0.4118,
-            "per_1000_credits": 289.3,
-            "without_a_signal": 92,
+            "in_time_share": 0.3349,
+            "per_1000_credits": 294.1,
+            "without_a_signal": 90,
             "repeated": 5,
             "by_tier": {
               "2": 39,
-              "4": 31,
-              "5": 51
+              "4": 30,
+              "5": 50
             }
           },
           {
@@ -8648,11 +10394,11 @@
             "readings": 150,
             "credits": 300,
             "worst_day_credits": 100,
-            "signals": 170,
+            "signals": 209,
             "before": 63,
             "in_time": 96,
             "complete": 0,
-            "in_time_share": 0.5647,
+            "in_time_share": 0.4593,
             "per_1000_credits": 320.0,
             "without_a_signal": 112,
             "repeated": 6,
@@ -8666,22 +10412,22 @@
           {
             "order": "PRIORITY_EVEN",
             "name": "nach Dringlichkeit, gleichmäßig; andere Märkte nur mit Überschuss",
-            "readings": 121,
-            "credits": 242,
+            "readings": 119,
+            "credits": 238,
             "worst_day_credits": 100,
-            "signals": 170,
+            "signals": 209,
             "before": 43,
             "in_time": 82,
             "complete": 0,
-            "in_time_share": 0.4824,
-            "per_1000_credits": 338.8,
-            "without_a_signal": 85,
+            "in_time_share": 0.3923,
+            "per_1000_credits": 344.5,
+            "without_a_signal": 83,
             "repeated": 3,
             "by_tier": {
               "1": 10,
-              "2": 58,
+              "2": 57,
               "3": 5,
-              "4": 40,
+              "4": 39,
               "5": 8
             }
           },
@@ -8691,11 +10437,11 @@
             "readings": 48,
             "credits": 96,
             "worst_day_credits": 42,
-            "signals": 170,
+            "signals": 209,
             "before": 18,
             "in_time": 96,
             "complete": 0,
-            "in_time_share": 0.5647,
+            "in_time_share": 0.4593,
             "per_1000_credits": 1000.0,
             "without_a_signal": 0,
             "repeated": 0,
@@ -8711,6 +10457,1152 @@
         "dollar_markets": 4,
         "pairs": 0
       }
-    }
+    },
+    "method": {
+      "available": true,
+      "at": "2026-12-30T08:22:56.278540+00:00",
+      "groups": [
+        {
+          "group": "G0",
+          "name": "alle aufgezeichneten oder gefundenen Kandidaten",
+          "side": "MIXED",
+          "signals": 1034,
+          "independent": 75,
+          "qualified": 0,
+          "executable": {
+            "yes": 0,
+            "no": 1034,
+            "unknown": 0
+          },
+          "exploratory": {
+            "yes": 35,
+            "no": 988,
+            "unknown": 11
+          }
+        },
+        {
+          "group": "G1",
+          "name": "bisherige Erkennung",
+          "side": "RUNNING",
+          "signals": 968,
+          "independent": 67,
+          "qualified": 0,
+          "executable": {
+            "yes": 0,
+            "no": 968,
+            "unknown": 0
+          },
+          "exploratory": {
+            "yes": 26,
+            "no": 932,
+            "unknown": 10
+          }
+        },
+        {
+          "group": "G2",
+          "name": "schnelle Erkennung",
+          "side": "FAST",
+          "signals": 988,
+          "independent": 77,
+          "qualified": 0,
+          "executable": {
+            "yes": 0,
+            "no": 988,
+            "unknown": 0
+          },
+          "exploratory": {
+            "yes": 271,
+            "no": 698,
+            "unknown": 19
+          }
+        },
+        {
+          "group": "G3",
+          "name": "identisch in beiden",
+          "side": "RUNNING",
+          "signals": 922,
+          "independent": 69,
+          "qualified": 0,
+          "executable": {
+            "yes": 0,
+            "no": 922,
+            "unknown": 0
+          },
+          "exploratory": {
+            "yes": 26,
+            "no": 886,
+            "unknown": 10
+          }
+        },
+        {
+          "group": "G3",
+          "name": "identisch in beiden",
+          "side": "FAST",
+          "signals": 922,
+          "independent": 69,
+          "qualified": 0,
+          "executable": {
+            "yes": 0,
+            "no": 922,
+            "unknown": 0
+          },
+          "exploratory": {
+            "yes": 262,
+            "no": 642,
+            "unknown": 18
+          }
+        },
+        {
+          "group": "G4",
+          "name": "nur bisherige Erkennung",
+          "side": "RUNNING",
+          "signals": 46,
+          "independent": 10,
+          "qualified": 0,
+          "executable": {
+            "yes": 0,
+            "no": 46,
+            "unknown": 0
+          },
+          "exploratory": {
+            "yes": 0,
+            "no": 46,
+            "unknown": 0
+          }
+        },
+        {
+          "group": "G5",
+          "name": "nur schnelle Erkennung",
+          "side": "FAST",
+          "signals": 66,
+          "independent": 17,
+          "qualified": 0,
+          "executable": {
+            "yes": 0,
+            "no": 66,
+            "unknown": 0
+          },
+          "exploratory": {
+            "yes": 9,
+            "no": 56,
+            "unknown": 1
+          }
+        },
+        {
+          "group": "G6",
+          "name": "identisch, jede Prüfung in beiden beantwortet",
+          "side": "RUNNING",
+          "signals": 7,
+          "independent": 6,
+          "qualified": 0,
+          "executable": {
+            "yes": 0,
+            "no": 7,
+            "unknown": 0
+          },
+          "exploratory": {
+            "yes": 0,
+            "no": 7,
+            "unknown": 0
+          }
+        },
+        {
+          "group": "G6",
+          "name": "identisch, jede Prüfung in beiden beantwortet",
+          "side": "FAST",
+          "signals": 7,
+          "independent": 6,
+          "qualified": 0,
+          "executable": {
+            "yes": 0,
+            "no": 7,
+            "unknown": 0
+          },
+          "exploratory": {
+            "yes": 7,
+            "no": 0,
+            "unknown": 0
+          }
+        },
+        {
+          "group": "G7",
+          "name": "identisch, Einstiegs- und Ausstiegspreis in beiden belegt",
+          "side": "RUNNING",
+          "signals": 77,
+          "independent": 17,
+          "qualified": 0,
+          "executable": {
+            "yes": 0,
+            "no": 77,
+            "unknown": 0
+          },
+          "exploratory": {
+            "yes": 26,
+            "no": 46,
+            "unknown": 5
+          }
+        },
+        {
+          "group": "G7",
+          "name": "identisch, Einstiegs- und Ausstiegspreis in beiden belegt",
+          "side": "FAST",
+          "signals": 77,
+          "independent": 17,
+          "qualified": 0,
+          "executable": {
+            "yes": 0,
+            "no": 77,
+            "unknown": 0
+          },
+          "exploratory": {
+            "yes": 75,
+            "no": 0,
+            "unknown": 2
+          }
+        }
+      ],
+      "decisions": {
+        "state": "MEASURED",
+        "rows": [
+          {
+            "strategy": "A",
+            "signals": 756,
+            "without_a_decision": 0,
+            "first_qualified": 0,
+            "ever_qualified": 0,
+            "qualified_in_time": 0,
+            "qualified_time_open": 0,
+            "qualified_only_later": 0,
+            "later_decisions": 361,
+            "with_later_decisions": 353,
+            "checks_changed_later": 8
+          },
+          {
+            "strategy": "B",
+            "signals": 327,
+            "without_a_decision": 0,
+            "first_qualified": 0,
+            "ever_qualified": 0,
+            "qualified_in_time": 0,
+            "qualified_time_open": 0,
+            "qualified_only_later": 0,
+            "later_decisions": 119,
+            "with_later_decisions": 113,
+            "checks_changed_later": 6
+          },
+          {
+            "strategy": "C",
+            "signals": 134,
+            "without_a_decision": 0,
+            "first_qualified": 0,
+            "ever_qualified": 0,
+            "qualified_in_time": 0,
+            "qualified_time_open": 0,
+            "qualified_only_later": 0,
+            "later_decisions": 33,
+            "with_later_decisions": 33,
+            "checks_changed_later": 0
+          },
+          {
+            "strategy": "D",
+            "signals": 340,
+            "without_a_decision": 0,
+            "first_qualified": 0,
+            "ever_qualified": 0,
+            "qualified_in_time": 0,
+            "qualified_time_open": 0,
+            "qualified_only_later": 0,
+            "later_decisions": 22,
+            "with_later_decisions": 22,
+            "checks_changed_later": 0
+          }
+        ]
+      },
+      "lookahead": {
+        "state": "MEASURED",
+        "kinds": {
+          "CONFIRMED": "der Beleg entstand nachweislich nach dem angegebenen Zeitpunkt",
+          "POSSIBLE": "Stempel davor, Verfügbarkeit davor nicht belegt",
+          "NO_PROOF": "kein Zeitpunkt des Belegs aufgezeichnet",
+          "IN_TIME": "belegt oder geschätzt davor lesbar"
+        },
+        "sources": {
+          "trade": "wi_trades: die Zeile des auslösenden Trades, gemessen am Beginn des Laufs",
+          "market": "mi_score_history: Bewertung, verfügbar mit dem Ende ihres Laufs",
+          "safety": "wi_market_security: Sicherheitsnachweis",
+          "watch": "wi_market_watches: Beobachtung, erst nach ihrem Ende gespeichert (Stunden, Schritte)",
+          "relation": "wi_relation_hints: Beziehung zwischen Wallets des Signals",
+          "creator": "wi_launches: Creator, ohne eigenen Zeitpunkt; letzte Änderung zählt"
+        },
+        "signals": 1207,
+        "strongest": {
+          "CONFIRMED": 118,
+          "POSSIBLE": 6,
+          "NO_PROOF": 213,
+          "IN_TIME": 870
+        },
+        "rows": [
+          {
+            "strategy": "A",
+            "source": "trade",
+            "signals": 491,
+            "used": 491,
+            "CONFIRMED": 0,
+            "POSSIBLE": 0,
+            "NO_PROOF": 0,
+            "IN_TIME": 491,
+            "there_when_judged": 491
+          },
+          {
+            "strategy": "A",
+            "source": "market",
+            "signals": 491,
+            "used": 77,
+            "CONFIRMED": 0,
+            "POSSIBLE": 2,
+            "NO_PROOF": 0,
+            "IN_TIME": 75,
+            "there_when_judged": 77
+          },
+          {
+            "strategy": "A",
+            "source": "safety",
+            "signals": 491,
+            "used": 45,
+            "CONFIRMED": 0,
+            "POSSIBLE": 0,
+            "NO_PROOF": 0,
+            "IN_TIME": 45,
+            "there_when_judged": 45
+          },
+          {
+            "strategy": "A",
+            "source": "relation",
+            "signals": 491,
+            "used": 134,
+            "CONFIRMED": 0,
+            "POSSIBLE": 0,
+            "NO_PROOF": 134,
+            "IN_TIME": 0,
+            "there_when_judged": 134
+          },
+          {
+            "strategy": "B",
+            "source": "trade",
+            "signals": 290,
+            "used": 290,
+            "CONFIRMED": 0,
+            "POSSIBLE": 0,
+            "NO_PROOF": 0,
+            "IN_TIME": 290,
+            "there_when_judged": 290
+          },
+          {
+            "strategy": "B",
+            "source": "market",
+            "signals": 290,
+            "used": 41,
+            "CONFIRMED": 0,
+            "POSSIBLE": 2,
+            "NO_PROOF": 0,
+            "IN_TIME": 39,
+            "there_when_judged": 41
+          },
+          {
+            "strategy": "B",
+            "source": "safety",
+            "signals": 290,
+            "used": 30,
+            "CONFIRMED": 0,
+            "POSSIBLE": 1,
+            "NO_PROOF": 0,
+            "IN_TIME": 29,
+            "there_when_judged": 30
+          },
+          {
+            "strategy": "B",
+            "source": "relation",
+            "signals": 290,
+            "used": 50,
+            "CONFIRMED": 0,
+            "POSSIBLE": 0,
+            "NO_PROOF": 50,
+            "IN_TIME": 0,
+            "there_when_judged": 50
+          },
+          {
+            "strategy": "C",
+            "source": "trade",
+            "signals": 118,
+            "used": 118,
+            "CONFIRMED": 0,
+            "POSSIBLE": 0,
+            "NO_PROOF": 0,
+            "IN_TIME": 118,
+            "there_when_judged": 118
+          },
+          {
+            "strategy": "C",
+            "source": "market",
+            "signals": 118,
+            "used": 20,
+            "CONFIRMED": 0,
+            "POSSIBLE": 0,
+            "NO_PROOF": 0,
+            "IN_TIME": 20,
+            "there_when_judged": 20
+          },
+          {
+            "strategy": "C",
+            "source": "safety",
+            "signals": 118,
+            "used": 14,
+            "CONFIRMED": 0,
+            "POSSIBLE": 0,
+            "NO_PROOF": 0,
+            "IN_TIME": 14,
+            "there_when_judged": 14
+          },
+          {
+            "strategy": "D",
+            "source": "trade",
+            "signals": 308,
+            "used": 308,
+            "CONFIRMED": 0,
+            "POSSIBLE": 4,
+            "NO_PROOF": 0,
+            "IN_TIME": 304,
+            "there_when_judged": 308
+          },
+          {
+            "strategy": "D",
+            "source": "market",
+            "signals": 308,
+            "used": 46,
+            "CONFIRMED": 0,
+            "POSSIBLE": 2,
+            "NO_PROOF": 0,
+            "IN_TIME": 44,
+            "there_when_judged": 46
+          },
+          {
+            "strategy": "D",
+            "source": "safety",
+            "signals": 308,
+            "used": 32,
+            "CONFIRMED": 0,
+            "POSSIBLE": 1,
+            "NO_PROOF": 0,
+            "IN_TIME": 31,
+            "there_when_judged": 32
+          },
+          {
+            "strategy": "D",
+            "source": "watch",
+            "signals": 308,
+            "used": 147,
+            "CONFIRMED": 118,
+            "POSSIBLE": 0,
+            "NO_PROOF": 0,
+            "IN_TIME": 29,
+            "there_when_judged": 147
+          },
+          {
+            "strategy": "D",
+            "source": "relation",
+            "signals": 308,
+            "used": 56,
+            "CONFIRMED": 0,
+            "POSSIBLE": 0,
+            "NO_PROOF": 56,
+            "IN_TIME": 0,
+            "there_when_judged": 56
+          }
+        ],
+        "note": "Angegeben ist der Empfang, geurteilt hat erst ein späterer Lauf. Ein unverändertes Urteil belegt keine Freiheit von Vorgriff: fast jedes Signal scheitert auch an anderen Prüfungen. Dafür steht die Gegenprobe mit einem Signal, das sonst alles besteht.",
+        "verdict_changed": 0,
+        "verdict_not_comparable": 0,
+        "checks_changed": 48,
+        "trigger_gone": 72
+      },
+      "obstacles": {
+        "OPERATED": {
+          "signals": 1207,
+          "ways": {
+            "FASTER_PROCESSING": "schnellere Verarbeitung",
+            "EXISTING_DATA": "vorhandene Daten und Abfragen, andere Reihenfolge",
+            "BETTER_OBSERVATION": "bessere Marktbeobachtung, möglicherweise",
+            "NEW_SOURCE": "nur mit zusätzlicher Quelle",
+            "MERITS": "fachlich zwingend, kein Mangel",
+            "NOT_REMOVABLE": "nicht behebbar: beim Empfang schon vorbei"
+          },
+          "rows": [
+            {
+              "obstacle": "SAFETY",
+              "name": "fehlende Sicherheitsprüfung",
+              "way": "EXISTING_DATA",
+              "affected": 1109,
+              "alone": 0,
+              "with_others": 1109,
+              "by_strategy": {
+                "A": 455,
+                "B": 266,
+                "C": 104,
+                "D": 284
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "CREATOR",
+              "name": "fehlende Creator-Informationen",
+              "way": "BETTER_OBSERVATION",
+              "affected": 987,
+              "alone": 0,
+              "with_others": 987,
+              "by_strategy": {
+                "A": 392,
+                "B": 244,
+                "C": 91,
+                "D": 260
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "REFUSED",
+              "name": "berechtigte fachliche Ablehnung",
+              "way": "MERITS",
+              "affected": 952,
+              "alone": 0,
+              "with_others": 952,
+              "by_strategy": {
+                "A": 341,
+                "B": 206,
+                "C": 97,
+                "D": 308
+              }
+            },
+            {
+              "obstacle": "PROCESSING",
+              "name": "rechtzeitig empfangen, zu spät verarbeitet",
+              "way": "FASTER_PROCESSING",
+              "affected": 888,
+              "alone": 0,
+              "with_others": 888,
+              "by_strategy": {
+                "A": 415,
+                "B": 214,
+                "C": 100,
+                "D": 159
+              },
+              "if_removed": {
+                "fully_checkable": 5,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "VENUE",
+              "name": "ungeeigneter Handelsplatz",
+              "way": "MERITS",
+              "affected": 580,
+              "alone": 0,
+              "with_others": 580,
+              "by_strategy": {
+                "A": 283,
+                "B": 110,
+                "C": 73,
+                "D": 114
+              }
+            },
+            {
+              "obstacle": "WINDOW_BEFORE",
+              "name": "fehlendes Beobachtungsfenster vor dem Signal",
+              "way": "BETTER_OBSERVATION",
+              "affected": 540,
+              "alone": 0,
+              "with_others": 540,
+              "by_strategy": {
+                "A": 218,
+                "B": 137,
+                "C": 37,
+                "D": 148
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "HISTORY",
+              "name": "Vorgeschichte der Wallets nicht bekannt",
+              "way": "EXISTING_DATA",
+              "affected": 427,
+              "alone": 0,
+              "with_others": 427,
+              "by_strategy": {
+                "A": 134,
+                "D": 293
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "DOLLAR",
+              "name": "unbekannter SOL/USD-Kurs",
+              "way": "NEW_SOURCE",
+              "affected": 308,
+              "alone": 0,
+              "with_others": 308,
+              "by_strategy": {
+                "D": 308
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "VOLUME_DAY",
+              "name": "fehlende 24-Stunden-Daten",
+              "way": "BETTER_OBSERVATION",
+              "affected": 308,
+              "alone": 0,
+              "with_others": 308,
+              "by_strategy": {
+                "D": 308
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "ENTRY_PRICE",
+              "name": "fehlender Preis beim Einstieg",
+              "way": "BETTER_OBSERVATION",
+              "affected": 250,
+              "alone": 0,
+              "with_others": 250,
+              "by_strategy": {
+                "A": 83,
+                "B": 74,
+                "C": 11,
+                "D": 82
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "VALIDITY",
+              "name": "schon beim Empfang zu spät",
+              "way": "NOT_REMOVABLE",
+              "affected": 239,
+              "alone": 0,
+              "with_others": 239,
+              "by_strategy": {
+                "A": 67,
+                "B": 72,
+                "C": 15,
+                "D": 85
+              }
+            },
+            {
+              "obstacle": "PRICE_OPEN",
+              "name": "Preis noch offen: Zeitraum nicht vorbei oder Trade in derselben Sekunde",
+              "way": "BETTER_OBSERVATION",
+              "affected": 44,
+              "alone": 0,
+              "with_others": 44,
+              "by_strategy": {
+                "A": 16,
+                "B": 14,
+                "C": 2,
+                "D": 12
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "EXIT_PRICE",
+              "name": "fehlender Preis beim Ausstieg",
+              "way": "BETTER_OBSERVATION",
+              "affected": 20,
+              "alone": 0,
+              "with_others": 20,
+              "by_strategy": {
+                "A": 6,
+                "B": 6,
+                "C": 1,
+                "D": 7
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "POOL_RESERVES",
+              "name": "fehlende Pool-Reserve oder Gebührenstufe",
+              "way": "BETTER_OBSERVATION",
+              "affected": 17,
+              "alone": 0,
+              "with_others": 17,
+              "by_strategy": {
+                "B": 1,
+                "C": 15,
+                "D": 1
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "STORING_OPEN",
+              "name": "rechtzeitig empfangen, Speicherung nur als Spanne oder Annahme bekannt",
+              "way": "FASTER_PROCESSING",
+              "affected": 10,
+              "alone": 0,
+              "with_others": 10,
+              "by_strategy": {
+                "A": 4,
+                "B": 3,
+                "C": 3
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "TOO_SHORT_AFTER",
+              "name": "Beobachtung endete vor dem Ausstieg",
+              "way": "BETTER_OBSERVATION",
+              "affected": 7,
+              "alone": 0,
+              "with_others": 7,
+              "by_strategy": {
+                "A": 2,
+                "B": 2,
+                "C": 1,
+                "D": 2
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "ORDER",
+              "name": "Reihenfolge von Beleg und Entscheidung offen",
+              "way": "FASTER_PROCESSING",
+              "affected": 4,
+              "alone": 0,
+              "with_others": 4,
+              "by_strategy": {
+                "D": 4
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "MIGRATED",
+              "name": "Markt gewechselt",
+              "way": "NEW_SOURCE",
+              "affected": 2,
+              "alone": 0,
+              "with_others": 2,
+              "by_strategy": {
+                "B": 1,
+                "D": 1
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            }
+          ],
+          "without_any": 0,
+          "if_improved": {
+            "FASTER_PROCESSING": {
+              "fully_checkable": 5,
+              "without_a_refusal": 0
+            },
+            "EXISTING_DATA": {
+              "fully_checkable": 0,
+              "without_a_refusal": 0
+            },
+            "BETTER_OBSERVATION": {
+              "fully_checkable": 0,
+              "without_a_refusal": 0
+            },
+            "NEW_SOURCE": {
+              "fully_checkable": 0,
+              "without_a_refusal": 0
+            },
+            "FASTER_AND_EXISTING": {
+              "fully_checkable": 68,
+              "without_a_refusal": 0
+            },
+            "WITHOUT_A_NEW_SOURCE": {
+              "fully_checkable": 744,
+              "without_a_refusal": 195
+            },
+            "EVERYTHING": {
+              "fully_checkable": 968,
+              "without_a_refusal": 195
+            }
+          },
+          "note": "Zeilen überschneiden sich und werden nie addiert. Die möglichen Fälle sind eine Obergrenze: ob eine bessere Beobachtung den Nachweis geliefert hätte, ist offen, und vollständig prüfbar heißt nicht qualifiziert."
+        },
+        "FAST": {
+          "signals": 1061,
+          "ways": {
+            "FASTER_PROCESSING": "schnellere Verarbeitung",
+            "EXISTING_DATA": "vorhandene Daten und Abfragen, andere Reihenfolge",
+            "BETTER_OBSERVATION": "bessere Marktbeobachtung, möglicherweise",
+            "NEW_SOURCE": "nur mit zusätzlicher Quelle",
+            "MERITS": "fachlich zwingend, kein Mangel",
+            "NOT_REMOVABLE": "nicht behebbar: beim Empfang schon vorbei"
+          },
+          "rows": [
+            {
+              "obstacle": "SAFETY",
+              "name": "fehlende Sicherheitsprüfung",
+              "way": "EXISTING_DATA",
+              "affected": 954,
+              "alone": 0,
+              "with_others": 954,
+              "by_strategy": {
+                "A": 388,
+                "B": 230,
+                "C": 100,
+                "D": 236
+              },
+              "if_removed": {
+                "fully_checkable": 71,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "CREATOR",
+              "name": "fehlende Creator-Informationen",
+              "way": "BETTER_OBSERVATION",
+              "affected": 859,
+              "alone": 4,
+              "with_others": 855,
+              "by_strategy": {
+                "A": 339,
+                "B": 213,
+                "C": 88,
+                "D": 219
+              },
+              "if_removed": {
+                "fully_checkable": 14,
+                "without_a_refusal": 4
+              }
+            },
+            {
+              "obstacle": "REFUSED",
+              "name": "berechtigte fachliche Ablehnung",
+              "way": "MERITS",
+              "affected": 852,
+              "alone": 7,
+              "with_others": 845,
+              "by_strategy": {
+                "A": 311,
+                "B": 186,
+                "C": 93,
+                "D": 262
+              }
+            },
+            {
+              "obstacle": "VENUE",
+              "name": "ungeeigneter Handelsplatz",
+              "way": "MERITS",
+              "affected": 541,
+              "alone": 0,
+              "with_others": 541,
+              "by_strategy": {
+                "A": 264,
+                "B": 103,
+                "C": 70,
+                "D": 104
+              }
+            },
+            {
+              "obstacle": "WINDOW_BEFORE",
+              "name": "fehlendes Beobachtungsfenster vor dem Signal",
+              "way": "BETTER_OBSERVATION",
+              "affected": 449,
+              "alone": 9,
+              "with_others": 440,
+              "by_strategy": {
+                "A": 172,
+                "B": 120,
+                "C": 36,
+                "D": 121
+              },
+              "if_removed": {
+                "fully_checkable": 17,
+                "without_a_refusal": 9
+              }
+            },
+            {
+              "obstacle": "DOLLAR",
+              "name": "unbekannter SOL/USD-Kurs",
+              "way": "NEW_SOURCE",
+              "affected": 262,
+              "alone": 0,
+              "with_others": 262,
+              "by_strategy": {
+                "D": 262
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "VOLUME_DAY",
+              "name": "fehlende 24-Stunden-Daten",
+              "way": "BETTER_OBSERVATION",
+              "affected": 262,
+              "alone": 0,
+              "with_others": 262,
+              "by_strategy": {
+                "D": 262
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "HISTORY",
+              "name": "Vorgeschichte der Wallets nicht bekannt",
+              "way": "EXISTING_DATA",
+              "affected": 253,
+              "alone": 0,
+              "with_others": 253,
+              "by_strategy": {
+                "A": 8,
+                "D": 245
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "ENTRY_PRICE",
+              "name": "fehlender Preis beim Einstieg",
+              "way": "BETTER_OBSERVATION",
+              "affected": 184,
+              "alone": 0,
+              "with_others": 184,
+              "by_strategy": {
+                "A": 59,
+                "B": 57,
+                "C": 10,
+                "D": 58
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "PRICE_OPEN",
+              "name": "Preis noch offen: Zeitraum nicht vorbei oder Trade in derselben Sekunde",
+              "way": "BETTER_OBSERVATION",
+              "affected": 29,
+              "alone": 0,
+              "with_others": 29,
+              "by_strategy": {
+                "A": 12,
+                "B": 8,
+                "D": 9
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "POOL_RESERVES",
+              "name": "fehlende Pool-Reserve oder Gebührenstufe",
+              "way": "BETTER_OBSERVATION",
+              "affected": 17,
+              "alone": 0,
+              "with_others": 17,
+              "by_strategy": {
+                "B": 1,
+                "C": 15,
+                "D": 1
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "EXIT_PRICE",
+              "name": "fehlender Preis beim Ausstieg",
+              "way": "BETTER_OBSERVATION",
+              "affected": 16,
+              "alone": 0,
+              "with_others": 16,
+              "by_strategy": {
+                "A": 5,
+                "B": 5,
+                "C": 1,
+                "D": 5
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "TOO_SHORT_AFTER",
+              "name": "Beobachtung endete vor dem Ausstieg",
+              "way": "BETTER_OBSERVATION",
+              "affected": 7,
+              "alone": 0,
+              "with_others": 7,
+              "by_strategy": {
+                "A": 2,
+                "B": 2,
+                "C": 1,
+                "D": 2
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            },
+            {
+              "obstacle": "MIGRATED",
+              "name": "Markt gewechselt",
+              "way": "NEW_SOURCE",
+              "affected": 2,
+              "alone": 0,
+              "with_others": 2,
+              "by_strategy": {
+                "B": 1,
+                "D": 1
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
+              }
+            }
+          ],
+          "without_any": 0,
+          "if_improved": {
+            "FASTER_PROCESSING": {
+              "fully_checkable": 0,
+              "without_a_refusal": 0
+            },
+            "EXISTING_DATA": {
+              "fully_checkable": 71,
+              "without_a_refusal": 0
+            },
+            "BETTER_OBSERVATION": {
+              "fully_checkable": 74,
+              "without_a_refusal": 54
+            },
+            "NEW_SOURCE": {
+              "fully_checkable": 0,
+              "without_a_refusal": 0
+            },
+            "FASTER_AND_EXISTING": {
+              "fully_checkable": 71,
+              "without_a_refusal": 0
+            },
+            "WITHOUT_A_NEW_SOURCE": {
+              "fully_checkable": 791,
+              "without_a_refusal": 209
+            },
+            "EVERYTHING": {
+              "fully_checkable": 1054,
+              "without_a_refusal": 209
+            }
+          },
+          "note": "Zeilen überschneiden sich und werden nie addiert. Die möglichen Fälle sind eine Obergrenze: ob eine bessere Beobachtung den Nachweis geliefert hätte, ist offen, und vollständig prüfbar heißt nicht qualifiziert."
+        }
+      },
+      "slower": {
+        "ASSUMED": {
+          "model": {
+            "commit": 0.5,
+            "poll": 0.5,
+            "compute": 0.15,
+            "persist": 0.05
+          },
+          "found": 1061,
+          "in_time": 1061,
+          "still_in_time": 1061,
+          "lost": 0
+        },
+        "SLOW_5": {
+          "model": {
+            "commit": 2.5,
+            "poll": 2.5,
+            "compute": 0.75,
+            "persist": 0.25
+          },
+          "found": 1061,
+          "in_time": 1061,
+          "still_in_time": 1061,
+          "lost": 0
+        },
+        "SLOW_10": {
+          "model": {
+            "commit": 5.0,
+            "poll": 5.0,
+            "compute": 1.5,
+            "persist": 0.5
+          },
+          "found": 1061,
+          "in_time": 1061,
+          "still_in_time": 1061,
+          "lost": 0
+        },
+        "SLOW_STEP": {
+          "model": {
+            "commit": 0.5,
+            "poll": 30.0,
+            "compute": 0.15,
+            "persist": 0.05
+          },
+          "found": 1061,
+          "in_time": 1061,
+          "still_in_time": 1061,
+          "lost": 0
+        }
+      },
+      "holdout": {
+        "state": "NOT_RUN",
+        "reason": "UNSEEN_DATA_TOO_SHORT",
+        "unseen_days": 0.0,
+        "earliest": "2027-01-13T08:22:56.278540+00:00"
+      }
+    },
+    "active": false
   }
 }

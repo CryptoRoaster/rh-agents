@@ -245,6 +245,22 @@ const REACHABLE = {
   UNKNOWN: "Unbekannt",
 } as const;
 
+// How well a moment is known; an assumption is never shown as a proof.
+const BASIS: Record<string, string> = {
+  PROVEN: "belegt",
+  BOUNDED: "durch Schranken belegt",
+  ESTIMATED: "geschätzt",
+  SIMULATED: "simuliert",
+  UNKNOWN: "unbekannt",
+  CONTRADICTORY: "widersprüchlich",
+};
+const PROOF = ["PROVEN", "BOUNDED"];
+const ORDER: Record<string, string> = {
+  ADMISSIBLE: "ja, belegt",
+  INADMISSIBLE: "nein, der Beleg kam später",
+  NOT_PROVEN: "nicht belegt",
+};
+
 // The way of the signal up to its first decision, and whether an entry was possible.
 function TimingCard({ timing }: { timing: Timing }) {
   const left = timing.left_when_stored;
@@ -255,7 +271,13 @@ function TimingCard({ timing }: { timing: Timing }) {
           <span
             key={label.key}
             className="si-badge"
-            data-kind={label.key === "IN_TIME" ? "ok" : "later"}
+            data-kind={
+              label.key === "IN_TIME"
+                ? "ok"
+                : label.key === "UNCERTAIN"
+                  ? "open"
+                  : "later"
+            }
           >
             {label.text}
           </span>
@@ -264,15 +286,28 @@ function TimingCard({ timing }: { timing: Timing }) {
       <Row label="Ereignis auf der Kette">{exact(timing.event_at)}</Row>
       <Row label="Empfangen">{exact(timing.received_at)}</Row>
       <Row label="Erkannt">{exact(timing.detected_at)}</Row>
-      <Row label="Entscheidung gespeichert">{exact(timing.stored_at)}</Row>
+      <Row label="Letzter Beleg lesbar, spätestens">
+        {exact(timing.evidence_at)} ({BASIS[timing.evidence_basis] ?? "offen"})
+      </Row>
+      <Row label="Entscheidung gespeichert">
+        {timing.stored_by && timing.stored_by !== timing.stored_at
+          ? `zwischen ${exact(timing.stored_at)} und ${exact(timing.stored_by)}`
+          : exact(timing.stored_at)}{" "}
+        ({BASIS[timing.stored_basis] ?? "offen"})
+      </Row>
+      <Row label="Beleg vor der Entscheidung">
+        {timing.order === "ADMISSIBLE" && !PROOF.includes(timing.basis)
+          ? `nicht belegt, ${BASIS[timing.basis] ?? "Güte unbekannt"}: ${timing.basis_text ?? "ohne nähere Angabe"}`
+          : (ORDER[timing.order] ?? "nicht bestimmbar")}
+      </Row>
       <Row label="Im Dashboard sichtbar">
         {timing.visible_at ? exact(timing.visible_at) : "nicht aufgezeichnet"}
       </Row>
-      <Row label="Restgültigkeit bei Speicherung">
+      <Row label="Restgültigkeit bei Speicherung, mindestens">
         {left === null
           ? "unbekannt"
           : left < 0
-            ? `keine, seit ${span(-left)} abgelaufen`
+            ? `keine, seit mindestens ${span(-left)} abgelaufen`
             : span(left)}
       </Row>
       {timing.proofs.map((proof) => (
@@ -289,12 +324,13 @@ function TimingCard({ timing }: { timing: Timing }) {
       <Row label={`Frühester Einstieg (Speicherung + ${timing.delay} s)`}>
         {exact(timing.earliest_entry_at)}
       </Row>
+      <Row label="Einordnung">{timing.class_text ?? "nicht angegeben"}</Row>
       <Row label="Einstieg erreichbar">
         {REACHABLE[timing.reachable]}
         {timing.reasons.length ? ` (${timing.reasons.join("; ")})` : ""}
       </Row>
       {timing.slowest ? (
-        <Row label="Längster Abschnitt">
+        <Row label="Längster belegter Abschnitt">
           {timing.slowest.text}: {span(timing.slowest.seconds)}
         </Row>
       ) : null}
@@ -302,8 +338,8 @@ function TimingCard({ timing }: { timing: Timing }) {
   );
 }
 
-const exact = (value: string | null) =>
-  value === null
+const exact = (value: string | null | undefined) =>
+  value === null || value === undefined
     ? "unbekannt"
     : new Date(value).toLocaleString("de-DE", {
         timeZone: "Europe/Berlin",

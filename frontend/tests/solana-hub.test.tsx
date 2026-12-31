@@ -563,8 +563,9 @@ describe("Effizienz", () => {
   };
 
   it("nennt Zeitabdeckung und lässt den Anteil an allen Trades unbekannt", async () => {
+    (data.efficiency.observation as Json).complete = false;
     const box = await open();
-    expect(await within(box).findByText(/35,2\s%/)).toBeTruthy();
+    expect(await within(box).findByText(/35,3\s%/)).toBeTruthy();
     expect(box.textContent).toContain("Anteil an allen Trades: unbekannt");
     expect(box.textContent).toMatch(/erst ab .* aufgezeichnet/);
   });
@@ -572,10 +573,113 @@ describe("Effizienz", () => {
   it("hält rechtzeitige, abgelaufene und importierte Signale auseinander", async () => {
     const box = await open();
     const row = (
-      await within(box).findByText("vor der Speicherung abgelaufen")
+      await within(box).findByText("Entscheidung erst nach Ablauf")
     ).closest("table")!;
-    expect(row.textContent).toContain("aus importierter Historie");
+    expect(row.textContent).toContain("Belege erst nachträglich eingelesen");
     expect(row.textContent).toContain("vor Ablauf gespeichert");
+    // Within the bounds of a run nobody can tell: a row of its own, never in time.
+    expect(row.textContent).toContain("das Ende liegt darin");
+    expect(box.textContent).toContain("8 zeitlich unsicher");
+  });
+
+  it("trennt Ausführbares, nur Bepreisbares und Unsicheres je Vergleichsgruppe", async () => {
+    const box = await open();
+    const table = (await within(box).findByText("Vergleichsgruppe")).closest(
+      "table",
+    )!;
+    const rows = [...table.querySelectorAll("tbody tr")];
+    const fast = rows.find((x) => x.textContent?.startsWith("G2"))!;
+    const cells = [...fast.querySelectorAll("td")].map((x) => x.textContent);
+    expect(cells[0]).toContain("simuliert");
+    // Everything found by either: part of it was never measured in the operation.
+    expect(
+      rows.find((x) => x.textContent?.startsWith("G0"))!.textContent,
+    ).toMatch(/beide zusammen, teils gemessen, teils simuliert/);
+    expect(
+      rows.find((x) => x.textContent?.startsWith("G1"))!.textContent,
+    ).toContain("Betrieb, gemessen");
+    expect(cells[3]).toBe("0"); // qualified
+    expect(cells[4]).toMatch(/^0/); // somebody could have acted on it
+    expect(cells[5]).toMatch(/^271.*19 unsicher/); // only has a price
+    expect(box.textContent).toContain("Das ist kein Signal, dem jemand hätte");
+  });
+
+  it("nennt bei jeder Variante Anfragen, Freigabe und offene Prüfungen", async () => {
+    const box = await open();
+    const table = (await within(box).findByText("Anfragen je Tag")).closest(
+      "table",
+    )!;
+    const row = (key: string) =>
+      [...table.querySelectorAll("small")]
+        .find((x) => x.textContent === key)!
+        .closest("tr")!.textContent!;
+    expect(row("S13")).toContain("Freigabe nötig, erlaubt sind 49");
+    expect(row("S13")).toContain("Prüfungen offen");
+    expect(row("S13")).toMatch(/höchstens .*, nicht geprüft/);
+    expect(row("S13@49")).toContain("freigegeben sind 49");
+    expect(row("S0")).toContain("innerhalb der bestehenden Grenzen");
+    expect(box.textContent).toContain("Explorativ:");
+    expect(box.textContent).toContain("Es ist hier nicht vergleichbar");
+  });
+
+  it("sagt, was später bekannte Belege änderten und was im Weg steht", async () => {
+    const box = await open();
+    const look = (
+      await within(box).findByText(
+        "Belege, die erst nach der Entscheidung entstanden",
+      )
+    ).closest("details")!;
+    expect(look.textContent).toContain("ändern sich 0 Urteile");
+    const way = within(box)
+      .getByText("Was einer vollständigen Prüfung im Weg steht")
+      .closest("details")!;
+    expect(way.textContent).toContain("Zeilen überschneiden sich");
+    expect(way.textContent).toContain("alles ohne neue Quelle");
+    expect(box.textContent).toContain("zu wenig ungesehene Daten");
+  });
+
+  it("sagt, was nicht vergleichbar ist und welche Prüfung nicht mehr geht", async () => {
+    const method = (
+      data.efficiency as unknown as {
+        method: { lookahead: Json; holdout: Json };
+      }
+    ).method;
+    method.lookahead.verdict_not_comparable = 3;
+    method.holdout.reason = "RULE_NOT_REPRODUCIBLE";
+    const box = await open();
+    await within(box).findByText("Vergleichsgruppe");
+    expect(box.textContent).toContain(
+      "bei 72 Signalen fehlt dann der Auslöser.",
+    );
+    expect(box.textContent).toContain("3 Urteile sind nicht vergleichbar");
+    expect(box.textContent).toContain("nicht mehr nachstellbar");
+    expect(box.textContent).not.toContain("zu wenig ungesehene Daten");
+  });
+
+  it("verträgt eine ältere Schnittstelle, ohne etwas zu versprechen", async () => {
+    const own = data.efficiency as unknown as {
+      method?: unknown;
+      simulation: Json;
+      signals: { rows: Json[] };
+    };
+    delete own.method;
+    delete own.simulation.primary;
+    for (const row of own.simulation.rows as Json[]) {
+      delete row.checkable_possible;
+      delete row.checks;
+    }
+    for (const row of own.signals.rows) {
+      delete row.in_time_open;
+      delete row.receipt_to_stored_at_least;
+    }
+    const box = await open();
+    await within(box).findByText("Verfahrensvergleich");
+    expect(box.textContent).toContain("Verfahrensvergleich nicht verfügbar");
+    expect(box.textContent).toContain("Unsicherheit nicht angegeben");
+    expect(box.textContent).not.toContain("keiner zeitlich unsicher");
+    // Without the lower bound the upper one is called what it is.
+    expect(box.textContent).toMatch(/höchstens \d+ min/);
+    expect(box.textContent).not.toMatch(/undefined|NaN|Invalid/);
   });
 
   it("kennzeichnet den Verfahrensvergleich als Simulation ohne laufende Regel", async () => {
@@ -621,6 +725,10 @@ describe("Effizienz", () => {
     const box = await open();
     await within(box).findByText("Datenqualität und Nachweise");
     expect(within(box).queryByText("Sicherheitslesungen")).toBeNull();
+    data.efficiency.method = {
+      available: false,
+      reason: "NO_SIMULATION_REPORT",
+    };
     for (const button of within(box).queryAllByRole("button"))
       expect(button.textContent).toMatch(/^\d+ (h|Tage?)$/);
   });

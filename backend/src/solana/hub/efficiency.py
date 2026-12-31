@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from src.solana.efficiency import baseline, load, observation, study
-from src.solana.efficiency.scenarios import TARGETS
+from src.solana.efficiency.scenarios import APPROVED_REQUESTS, TARGETS
 from src.solana.hub.parts import Sessions, given, iso, ready, together
 from src.solana.signals import rules, timing
 from src.solana.signals.views import NotAvailable
@@ -25,20 +25,24 @@ from src.solana.wallets import discovery as dc
 
 REPORT_ENV: Final = "SOLANA_EFFICIENCY_REPORT"
 MAX_BYTES: Final = 4_000_000
+# The price is not looked at here: this view reads no recorded course.
 CLASSES: Final[dict[str, str]] = {
+    **{str(k): v for k, v in timing.CLASSES.items()},
     "ON_TIME": "vor Ablauf gespeichert, Preis hier nicht geprüft",
-    "LATE": "gespeichert, aber zu spät für einen Einstieg nach 30 s",
-    "EXPIRED_BEFORE_DECISION": "vor der Entscheidung abgelaufen",
-    "EXPIRED_BEFORE_PERSISTENCE": "vor der Speicherung abgelaufen",
-    "INSUFFICIENT_TIMESTAMP_EVIDENCE": "Zeitpunkte reichen nicht",
-    "RECONSTRUCTED": "aus importierter Historie",
-}
+}  # fmt: skip
 LENGTHS: Final = ("60", "300", "600", "3600")
 SHOWN: Final = (
     "time_share", "market_hours", "market_hours_with_trades", "usable_trades", "new_wallets",
-    "signals", "timely", "decided", "checkable", "credits", "pause_hours", "at_least_300",
-    "executable",
+    "signals", "timely", "decided", "decided_possible", "checkable", "checkable_possible",
+    "credits", "requests", "pause_hours", "at_least_300", "executable",
 )  # fmt: skip
+
+
+# Of the runs within the requests approved today: the whole configuration and the old rule.
+SHOWN_APPROVED: Final[dict[str, str]] = {
+    "S13@49": "Gesamtkonfiguration mit den freigegebenen Anfragen",
+    "goal:TRADES@49": "frühere Regel mit den freigegebenen Anfragen",
+}
 
 
 async def _observed(source: Sessions | None, start: datetime, now: datetime) -> dict[str, Any]:
@@ -80,7 +84,12 @@ async def _signals(
             }
             for strategy, own in steps.items()
         ],
-        "early_market_readings": study.early_market_readings(found),
+        "order": {
+            str(k): n
+            for k, n in Counter(
+                timing.causality(study.case_of(s)).state for s in found if s.received_at >= start
+            ).items()
+        },
     }  # fmt: skip
 
 
@@ -98,14 +107,28 @@ def _read(environ: Mapping[str, str]) -> dict[str, Any]:
                 for x in simulation["targets"]
             ],
             "limits": simulation["limits"],
+            # Chosen on the recording they are judged by: no confirmation of anything.
+            "status": simulation["status"],
+            "primary": {
+                k: simulation["primary"][k]
+                for k in ("name", "state", "cases_in_the_recording", "needed", "note")
+            },
             "rows": [
                 {
-                    "key": key, "name": simulation["names"][key],
+                    "key": key, "name": SHOWN_APPROVED.get(key) or simulation["names"][key],
                     **{k: own[k] for k in SHOWN},
                     "credits_per_decided": own["credits_per_decided"],
                     "executable_per_1000": own["per_1000_credits"]["executable"],
+                    # What the row assumes, beside what it brings.
+                    "checks": own["checks"], "most_requests": own["most_requests"],
+                    "whole_watch_share": own["whole_watch_share"],
+                    "requests_allowed": APPROVED_REQUESTS,
+                    "approval": "NONE" if own["most_requests"] <= APPROVED_REQUESTS
+                    else "HIGHER_REQUEST_LIMIT",
                 }
-                for key, own in simulation["results"].items()
+                for group in ("results", "approved")
+                for key, own in simulation[group].items()
+                if group == "results" or key in SHOWN_APPROVED
             ],
             "detection": {
                 strategy: {
@@ -198,6 +221,66 @@ def _evidence(environ: Mapping[str, str]) -> dict[str, Any]:
         raise NotAvailable("SIMULATION_REPORT_UNREADABLE") from error
 
 
+def _groups(cohorts: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Each group once per way of detecting: what somebody could have acted on, and what
+    only has a price. A group of both sides has two answers and never one sum."""
+    out = []
+    for key, own in cohorts["groups"].items():
+        both = "steps_fast" in own
+        # Without a side of its own a mixed group stays mixed: part of it was never measured.
+        first = {"MEASURED": "RUNNING", "SIMULATED": "FAST"}.get(
+            own["state"], "RUNNING" if both else "MIXED"
+        )
+        for side, name in (("steps", first), ("steps_fast", "FAST")):
+            if side in own:
+                out.append(
+                    {
+                        "group": key, "name": own["name"],
+                        "side": name,
+                        "signals": own["signals"], "independent": own["independent"],
+                        "qualified": own[side]["steps"]["qualified"]["yes"],
+                        "executable": own[side]["executable"],
+                        "exploratory": own[side]["exploratory"],
+                    }
+                )  # fmt: skip
+    return out
+
+
+def _method(environ: Mapping[str, str]) -> dict[str, Any]:
+    """How far the figures carry: comparison groups, evidence from later, what is missing."""
+    whole = _file(environ)
+    try:
+        look, holdout = whole["lookahead"], whole["holdout"]
+        # Judged again at two moments: one of them, or every signal would count twice.
+        again = [r for r in look["again"] if r["moment"] == "STATED"]
+        return {
+            "at": whole["at"],
+            "groups": _groups(whole["cohorts"]),
+            "decisions": whole["decisions"],
+            "lookahead": {
+                "state": look["state"], "kinds": look["kinds"], "sources": look["sources"],
+                "signals": look["signals"], "strongest": look["strongest"],
+                "rows": look["rows"], "note": look["note"],
+                "verdict_changed": sum(r["verdict_changed"] for r in again),
+                "verdict_not_comparable": sum(r.get("verdict_not_comparable", 0) for r in again),
+                "checks_changed": sum(r["checks_changed"] for r in again),
+                "trigger_gone": sum(r["trigger_gone"] for r in again),
+            },
+            "obstacles": {
+                side: {k: own[k] for k in ("signals", "ways", "rows", "without_any",
+                                           "if_improved", "note")}
+                for side, own in whole["obstacles"].items()
+            },
+            "slower": {
+                k: {x: own[x] for x in ("model", "found", "in_time", "still_in_time", "lost")}
+                for k, own in whole["slower"].items()
+            },
+            "holdout": {k: holdout[k] for k in ("state", "reason", "unseen_days", "earliest")},
+        }  # fmt: skip
+    except (KeyError, TypeError, AttributeError) as error:
+        raise NotAvailable("SIMULATION_REPORT_UNREADABLE") from error
+
+
 async def efficiency(
     source: Sessions | None, store: Sessions | None, *, hours: int, now: datetime
 ) -> dict[str, Any]:
@@ -209,6 +292,9 @@ async def efficiency(
     async def evidence() -> dict[str, Any]:
         return await asyncio.to_thread(_evidence, os.environ)
 
+    async def method() -> dict[str, Any]:
+        return await asyncio.to_thread(_method, os.environ)
+
     return {
         "hours": hours, "from": iso(start), "until": iso(now),
         **await together(
@@ -216,6 +302,7 @@ async def efficiency(
             signals=_signals(store, source, start, now),
             simulation=simulation(),
             evidence=evidence(),
+            method=method(),
         ),
         "active": False,  # none of the compared rules runs
     }  # fmt: skip

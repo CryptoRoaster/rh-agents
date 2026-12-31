@@ -451,8 +451,10 @@ export interface EfficiencyRow {
   before_operation: number;
   missing_moments: number;
   in_time: number;
+  in_time_open: number;
   event_to_receipt: Quantiles;
-  receipt_to_stored: Quantiles;
+  receipt_to_stored: Quantiles; // by the latest moment of each
+  receipt_to_stored_at_least?: Quantiles; // by the earliest
   event_to_stored: Quantiles;
   by_class: Record<string, number>;
   valid_seconds: number;
@@ -477,6 +479,88 @@ export interface Procedure {
   at_least_300: Range;
   executable: Range;
   executable_per_1000: number | null;
+  decided_possible: Range;
+  checkable: Range;
+  checkable_possible: Range;
+  requests: Range;
+  checks: "VERIFIED" | "NOT_VERIFIED";
+  most_requests: number;
+  whole_watch_share: number | null;
+  requests_allowed: number;
+  approval: "NONE" | "HIGHER_REQUEST_LIMIT";
+}
+interface Answers {
+  yes: number;
+  no: number;
+  unknown: number;
+}
+export interface MethodReport {
+  at: string;
+  groups: {
+    group: string;
+    name: string;
+    side: "RUNNING" | "FAST" | "MIXED";
+    signals: number;
+    independent: number;
+    qualified: number;
+    executable: Answers;
+    exploratory: Answers;
+  }[];
+  decisions: { state: string; rows: Record<string, number | string>[] };
+  lookahead: {
+    state: string;
+    kinds: Record<string, string>;
+    sources: Record<string, string>;
+    signals: number;
+    strongest: Record<string, number>;
+    rows: ({ strategy: StrategyId; source: string; used: number } & Record<
+      string,
+      number | string
+    >)[];
+    note: string;
+    verdict_changed: number;
+    // An older API does not tell these two.
+    verdict_not_comparable?: number;
+    trigger_gone?: number;
+    checks_changed: number;
+  };
+  obstacles: Record<
+    string,
+    {
+      signals: number;
+      without_any: number;
+      ways: Record<string, string>;
+      note: string;
+      rows: {
+        obstacle: string;
+        name: string;
+        way: string;
+        affected: number;
+        alone: number;
+        if_removed?: { fully_checkable: number; without_a_refusal: number };
+      }[];
+      if_improved: Record<
+        string,
+        { fully_checkable: number; without_a_refusal: number }
+      >;
+    }
+  >;
+  slower: Record<
+    string,
+    {
+      model: Record<string, number>;
+      found: number;
+      in_time: number;
+      still_in_time: number;
+      lost: number;
+    }
+  >;
+  holdout: {
+    state: string;
+    reason: string | null;
+    unseen_days: number;
+    earliest: string;
+  };
 }
 export interface WindowSet {
   state: string;
@@ -584,7 +668,7 @@ export interface Efficiency {
   signals: Part<{
     classes: Record<string, string>;
     rows: EfficiencyRow[];
-    early_market_readings: Record<string, number>;
+    order: Record<string, number>;
   }>;
   simulation: Part<{
     at: string;
@@ -592,6 +676,14 @@ export interface Efficiency {
     optimism: number;
     targets: { share: number; state: string; by: string[] }[];
     limits: string[];
+    status: string;
+    primary: {
+      name: string;
+      state: string;
+      cases_in_the_recording: Record<string, number>;
+      needed: number;
+      note: string;
+    };
     rows: Procedure[];
     detection: Record<
       string,
@@ -604,6 +696,7 @@ export interface Efficiency {
     >;
   }>;
   evidence: Part<EvidenceReport>;
+  method: Part<MethodReport>;
 }
 
 // --- operation, budget, backup ----------------------------------------------------------------

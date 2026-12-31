@@ -689,6 +689,15 @@ export interface Timing {
   detected_at: string | null;
   decided_at: string | null;
   stored_at: string | null;
+  stored_by: string | null;
+  stored_basis: string;
+  evidence_at: string | null;
+  evidence_basis: string;
+  basis: string;
+  basis_text: string;
+  order: string;
+  class: string;
+  class_text: string;
   visible_at: string | null;
   valid_until: string | null;
   left_when_stored: number | null;

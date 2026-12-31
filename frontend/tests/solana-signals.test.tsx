@@ -557,6 +557,73 @@ describe("Signaldetail", () => {
     expect(text).toMatch(/Einstieg erreichbar\s*Nein \(/);
     expect(text).toMatch(/keine, seit .* abgelaufen/);
     expect(text).toMatch(/Fenster vor dem Signal\s*Nicht geprüft/);
+    // The run stored it somewhere between two moments: a span, not a point.
+    expect(text).toMatch(/Entscheidung gespeichert\s*zwischen .* und /);
+    expect(text).toContain("durch Schranken belegt");
+    expect(text).toMatch(/Letzter Beleg lesbar, spätestens.*geschätzt/);
+  });
+
+  it("zeigt einen zeitlich unsicheren Fall nie als bestätigt", async () => {
+    const timing = {
+      ...(DATA.detail as { timing: object }).timing,
+      labels: [{ key: "UNCERTAIN", text: "zeitlich nicht belegt" }],
+      order: "NOT_PROVEN",
+      reachable: "UNKNOWN",
+      reasons: [],
+    };
+    answers.detail = { ...DATA.detail, timing };
+    open();
+    const card = (await screen.findByText("Zeitlicher Ablauf")).closest(
+      ".sr-box",
+    )! as HTMLElement;
+    const label = within(card).getByText("zeitlich nicht belegt");
+    expect(label.getAttribute("data-kind")).toBe("open");
+    expect(card.textContent).toMatch(/Einstieg erreichbar\s*Unbekannt/);
+    expect(card.textContent).toMatch(/vor der Entscheidung\s*nicht belegt/);
+  });
+
+  it("nennt eine nur geschätzte Reihenfolge nicht belegt", async () => {
+    const timing = {
+      ...(DATA.detail as { timing: object }).timing,
+      order: "ADMISSIBLE",
+      basis: "ESTIMATED",
+      basis_text: "nur unter einer Annahme",
+    };
+    answers.detail = { ...DATA.detail, timing };
+    open();
+    const card = (await screen.findByText("Zeitlicher Ablauf")).closest(
+      ".sr-box",
+    )!;
+    expect(card.textContent).toMatch(
+      /vor der Entscheidung\s*nicht belegt, geschätzt: nur unter einer Annahme/,
+    );
+    expect(card.textContent).not.toContain("ja, belegt");
+  });
+
+  it("verträgt Zeitangaben einer älteren Schnittstelle", async () => {
+    const timing: Record<string, unknown> = {
+      ...(DATA.detail as { timing: object }).timing,
+    };
+    for (const key of [
+      "stored_by",
+      "stored_basis",
+      "evidence_at",
+      "evidence_basis",
+      "basis",
+      "basis_text",
+      "order",
+      "class",
+      "class_text",
+    ])
+      delete timing[key];
+    answers.detail = { ...DATA.detail, timing };
+    open();
+    const card = (await screen.findByText("Zeitlicher Ablauf")).closest(
+      ".sr-box",
+    )!;
+    expect(card.textContent).not.toMatch(/Invalid|undefined|NaN/);
+    expect(card.textContent).toMatch(/Einordnung\s*nicht angegeben/);
+    expect(card.textContent).toMatch(/vor der Entscheidung\s*nicht bestimmbar/);
   });
 
   it("zeigt ohne Zeitangaben keinen erfundenen Ablauf", async () => {
