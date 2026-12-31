@@ -1,0 +1,873 @@
+"""A shadow run of the fast detection: isolated, bounded, and started by nobody.
+
+It reads the wallet memory in read-only transactions and writes to a store of its own. No
+module of the operation imports this one, no command and no service starts it, and without
+its own database variable it refuses. It opens no provider connection and no budget.
+
+What it must be able to show afterwards:
+
+    nothing lost    every row of the source is either gone through, given up by name, or
+                    missing from the run's own list, which `evaluate` finds by comparing
+    nothing twice   a signal and each of its decisions are stored once, over any restart
+    when            the read that returned the rows, the decision, the confirmed commit
+    who             one writer at a time, by a lease that every write renews
+    why it ended    its time, a stop, or a named guard: only this process ends then
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import resource
+import shutil
+import sys
+import time
+from collections import Counter
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, Final
+from uuid import uuid4
+
+from sqlalchemy import ColumnElement, and_, func, insert, inspect, or_, select, text, update
+from sqlalchemy.engine import Connection, make_url
+from sqlalchemy.exc import ArgumentError
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
+from sqlalchemy.schema import CreateSchema
+
+from src.solana.efficiency import detect
+from src.solana.efficiency import shadowsql as q
+from src.solana.efficiency.baseline import quantiles
+from src.solana.signals import rules, timing
+from src.solana.signals import sql as operation
+from src.solana.signals.contracts import SignalDecision, State
+from src.solana.wallets import sql as t
+from src.solana.wallets.research.history import utc
+
+Sessions = async_sessionmaker[AsyncSession]
+URL_ENV: Final = "SOLANA_SHADOW_DATABASE_URL"
+LABEL: Final = "SHADOW"
+WINDOWS: Final = (1, 6, 24, 48, 72, 168)  # hours a run can be judged over
+LEASE: Final = timedelta(seconds=60)
+BEAT_SECONDS: Final = 5.0
+SAMPLES: Final = 20_000
+GIVE_UP: Final = timedelta(minutes=4)  # before the guard for the oldest row ends the run
+READ_LIMIT_SECONDS: Final = 30  # one statement at the source
+END_SECONDS: Final = 10.0  # what is asked to end has so long, then it is cancelled
+OVERDUE: Final = timedelta(seconds=60)
+START_LIMIT_SECONDS: Final = 60.0  # what was open is read then
+BEAT_LIMIT_SECONDS: Final = 15.0  # one beat; well below the lease
+AWAY: Final = "ENDED_WHILE_NOBODY_LOOKED"
+
+
+class ShadowRefused(RuntimeError):
+    """Not clearly an isolated shadow store, or not this run's to write."""
+
+
+class LeaseLost(ShadowRefused):
+    pass
+
+
+# ------------------------------------------------------------------------------ the store
+
+
+def database_url(environ: Mapping[str, str]) -> str:
+    """Its own variable and its own name: no other store can be meant by accident."""
+    value = environ.get(URL_ENV, "").strip()
+    if not value:
+        raise ShadowRefused(f"{URL_ENV} is not set")
+    try:
+        url = make_url(value)
+    except ArgumentError as error:
+        raise ShadowRefused(f"{URL_ENV} is not a database URL") from error
+    name = url.database or ""
+    if url.drivername != "postgresql+asyncpg" or "solana" not in name or "shadow" not in name:
+        raise ShadowRefused(f"{URL_ENV} must be postgresql+asyncpg with 'shadow' in its name")
+    if value in {v.strip() for k, v in environ.items() if k != URL_ENV}:
+        raise ShadowRefused(f"{URL_ENV} names the database of another store")
+    return value
+
+
+async def assert_isolated(connection: AsyncConnection) -> None:
+    if connection.dialect.name != "postgresql":
+        return  # the light suite's SQLite is private by construction
+    name = (await connection.execute(text("SELECT current_database()"))).scalar_one()
+    if "shadow" not in name:
+        raise ShadowRefused(f"Database {name!r} is not a shadow database")
+    for table in ("solana_wallet_intel.wi_trades", "solana_signal_intel.si_signals",
+                  "solana_market_intel.mi_runs", "solana_provider_budget.pb_counters",
+                  "public.alembic_version"):  # fmt: skip
+        found = await connection.execute(text("SELECT to_regclass(:t)"), {"t": table})
+        if found.scalar_one() is not None:
+            raise ShadowRefused(f"Database {name!r} holds {table}")
+
+
+async def create(
+    connection: AsyncConnection, *, now: datetime,
+    check: Callable[[AsyncConnection], Any] = assert_isolated,
+) -> None:  # fmt: skip
+    """The empty store. Only in a database that holds none of the others."""
+    await check(connection)
+
+    def make(sync: Connection) -> bool:
+        target = (sync.get_execution_options().get("schema_translate_map") or {}).get(
+            q.SCHEMA, q.SCHEMA
+        )
+        if inspect(sync).has_table(q.schema_versions.name, schema=target):
+            return False
+        if sync.dialect.name == "postgresql" and target is not None:
+            sync.execute(CreateSchema(target, if_not_exists=True))
+        q.metadata.create_all(sync, tables=list(q.TABLES))
+        return True
+
+    if await connection.run_sync(make):
+        await connection.execute(
+            insert(q.schema_versions).values(version=q.VERSION, applied_at=now)
+        )
+        await connection.execute(insert(q.lease).values(singleton=1, run_id=None, until=now))
+
+
+async def _hold(session: AsyncSession, run_id: str, now: datetime) -> None:
+    """Renewed in the transaction of the write it protects."""
+    if session.get_bind().dialect.name == "postgresql":
+        await session.execute(text(f"SET LOCAL statement_timeout = '{READ_LIMIT_SECONDS}s'"))
+    found = await session.execute(
+        update(q.lease)
+        .where(q.lease.c.singleton == 1, q.lease.c.run_id == run_id)
+        .values(until=now + LEASE)
+    )
+    if found.rowcount != 1:  # type: ignore[attr-defined]
+        raise LeaseLost("LEASE_LOST")
+
+
+# --------------------------------------------------------------------------- what is seen
+
+
+@dataclass
+class Meter:
+    """Times of one step in milliseconds. Bounded; what was dropped is counted."""
+
+    values: list[float] = field(default_factory=list)
+    count: int = 0
+
+    def add(self, seconds: float) -> None:
+        self.count += 1
+        self.values.append(1_000 * seconds)
+        if len(self.values) > SAMPLES:
+            del self.values[: SAMPLES // 2]
+
+    def told(self) -> dict[str, Any]:
+        return {**quantiles(self.values), "count": self.count}
+
+
+Event = tuple[str, str]  # market, the row's own key
+
+
+@dataclass
+class Tracker:
+    """Which rows of the source were gone through. What is pending holds the safe mark."""
+
+    pending: dict[Event, tuple[datetime, datetime]] = field(default_factory=dict)
+    handled: dict[Event, tuple[datetime, datetime, datetime, str]] = field(default_factory=dict)
+    known: dict[Event, datetime] = field(default_factory=dict)  # stamps still in the overlap
+    counts: Counter[str] = field(default_factory=Counter)
+
+    def told(self, rows: Sequence[tuple[str, datetime, tuple[str, str]]], now: datetime) -> None:
+        for mint, stamp, key in rows:
+            event = (mint, "|".join(key))
+            if event not in self.known:
+                self.known[event] = stamp
+                self.pending[event] = (stamp, now)
+                self.counts["events"] += 1
+
+    def done(self, mint: str, now: datetime) -> None:
+        for event in [e for e in self.pending if e[0] == mint]:
+            stamp, seen = self.pending.pop(event)
+            self.handled[event] = (stamp, seen, now, "HANDLED")
+            self.counts["handled"] += 1
+
+    def give_up(self, mint: str, tried: datetime, now: datetime) -> None:
+        """The detector could never read this market and lets go of what it had by its last
+        try. Only its word counts: a row that merely waits stays pending, and the guard for
+        the oldest one sees it."""
+        mine = [e for e, (_, seen) in self.pending.items() if e[0] == mint and seen <= tried]
+        for event in mine:
+            stamp, seen = self.pending.pop(event)
+            self.handled[event] = (stamp, seen, now, "GIVEN_UP")
+            self.counts["given_up"] += 1
+
+    def safe(self, mark: datetime) -> datetime:
+        """Up to here a restart need not look again."""
+        return min([mark, *(stamp for stamp, _ in self.pending.values())])
+
+    def forget(self, before: datetime) -> None:
+        self.known = {e: s for e, s in self.known.items() if s >= before or e in self.pending}
+
+
+def read_only(source: Sessions) -> Sessions:
+    """Its transactions can write nothing and no statement lasts for ever, whatever the
+    engine that was handed in allows."""
+
+    @asynccontextmanager
+    async def opened() -> AsyncIterator[AsyncSession]:
+        async with source() as session:
+            if session.get_bind().dialect.name == "postgresql":
+                await session.execute(text("SET TRANSACTION READ ONLY"))
+                await session.execute(
+                    text(f"SET LOCAL statement_timeout = '{READ_LIMIT_SECONDS}s'")
+                )
+            yield session
+
+    return opened  # type: ignore[return-value]
+
+
+class Feed(detect.DatabaseFeed):
+    """The same reads, timed, with every row they returned noted."""
+
+    def __init__(self, source: Sessions, tracker: Tracker, clock: Callable[[], datetime]) -> None:
+        super().__init__(read_only(source))
+        self.tracker, self.clock = tracker, clock
+        self.polls, self.loads = Meter(), Meter()
+
+    async def rows(self, since: datetime) -> list[tuple[str, datetime, tuple[str, str]]]:
+        began = time.monotonic()
+        found = await super().rows(since)
+        self.polls.add(time.monotonic() - began)
+        self.tracker.told(found, self.clock())
+        self.tracker.forget(since)
+        return found
+
+    async def load(self, mint: str) -> Any:
+        began = time.monotonic()
+        found = await super().load(mint)
+        self.loads.add(time.monotonic() - began)
+        return found
+
+
+class Sink:
+    """Stores a detection once, and each of its decisions once. Nothing is overwritten but
+    the state, and the open moment of each storing once it is confirmed."""
+
+    def __init__(self, store: Sessions, run_id: str, clock: Callable[[], datetime]) -> None:
+        self.store, self.run_id, self.clock = store, run_id, clock
+        self.stores = Meter()
+
+    async def put(self, detection: detect.Detection) -> bool:
+        began, now, c = time.monotonic(), self.clock(), detection.candidate
+        async with self.store.begin() as session:
+            await _hold(session, self.run_id, now)
+            there = await session.scalar(select(q.signals.c.key).where(q.signals.c.key == c.key))
+            if there is None:
+                await session.execute(
+                    insert(q.signals).values(
+                        key=c.key, run_id=self.run_id, strategy=c.strategy, mint=c.mint,
+                        episode=c.episode, signal_at=c.signal_at,
+                        received_at=detection.received_at, seen_at=detection.seen_at,
+                        started_at=detection.started_at, detected_at=detection.detected_at,
+                        valid_until=detection.valid_until, stored_at=now,
+                        state=str(detection.state), candidate=_plain(c),
+                    )
+                )  # fmt: skip
+            await self._append(session, detection, now)
+        self.stores.add(time.monotonic() - began)
+        await self._confirmed([c.key])
+        return there is None
+
+    async def _confirmed(self, keys: Sequence[str]) -> None:
+        """Read after the commit: the latest that everything of these signals was stored. Its
+        own transaction, so a process that ends in between leaves the moment open instead of
+        making one up; the next one to look then says when it saw it, which is later."""
+        now = self.clock()
+        async with self.store.begin() as session:
+            await _hold(session, self.run_id, now)
+            for table in (q.signals, q.decisions):
+                await session.execute(
+                    update(table)
+                    .where(table.c.key.in_(keys), table.c.confirmed_at.is_(None))
+                    .values(confirmed_at=now)
+                )
+
+    async def update(self, detection: detect.Detection) -> None:
+        began, now = time.monotonic(), self.clock()
+        async with self.store.begin() as session:
+            await _hold(session, self.run_id, now)
+            await self._append(session, detection, now)
+        self.stores.add(time.monotonic() - began)
+        await self._confirmed([detection.key])
+
+    async def end_overdue(self, held: Sequence[str]) -> int:
+        """Ends what was left open and is over by now, from what is stored: its trigger may
+        never be found again. `held`: those the detector still has, which end there."""
+        now, g, d = self.clock(), q.signals.c, q.decisions.c
+        async with self.store.begin() as session:
+            await _hold(session, self.run_id, now)
+            rows = (
+                await session.execute(
+                    select(g.key, g.state).where(_open(), g.valid_until < now - OVERDUE)
+                )
+            ).all()
+            rows = [r for r in rows if r.key not in set(held)]
+            for r in rows:
+                if r.state == str(State.EXPIRED):
+                    continue  # it only was not confirmed
+                last = (
+                    await session.execute(
+                        select(d.seq, d.reason, d.gates)
+                        .where(d.key == r.key).order_by(d.seq.desc()).limit(1)
+                    )
+                ).first()  # fmt: skip
+                await session.execute(
+                    insert(q.decisions).values(
+                        key=r.key, seq=1 if last is None else last.seq + 1, run_id=self.run_id,
+                        state=str(State.EXPIRED), decided_at=now, stored_at=now,
+                        reason=f"{AWAY};{'' if last is None else last.reason}"[:400],
+                        gates=[] if last is None else last.gates,
+                    )
+                )  # fmt: skip
+                await session.execute(
+                    update(q.signals).where(g.key == r.key).values(state=str(State.EXPIRED))
+                )
+        if rows:
+            await self._confirmed([r.key for r in rows])
+        return len(rows)
+
+    async def _append(
+        self, session: AsyncSession, detection: detect.Detection, now: datetime
+    ) -> None:
+        """What is stored stays, in its order. After a restart the same signal is judged
+        anew: only a decision that says something else than the last one is a further one."""
+        d = q.decisions.c
+        rows = (
+            await session.execute(
+                select(d.seq, d.state, d.reason).where(d.key == detection.key).order_by(d.seq)
+            )
+        ).all()
+        own = [(str(x.state), x.reason) for x in detection.decisions]
+        old = [(str(x.state), x.reason) for x in rows]
+        fresh: Sequence[SignalDecision] = ()
+        if old and old[-1][0] == str(State.EXPIRED):
+            return  # over is over: it is ended once, whoever noticed
+        if own[: len(old)] == old:
+            fresh = detection.decisions[len(old) :]
+        elif own and own[-1] != old[-1]:
+            fresh = detection.decisions[-1:]
+        for place, one in enumerate(fresh, len(old) + 1):
+            await session.execute(
+                insert(q.decisions).values(
+                    key=detection.key, seq=place, run_id=self.run_id, state=str(one.state),
+                    reason=one.reason, stored_at=now, gates=_plain(one.gates),
+                    # When it was made here, not from when it would hold.
+                    decided_at=detection.decided_at or detection.detected_at,
+                )
+            )  # fmt: skip
+        await session.execute(
+            update(q.signals)
+            .where(q.signals.c.key == detection.key)
+            .values(state=str(detection.state))
+        )
+
+    async def known(self) -> Sequence[str]:
+        """Those that are over. An open one is found again with its market and goes on."""
+        async with self.store() as session:
+            rows = await session.execute(select(q.signals.c.key).where(~_open()))
+            return [str(k) for k in rows.scalars()]
+
+    async def open(self) -> Sequence[detect.Detection]:
+        return []  # by `unfinished`: a stored signal is judged from the source, not from here
+
+    async def unfinished(self) -> list[str]:
+        async with self.store() as session:
+            rows = await session.execute(select(q.signals.c.mint).where(_open()))
+            return sorted({str(x) for x in rows.scalars()})
+
+
+def _open() -> ColumnElement[bool]:
+    """Not decided for good, or decided so and never seen to be stored. For a rejection it
+    does not matter when it was stored."""
+    g, d = q.signals.c, q.decisions.c
+    unseen = select(d.key).where(d.key == g.key, d.confirmed_at.is_(None)).exists()
+    return or_(
+        g.state.not_in([str(x) for x in detect.CLOSED]),
+        and_(g.state != str(State.REJECTED), or_(g.confirmed_at.is_(None), unseen)),
+    )
+
+
+def _plain(value: Any) -> Any:
+    """For a JSON column: moments as text, other objects by their fields."""
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, Mapping):
+        return {str(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_plain(v) for v in value]
+    if hasattr(value, "__dataclass_fields__"):
+        return {k: _plain(getattr(value, k)) for k in value.__dataclass_fields__}
+    return value if isinstance(value, (str, int, float, bool)) or value is None else str(value)
+
+
+# -------------------------------------------------------------------------------- the run
+
+
+@dataclass(frozen=True)
+class Guards:
+    """What ends the run, and only the run. None of them touches another process."""
+
+    more_memory_mb: float = 400.0  # above what the process had when it began
+    store_mb: float = 1_000.0
+    free_disk_gb: float = 20.0
+    read_ms: float = 2_000.0  # the 95th part of the source's reads
+    faults: int = 50  # in a row
+    waiting_seconds: float = 300.0  # the oldest row not gone through
+    processor_share: float = 0.5  # of one core, over the whole run
+
+
+@dataclass
+class Usage:
+    memory_mb: float
+    processor_seconds: float
+    free_disk_gb: float
+
+
+def usage(path: str = "/") -> Usage:
+    own = resource.getrusage(resource.RUSAGE_SELF)
+    unit = 1_048_576 if sys.platform == "darwin" else 1_024
+    return Usage(
+        own.ru_maxrss / unit, own.ru_utime + own.ru_stime, shutil.disk_usage(path).free / 1e9
+    )
+
+
+@dataclass
+class Run:
+    store: Sessions
+    source: Sessions
+    code_sha: str
+    hours: float
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    guards: Guards = field(default_factory=Guards)
+    measure: Callable[[], Usage] = usage
+    check: Callable[[AsyncConnection], Any] = assert_isolated
+    limit: int = detect.QUEUE_LIMIT
+    end_seconds: float = END_SECONDS
+    beat_limit: float = BEAT_LIMIT_SECONDS
+    start_limit: float = START_LIMIT_SECONDS
+    run_id: str = field(default_factory=lambda: str(uuid4()))
+    tracker: Tracker = field(default_factory=Tracker)
+    depth: Meter = field(default_factory=Meter)
+    detector: detect.Detector | None = None
+    began: datetime | None = None
+    first: Usage | None = None
+
+    async def start(self) -> detect.Detector:
+        """Takes the lease, registers the run and goes on where the last one was safe."""
+        now, r = self.clock(), q.runs.c
+        if not 0 < self.hours <= WINDOWS[-1]:
+            raise ShadowRefused("RUN_LENGTH")
+        async with self.store.begin() as session:
+            await self.check(await session.connection())
+            taken = await session.execute(
+                update(q.lease)
+                .where(q.lease.c.singleton == 1, q.lease.c.until <= now)
+                .values(run_id=self.run_id, until=now + LEASE)
+            )
+            if taken.rowcount != 1:  # type: ignore[attr-defined]
+                raise ShadowRefused("ANOTHER_RUN_WRITES")
+            before = (
+                await session.execute(select(r.safe_mark).order_by(r.started_at.desc()).limit(1))
+            ).scalar()
+            await session.execute(
+                update(q.runs)
+                .where(r.state == "RUNNING")
+                .values(state="BROKEN_OFF", reason="NO_END")
+            )
+            mark = now if before is None else utc(before)
+            await session.execute(
+                insert(q.runs).values(
+                    run_id=self.run_id, label=LABEL, started_at=now,
+                    ends_at=now + timedelta(hours=self.hours), state="RUNNING",
+                    code_sha=self.code_sha, rules_version=rules.VERSION, from_mark=mark,
+                    safe_mark=mark, heartbeat_at=now, status={},
+                )
+            )  # fmt: skip
+        self.began, self.first = now, self.measure()
+        self.feed = Feed(self.source, self.tracker, self.clock)
+        self.sink = Sink(self.store, self.run_id, self.clock)
+        self.detector = detect.Detector(
+            self.feed, self.sink, mark, self.clock, self.limit,
+            done=lambda mint: self.tracker.done(mint, self.clock()),
+            gave_up=lambda mint, tried: self.tracker.give_up(mint, tried, self.clock()),
+            give_up=GIVE_UP,
+        )  # fmt: skip
+        await self.sink.end_overdue(())
+        await self.detector.resume()
+        for place, mint in enumerate(await self.sink.unfinished()):
+            item = detect._Item(detect.Change(mint, frozenset()), now, place - 1_000_000)
+            self.detector.queue.setdefault(mint, item)
+        return self.detector
+
+    def status(self) -> dict[str, Any]:
+        run, used = self.detector, self.measure()
+        assert run is not None and self.first is not None and self.began is not None
+        lived = max(1e-9, (self.clock() - self.began).total_seconds())
+        waits = [run.waits_since(e[0], seen) for e, (_, seen) in self.tracker.pending.items()]
+        oldest = min((since for since in waits if since is not None), default=None)
+        return {
+            **run.status(), "label": LABEL, "events": dict(self.tracker.counts),
+            "pending": len(self.tracker.pending),
+            # Everything stamped well before it was taken up.
+            "looked_until": None if run.polled_at is None else min(
+                [run.polled_at, *(stamp for stamp, _ in self.tracker.pending.values())]
+            ).isoformat(),
+            "waiting_seconds": 0.0 if oldest is None else (self.clock() - oldest).total_seconds(),
+            "queue_depth": {k: None if v is None else v / 1_000 if k != "n" else v
+                            for k, v in quantiles(self.depth.values).items()},
+            "milliseconds": {"poll": self.feed.polls.told(), "load": self.feed.loads.told(),
+                             "store": self.sink.stores.told(),
+                             "market": quantiles([1_000 * x for x in run.seconds])},
+            "resources": {
+                "memory_mb": round(used.memory_mb, 1),
+                "more_memory_mb": round(used.memory_mb - self.first.memory_mb, 1),
+                "processor_share": round(
+                    (used.processor_seconds - self.first.processor_seconds) / lived, 4
+                ),
+                "free_disk_gb": round(used.free_disk_gb, 1),
+            },
+        }  # fmt: skip
+
+    def broken(self, told: Mapping[str, Any], store_mb: float) -> str | None:
+        g, res = self.guards, told["resources"]
+        reads = [told["milliseconds"][k]["p95"] or 0.0 for k in ("poll", "load")]
+        checks = (
+            ("MEMORY", res["more_memory_mb"] > g.more_memory_mb),
+            ("STORE_SIZE", store_mb > g.store_mb),
+            ("FREE_DISK", res["free_disk_gb"] < g.free_disk_gb),
+            ("SOURCE_SLOW", max(reads) > g.read_ms),
+            ("FAULTS", self.detector is not None
+             and max(self.detector.streak.values(), default=0) >= g.faults),
+            ("BACKLOG", told["waiting_seconds"] > g.waiting_seconds),
+            # Over the first minute the start itself would count.
+            ("PROCESSOR", self.began is not None
+             and (self.clock() - self.began).total_seconds() > 60
+             and res["processor_share"] > g.processor_share),
+        )  # fmt: skip
+        return next((f"GUARD:{name}" for name, bad in checks if bad), None)
+
+    async def beat(self) -> str | None:
+        """Writes the events gone through with the mark that rests on them, in one
+        transaction; then says whether a guard ends the run."""
+        run, now = self.detector, self.clock()
+        assert run is not None
+        self.depth.add(len(run.queue))
+        await self.sink.end_overdue(list(run.waiting))
+        # Both now, before anything is awaited: the detector goes on meanwhile, and what it
+        # goes through then is neither in this batch nor below this mark.
+        batch, safe = dict(self.tracker.handled), self.tracker.safe(run.mark)
+        told = self.status()
+        async with self.store.begin() as session:
+            await _hold(session, self.run_id, now)
+            e = q.events.c
+            for mint in sorted({m for m, _ in batch}):
+                own = {ev: v for (m, ev), v in batch.items() if m == mint}
+                there = set(
+                    (
+                        await session.execute(
+                            select(e.event).where(e.mint == mint, e.event.in_(sorted(own)))
+                        )
+                    ).scalars()
+                )
+                self.tracker.counts["repeated"] += len(there)
+                rows = [
+                    {"mint": mint, "event": ev, "run_id": self.run_id, "stamp": stamp,
+                     "first_seen_at": seen, "handled_at": at if state == "HANDLED" else None,
+                     "state": state}
+                    for ev, (stamp, seen, at, state) in own.items() if ev not in there
+                ]  # fmt: skip
+                if rows:
+                    await session.execute(insert(q.events), rows)
+            await session.execute(
+                update(q.runs)
+                .where(q.runs.c.run_id == self.run_id)
+                .values(heartbeat_at=now, safe_mark=safe, status=_plain(told))
+            )
+            size = await _size(session)
+        for event in batch:  # only now are they written down
+            self.tracker.handled.pop(event, None)
+        return self.broken(told, size)
+
+    async def finish(self, state: str, reason: str | None) -> None:
+        async with self.store.begin() as session:
+            now = self.clock()
+            await session.execute(
+                update(q.runs)
+                .where(q.runs.c.run_id == self.run_id)
+                .values(state=state, reason=reason, finished_at=now, status=_plain(self.status()))
+            )
+            await session.execute(
+                update(q.lease)
+                .where(q.lease.c.run_id == self.run_id)
+                .values(run_id=None, until=now)
+            )
+
+    async def go(self, stop: asyncio.Event, *, beat_seconds: float = BEAT_SECONDS) -> str:
+        """Until its time is over, it is stopped, or a guard ends it."""
+        detector = await within(self.start(), self.start_limit)
+        assert self.began is not None
+        end, halt = self.began + timedelta(hours=self.hours), asyncio.Event()
+        work = asyncio.create_task(detector.run(halt))
+        state, reason, missed, good = "FINISHED", None, 0, time.monotonic()
+        try:
+            while self.clock() < end:
+                if stop.is_set():
+                    state, reason = "STOPPED", "ASKED"
+                    break
+                if work.done():
+                    state, reason = "FAILED", "DETECTOR_ENDED"
+                    break
+                try:
+                    broken = await within(self.beat(), self.beat_limit)
+                    missed, good = 0, time.monotonic()
+                except LeaseLost:
+                    state, reason = "FAILED", "LEASE_LOST"
+                    break
+                except Exception as error:  # noqa: BLE001 - its events stay; tried again
+                    missed += 1
+                    detector.counts[f"beat_failed:{type(error).__name__}"] += 1
+                    away = time.monotonic() - good > self.guards.waiting_seconds
+                    broken = "GUARD:STORE_AWAY" if away or missed >= self.guards.faults else None
+                if broken is not None:
+                    state, reason = "ENDED_BY_GUARD", broken
+                    break
+                try:
+                    await asyncio.wait_for(stop.wait(), beat_seconds)
+                except TimeoutError:
+                    continue
+        finally:
+            halt.set()
+            # A read that never returns must not keep the process, nor its lease, alive.
+            await asyncio.wait({work}, timeout=self.end_seconds)
+            if not work.done():
+                detector.counts["cancelled"] += 1
+                work.cancel()
+                await asyncio.wait({work}, timeout=self.end_seconds)
+            stored = reason == "LEASE_LOST"
+            if not stored:
+                # A store that hangs keeps nobody either: the next run finds this one without
+                # an end, and goes on where its last beat was.
+                for part in (self.beat(), self.finish(state, reason)):
+                    try:
+                        await within(part, self.beat_limit)
+                        stored = True
+                    except Exception as error:  # noqa: BLE001 - named in what is returned
+                        detector.counts[f"end_failed:{type(error).__name__}"] += 1
+                        stored = False
+        told = state if reason is None else f"{state}:{reason}"
+        return told if stored else f"{told}:END_NOT_STORED"
+
+
+async def within[T](work: Coroutine[Any, Any, T], seconds: float) -> T:
+    """Its result, or TimeoutError after so long, even if it does not let itself be cancelled:
+    a connection that hangs may hang in its own end, too."""
+    task = asyncio.create_task(work)
+    await asyncio.wait({task}, timeout=seconds)
+    if not task.done():
+        task.cancel()
+        raise TimeoutError
+    return task.result()
+
+
+async def _size(session: AsyncSession) -> float:
+    if session.get_bind().dialect.name != "postgresql":
+        return 0.0
+    found = await session.scalar(text("SELECT pg_database_size(current_database())"))
+    return float(found or 0) / 1e6
+
+
+# ---------------------------------------------------------------------- what it showed
+
+
+def _percent(values: Sequence[float]) -> dict[str, Any]:
+    return {k: v for k, v in quantiles(values).items() if k in ("n", "p50", "p95", "p99", "max")}
+
+
+async def evaluate(
+    store: Sessions, source: Sessions, reference: Sessions | None, run_id: str, hours: int
+) -> dict[str, Any]:
+    """The first `hours` of a run. Reads only. Too short a run has no result for them."""
+    if hours not in WINDOWS:
+        raise ValueError(f"WINDOW:{hours}")
+    r, g, e, d = q.runs.c, q.signals.c, q.events.c, q.decisions.c
+    tr, ms = t.trades.c, t.market_security.c
+    async with store() as session:
+        run = (await session.execute(select(q.runs).where(r.run_id == run_id))).one()
+        begun = utc(run.started_at)
+        until = begun + timedelta(hours=hours)
+        last = utc(run.finished_at or run.heartbeat_at)
+        out: dict[str, Any] = {
+            "run_id": run_id, "label": run.label, "hours": hours, "from": begun.isoformat(),
+            "until": until.isoformat(), "code_sha": run.code_sha,
+            "rules_version": run.rules_version, "run_state": run.state, "run_reason": run.reason,
+        }  # fmt: skip
+        if last < until:
+            return {**out, "state": "NOT_RUN", "reason": "RUN_SHORTER_THAN_WINDOW"}
+        noted = (
+            await session.execute(
+                select(e.mint, e.event, e.stamp, e.first_seen_at, e.handled_at, e.state).where(
+                    e.stamp >= begun, e.stamp < until, e.run_id == run_id
+                )
+            )
+        ).all()
+        found = (
+            await session.execute(
+                select(q.signals).where(
+                    g.received_at >= begun, g.received_at < until, g.run_id == run_id
+                )
+            )
+        ).all()
+        judged: dict[str, Any] = {}  # by signal: its last decision that was no end
+        unseen: set[str] = set()
+        for x in await session.execute(
+            select(d.key, d.state, d.confirmed_at)
+            .where(d.key.in_(select(g.key).where(g.run_id == run_id))).order_by(d.key, d.seq)
+        ):  # fmt: skip
+            if x.confirmed_at is None:
+                unseen.add(str(x.key))
+            if x.state != str(State.EXPIRED):
+                judged[str(x.key)] = x
+    # A row may be committed after its stamp and still be found by the overlap of a later
+    # look. So what is stamped so shortly before the last look is not lost but open, and no
+    # later run changes that.
+    looked = run.status.get("looked_until")
+    judged_until = (
+        begun if looked is None else min(until, datetime.fromisoformat(looked) - detect.OVERLAP)
+    )
+    names = {(x.mint, x.event) for x in noted}
+    async with source() as session:
+        rows = await session.execute(
+            select(tr.mint, tr.signature, tr.event_index, tr.imported_at, tr.event_time).where(
+                tr.imported_at >= begun, tr.imported_at < until
+            )
+        )
+        there, older, open_ = set[tuple[str, str]](), 0, 0
+        for x in rows:
+            event = (str(x.mint), f"{x.signature}|{x.event_index}")
+            # Imported history: no signal of it could still be valid, so it is not asked for.
+            if utc(x.event_time) <= utc(x.imported_at) - detect.RECENT:
+                older += 1
+            elif utc(x.imported_at) > judged_until and event not in names:
+                open_ += 1
+            else:
+                there.add(event)
+        for x in await session.execute(
+            select(ms.mint, ms.evidence_key, ms.recorded_at).where(
+                ms.recorded_at >= begun, ms.recorded_at < until
+            )
+        ):
+            event = (str(x.mint), f"{detect.READING}|{x.evidence_key}")
+            if utc(x.recorded_at) > judged_until and event not in names:
+                open_ += 1
+            else:
+                there.add(event)
+    lost = there - names
+    own_judged = [
+        (x, judged[str(x.key)]) for x in found
+        if str(x.key) in judged and judged[str(x.key)].confirmed_at is not None
+    ]  # fmt: skip
+    papers = [(x, y) for x, y in own_judged if y.state == str(State.PAPER_SIGNAL)]
+    out |= {
+        "state": "MEASURED",
+        "events": {
+            "in_the_source": len(there),
+            "imported_history": older, "noted": len(names),
+            "handled": sum(1 for x in noted if x.state == "HANDLED"),
+            "given_up": sum(1 for x in noted if x.state == "GIVEN_UP"),
+            "lost": len(lost), "open_at_the_end": open_,
+            "judged_until": judged_until.isoformat(),
+            "complete": False if lost else None if open_ else True,
+        },
+        "seconds": {
+            "stamp_to_read": _percent(
+                [(utc(x.first_seen_at) - utc(x.stamp)).total_seconds() for x in noted]
+            ),
+            "read_to_handled": _percent(
+                [(utc(x.handled_at) - utc(x.first_seen_at)).total_seconds()
+                 for x in noted if x.handled_at is not None]
+            ),
+            "receipt_to_read": _percent(
+                [(utc(x.seen_at) - utc(x.received_at)).total_seconds() for x in found]
+            ),
+            "read_to_detected": _percent(
+                [(utc(x.detected_at) - utc(x.seen_at)).total_seconds() for x in found]
+            ),
+            "detected_to_confirmed": _percent(
+                [(utc(x.confirmed_at) - utc(x.detected_at)).total_seconds()
+                 for x in found if x.confirmed_at is not None]
+            ),
+            "receipt_to_confirmed": _percent(
+                [(utc(x.confirmed_at) - utc(x.received_at)).total_seconds()
+                 for x in found if x.confirmed_at is not None]
+            ),
+            # Up to the decision that counts, not only to the first one that said to wait.
+            "receipt_to_last_decision": _percent(
+                [(utc(y.confirmed_at) - utc(x.received_at)).total_seconds()
+                 for x, y in own_judged]
+            ),
+        },
+        "evidence_basis": str(timing.Basis.PROVEN),
+        "signals": {
+            "found": len(found),
+            "found_in_time": sum(1 for x in found if _timely(x, x)),
+            "decided_in_time": sum(1 for x, y in own_judged if _timely(x, y)),
+            "paper_signals": len(papers),
+            "paper_signals_in_time": sum(1 for x, y in papers if _timely(x, y)),
+            "unconfirmed": sum(
+                1 for x in found if x.confirmed_at is None or str(x.key) in unseen
+            ),
+            "by_strategy": dict(Counter(str(x.strategy) for x in found)),
+            "by_state": dict(Counter(str(x.state) for x in found)),
+        },
+        "status": run.status,
+    }  # fmt: skip
+    if reference is not None:
+        o = operation.signals.c
+        async with reference() as session:
+            keys = {
+                str(k)
+                for k in (
+                    await session.execute(
+                        select(o.key).where(
+                            o.available_at >= begun, o.available_at < until,
+                            o.is_fixture.is_(False),
+                        )
+                    )
+                ).scalars()
+            }  # fmt: skip
+        own = {str(x.key) for x in found}
+        out["reference"] = {
+            "signals": len(keys), "in_both": len(keys & own), "only_reference": len(keys - own),
+            "only_shadow": len(own - keys),
+        }  # fmt: skip
+    return out
+
+
+def _timely(signal: Any, stored: Any) -> bool:
+    """`stored`: the signal's own row for its finding, or the row of one decision."""
+    return stored.confirmed_at is not None and utc(stored.confirmed_at) <= utc(signal.valid_until)
+
+
+async def totals(store: Sessions) -> dict[str, int]:
+    async with store() as session:
+        return {
+            table.name: int(await session.scalar(select(func.count()).select_from(table)) or 0)
+            for table in (q.runs, q.signals, q.decisions, q.events)
+        }
+
+
+def configured() -> bool:
+    return bool(os.environ.get(URL_ENV, "").strip())
+
+
+__all__ = [
+    "BEAT_SECONDS", "LABEL", "LEASE", "URL_ENV", "WINDOWS", "Feed", "Guards", "LeaseLost", "Meter",
+    "Run", "ShadowRefused", "Sink", "Tracker", "Usage", "assert_isolated", "configured", "create",
+    "database_url", "evaluate", "read_only", "totals", "usage",
+]  # fmt: skip

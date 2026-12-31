@@ -27,7 +27,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Final, Protocol
 
-from sqlalchemy import select
+from sqlalchemy import literal, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.signals import decide, measure, rules, runner, scoring, sources
@@ -46,6 +46,7 @@ RECENT: Final = timedelta(minutes=15)  # older trades are imported history: not 
 GIVE_UP: Final = timedelta(minutes=15)  # no signal is valid for longer
 KNOWN_LIMIT: Final = 50_000
 HINT_SECONDS: Final = 60.0
+READING: Final = "security"  # the first part of the key of a security reading
 CLOSED: Final = (State.REJECTED, State.EXPIRED, State.PAPER_SIGNAL)
 OVER: Final = "STORED_AFTER_VALIDITY"
 
@@ -229,9 +230,9 @@ class DatabaseFeed:
         self._hints: list[Hint] = []
         self._hints_at: float | None = None
 
-    async def changes(self, since: datetime) -> tuple[list[Change], datetime]:
-        prints: dict[str, set[Any]] = {}
-        newest = since
+    async def rows(self, since: datetime) -> list[tuple[str, datetime, tuple[str, str]]]:
+        """(market, stamp, the row's own key) of everything written since then."""
+        out = []
         async with self.source() as session:
             tr, ms = t.trades.c, t.market_security.c
             # Every row by its own key: a count and a newest stamp stay the same when one
@@ -240,13 +241,20 @@ class DatabaseFeed:
                 select(tr.mint, tr.imported_at, tr.signature, tr.event_index).where(
                     tr.imported_at > since, tr.event_time > since - RECENT
                 ),
-                select(ms.mint, ms.recorded_at, ms.known_at, ms.recorded_at).where(
+                select(ms.mint, ms.recorded_at, literal(READING), ms.evidence_key).where(
                     ms.recorded_at > since
                 ),
             ):
                 for r in await session.execute(query):
-                    prints.setdefault(str(r[0]), set()).add((str(r[2]), str(r[3])))
-                    newest = max(newest, utc(r[1]))
+                    out.append((str(r[0]), utc(r[1]), (str(r[2]), str(r[3]))))
+        return out
+
+    async def changes(self, since: datetime) -> tuple[list[Change], datetime]:
+        prints: dict[str, set[Any]] = {}
+        newest = since
+        for mint, stamp, key in await self.rows(since):
+            prints.setdefault(mint, set()).add(key)
+            newest = max(newest, stamp)
         return [Change(m, frozenset(p)) for m, p in prints.items()], newest
 
     async def load(self, mint: str) -> sources.Loaded:
@@ -264,6 +272,24 @@ class _Item:
     change: Change
     seen_at: datetime
     order: int
+    tries: int = 0  # that failed
+    failed_at: datetime | None = None  # the first of them
+    tried_at: datetime | None = None  # the last of them
+    again: datetime | None = None  # not before
+    news: bool = False  # something came since then
+
+
+RETRY_MOST: Final = timedelta(seconds=30)
+
+
+def later(item: _Item, started: datetime, now: datetime) -> _Item:
+    """Tried again with the next poll, then ever later: one market whose data cannot be
+    read must neither take the turns of the others nor look like a source that is away."""
+    wait = min(RETRY_MOST, timedelta(seconds=2.0 ** min(item.tries, 10) - 1))
+    return replace(
+        item, tries=item.tries + 1, failed_at=item.failed_at or started, tried_at=started,
+        again=now + wait, news=False,
+    )  # fmt: skip
 
 
 @dataclass
@@ -280,6 +306,13 @@ class Detector:
     failed: dict[str, _Item] = field(default_factory=dict)  # tried again with the next poll
     counts: Counter[str] = field(default_factory=Counter)
     seconds: list[float] = field(default_factory=list)  # one market each, monotonic
+    done: Callable[[str], None] | None = None  # told of every market that was gone through
+    # And of every one that never could be: what came after the moment is not meant by it.
+    gave_up: Callable[[str, datetime], None] | None = None
+    give_up: timedelta = GIVE_UP
+    streak: Counter[str] = field(default_factory=Counter)  # faults in a row, by part
+    trying: tuple[_Item, datetime] | None = None  # the market being read, since when
+    polled_at: datetime | None = None  # the last look that took up all it found
     _order: int = 0
 
     async def resume(self) -> None:
@@ -294,12 +327,20 @@ class Detector:
                 self.queue[mint] = _Item(Change(mint, frozenset()), self.clock(), self._order)
 
     async def poll(self) -> int:
-        for mint, item in self.failed.items():
-            if self.clock() - item.seen_at <= GIVE_UP:
-                self.queue.setdefault(mint, item)
-            else:
+        for mint, item in list(self.failed.items()):
+            now = self.clock()
+            if now - (item.failed_at or now) > self.give_up:
                 self.counts["given_up"] += 1
-        self.failed.clear()
+                if self.gave_up is not None:
+                    self.gave_up(mint, item.tried_at or now)
+                if item.news:  # nobody has tried with this yet
+                    self._order += 1
+                    self.queue.setdefault(mint, _Item(item.change, now, self._order))
+            elif item.again is not None and now < item.again:
+                continue
+            else:
+                self.queue.setdefault(mint, item)
+            del self.failed[mint]
         if len(self.queue) >= self.limit:
             self.counts["polls_held"] += 1  # the mark stays: nothing is skipped
             return 0
@@ -314,18 +355,22 @@ class Detector:
                 return added  # the rest is found again: the mark does not move
             self.prints[change.mint] = change.print
             self.prints.move_to_end(change.mint)
+            held = self.failed.get(change.mint)
+            if held is not None:  # it is read whole when its turn comes
+                held.change, held.news = change, True
+                continue
             before = self.queue.get(change.mint)
+            if before is not None:  # its turn, and what is known of its failed tries, stay
+                before.change, before.news = change, True
+                continue
             self._order += 1
-            self.queue[change.mint] = _Item(
-                change,
-                now if before is None else before.seen_at,
-                self._order if before is None else before.order,
-            )
-            added += before is None
+            self.queue[change.mint] = _Item(change, now, self._order)
+            added += 1
         while len(self.prints) > KNOWN_LIMIT:
             self.prints.popitem(last=False)
         # Never past now: a stamp from a clock ahead must not hide what comes next.
         self.mark = max(self.mark, min(newest, now))
+        self.polled_at = now
         self.counts["polls"] += 1
         return added
 
@@ -342,12 +387,22 @@ class Detector:
         )  # fmt: skip
         return self.queue.pop(mint)
 
+    def waits_since(self, mint: str, seen: datetime) -> datetime | None:
+        """Since when a row of this market waits for its turn. None: its market is tried again
+        and will be given up by name, which bounds it; the rest does not wait for it."""
+        if self.trying is not None and self.trying[0].change.mint == mint:
+            item, started = self.trying
+            return started if item.tries else seen
+        item_ = self.failed.get(mint) or self.queue.get(mint)
+        return None if item_ is not None and item_.tries else seen
+
     async def step(self) -> int:
         """One market. A fault costs this one its turn, not the others theirs."""
         item = self._next()
         if item is None:
             return 0
         mint, started, began = item.change.mint, self.clock(), time.monotonic()
+        self.trying = item, started
         try:
             loaded = await self.feed.load(mint)
             seen = self.clock()  # only now is it proven that these rows could be read
@@ -358,11 +413,17 @@ class Detector:
                 await self._again(detection, loaded)
         except Exception as error:  # noqa: BLE001 - named, and tried again with the next poll
             self.counts[f"failed:{type(error).__name__}"] += 1
-            self.failed[mint] = item
+            self.streak["step"] += 1
+            self.failed[mint] = later(item, started, self.clock())
             return 0
+        finally:
+            self.trying = None
+        self.streak["step"] = 0
         self.seconds.append(time.monotonic() - began)
         del self.seconds[:-10_000]
         self.counts["markets"] += 1
+        if self.done is not None:
+            self.done(mint)
         return len(found)
 
     async def _new(
@@ -452,7 +513,9 @@ class Detector:
                     )
                 except Exception as error:  # noqa: BLE001 - tried again; the others end now
                     self.counts[f"expire_failed:{type(error).__name__}"] += 1
+                    self.streak["end"] += 1
                     continue
+                self.streak["end"] = 0
                 del self.waiting[key]
                 self.counts["expired_waiting"] += 1
                 ended += 1
@@ -468,6 +531,9 @@ class Detector:
                     await part()
                 except Exception as error:  # noqa: BLE001 - one part never stops the other
                     self.counts[f"{part.__name__}_failed:{type(error).__name__}"] += 1
+                    self.streak[part.__name__] += 1
+                else:
+                    self.streak[part.__name__] = 0
             # The poll does not count: however slow it is, at least one market has its turn.
             working = time.monotonic()
             while self.queue and not stop.is_set():
