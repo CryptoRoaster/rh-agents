@@ -29,6 +29,7 @@ from src.solana.signals import (
     rules,
     runner,
     service,
+    storing,
     timing,
 )
 from src.solana.signals import sql as s
@@ -153,23 +154,37 @@ class Filter:
         return out
 
 
-def _timing(signal: Any, first: Any) -> dict[str, Any]:
-    """The way of a signal up to its first decision: later ones only close it. What the
-    market evaluation added is not a condition of an entry and left out."""
+def _timing(signal: Any, first: Any, stored_by: timing.Available) -> dict[str, Any]:
+    """The way of a signal up to its original decision, as it was stored: later ones only
+    close it and never replace it. When the rows it used were written lies in other stores;
+    here their own stamps count, with the assumed time until they can be read."""
     gates_ = {str(g["key"]): g for g in first.document["gates"]}
-    received, decided = utc(signal.available_at), utc(first.decided_at)
-    evidence = timing.available(recorded_at=received, bound=timing.STORED, source="wi_trades")
-    assert evidence.at is not None
-    decided = max(decided, evidence.at)
-    end = utc(signal.signal_at) + timedelta(seconds=rules.VALID_SECONDS[signal.strategy])
-    case_ = timing.Case(
-        utc(signal.signal_at), end, evidence, decided, max(utc(first.recorded_at), decided)
-    )
+    received = utc(signal.available_at)
     safety = gates_.get("security")
+    reading = dict((signal.document.get("market") or {}).get("market_intelligence") or {})
+    others = []
+    if reading.get("status") in ("AVAILABLE", "STALE") and reading.get("recorded_at"):
+        others.append(
+            timing.available(
+                recorded_at=utc(datetime.fromisoformat(str(reading["recorded_at"]))),
+                bound=timing.EVALUATED, source="mi_score_history",
+            )
+        )  # fmt: skip
+    if safety is not None and safety.get("at"):
+        at = utc(datetime.fromisoformat(str(safety["at"])))
+        others.append(
+            timing.available(recorded_at=at, bound=timing.STORED, source="wi_market_security")
+        )
+    case_ = timing.stored_case(
+        signal_at=utc(signal.signal_at),
+        valid_until=utc(signal.signal_at)
+        + timedelta(seconds=rules.VALID_SECONDS[signal.strategy]),
+        received_at=received, decided_at=utc(first.decided_at),
+        stamped_at=utc(first.recorded_at), stored_by=stored_by, others=others,
+    )  # fmt: skip
     found = timing.timeline(
         case_, received_at=received, detected_at=utc(signal.recorded_at),
         delay=rules.PRIMARY["delay"], safety=None if safety is None else str(safety["status"]),
-        stored_at=utc(first.recorded_at),
     )  # fmt: skip
     return {
         **{k: _iso(v) if isinstance(v, datetime) else v for k, v in found.items()},
@@ -463,6 +478,8 @@ class Views:
                 .where(c.mint == signal.mint, c.rules_version == signal.rules_version)
             )
             trading = await evaluation.get(session, "profiles")
+            stamp = utc(decided[0].recorded_at) if decided else None
+            stored_by = None if stamp is None else (await storing.ends(session, [stamp]))[stamp]
         document = dict(signal.document)
         named = {w["address"] for w in document["wallets"]}
         before = document["features"].pop("price_before", [])
@@ -490,7 +507,7 @@ class Views:
             }  # fmt: skip
         return {
             "signal": item(row),
-            "timing": _timing(signal, decided[0]) if decided else None,
+            "timing": None if stored_by is None else _timing(signal, decided[0], stored_by),
             "candidate": document,
             "price_before": before,
             "computed_at": _iso(signal.recorded_at),
