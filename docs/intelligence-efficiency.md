@@ -10,23 +10,32 @@ arrivals run again through the same strategy code. SIMULATED: days drawn from re
 watches under other rules. ESTIMATED: a bound put in place of a moment nobody recorded.
 UNKNOWN stays UNKNOWN.
 
-Recording: 28 December 2026 08:31 UTC (first watch ever recorded) to 30 December 10:00 UTC,
-49.5 hours. Windows of 72 hours and 7 days hold only these hours and say so.
+Recording: 28 December 2026 08:31 UTC (first watch ever recorded) to 30 December 08:22 UTC,
+47.9 hours with 1,731 watches of 1,203 markets, 1,557 stored signals, 7,195 arrivals of trades.
+Windows of 72 hours and 7 days hold only these hours and say so. Later data was not looked at:
+it is kept for the holdout below.
 
 Data: [`data/intelligence-efficiency.json`](data/intelligence-efficiency.json) (all aggregates),
 [`data/intelligence-efficiency-scenarios.csv`](data/intelligence-efficiency-scenarios.csv)
-(every scenario, variant and sensitivity). No wallet, mint or signal key is in them.
+(every scenario, variant, approval case and stress case). No wallet, mint or signal key is in them.
 
 ## Result in short
 
-- **Fast detection is the clear gain.** Replayed, all signals of A to D are stored within their
-  validity (median 3.2 s after the event); in operation 12.6 % of A, 6.7 % of B, 11.5 % of C.
-- **More of the day can be watched for the same credits**, 80 % instead of 36 % simulated. It is
-  **not** more evidence: usable trades fall by 16 %, full windows before a signal fall, and
-  none of the few complete candidates survives the rule. Such a rule needs its own trial.
-- **No signal qualifies**, in operation or in any replay, at any delay. After costs A to D are
-  negative on average from every starting point with more than two cases.
-- D and E cannot be decided from local data: no SOL/USD, no 24 hours of one market.
+- **No signal qualifies**: not in operation, not in the replay, not at any delay, not when a
+  signal is judged again later. **No signal was executable with proof**, in any group.
+- **Fast detection is the one clear gain.** The same signals are stored 3 to 4 s after the event
+  instead of minutes; proven in time become A 381 of 381 instead of 7, B 215 instead of 1, C 103
+  instead of 1, D 223 instead of 64. It is simulated: a shadow run has to confirm it. The store
+  for one is built and tested, not started.
+- **It does not make signals profitable.** On the 25 cases both sides could have entered in time,
+  all of D, the mean after costs is -4.5 % running and -12.2 % fast. A, B and C have no such case.
+- **More of the day can be watched for the same credits** (77 % instead of 36 %, simulated), but
+  only with 181 requests a day, where 49 are approved. **Within the approved requests the same
+  rule watches 22 %, less than today.** It is no recommendation.
+- **The main obstacles are not speed.** Of 1,061 fast signals 954 lack a safety reading, 859 a
+  known creator, 852 are refused on their merits. Speed alone makes 5 more fully checkable.
+- The measure that should decide between procedures, complete and causally sound candidates per
+  1,000 credits, **cannot decide yet**: the recording holds 0 (running) and 3 (fast), 30 are needed.
 
 ## Parts
 
@@ -37,6 +46,9 @@ Data: [`data/intelligence-efficiency.json`](data/intelligence-efficiency.json) (
 | Time model, executability | `signals/timing.py` | hub view, signal page |
 | Way T0 to T8 | `efficiency/stages.py` | command |
 | Event-driven detection A to E, its replay | `efficiency/detect.py`, `replay.py` | nowhere / command |
+| Store and guards of a shadow run | `efficiency/shadow.py`, `shadowsql.py` | nowhere, no store created |
+| Later evidence, groups, obstacles | `efficiency/lookahead.py`, `cohorts.py`, `obstacles.py` | command, hub view |
+| Limits, stress, holdout | `efficiency/register.py`, `stress.py`, `holdout.py` | command |
 | Delayed information, planted control | `efficiency/sensitivity.py` | command |
 | Order of the safety readings | `efficiency/priority.py`, `safety.py` | nowhere / command |
 | Feasibility of each strategy, pools, SOL/USD | `efficiency/feasible.py`, `reference.py` | command |
@@ -49,7 +61,7 @@ Data: [`data/intelligence-efficiency.json`](data/intelligence-efficiency.json) (
 
 ```
 python -m src.solana.efficiency.cli verify
-python -m src.solana.efficiency.cli report --hours 72 --out FILE --csv FILE   # 2.5 minutes
+python -m src.solana.efficiency.cli report --hours 72 --out FILE --csv FILE   # 7 minutes
 ```
 
 Every connection of the command is read only twice: by the session default and by each
@@ -65,50 +77,34 @@ stored report; without it the hub says that there is none.
 | Trade coverage | share of all trades: UNKNOWN, how many there were is recorded nowhere |
 | Full window | one unbroken stretch: confirmed subscription and no missing trade (WATCH), or every trade continues the reserves of the one before (CHAIN) |
 | Window of a signal | the stretch that ends with its trigger. A full window at another time does not count |
-| Provable at the decision | the rows of the proof had been written, plus one second for the commit, strictly before the decision. In operation the moment of reading is not recorded: the stamp of the decision is its upper bound |
+| Provable at the decision | the rows of the proof were there, by proof, before the decision |
 | Complete | every check answered; `refused` is a valid answer |
-| In time | decided and stored within the validity (A to C 120 s, D 600 s, E 900 s) |
-| Temporally possible | an entry 30 s after storing lies in the validity and the market was still watched. Price and safety are not checked |
-| Reachable | in addition a proven price and a valid safety reading |
+| In time | decided and stored within the validity (A to C 120 s, D 600 s, E 900 s), by proof |
+| Uncertain | the end of the validity lies within the bounds of the storing. Counted on its own, never as in time |
+| Executable | in time, evidence there before the decision, a valid safety reading, every check passed, a proven market state at the entry |
+| Exploratively priced | entry and exit have a price. Nothing else is said: nobody could have followed it |
 | Independent | signals that share a wallet, group or token are one case |
 
 ## Baseline (measured)
 
-| Window | Time | Market hours, with trades | Markets | 300 s | Credits | Budget pause |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1 h | 6.5 % | 0.3, 0.1 | 10 | 0 | 82 | 52 min |
-| 6 h | 27.9 % | 5.8, 2.1 | 146 | 1 | 492 | 4.2 h |
-| 24 h | 33.2 % | 27.6, 10.7 | 571 | 16 | 1,968 | 15.6 h |
-| 72 h and 7 d (49.5 h recorded) | 34.6 % | 57.9, 22.2 | 1,210 | 31 | 4,305 | 31.3 h |
-
-- 24 hours by markets at once: none 66.8 %, one 1.8 %, two 1.6 %, three 9.0 %, four 20.7 %.
-- 571 of 77,552 registered markets were watched (0.7 %): 470 first seen that day, 101 known,
-  225 watched more than once. Technical breaks: 15 s.
-- **What stops the discovery** is the hourly release (23 pauses, 54,000 s) and once a rest of 32
-  credits, too few for a connection of 41. Month, billing period and ledger day never bind.
-  The status `WAITING_FOR_BUDGET / BUDGET:WORST_CASE_GUARD` of the controller belongs to the
-  wallet enrichment, not to the discovery.
-- 1,107 of 4,305 credits went to connections that ended by silence (26 %).
-
-Windows by market (72 h): 30 s 1,123, 60 s 1,042, 120 s 770, 300 s 31, 600 s 7, 900 s 2, 1,800 and
-3,600 s none of 1,210.
-
-Signals with the 300 seconds directly before them (72 h):
-
-| | Operated: signals, full, provable | Replayed fast: signals, full, provable at decision |
+| Window | Time | Note |
 | --- | --- | --- |
-| A | 588, 7, 7 | 312, 7, 7 |
-| B | 250, 9, 9 | 164, 9, 8 |
-| C | 92, 6, 6 | 68, 6, 6 |
-| D | 265, 2, 2 | 169, 2, 1 |
+| 1 h | 34.1 % | |
+| 6 h | 33.7 % | |
+| 24 h | 35.3 % | |
+| 72 h and 7 d (47.9 h recorded) | 35.6 % | 57.6 market hours, 22.1 with trades |
 
-600 s: 3, 2, 3, 1. 3,600 s: none. The usual cause is that the watch began inside the window, not
-that a proof was late.
+- Markets at once: none 64.4 % of the time, one 2.2 %, two 2.6 %, three 10.6 %, four 20.3 %.
+- 1,203 of 75,521 registered markets were watched (1.6 %), 512 watches were repeats.
+- 102 connections reserved 4,182 credits; 1,107 of them (26 %) went to connections that ended by
+  silence. The bill of the provider is not recorded.
+- **What stops the discovery** is its budget: 107,130 s of pause, the longest 55 minutes; technical
+  breaks took 15 s.
+- 683 signals were received live, 71 decided in time by proof, 7 had every check answered, **none
+  of these in time**, 0 qualified.
 
-Per 1,000 reserved credits (24 h, signals received live): 161.6 candidates in 44.7 markets, 1.5
-with every check answered, **0 complete and in time**, 40.1 decided in time, 7.1 with safety in
-time, 0 qualified. Per credit: 0.84 market minutes, 0.008 full 300 s windows, 0.46 new
-wallets, 1.14 usable trades.
+Markets with an unbroken watch: 30 s 1,116, 60 s 1,039, 120 s 767, 300 s 31, 600 s 7, 900 s 2, 1,800
+and 3,600 s none.
 
 ## Running watches as evidence
 
@@ -127,162 +123,257 @@ that could not be decoded. The stamp is taken after the trades it speaks of were
 decision may use it only strictly after stamp plus one second. Its table exists only in test
 databases: **no migration of an operative store is part of this.**
 
-Effect on the recording: at the first decision it adds little (of 33 full 60 s windows of B
-signals, 27 instead of 24 are provable), and no 300 s window, because the fast decision
-comes before the next flush. It helps with a second decision inside the validity
-(`redecision` in the proposed protocols): then every full window is provable.
-
 ## Time model
 
-An entry starts at the latest of: evidence available, decision made, decision stored. A row
-is available when a read returned it; else at the end of the run that wrote it; else at its
-stamp plus the longest its writer takes; else UNKNOWN. A moment exactly at the end of the
-validity still counts.
+**Availability is an interval.** The stamp a row carries is the earliest it can have been there.
+The latest is, in this order: a read that returned it; the end of the run that wrote it; the
+beginning of any later run, because runs exclude each other (this rests on the lock of the
+service and on a clock that is not set back; neither is recorded); the stamp plus the longest its
+writer takes, called ESTIMATED; else UNKNOWN. An upper bound can
+prove that something came *before* a moment, never that it came after. An estimate never
+proves anything. Two transactions with equal stamps have no provable order.
 
-`ON_TIME`, `LATE`, `EXPIRED_BEFORE_DECISION`, `EXPIRED_BEFORE_PERSISTENCE`,
-`INSUFFICIENT_TIMESTAMP_EVIDENCE`, `UNEXECUTABLE`, `RECONSTRUCTED` stand beside the stored mode,
-which is never changed.
+**A decision is made when it is judged.** The operation judges in runs. A stored signal was judged
+at the start of its run at the earliest and stored at its end at the latest. The moment a trade
+was received is no decision and is not used as one. Nothing is moved: evidence that came later
+makes a stored decision inadmissible, it never makes the decision later.
 
-Look-ahead found in the stored data (audit of 896 signals): the market evaluation of 6 of 181
-signals became readable only after the trade was received, because its stamp is the start of
-its run; watch rows as above; safety 0 of 121; launch records not used. **Verdicts changed by
-leaving it out: 0.** The stored rows stay as they are.
+**An entry** starts at the latest proven moment of storing, plus the delay. A trade in the same
+second leaves the price open.
+
+`ON_TIME`, `LATE`, `END_WITHIN_BOUNDS`, `EXPIRED_BEFORE_DECISION`, `EXPIRED_BEFORE_PERSISTENCE`,
+`ORDER_NOT_PROVEN`, `DECIDED_BEFORE_EVIDENCE`, `CONTRADICTORY_TIMESTAMPS`,
+`INSUFFICIENT_TIMESTAMP_EVIDENCE`, `IN_TIME_BY_ASSUMPTION`, `UNEXECUTABLE` and `RECONSTRUCTED`
+stand beside the stored mode, which is never changed.
+
+### Three faults of the first version, reproduced and closed
+
+| Fault | What it did | Now |
+| --- | --- | --- |
+| Decision before its evidence | a decision was moved to the moment its evidence was there, and so became admissible | stays where it was made; `ORDER_NOT_PROVEN` or `DECIDED_BEFORE_EVIDENCE` |
+| Estimate taken for proof | a moment put in place of a missing one could make a case reachable | an estimate never yields yes |
+| One moment for a whole run | storing was taken as the start of its run | start and end; the end counts |
+
+Each has a test that fails on the first version (`test_causal_time.py`).
+
+### Later evidence in stored signals
+
+1,207 live signals were examined for every kind of evidence they used.
+
+| Strongest finding | Signals | |
+| --- | --- | --- |
+| Proven later | 118 | all D: rows of watches that had not ended |
+| Possibly later | 6 | market evaluations and safety readings of A, B, D |
+| No proof | 213 | relations of wallets, whose moment is not recorded |
+| In time | 870 | |
+
+Judged again without what was not provably there: 48 checks change, 72 triggers fall away, **no
+verdict changes**, none becomes qualified and none loses it. The order of evidence and decision
+is admissible for 1,203 and not proven for 4 (D). Judged anew at a sound moment, none of the 4
+qualifies. The stored rows stay as they are.
 
 A planted reading from the future is found: the control passes up to a lag of 4 s and turns
 UNKNOWN after it. Under added delays of 0 to 120 s no signal qualifies at any lag.
 
+A check whose source is not replayed (the USD value of the liquidity) is never read as a changed
+verdict: such a verdict counts as not comparable. There was none.
+
+The first decision counts. 535 further decisions of 521 signals were made later; 14 of them changed
+a check, none qualified.
+
+## Groups that can be compared
+
+| | Group | Signals | Side |
+| --- | --- | --- | --- |
+| G0 | found by any side, received live | 1,034 | both together |
+| G1 | the running detection | 968 | running |
+| G2 | the fast replay | 988 | fast |
+| G3 | the same signal on both sides | 922 | both |
+| G4 | only the running detection | 46 | running |
+| G5 | only the fast replay | 66 | fast |
+| G6 | the same, every check answered on both | 7 | both |
+| G7 | the same, an entry and an exit price on both | 77 | both |
+
+Left out of all groups: 589 stored signals whose trade was not received live, 73 of which the fast
+replay finds too. Only G3 and G7 compare the procedures: everything else compares different
+signals. G3 holds at most 69 independent cases, G7 at most 17: signals that share a wallet or a
+token are one case.
+
+**Executable with proof: 0 in every group.** Exploratively priced: G1 26 (10 uncertain), G2 271 (19
+uncertain). The larger number counts prices, not chances: 506 of the fast signals trade at a venue
+the calculation does not support (Mayhem), 165 have no entry.
+
+A full look back finds 1,124 signals. The fast replay found 932 of them, missed 192 and found 129
+others. Every one of these has a known cause; most were raised by trades imported later.
+
 ## Detection
 
-| T0 to T6, live signals | Operated n, P50, P95, in validity | Fast (simulated) n, P50, P95, in validity |
-| --- | --- | --- |
-| A | 119, 437 s, 923 s, 12.6 % | 354, 3.2 s, 4.2 s, 100 % |
-| B | 60, 441 s, 861 s, 6.7 % | 191, 3.2 s, 4.2 s, 100 % |
-| C | 26, 439 s, 882 s, 11.5 % | 80, 3.2 s, 4.2 s, 100 % |
-| D | 64, 29 s, 57 s, 100 % | 196, 3.2 s, 4.2 s, 100 % |
-| E | no signal | no signal |
+Event to storing for the same signals (G3), P50 and P95 in seconds:
 
-The wait is the research run every 900 seconds, which stays as it is. The replay assumes 0.5 s
-until a row can be read, a poll every 0.5 s and 0.15 s of computing. T7 and T8 (interface,
-screen) are recorded nowhere. It uses the strategy code unchanged; every difference to a full
-look back has a named cause. A shadow run has to confirm it under load.
-
-## Entry and results after costs (exploratory)
-
-Reachable 30 s after storing (802 of 1,546 stored signals, those the replay also found):
-operated A 2, B 0, C 1, D 8; fast A 33, B 22, C 9, D 20 of 354, 191, 80, 196. In the way stand a
-missing safety reading and a missing price.
-
-Mean net result, entry 30 s after the start, exit 60 s later, primary costs:
-
-| | Existing calculation | Fast decision, 90 % interval | Actual decision |
+| | Running, at most | Fast (simulated) | In time, running to fast |
 | --- | --- | --- | --- |
-| A | -9.9 % (93) | -8.1 % (92), -15.0 to -1.3 | 2 cases of one token |
-| B | -10.6 % (81) | -9.7 % (83), -13.6 to -5.9 | 2 cases |
-| C | -11.8 % (30) | -12.3 % (30), -21.5 to -5.3 | 1 case |
-| D | -11.3 % (79) | -11.2 % (84), -15.6 to -7.1 | -10.1 % (33), -14.8 to -5.8 |
+| A | 64,031, 221,230 | 3.2, 4.2 | 7 to 381 |
+| B | 60,232, 248,801 | 3.2, 4.2 | 1 to 215 |
+| C | 89,882, 249,017 | 3.2, 4.2 | 1 to 103 |
+| D | 56,831, 247,943 | 3.2, 4.2 | 64 to 223 |
+| E | no signal | no signal | |
 
-Counting unresolved exits as lost, the fast decision comes to -15 to -18 %. **Speed makes
-signals checkable in time; it does not make them profitable.** A, B and D share trades and
-wallets. No delay and no threshold was chosen by these figures.
+The end of a stored run is known only within bounds, so the running side is a span; the table shows
+its upper end, and the count holds only what is proven. 13 more (A 8, B 3, C 2) are uncertain.
+
+These hold signals from before the service ran. For the last 24 hours alone the running P50 lies
+between 437 and 584 s for A, 441 and 571 s for B, 439 and 592 s for C, 29 and 120 s for D. The
+cause is the research run every 900 seconds, which stays as it is.
+
+The replay assumes 0.5 s until a row can be read, a poll every 0.5 s, 0.15 s of computing and 0.05 s
+of storing. **The gain does not hang on that**: with every step five times slower the P95 is 8.5 s,
+ten times 14.0 s, and with a look only every 30 s 31.2 s. In each case all 1,061 are found and
+stored within the validity. Interface and screen (T7, T8) are recorded nowhere.
+
+## Results after costs (exploratory)
+
+Entry 30 s after storing, exit 60 s later. Only an entry within the validity could have been made.
+Both sides had one in 25 cases, all of D:
+
+| | Cases | Tokens | Running | Fast |
+| --- | --- | --- | --- | --- |
+| A, B, C | 0 | | | |
+| D | 25 | 24 | -4.5 % (-7.7 to -1.1) | -12.2 % (-21.8 to -3.2) |
+
+In hindsight, with a price at a moment when the running side was already too late:
+
+| | Cases | Running | Fast |
+| --- | --- | --- | --- |
+| A | 29 | -12.2 % | -7.3 % |
+| B | 18 | -19.6 % | -19.6 % |
+| C | 3 | -4.7 % | +1.3 % |
+| D | 27 | -4.6 % | -11.7 % |
+
+Priced on the fast side only: A 79, -6.7 %; B 78, -8.3 %; C 31, -11.6 %; D 58, -10.7 %. Three cases
+are no evidence of a gain. **Speed makes signals checkable in time; it does not make them
+profitable.** No delay and no threshold was chosen by these figures.
+
+## What stands in the way
+
+Every obstacle of a signal is counted; rows overlap and must not be added.
+
+| Obstacle | Way out | Running, of 1,207 | Fast, of 1,061 |
+| --- | --- | --- | --- |
+| Safety reading missing | data at hand, read in time | 1,109 | 954 |
+| Creator unknown | better observation | 987 | 859 |
+| Refused on its merits | none | 952 | 852 |
+| Stored too late | faster processing | 888 | 0 |
+| Storing known only as a span | faster processing | 10 | 0 |
+| Venue not supported (Mayhem) | none here | 580 | 541 |
+| No full window before | better observation | 540 | 449 |
+| History of the wallet | data at hand | 427 | 253 |
+| SOL/USD | new source | 308 | 262 |
+| Volume of a day | better observation | 308 | 262 |
+| No entry price | better observation | 250 | 184 |
+| Too late when it was received | none | 239 | 0 |
+
+At most these become fully checkable, counted from the running side: faster processing 5, faster and
+data at hand 68, all without a new source 744. From the fast side: data at hand 71, better
+observation 74, all without a new source 791. That is an upper bound: it takes every obstacle of
+that kind as gone. 195 of the 744 would then have no refusal. Checkable is not qualified.
 
 ## Scenarios (simulated)
 
-One day at the unchanged 2,000 credits, 40 days each, drawn from the later half of the
-recording. Parameters come from the earlier half alone.
+One day at the unchanged 2,000 credits, 40 days each, drawn from the later half of the recording.
+The parameters come from the earlier half. **Every figure is exploratory**: the rule that
+chooses S13 was changed after both halves had been seen, so neither half is independent.
 
-| | Rules | Credits, connections | Time, 90 % of days | Hours, with trades | Usable trades | 300 s watches, wholly recorded | Signal windows, provable | Decided in time, per 1,000 | Complete in time | Temporally possible |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| S0 | as it runs | 1,968, 48 | 36 % (31–41) | 34, 10 | 1,766 | 15, 11 | 5.6, 0.2 | 91, 46 | 0 | 30 |
-| S1 | refill after silence | 1,968, 48 | 37 % (33–43) | 35, 11 | 1,904 | 16, 12 | 4.2, 0.1 | 103, 52 | 0 | 34 |
-| S2 | connections of 1 MB | 1,995, 95 | 42 % (36–49) | 39, 11 | 1,833 | 12, 9 | 3.0, 0.1 | 103, 51 | 0 | 30 |
-| S3 | release spread over the day | 1,968, 48 | 36 % (31–41) | 34, 10 | 1,766 | 15, 11 | 5.6, 0.2 | 91, 46 | 0 | 30 |
-| S4 | low-yield markets make room | 1,968, 48 | 65 % (54–74) | 60, 17 | 1,474 | 52, 14 | 3.7, 0 | 113, 57 | 0 | 50 |
-| S5 | two markets | 1,968, 48 | 27 % (22–32) | 13, 4 | 820 | 8, 6 | 4.2, 0.2 | 38, 20 | 0 | 14 |
-| S6 | safety by urgency | as S0 | as S0 | as S0 | 1,766 | 15, 11 | 5.6, 0.2 | 91, 46 | 0 | 30 |
-| S7 | fast detection | as S0 | as S0 | as S0 | 1,766 | 15, 11 | 5.6, 4.9 | 218, 111 | 2.9 | 110 |
-| S8 | half for known pools | 1,974 | n/a | 43 | n/a | n/a | n/a | n/a | n/a | n/a |
-| S9 | S1, S2, S4, S7 | 1,906, 91 | 80 % (75–84) | 56, 17 | 1,481 | 42, 12 | 2.2, 2.2 | 393, 206 | 0 | 157 |
-| S10 | S9 with a reserve | 1,677, 80 | 70 % (64–74) | 49, 15 | 1,321 | 37, 10 | 1.9, 1.9 | 346, 206 | 0 | 138 |
-| S11 | running proofs | as S0 | as S0 | as S0 | 1,766 | 15, 11 | 5.6, 0.2 | 91, 46 | 0 | 30 |
-| S12 | S7, proofs, true availability | as S0 | as S0 | as S0 | 1,766 | 15, 11 | 5.6, 5.6 | 218, 111 | 2.9 | 110 |
-| S13 | S9, proofs, safety by urgency | as S9 | as S9 | as S9 | 1,481 | 42, 12 | 2.2, 2.2 | 393, 206 | 0 | 157 |
+| | Rules | Credits | Requests | Time | Usable trades | Decided in time | Complete, certain to at most |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| S0 | as it runs | 1,968 | 48 | 36 % | 1,780 | 82 | 0 |
+| S1 | refill after silence | 1,968 | 48 | 36 % | 1,997 | 92 | 0 to 9 |
+| S2 | connections of 0.5 MB with extensions | 1,991 | **181** | 46 % | 1,765 | 111 | 0 to 11 |
+| S3 | release spread over the day | 1,968 | 48 | 36 % | 1,778 | 82 | 0 to 6 |
+| S4 | low-yield markets make room | 1,968 | 48 | 51 % | 1,130 | 80 | 0 to 15 |
+| S5 | two markets | 1,968 | 48 | 28 % | 792 | 36 | 0 to 4 |
+| S6 | safety by urgency | 1,968 | 48 | 36 % | 1,780 | 82 | 0 to 6 |
+| S7 | fast detection | 1,968 | 48 | 36 % | 1,780 | 214 | 3.4 |
+| S9 | S1, S2, S4, S7 | 1,846 | **181** | 77 % | 1,264 | 375 | 0 to 181 |
+| S10 | S9 with a reserve | 1,556 | **153** | 65 % | 1,057 | 317 | 0 to 153 |
+| S12 | S7, proofs, true availability | 1,968 | 48 | 36 % | 1,780 | 214 | 3.4 |
+| S13 | S9, proofs, safety by urgency | 1,846 | **181** | 77 % | 1,264 | 375 | 0 to 181 |
+| **S13@49** | S13 within the approved requests | 539 | 49 | **22 %** | 364 | 112 | 0 to 54 |
+| goal:TRADES | the earlier rule of choice | 1,991 | **181** | 55 % | 1,832 | 330 | 0 to 153 |
+| goal:TRADES@49 | the same within the approved requests | 539 | 49 | 15 % | 492 | 95 | 0 to 46 |
 
-S3 halves the longest pause (54 to 29 minutes) and changes nothing else. S13 stops a market whose
-first 75 messages hold under 10 % trades, three slots, refill after 90 s, 1 MB.
+**Certain to at most.** A procedure that watches other markets, or longer, or reads safety in
+another order, would have known other things at the decision. The recording does not say what.
+Such checks are open: they count as 0 at least and as all at most, and are never answered with
+the knowledge of the running system. Only S0, S7, S11 and S12 keep that knowledge.
 
-**The model is optimistic** by 1.11 in time coverage (S0 against the same hours) and too low by
-0.8 to 0.87 in usable trades. The targets use the lower end of the days divided by 1.11: 50 % and
-60 % SIMULATED_REACHED (S9, S13), 70 % only by the mean, 80 % not reached. None is an
-operative value.
+**The requests.** The approval of a day is 2,000 credits *and* 49 requests. Small connections with
+extensions need up to 181. Merging or switching them on without a new approval would stop the
+discovery after 539 credits. S13 is therefore shown both ways.
 
-### What the choice of S13 is worth
+**No procedure beats the others in everything.** Not outdone by another on coverage, quality of
+the windows, usable trades, complete candidates, credits and requests: S1, S4, S5, S7, S12 and seven
+variants within 49 requests. No weights are given.
 
-- It was chosen by time coverage and full windows, as the order asks. By the same recording it
-  loses the complete candidates: 7 signals in 6 watches; the rule ends 4 of these watches
-  before the signal, among them all of the later half.
-  Neighbours keep some (`Y75_5_S3` 5.1, `Y150_10_S3` 5.6 a day, at 79 and 73 % time). Seven signals are
-  too few to choose by, and choosing by them would be choosing the outcome. **So S13 is a
-  candidate for a trial, no recommendation to switch.**
-- **The rule of choice was changed after both halves had been seen**, from usable trades to
-  coverage and windows: heavy tails made the first one follow chance. The old one is kept as
-  the variant `goal:TRADES` (55 % time, 2,038 usable trades, 43 windows).
-- 30 % more bytes per message: 68 %; 30 % fewer: 84 %; three times the breaks: 74 %; the earlier
-  half: 76 %. Four slots: 73 %.
-- Release: hourly, quarter-hourly, five-minute, continuity, carry-over within 1 point; even,
-  reserve and adaptive release 7 to 20 points less. Today's hourly release is as good as any.
-- Guaranteed 300, 600 or 900 s from the start: 52 to 59 % time. They fill windows mostly of
-  silent markets. After three trades: 73 to 74 %.
-- One to four slots, sizes 0.25 to 2 MB with and without extensions: see the table file.
+The model reads 1.045 times too high in time coverage against the same hours. Divided by it, 50, 60
+and 70 % are reached by S13 only with 181 requests; 80 % is not.
 
-### What an independent review corrected in this model
+### Worse conditions
 
-An independent review of the code found that the draw by chance was recognised by age. It
-spares too few watches from the rule. Why a market was picked is not recorded, but that draw
-always takes the smallest hash of all markets, so its watches lie in the lowest 0.5 % of the
-keys: 25.1 % of all watches, where the rotation gives 25 %. The review also removed windows made
-of assumed time from the choice, proofs known only later, and unpaid messages between the end
-of a watch and its last message. S13 fell from 84 to 80 % of the time and from 2,118 to 1,481
-usable trades.
+| Time coverage | S0 | S13 (181 requests) |
+| --- | --- | --- |
+| 30 % fewer, 30 % more bytes per message | 50 %, 28 % | 79 %, 69 % |
+| twice the bytes without trades | 23 % | 56 % |
+| three times the breaks | 31 % | 74 % |
+| longer silence before a market ends | 12 % | 40 % |
+| fewer markets | 50 % | 76 % |
 
-### Limits
+Without proofs of the windows no procedure has one complete candidate.
 
-Watches are drawn repeatedly. Supply: about 19,500 new markets a day against about 1,500 fresh
-watches, and 1,053 rested ones ready; that further watches are as good is not shown. Messages are
-spread evenly over a watch; bursts are not recorded. The single slot for Mayhem markets and
-the rest after a low yield are not modelled. A signal keeps its distance to the start of its
-watch, so longer holding cannot make new windows before signals here.
+### Reuse and choice
 
-### Selection bias
+Watches are drawn repeatedly: S13 uses each recorded watch about 116 times in 40 days. That further
+markets are as good is not shown. A market is chosen by the rotation, never by a result; the
+draw by chance keeps its place. Results hold for watched markets, not for all launches.
 
-The rules see only what the connection showed, never a result. The draw by chance keeps its
-place in every rotation and is ended only by today's rules (`WatchPolicy.spares`), in the
-capture and in the model. Its share falls from 25 to 17 % of the watches. Results of the
-other watches hold for watched markets, not for all launches. The refill after silence
-ends all slots alike.
+### Holdout
+
+A plan for an independent check is written down and has a digest (`7cec7514b829`). It names one rule
+with every parameter (`v3/S13@49:8f72fd3a7dac`), so nothing on new data has to choose, and says
+NOT_RUN when the code no longer has these parameters. It asks for 14 days after 30 December 08:22
+UTC and for 30 complete candidates on each side. State: NOT_RUN, not before 13 January 2027.
+Nothing after that moment was used for a choice.
 
 ## Budget safety
 
 - One reservation covers the whole byte limit of its connection. An extension is a further
   reservation asked for **before** the bytes are used up, under every cap of a new connection.
-- The approval of a day counts requests as well: `2,000 // 41 + 1 = 49`. Extensions of 11 credits
-  would have stopped there, long before the credits. `DiscoveryLedger(smallest=...)` raises
-  the number of requests, never the credits. Activation needs an approval that says so.
-- A plan can only refuse earlier than the day limit. Contradicting or missing ledger: no release.
-  A new UTC day starts from its own reservations; nothing is carried over a day.
-- Each reservation is settled on its own; a fault with one leaves no other open.
-- `margin_bytes` ends a connection 16 KB early. One larger frame could still pass, as today.
+- Four limits are checked for each scenario by itself: credits of a day, requests of a day,
+  credits of a connection, and bytes of a connection.
+- **Bytes have no hard limit on our side below the read-ahead.** The program stops reading at the
+  limit, but asyncio reads 256 KiB at a time and over TLS up to four such reads can be under way:
+  1,048,576 bytes. With a limit for one frame this is a bound *on this side*. What the provider
+  sent and bills beyond it is NOT_PROVEN. A connection of 0.5 or 1 MB with a frame limit
+  therefore needs more than its own bytes; it is not started (`FRAME_LIMIT_NEEDS_MORE_BYTES`) and
+  reserves nothing.
+- **A message above the frame limit ends the connection at once.** The library alone would go on
+  reading and drop the rest: of a message of 5 MB 5,050,124 bytes came in and 40,070 were
+  counted. Now 239,419 come in, and what was taken from the socket is what is settled.
+- Each reservation is settled on its own and once; reserved credits are never used twice, not
+  after a restart and not over midnight. A missing or contradicting ledger releases nothing.
+
+Without a policy none of this is reached and the running path is as before.
 
 ## Safety readings
 
-88 readings in 72 h (80 PASS, 8 FAIL), 4 repeated, 30 used by a signal. Of 1,546 stored signals 98
-had a valid one before them, 33 got one within the validity, 6 too late, 20 had an expired one,
-1,389 none. Simulated at 100 credits a day for the 170 undecided signals:
+85 readings in the recording (77 PASS, 8 FAIL), 4 repeated, 30 used by a signal. Of 1,557 stored
+signals 98 had a valid one before them, 33 got one within the validity, 6 too late, 20 had an
+expired one, 1,400 none. Simulated at 100 credits a day for the 209 signals still open:
 
 | Order | Credits | Before the signal | In the validity |
 | --- | --- | --- | --- |
 | newest first (today), by urgency | 300 | 63 | 96 |
-| newest, spread over the day | 242 | 47 | 70 |
-| by urgency, spread | 242 | 43 | 82 |
+| newest, spread over the day | 238 | 47 | 70 |
+| by urgency, spread | 238 | 43 | 82 |
 | only for an open signal | 96 | 18 | 96 |
 
 On demand reaches as many in time for a third of the credits. None of them becomes complete by the
@@ -290,34 +381,66 @@ reading alone.
 
 ## What each strategy lacks
 
-| | Complete | Bottleneck | Credits for one window |
+| | Complete, replayed | Bottleneck | Unknown |
 | --- | --- | --- | --- |
-| A | 1 of 354 | safety, program, limits (89 % unknown) | 8 |
-| B | 3 of 191 | the same (85 %) | 8 |
-| C | 3 of 80 | the same (83 %) | 8 |
-| D | 0 of 196 | USD values and volume, all unknown; every market too young | 2,381 |
-| E | no signal | not determinable | 2,381 |
+| A | 1 of 427 | safety, program, limits | 91 % |
+| B | 3 of 258 | the same | 89 % |
+| C | 3 of 114 | the same | 88 % |
+| D | 0 of 262 | USD values and volume; every market too young | all |
+| E | no signal | not determinable | |
 
-SOL/USD: NOT_DERIVABLE. Four markets traded against a dollar token, none also against SOL. It
-stays UNKNOWN and is never filled in. Established pools over 24 h: 5 pools 4,434 credits, 10 8,869,
-20 17,738, 50 44,345; half of today's budget carries one pool. Their accounts show prices, not
-traders.
+SOL/USD: NOT_DERIVABLE. No market traded against both a dollar token and SOL. It stays UNKNOWN
+and is never filled in.
 
-## Resources
+## Shadow run: built, not started
 
-| | Measured on the live store, read only |
-| --- | --- |
-| Idle poll | 3 queries, 1 ms |
-| Last hour | 4 markets, 0.14 s |
-| Backlog of 24 hours | 245 markets in 9.6 s, 25 a second, 6.4 s CPU, 48 MB more memory |
-| One market | 18 queries, 20 ms median, 155 ms at most |
-| Queue | 500 markets, then the mark waits; nothing is skipped |
-| Writes | none; findings stay in memory |
-| Report command | 2.5 minutes, 4 processes |
+`shadow.py` keeps the findings of the fast detection in a database of its own, so that they can be
+compared with the operation. No service, no command and no process uses it. **No database was
+created outside tests.**
 
-A shadow store would take about 39 MB per 1,000 signals. Running proofs: at most one row a watch
-and 60 s, more with trades. Free disk was 50 GiB; the reserve is 40 GiB. The forecast of PR #204
-has to be repeated before any change of the capture.
+- **Isolation.** The name of its database must hold `solana` and `shadow` and must not be the
+  address of any other store. The source is only read. Its tables lie in a schema of their own.
+- **Nothing is lost unnoticed.** A mark says up to where every event was gone through. An event
+  that failed holds the mark; after a stop or a crash the run continues there. Findings are stored
+  once, whatever is repeated. A market that cannot be read is tried again ever later and given up
+  by name 4 minutes after its first failure, with what it had by its last try; what came since is
+  tried anew. It holds up no other and no later run, and does not end this one.
+- **Honest moments.** Seen, judged and confirmed after the commit are three stamps, the last one
+  for every decision by itself: a signal is in time by its own storing, not by that of the first
+  decision to wait. What was open when a run ended is ended by the next one.
+- **One writer**, by a lease of 60 s. **Guards** end only this run: memory, size of the store, free
+  disk, slow source, faults in a row, backlog, store away. A read that never returns is cancelled,
+  and a store that hangs, at the start, during a beat or at the end, keeps the process no longer
+  than its limit.
+- **Known limit.** When every single read runs into its limit of 30 s, only the guard for faults in a
+  row ends the run, after about 25 minutes; until then the events are given up by name.
+- **The source cannot be written**: every transaction is read only and every statement has a limit,
+  whatever the connection that is handed in allows.
+- **Evaluation** over 1, 6, 24, 48, 72 hours and 7 days against the operation. A window longer than
+  the run is NOT_RUN. Lost are trades and safety readings the source holds and the run never noted;
+  what was stamped so shortly before its last look that a row may have been committed after it is
+  open, and no later run changes the answer.
+
+### Measured on synthetic load
+
+A private PostgreSQL cluster, synthetic trades. One times is the busiest recorded minute: 305
+trades over 5 markets. The recorded P50 is 5 trades a minute, the P95 66.
+
+| Load | Event readable to stored, P50, P95 | One core |
+| --- | --- | --- |
+| idle | | 0.3 % |
+| 1 | 0.59 s, 0.62 s | 2.4 % |
+| 2 | 0.65 s, 0.73 s | 6.4 % |
+| 5 | 0.39 s, 0.66 s | 31 % |
+| 10 | up to 1.0 s, 8.7 s | 78 to 88 % |
+
+Memory 83 to 103 MB. After a kill 0 of 500 events were lost, none was stored twice, caught up in
+1.5 s. One signal with its decision takes 6 to 6.6 KB, one event about 0.5 KB: 46 to 57 MB for
+100,000 trades. On the recorded trades one market takes 24 ms on average and 186 ms at most. These
+are no figures of a live run.
+
+Before a shadow run: an approval, a database, an entry for it in the access file of PostgreSQL, a
+service, and more free disk: on 31 December less was free than the reserve asks for.
 
 ## Activation, one approval each
 
@@ -328,11 +451,11 @@ controllers must never run at once: both would reserve and write.
 | # | Mechanism | Needs | Benefit | Cost, worst case | Switch | Way back |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | Refill after silence | trial phase | small, simulated | none, day limit | controller | old checkout |
-| 2 | Reservation size, extensions | trial phase, approval with more requests | with 4 | none, day limit | controller | old checkout |
+| 2 | Reservation size, extensions | trial phase, **approval of up to 181 requests** | with 4 | none, day limit | controller | old checkout |
 | 3 | Other release | nothing gained | shorter pauses | none | controller | old checkout |
-| 4 | Market selection | trial phase, comparison kept | time doubled, usable trades -16 %, simulated | none, day limit | controller | old checkout |
+| 4 | Market selection | trial phase, comparison kept, with 2 | time doubled, usable trades -29 %, simulated | none, day limit | controller | old checkout |
 | 5 | Running proofs | migration of the wallet store | few windows, simulated | none; rows | controller | leave table unused |
-| 6 | Fast detection | own store and sink | 2.4 times decided in time | none; under 0.2 % of a core | none, a new process | stop it |
+| 6 | Fast detection | shadow database, service, free disk | 2.6 times decided in time, simulated | none; 0.3 to 6 % of a core | none, a new process | stop it |
 | 7 | True availability (`si-rules-2`) | freeze, new sample from zero | correct moments; 0 verdicts change | none | signal service | close the protocol |
 | 8 | Realistic entry | with 7 | honest results | none | signal service | with 7 |
 | 9 | Safety on demand | 6 | as many in time for a third | 100 credits a day, unchanged | controller | old checkout |
@@ -346,21 +469,38 @@ controllers must never run at once: both would reserve and write.
 - **Resources.** 6 as measured above; 4 brings no more trades than today; 5 some rows a minute.
 - **Stop when** the credits of a day exceed the plan, a digest differs, the usable trades of a day
   fall below those of the week before by more than a fifth, a backlog lasts over a minute, or
-  the free disk nears the reserve.
+  the free disk nears the reserve. By its own simulation number 4 would trip the rule on usable
+  trades: that has to be decided before, not after.
 - **Proof of success** after seven days: coverage, credits, in-time share and usable trades against
   the same figures of the week before, by the measured baseline and not by the simulation.
 
 ## Research integrity
 
-The seven digests in force are unchanged (`verify`, and a test). `wi-research-2`, `wi-exit-2` and
-`si-rules-2` are proposals, not frozen; they differ only in moments, never in a threshold. No
-look was taken, moved or repeated, no stored verdict changed, no filter loosened.
+The seven digests in force are unchanged (`verify`, and a test). No look was taken, moved or
+repeated, no stored verdict changed, no filter loosened. Proposed, **not frozen**, with no
+threshold changed: `wi-research-2:10276f39740f`, `wi-exit-2:ef57ae541dea` and
+`si-rules-2:d33ac085d348`. Their earlier digests are void.
+
+All three carry the same five guards: against back-dated decisions, later evidence, safety known
+only afterwards, better entries afterwards, and exploratory mixed with confirming research. Each
+names the field that states it and the function that asks for it; a test checks that both exist.
+
+What the results in force may still be read for:
+
+| Protocol | Usable for | Not for |
+| --- | --- | --- |
+| `wi-research-1` | order of rules on one clock | reachable entries: the delay counts from the block |
+| `wi-exit-1` | exits after the same entry | the entry itself |
+| `mi-rules-1` | classes of markets | evidence before the end of its run |
+| `si-rules-1` | triggers, checks, refusals | when a decision was made |
+| `si-d1`, `si-e1` | run on unchanged | D: the share of watches written later belongs beside the result |
 
 ## Tests for the mandatory cases
 
-Files: E `test_efficiency.py`, V `test_efficiency_evidence.py`, W `test_watch_proofs.py`, D
-`test_wallet_discovery.py`, S `test_signal_review.py`, H `test_intelligence_hub.py`, R
-`test_signal_rules.py`, `test_signal_store.py`.
+Files: C `test_causal_time.py`, M `test_evaluation_method.py`, B `test_connection_limits.py`, O
+`test_shadow_run.py`, E `test_efficiency.py`, V `test_efficiency_evidence.py`, W
+`test_watch_proofs.py`, D `test_wallet_discovery.py`, S `test_signal_review.py`, H
+`test_intelligence_hub.py`, R `test_signal_rules.py`, `test_signal_store.py`.
 
 | Cases | Covered by |
 | --- | --- |
@@ -379,6 +519,23 @@ Files: E `test_efficiency.py`, V `test_efficiency_evidence.py`, W `test_watch_pr
 | 41–45 stored late, after validity, safety late, entry unreachable, window elsewhere | V reachable needs time, price and safety; E a signal stored after its end; V a full window elsewhere |
 | 46–50 proven late, day change, planted control, same moment, no reference | V a window written after the decision; V the planted reading; E the same stamp in two sources, nothing is counted that nobody recorded |
 
-Counter-proofs: each of these fails when its fault is put back: budget exceeded, gap accepted, future
-evidence, early market evaluation, double count, safety in hindsight, changed strategy, wrong
-LIVE class, impossible entry, changed default.
+Counter-proofs: each of these fails when its fault is put back: budget exceeded, gap accepted,
+future evidence, early market evaluation, double count, safety in hindsight, changed strategy,
+wrong LIVE class, impossible entry, changed default.
+
+Added in the second round:
+
+| Cases | Covered by |
+| --- | --- |
+| decision before evidence, estimate, bounds of a run, equal stamps | C |
+| later evidence, planted cases, judging again | C, M |
+| groups that add up, executable against priced, obstacles | M |
+| scenario within the approved requests, open checks | E, V |
+| reservations: settled once, not reused, midnight, restart, contradicting ledger | B, D, W, `test_provider_budget.py`, `test_wallet_operation.py` |
+| frames: limit, fragments, a cut connection, bytes read ahead | B |
+| frames: a refused message, closing in a flood, a limit that cannot be set | B |
+| shadow: isolation, restart, lease, failing store, guards, one row each | O |
+| shadow: a market never readable, faults in a row, a hung read, the storing of each decision, late readings, the end of a window | O |
+| shadow: one failure after a long wait, a market that fails while it trades, one end for each signal, a hung store | O |
+| the rule of the holdout and its parameters, wide bounds, unknown venue, a trade between two watches | M, E |
+| what the reviews found in the evaluation, one test each | M, C |
