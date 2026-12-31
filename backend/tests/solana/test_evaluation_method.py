@@ -1,0 +1,567 @@
+"""The comparison itself: same cases on both sides, nothing counted twice, nothing from later.
+
+SYNTHETIC FIXTURES only.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from src.solana.efficiency import (
+    cohorts,
+    holdout,
+    lookahead,
+    obstacles,
+    protocols,
+    register,
+    report,
+    scenarios,
+    stress,
+    study,
+)
+from src.solana.efficiency.knowledge import Checks
+from src.solana.efficiency.scenarios import APPROVED_REQUESTS, Raised, Setup, Trace
+from src.solana.signals import storing, timing
+from src.solana.signals.timing import Available, Basis
+from src.solana.wallets.watchpolicy import WatchPolicy
+from tests.solana.signal_support import consensus_market, subject
+from tests.solana.test_causal_time import at, signal
+from tests.solana.test_market_intelligence import OTHER, TOKEN
+
+NOW = at(7_200)
+
+
+def running(key: str, stored: float = 600, **kw: Any) -> study.Signal:
+    """As the operation stored it: late, and with the end of its run known."""
+    base = {
+        "decided_at": at(stored), "persisted_at": at(stored),
+        "stored_by": Available(at(stored + 1), Basis.BOUNDED, "si_runs", at(stored)),
+        "imported_at": at(1), "wallets": (f"w{key}",), "episode": "e",
+    }  # fmt: skip
+    return signal(key=key, **{**base, **kw})
+
+
+def fast(key: str, seen: float = 3, **kw: Any) -> study.Signal:
+    base = {
+        "seen_at": at(seen), "decided_at": at(seen + 0.1), "persisted_at": at(seen + 0.2),
+        "imported_at": at(1), "wallets": (f"w{key}",), "episode": "e",
+    }  # fmt: skip
+    return signal(key=key, **{**base, **kw})
+
+
+def compared(stored: list[study.Signal], found: list[study.Signal], **kw: Any) -> dict[str, Any]:
+    live = kw.pop("live", {TOKEN: 1, OTHER: 1})
+    return cohorts.compare(stored, found, lambda _: None, NOW, live=live, **kw)
+
+
+# ------------------------------------------------------------------------------ the groups
+
+
+def test_every_signal_is_in_the_groups_it_belongs_to_and_the_sums_close() -> None:
+    both, only, new = "b", "o", "n"
+    told = compared([running(both), running(only)], [fast(both), fast(new)])
+    of = {k: v["signals"] for k, v in told["groups"].items()}
+    assert (of["G0"], of["G1"], of["G2"], of["G3"], of["G4"], of["G5"]) == (3, 2, 2, 1, 1, 1)
+    assert of["G1"] == of["G3"] + of["G4"] and of["G2"] == of["G3"] + of["G5"]
+    assert of["G0"] == of["G3"] + of["G4"] + of["G5"] and told["keys_unique"]
+    assert of["G6"] == 1  # every check answered on both sides
+    assert of["G7"] == 0  # and no price for either
+
+
+def test_the_bridge_from_one_count_to_the_other_leaves_no_rest() -> None:
+    stored = [
+        running("b"), running("gone"), running("far", mint="else"),
+        running("late", received_at=at(3_600)),
+    ]  # fmt: skip
+    told = compared(stored, [fast("b"), fast("n")])
+    steps = told["bridge"]["steps"]
+    place = next(i for i, x in enumerate(steps) if x["step"] == "in beiden")
+    assert sum(x["signals"] for x in steps[:place]) == steps[place]["signals"] == 1
+    assert steps[place]["signals"] + steps[place + 1]["signals"] == steps[-1]["signals"] == 2
+    assert told["not_comparable"] == 2  # no live market, and a trade read in much later
+
+
+def test_speed_is_compared_only_with_the_same_case() -> None:
+    told = compared([running("b", 600), running("o", 5)], [fast("b"), fast("n", 1)])
+    (row,) = told["latency"]
+    assert row["cases"] == 1 and row["surely_not_later"] == 1 and row["surely_later"] == 0
+    # The running one was stored somewhere between the beginning and the end of its run.
+    assert row["median_gain"] == pytest.approx([600 - 3.2, 601 - 3.2])
+    assert (row["in_time_running"], row["in_time_fast"]) == (0, 1)
+
+
+def test_signals_sharing_a_wallet_or_a_market_are_one_case() -> None:
+    a, b = signal(key="a", wallets=("x",)), signal(key="b", mint=OTHER, wallets=("y",))
+    assert cohorts.independent([a, b]) == 2
+    chain = signal(key="c", mint="third", wallets=("x", "y"))
+    assert cohorts.independent([a, b, chain]) == 1  # also through a third one
+    assert cohorts.independent([a, replace(a, key="d", wallets=("z",))]) == 1
+
+
+def test_a_later_decision_never_stands_for_the_first() -> None:
+    def made(seq: int, state: str, moment: float, until: float) -> study.Decision:
+        known = Available(at(until), Basis.BOUNDED, "si_runs", at(moment))
+        return study.Decision(seq, state, at(moment), at(moment), {"a": state}, known)
+
+    waited, late = made(1, "WAITING_FOR_EVIDENCE", 3, 4), made(2, "PAPER_SIGNAL", 118, 125)
+    rows = study.decided(
+        [signal(key="a", decisions=(waited, late)), signal(key="b", decisions=(waited,)),
+         signal(key="c", decisions=(made(1, "PAPER_SIGNAL", 3, 4),)), signal(key="d")]
+    )["rows"]  # fmt: skip
+    (row,) = rows
+    assert (row["signals"], row["without_a_decision"], row["later_decisions"]) == (4, 1, 1)
+    assert (row["first_qualified"], row["ever_qualified"], row["qualified_only_later"]) == (1, 2, 1)
+    # Stamped at 118 of 120, but stored by 125 at the latest: that is no proof of in time.
+    assert row["qualified_in_time"] == 1 and row["checks_changed_later"] == 1
+
+
+# --------------------------------------------------------------------------- the obstacles
+
+
+def test_each_obstacle_is_told_and_each_signal_counted_once() -> None:
+    none = study.Priced("NO_ENTRY", reason="NOT_OBSERVED")
+    good = study.Priced("PROVEN")
+    s = fast("s", checks={"security": "UNKNOWN", "liquidity_usd": "UNKNOWN", "age": "PASS"})
+    assert obstacles.of(s, none, 30) == {"SAFETY", "DOLLAR", "ENTRY_PRICE"}
+    assert obstacles.of(fast("t"), good, 30) == frozenset()
+    found = {
+        "s": ("A", obstacles.of(s, none, 30)),
+        "p": ("A", frozenset({"ENTRY_PRICE"})),
+        "r": ("B", frozenset({"SAFETY", "REFUSED"})),
+        "x": ("B", frozenset({"REFUSED"})),
+        "q": ("B", frozenset()),
+    }
+    told = obstacles.table(found)
+    rows = {r["obstacle"]: r for r in told["rows"]}
+    assert told["signals"] == 5 == sum(told["obstacles_per_signal"].values())
+    assert (rows["ENTRY_PRICE"]["affected"], rows["ENTRY_PRICE"]["alone"]) == (2, 1)
+    # Removing one helps only where nothing else is missing.
+    assert rows["ENTRY_PRICE"]["if_removed"] == {"fully_checkable": 1, "without_a_refusal": 1}
+    assert rows["SAFETY"]["if_removed"] == {"fully_checkable": 1, "without_a_refusal": 0}
+    assert rows["DOLLAR"]["if_removed"]["fully_checkable"] == 0
+    assert "if_removed" not in rows["REFUSED"]  # nobody removes a refusal
+    assert told["if_improved"]["EVERYTHING"] == {"fully_checkable": 3, "without_a_refusal": 2}
+    assert told["if_improved"]["WITHOUT_A_NEW_SOURCE"]["fully_checkable"] == 2
+
+
+def test_late_by_its_receipt_is_not_late_by_the_processing() -> None:
+    priced = study.Priced("PROVEN")
+    assert obstacles.of(running("a", 600), priced, 30) == {"PROCESSING"}
+    gone = fast("b", 200, received_at=at(119), imported_at=at(119))
+    assert obstacles.of(gone, priced, 30) == {"VALIDITY"}  # no speed would have helped
+    groups = fast("c", checks={"groups": "REJECTED", "venue": "REJECTED"})
+    assert obstacles.of(groups, priced, 30) == {"GROUPS", "VENUE"}
+
+
+def test_every_check_and_every_reason_has_its_obstacle() -> None:
+    assert set(obstacles._OPEN) == set(study.REMEDY)
+    assert set(obstacles._OPEN.values()) <= set(obstacles.OBSTACLES)
+    assert {way for _, way in obstacles.OBSTACLES.values()} == set(obstacles.WAYS)
+    for reason in ("MARKET_MIGRATED", "FEE_TIER_UNKNOWN", "SIZE_NOT_REALISTIC", "NOT_OBSERVED"):
+        for status in ("NO_ENTRY", "UNRESOLVED"):
+            assert obstacles.of(fast("k"), study.Priced(status, reason=reason), 30)
+
+
+# ---------------------------------------------------------------------------- the register
+
+
+def result(**kw: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "most_requests": 48, "worst_case_credits": 1_968, "connections": {"high": 48},
+        "extensions": {"high": 0}, "time_share": {"mean": 0.4}, "whole_watch_share": 0.1,
+        "credits": {"mean": 1_968}, "requests": {"mean": 48}, "checks": "VERIFIED",
+        "per_1000_credits": {"usable_trades": 900.0, "checkable": 1.0, "checkable_possible": 1.0},
+    }  # fmt: skip
+    return {**base, **kw}
+
+
+def test_an_identifier_changes_with_every_parameter_and_only_then() -> None:
+    policy = WatchPolicy("K", "k", yield_messages=75)
+    one = register.entry("S13", "x", Setup(policy=policy))["id"]
+    assert one == register.entry("S13", "x", Setup(policy=policy))["id"]
+    assert one != register.entry("S13", "x", Setup(policy=replace(policy, yield_messages=76)))["id"]
+    assert one.startswith("v3/S13:")
+
+
+def test_credits_kept_are_not_requests_kept() -> None:
+    within = register.limits(result(), Setup(), 4, 2_000)
+    assert within["approval"] == "NONE" and within["rows"]["requests"]["state"] == "WITHIN"
+    more = register.limits(result(most_requests=181, worst_case_credits=1_991), Setup(), 4, 2_000)
+    assert more["rows"]["credits"]["state"] == "WITHIN"
+    assert more["rows"]["requests"] == {"used": 181, "limit": 49, "state": "EXCEEDED"}
+    assert more["approval"] == "HIGHER_REQUEST_LIMIT" and APPROVED_REQUESTS == 49
+    hard = register.limits(
+        result(), Setup(policy=WatchPolicy("H", "h", frame_bytes=32_768)), 4, 2_000
+    )
+    assert within["rows"]["bytes"]["state"] == "NOT_PROVEN"
+    assert hard["rows"]["bytes"]["state"] == "BOUNDED_ON_THIS_SIDE"  # never WITHIN
+
+
+def test_nobody_is_ranked_and_only_the_beaten_are_named() -> None:
+    worse = result(time_share={"mean": 0.3})
+    other = result(time_share={"mean": 0.9}, credits={"mean": 2_000})
+    told = register.pareto({"a": result(), "b": worse, "c": other, "d": result()})
+    assert told["front"] == ["a", "c", "d"] and told["rows"]["b"]["beaten_by"] == ["a", "d"]
+
+
+@pytest.mark.parametrize(
+    ("cases", "checks", "state"),
+    [
+        ({"running": 0, "fast": 3}, "VERIFIED", "NOT_COMPARABLE"),
+        ({"running": 30, "fast": 30}, "NOT_VERIFIED", "NOT_COMPARABLE"),
+        ({"running": 30, "fast": 30}, "VERIFIED", "COMPARABLE"),
+    ],
+)
+def test_the_primary_figure_stays_and_says_when_it_decides_nothing(
+    cases: dict[str, int], checks: str, state: str
+) -> None:
+    told = register.primary({"S0": result(checks=checks)}, cases)
+    assert told["state"] == state and told["name"] == register.PRIMARY_NAME
+
+
+# ------------------------------------------------------------------ the look not yet taken
+
+
+def test_the_independent_look_waits_for_days_and_for_cases() -> None:
+    begun, enough = holdout.SEEN_UNTIL, {"running": 30, "fast": 30}
+    late = begun + timedelta(days=14)
+    assert holdout.state(begun, late, enough)["state"] == "READY"
+    assert holdout.state(begun, late, {**enough, "running": 29})["state"] == "NOT_RUN"
+    assert holdout.state(begun, late - timedelta(hours=1), enough)["state"] == "NOT_RUN"
+    assert holdout.state(None, late, enough)["state"] == "NOT_RUN"
+    # What a report chooses by itself on the new data is another rule and no part of the plan.
+    other = holdout.state(begun, late, enough, "v3/S13@49:000000000000")
+    assert other["state"] == "READY" and other["chosen_is_the_plan"] is False
+    before = holdout.state(begun - timedelta(days=90), begun, enough)
+    assert (before["state"], before["unseen_days"]) == ("NOT_RUN", 0.0)
+
+
+def test_the_plan_is_fixed_by_its_digest() -> None:
+    assert holdout.DIGEST == "7cec7514b829"
+    assert holdout.PLAN["looks"] == 1 and "EXPLORATORY" in str(holdout.PLAN)
+
+
+def test_every_risk_of_the_next_protocols_has_a_rule_and_a_place_in_the_code() -> None:
+    import importlib
+
+    for found in protocols.proposals().values():
+        assert found["state"] == "NOT_FROZEN" and found["frozen_at"] is None
+        assert set(found["guards"]) == {
+            "BACKDATED_DECISION", "LATER_EVIDENCE", "RETROACTIVE_SAFETY", "IMPROVED_ENTRY",
+            "MIXED_RESEARCH",
+        }  # fmt: skip
+        for guard in found["guards"].values():
+            assert all(rule in found["causal"] for rule in guard["by"].split(", "))
+            for place in guard["asked_in"].split(", "):
+                module, name = place.split(".")
+                home = "signals" if module == "timing" else "efficiency"
+                assert hasattr(importlib.import_module(f"src.solana.{home}.{module}"), name)
+    assert set(protocols.USABLE) == set(protocols.IN_FORCE) and all(protocols.unchanged().values())
+
+
+# ----------------------------------------------------------------------- worse conditions
+
+
+def trace(number: int, trades: int) -> Trace:
+    own = tuple(float(10 * x) for x in range(trades))
+    raised = Raised(20.0, "A", Checks(), Checks(), True, True, sound_fast=True, chain_fast=300.0)
+    return Trace("FRESH", 300.0, 60, own, own, own[:1], (raised,) if own else (), mint=f"m{number}")
+
+
+def test_worse_conditions_take_away_and_never_invent() -> None:
+    pool = {"FRESH": [trace(1, 5), trace(2, 0), trace(3, 4), trace(4, 3)]}
+    half = stress.half_the_trades(pool)["FRESH"]
+    for old, new in zip(pool["FRESH"], half, strict=True):
+        assert set(new.trades) <= set(old.trades) and set(new.usable) <= set(old.usable)
+        assert len(new.trades) == (len(old.trades) + 1) // 2
+    fewer = stress.fewer_markets(pool)["FRESH"]
+    assert len(fewer) == 3 and all(x in pool["FRESH"] for x in fewer)
+    quiet = stress.longer_quiet(pool)["FRESH"]
+    assert [x.seconds - y.seconds for x, y in zip(quiet, pool["FRESH"], strict=True)] == [120.0] * 4
+    for x in stress.without_proofs(pool)["FRESH"]:
+        assert all(s.sound_fast is False and s.chain_fast == 0 for s in x.signals)
+
+
+# ------------------------------------------------------------------------- the look ahead
+
+
+@pytest.mark.parametrize(
+    ("written", "until", "kind"),
+    [(2, 2, "IN_TIME"), (4, 8, "CONFIRMED"), (2, 8, "POSSIBLE"), (None, 8, "NO_PROOF")],
+)
+def test_a_proof_counts_by_what_is_known_of_its_writing(
+    written: float | None, until: float, kind: str
+) -> None:
+    moment: datetime = at(3)
+    begun = None if written is None else at(written)
+    basis = Basis.UNKNOWN if written is None else Basis.BOUNDED
+    known = Available(None if written is None else at(until), basis, "row", begun)
+    assert lookahead.kind(known, moment) == kind
+
+
+# ------------------------------------------- what an independent review found, once each
+
+
+def assumed(until: float = 34) -> Available:
+    """The end of the run is not kept and no later run is known, so it is assumed."""
+    found = storing.bounded(at(4), None, None, timedelta(seconds=until - 4))
+    assert found is not None and found.basis is Basis.ESTIMATED
+    return found
+
+
+def test_an_assumed_end_of_storing_is_a_yes_nowhere() -> None:
+    good = study.Decision(1, "PAPER_SIGNAL", at(3), at(4), {"security": "PASS"}, assumed())
+    s = signal(imported_at=at(1), stored_by=assumed(), decisions=(good,))
+    case, priced = study.case_of(s), study.Priced("PROVEN")
+    assert timing.classify(case, delay=30, price_proven=True) is timing.Class.ASSUMED
+    assert timing.reach(case, delay=30, price_proven=True, safety="PASS").answer == "UNKNOWN"
+    told = study.steps(s, case, priced, 30)
+    assert [told[k] for k in ("stored_in_time", "causal", "entry_in_validity")] == [None] * 3
+    assert told["recognised_in_time"] is None and not study.in_time(s)
+    assert study.tally([told])["executable"] == {"yes": 0, "no": 0, "unknown": 1}
+    (row,) = study.decided([s])["rows"]
+    assert (row["qualified_in_time"], row["qualified_time_open"]) == (0, 1)
+    assert obstacles.of(s, priced, 30) == {"STORING_OPEN"}  # not shown to be too late
+    # Even an assumption cannot save one whose own stamp lies after the end.
+    late = replace(case, persisted_at=at(121), judged_from=at(121))
+    assert timing.stored_in_time(late) is False
+
+
+def test_a_share_of_others_is_no_case_of_its_own() -> None:
+    whole = Checks()
+    raised = [
+        Raised(10, "A", whole, whole, 1.0, True, sound_now=1.0, rated=False),
+        Raised(10, "A", whole, whole, 1.0, True, sound_now=1.0),
+    ]
+    found = report.complete({"fresh": [replace(trace(1, 3), signals=tuple(raised))]})
+    assert found["running"] == 1
+
+
+def test_nothing_makes_a_case_checkable_that_came_too_late() -> None:
+    late = fast("b", 200, received_at=at(119), imported_at=at(119), checks={"security": "UNKNOWN"})
+    own = obstacles.of(late, study.Priced("PROVEN"), 30)
+    assert own == {"VALIDITY", "SAFETY"}
+    told = obstacles.table({"b": ("A", own)})
+    assert all(v["fully_checkable"] == 0 for v in told["if_improved"].values())
+    assert all("if_removed" not in r for r in told["rows"] if r["obstacle"] == "VALIDITY")
+    # And a check that has no answer is never taken for a refusal.
+    for key, name in obstacles._OPEN.items():
+        assert obstacles.OBSTACLES[name][1] != obstacles.MERITS, key
+
+
+def test_a_price_still_to_come_is_open_and_an_open_order_too() -> None:
+    s = running("a", 5)
+    for priced in (study.Priced("PENDING"), study.Priced("PROVEN", order_open=True)):
+        assert obstacles.of(s, priced, 30) == {"PRICE_OPEN"}
+        assert study.steps(s, study.case_of(s), priced, 30)["entry_price"] is None
+    told = study.compare({"OPERATED": [s], "FAST": []}, lambda _: None, NOW)
+    assert told["reach"]["OPERATED"]["A"]["NO"] == 1  # there is no evidence at all
+
+
+def test_money_is_compared_only_where_both_could_enter() -> None:
+    market = subject(consensus_market())
+    end = market.tape.trades[-1].at
+    now = end + timedelta(days=1)
+
+    def made(stored: float, **kw: Any) -> study.Signal:
+        def then(seconds: float) -> datetime:
+            return end + timedelta(seconds=seconds)
+
+        base = {
+            "signal_at": end, "received_at": then(1), "imported_at": then(1), "wallets": ("w",),
+            "episode": "e", "decided_at": then(1), "persisted_at": then(stored),
+        }  # fmt: skip
+        if "seen_at" not in kw:
+            kw["stored_by"] = Available(then(stored + 1), Basis.BOUNDED, "r", then(stored))
+        else:
+            kw |= {"seen_at": then(3), "decided_at": then(3.1)}
+        return signal(**{**base, **kw})
+
+    quick = made(3.2, seen_at=None)
+    for stored, cases in ((300, 0), (5, 1)):
+        told = cohorts.compare(
+            [made(stored)], [quick], lambda _: market.evidence, now, live={TOKEN: 1}
+        )
+        (row,) = told["returns"]
+        assert told["groups"]["G7"]["signals"] == 1  # both have a price ...
+        assert row["cases"] == row["running"]["positions"] == cases  # ... one is hindsight
+        assert row["priced_in_hindsight"]["cases"] == 1
+        assert (row["paired_mean"] is None) is (cases == 0)
+
+
+def test_the_gain_is_a_span_where_the_storing_is_one() -> None:
+    wide = running("x", 3, stored_by=Available(at(40), Basis.BOUNDED, "r", at(3)))
+    (row,) = cohorts.paired(["x"], {"x": wide}, {"x": fast("x", 20)})
+    assert row["median_gain"] == pytest.approx([3 - 20.2, 40 - 20.2])
+    assert row["surely_not_later"] == row["surely_later"] == 0  # nobody can say
+
+
+def test_moments_that_contradict_are_called_so() -> None:
+    run = Available(at(6), Basis.BOUNDED, "r", at(5))
+    early = study.case_of(signal(received_at=at(-2), persisted_at=at(5), stored_by=run))
+    after = study.case_of(
+        signal(imported_at=at(1), decided_at=at(50), persisted_at=at(5), stored_by=run)
+    )
+    for case, why in ((early, "KNOWN_BEFORE_IT_HAPPENED"), (after, "STORED_BEFORE_DECIDED")):
+        found = timing.causality(case)
+        assert (found.state, found.why) == (timing.Order.CONTRADICTORY, why)
+        assert timing.reach(case, delay=30, price_proven=True, safety="PASS").answer == "UNKNOWN"
+
+
+def test_a_trigger_that_is_gone_is_an_effect() -> None:
+    def seen(found: lookahead.Again) -> dict[str, Any]:
+        sources = {"safety": ("CONFIRMED", True)}
+        return lookahead.summary(
+            [lookahead.Checked("k", "A", "ADMISSIBLE", "REJECTED", sources, found, None)]
+        )
+
+    gone, same = seen(lookahead.Again(False)), seen(lookahead.Again(True, "REJECTED", {}))
+    assert (gone["without_effect_on_the_verdict"], gone["trigger_gone_without_it"]) == (0, 1)
+    assert (same["without_effect_on_the_verdict"], same["trigger_gone_without_it"]) == (1, 0)
+
+
+def test_a_worse_recording_leaves_its_checks_open() -> None:
+    known = {"now": Checks(), "fast": Checks(), "timely_now": 1.0, "timely_fast": True}
+    own = tuple(float(10 * x) for x in range(12))
+    pool = {
+        kind: [
+            Trace(kind, 300, 60, own, own, (), (Raised(100, "A", sound_now=1.0, **known),),
+                  mint=f"{kind}{n}")
+            for n in range(20)
+        ]
+        for kind in scenarios.CLASSES
+    }  # fmt: skip
+    prices = scenarios.Prices(552.0, 3363.0)
+    named = {k: (k, Setup()) for k in stress.TESTED}
+    jobs = {key: job for key, *job in stress.jobs(named, pool, prices, 1)}
+    for case, open_ in (("half_trades", True), ("fewer_markets", True), ("bytes_0.7", False)):
+        own_pool, setup, price, days = jobs[f"S0~{case}"]
+        found = scenarios.run(own_pool, setup, price, days=days)
+        assert found["checks"] == ("NOT_VERIFIED" if open_ else "VERIFIED"), case
+        assert (found["checkable"]["mean"] == 0) is open_
+        assert found["checkable_possible"]["mean"] > 0
+        assert register.parameters(setup) == register.parameters(Setup())  # the rule is the same
+
+
+def test_a_stored_signal_is_no_find_of_the_fast_way_alone() -> None:
+    told = compared([running("b", received_at=at(700), stored=800)], [fast("b")])
+    of = {k: v["signals"] for k, v in told["groups"].items()}
+    assert (of["G0"], of["G3"], of["G5"]) == (0, 0, 0)
+    assert (told["not_comparable"], told["not_comparable_but_found_fast"]) == (1, 1)
+    assert told["bridge"]["steps"][-1]["signals"] == 1  # the bridge still counts it
+
+
+def test_a_row_touched_later_and_a_source_not_recorded_prove_nothing() -> None:
+    launch = SimpleNamespace(creator_address="c", updated_at=at(5_000))
+    rec: Any = SimpleNamespace(
+        batch=SimpleNamespace(watches={}), written={}, hints=[], launches={TOKEN: launch}
+    )
+    s = signal(imported_at=at(1), checks={"creator": "PASS"})
+    assert lookahead.kind(lookahead.used(s, rec)["creator"], at(3)) == "NO_PROOF"
+    launch.updated_at = at(1)
+    assert lookahead.kind(lookahead.used(s, rec)["creator"], at(3)) == "IN_TIME"
+    blind = lookahead.Again(True, "REJECTED", {"liquidity_usd": "UNKNOWN", "age": "PASS"})
+    assert lookahead.differs({"liquidity_usd": "PASS", "age": "PASS"}, blind) == frozenset()
+    assert lookahead.differs({"liquidity_usd": "PASS", "age": "REJECTED"}, blind) == {"age"}
+
+
+def test_the_month_counts_what_the_others_may_spend() -> None:
+    own = register.limits(result(), Setup(), 4, 2_000)["rows"]["month"]
+    assert own["limit"] == 600_000 - 31 * 17_000
+    more = register.limits(result(worst_case_credits=2_400), Setup(), 4, 2_400)["rows"]["month"]
+    assert (own["state"], more["state"]) == ("WITHIN", "EXCEEDED")
+
+
+def test_the_plan_names_one_rule_that_can_be_run_whatever_the_recording_says(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    own = holdout.PLAN["rule_parameters"]
+    assert register.identify(holdout.NUMBER, own) == holdout.PLAN["rule"]
+    assert own["requests"] == APPROVED_REQUESTS and "disconnects" not in own
+    # How often connections broke is measured anew each time and is no rule.
+    calm, rough = (register.entry("S", "", Setup(disconnects=x))["id"] for x in (0.1, 0.5))
+    assert calm == rough
+    # Rules today's code has no parameter for, with a name that fits them.
+    for changed in (
+        {k: v for k, v in own.items() if k != "slots"} | {"no_such_parameter": 1},
+        {**own, "policy": {**own["policy"], "no_such_parameter": 1}},
+        {**own, "pacing": {k: v for k, v in own["pacing"].items() if k != "step"}},
+    ):
+        with monkeypatch.context() as m:
+            m.setitem(holdout.PLAN, "rule_parameters", changed)
+            m.setitem(holdout.PLAN, "rule", register.identify(holdout.NUMBER, changed))
+            assert not holdout.reproducible()
+    # What a pacing does is part of the rule, not only its name.
+    paced = {**own, "pacing": {**own["pacing"], "step": 60}}
+    assert register.identify(holdout.NUMBER, paced) != holdout.PLAN["rule"]
+    monkeypatch.setitem(holdout.PLAN, "rule", "v3/S13@49:ffffffffffff")
+    enough = {"running": 30, "fast": 30}
+    begun = holdout.SEEN_UNTIL + timedelta(hours=1)
+    told = holdout.state(begun, begun + timedelta(days=15), enough)
+    assert (told["state"], told["reason"]) == ("NOT_RUN", "RULE_NOT_REPRODUCIBLE")
+
+
+def test_a_verdict_that_lacks_only_an_unreplayed_source_is_not_compared() -> None:
+    stored = {"liquidity_usd": "PASS", "age": "PASS"}
+    blind = lookahead.Again(True, "WAITING_FOR_EVIDENCE", {**stored, "liquidity_usd": "UNKNOWN"})
+    assert not lookahead.comparable(stored, blind)
+    assert lookahead.comparable({**stored, "liquidity_usd": "UNKNOWN"}, blind)
+    one = lookahead.Checked(
+        "k", "E", "ADMISSIBLE", "PAPER_SIGNAL", {"safety": ("CONFIRMED", True)}, blind, None,
+        same_stated=False,
+    )  # fmt: skip
+    told = lookahead.summary([one])
+    (row,) = [r for r in told["again"] if r["moment"] == "STATED"]
+    assert (row["verdict_changed"], row["no_longer_qualified"]) == (0, 0)
+    assert row["verdict_not_comparable"] == told["effect_not_comparable"] == 1
+    assert told["without_effect_on_the_verdict"] == 0  # nor is it called harmless
+
+
+def test_a_wide_bound_is_no_duration() -> None:
+    wide = Available(at(5_000), Basis.BOUNDED, "r", at(4))
+    s = signal(imported_at=at(1), persisted_at=at(4), stored_by=wide)
+    told = timing.timeline(
+        study.case_of(s), received_at=at(1), detected_at=at(4), delay=30, safety="PASS"
+    )
+    assert told["left_when_stored"] is None  # there may have been some, or none
+    assert told["slowest"] is None  # the storing may have taken longer than the 3 s before it
+    known = timing.timeline(
+        study.case_of(signal(imported_at=at(1), persisted_at=at(4),
+                             stored_by=Available(at(104), Basis.BOUNDED, "r", at(4)))),
+        received_at=at(1), detected_at=at(3), delay=30, safety="PASS",
+    )  # fmt: skip
+    assert known["slowest"] is None
+    long = timing.timeline(
+        study.case_of(signal(imported_at=at(900), persisted_at=at(904),
+                             stored_by=Available(at(1_004), Basis.BOUNDED, "r", at(904)))),
+        received_at=at(900), detected_at=at(903), delay=30, safety="PASS",
+    )  # fmt: skip
+    assert long["slowest"]["seconds"] == 900.0  # longer than the storing can have taken
+    assert "STORING_OPEN" in obstacles.of(s, study.Priced("PROVEN"), 30)
+
+
+def test_a_venue_nobody_could_name_is_not_an_unfit_one() -> None:
+    known = fast("b", supported=False, checks={"venue": "REJECTED"})
+    unknown = fast("b", supported=False, checks={"venue": "UNKNOWN"})
+    none = study.Priced("NOT_SUPPORTED")
+    assert "VENUE" in obstacles.of(known, none, 30)
+    assert obstacles.of(unknown, none, 30) == {"MARKET_KIND", "ENTRY_PRICE"}
+    # The check itself says REJECTED for both: the kind of the market tells them apart.
+    nameless = replace(known, kind="UNKNOWN")
+    assert obstacles.of(nameless, none, 30) == {"MARKET_KIND", "ENTRY_PRICE"}
+    assert "VENUE" in obstacles.of(replace(known, kind="MAYHEM"), none, 30)
+
+
+def test_a_later_evaluation_of_the_market_makes_no_history_of_a_signal() -> None:
+    run = Available(at(705), Basis.BOUNDED, "r", at(700))
+    s = signal(strategy="E", imported_at=at(1), decided_at=at(1), persisted_at=at(700),
+               market_at=at(650), market_done=at(690), stored_by=run)  # fmt: skip
+    case = study.case_of(s)
+    assert timing.classify(case, delay=30, price_proven=True) is timing.Class.ON_TIME
+    old = study.case_of(signal(imported_at=at(3_600), persisted_at=at(3_700)))
+    assert timing.classify(old, delay=30, price_proven=True) is timing.Class.RECONSTRUCTED

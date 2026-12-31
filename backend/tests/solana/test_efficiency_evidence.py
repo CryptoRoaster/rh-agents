@@ -32,6 +32,7 @@ from src.solana.efficiency import (
     study,
     windows,
 )
+from src.solana.efficiency.knowledge import Checks
 from src.solana.hub import efficiency as hub
 from src.solana.signals import timing
 from src.solana.wallets import dayplan, watchpolicy
@@ -172,10 +173,12 @@ def test_the_stages_keep_strategies_and_evidence_apart_and_name_the_unknown() ->
 
 
 def way(event: float, received: float, found: float, stored: float, **kw: Any) -> dict[str, Any]:
-    evidence = timing.available(recorded_at=at(received), bound=timing.STORED, source="t")
-    assert evidence.at is not None
-    decided = max(at(found), evidence.at)
-    case = timing.Case(at(event), at(event + 120), evidence, decided, max(at(stored), decided))
+    """As the running service writes it: a run begins at `found` and has stored by `stored`."""
+    case = timing.stored_case(
+        signal_at=at(event), valid_until=at(event + 120), received_at=at(received),
+        decided_at=at(received), stamped_at=at(found),
+        stored_by=timing.Available(at(stored), timing.Basis.BOUNDED, "si_runs", at(found)),
+    )  # fmt: skip
     return timing.timeline(
         case, received_at=at(received), detected_at=at(found), delay=30,
         safety=kw.get("safety", "PASS"),
@@ -187,8 +190,11 @@ def way(event: float, received: float, found: float, stored: float, **kw: Any) -
     [
         ((0, 1, 5, 6), "PASS", ["IN_TIME"], "UNKNOWN"),
         ((0, 1, 5, 6), "UNKNOWN", ["IN_TIME", "NO_PROOF"], "NO"),
-        ((0, 1, 5, 100), "PASS", ["NOT_EXECUTABLE"], "NO"),  # an entry after 120 s
-        ((0, 1, 5, 130), "PASS", ["TOO_LATE"], "NO"),  # found in time, stored after
+        ((0, 1, 95, 96), "PASS", ["NOT_EXECUTABLE"], "NO"),  # an entry after 120 s
+        ((0, 1, 121, 130), "PASS", ["TOO_LATE"], "NO"),
+        # A run stores somewhere between its two ends: in time or not, nobody can say.
+        ((0, 1, 5, 100), "PASS", ["UNCERTAIN"], "UNKNOWN"),
+        ((0, 1, 5, 130), "PASS", ["UNCERTAIN"], "UNKNOWN"),
         ((0, 1, 300, 301), "PASS", ["TOO_LATE"], "NO"),
         ((0, 1_000, 1_010, 1_011), "PASS", ["IN_HINDSIGHT"], "NO"),
     ],
@@ -200,13 +206,13 @@ def test_a_reader_sees_when_and_whether_an_entry_was_possible(
     assert [x["key"] for x in found["labels"]] == labels
     assert found["reachable"] == reachable and found["visible_at"] is None
     assert found["reasons"]  # an unknown price is a reason, too
-    assert found["earliest_entry_at"] == found["stored_at"] + timedelta(seconds=30)
+    assert found["earliest_entry_at"] == found["stored_by"] + timedelta(seconds=30)
 
 
 def test_the_slowest_part_and_the_validity_left_are_said() -> None:
     found = way(0, 2, 200, 201)
     assert found["slowest"] == {"text": timing.STAGES["DETECTION"], "seconds": 198.0}
-    assert found["left_when_stored"] == -81.0
+    assert found["left_when_stored"] == -80.0  # at least so long over, by its earliest moment
     assert way(0, 1, 5, 6)["left_when_stored"] == 114.0
 
 
@@ -222,7 +228,7 @@ def test_the_slowest_part_and_the_validity_left_are_said() -> None:
 def test_reachable_needs_time_price_and_safety(
     price: bool | None, safe: str, answer: str, why: set[str]
 ) -> None:
-    evidence = timing.Available(at(3), timing.Basis.PROVEN, "t")
+    evidence = timing.Available(at(2), timing.Basis.PROVEN, "t")
     case = timing.Case(at(0), at(120), evidence, at(3), at(4))
     found = timing.reach(case, delay=30, price_proven=price, safety=safe)
     assert found.answer == answer and why <= set(found.reasons)
@@ -536,7 +542,7 @@ def test_a_held_market_still_ends_by_the_yield_rule() -> None:
 
 
 def test_a_proof_from_later_is_none_at_the_decision() -> None:
-    raised = scenarios.Raised(400.0, "A", frozenset(), False, 1.0, True, chain=300.0)
+    raised = scenarios.Raised(400.0, "A", Checks(), Checks(), 1.0, True, chain=300.0)
     trace = scenarios.Trace("fresh", 500.0, 10, (1.0,), (), (), signals=(raised,))
     for setup, known in ((scenarios.Setup(), 0), (scenarios.Setup(fast=True), 0),
                          (scenarios.Setup(proofs=True), 1)):  # fmt: skip

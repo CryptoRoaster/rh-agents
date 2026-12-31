@@ -229,8 +229,10 @@ def candidates(
     live = [s for s in own
             if (s.received_at - s.signal_at).total_seconds() <= timing.LIVE_SECONDS]  # fmt: skip
 
-    def timely(s: study.Signal) -> bool:
-        return s.persisted_at is not None and s.persisted_at <= s.valid_until
+    timely = study.in_time
+
+    def stored(s: study.Signal) -> bool | None:
+        return timing.stored_in_time(study.case_of(s))
 
     groups = {
         "all": live,
@@ -253,7 +255,9 @@ def candidates(
             }
             for name, found in groups.items()
         },
-        "late_share": share(sum(1 for s in live if not timely(s)), len(live)),
+        "late_share": share(sum(1 for s in live if stored(s) is False), len(live)),
+        # The run that stored it began before the end and was over after it.
+        "open_share": share(sum(1 for s in live if stored(s) is None), len(live)),
         "reconstructed_share": share(len(own) - len(live), len(own)),
     }  # fmt: skip
 
@@ -293,7 +297,7 @@ def efficiency(
         if start <= s.received_at < end
         and (s.received_at - s.signal_at).total_seconds() <= timing.LIVE_SECONDS
     ]  # fmt: skip
-    timely = [s for s in live if s.persisted_at is not None and s.persisted_at <= s.valid_until]
+    timely = [s for s in live if study.in_time(s)]
     checked = [s for s in timely if not s.open]
     decided = [s for s in timely if s.refused or not s.open]
     return {
@@ -356,7 +360,13 @@ def latencies(
             s for s in own if (s.received_at - s.signal_at).total_seconds() <= timing.LIVE_SECONDS
         ]
         live = [s for s in prompt if begun is not None and s.received_at >= begun]
-        stored = [s for s in live if s.persisted_at is not None]
+        # The latest each was stored by: its stamp is only the beginning of its run.
+        stored = [(s, last) for s in live if (last := study.case_of(s).stored[1]) is not None]
+        least = [
+            (s, first) for s in live
+            if (first := study.case_of(s).stored[0]) is not None
+        ]  # fmt: skip
+        waits = Counter(timing.stored_in_time(study.case_of(s)) for s in live)
         out[strategy] = {
             "live": len(live),
             "reconstructed": len(own) - len(prompt),
@@ -366,14 +376,19 @@ def latencies(
                 [(s.received_at - s.signal_at).total_seconds() for s in live]
             ),
             "receipt_to_stored": quantiles(
-                [(s.persisted_at - s.received_at).total_seconds() for s in stored if s.persisted_at]
+                [(last - s.received_at).total_seconds() for s, last in stored]
             ),
             "event_to_stored": quantiles(
-                [(s.persisted_at - s.signal_at).total_seconds() for s in stored if s.persisted_at]
+                [(last - s.signal_at).total_seconds() for s, last in stored]
             ),
-            "in_time": sum(
-                1 for s in stored if s.persisted_at and s.persisted_at <= s.valid_until
+            # The two above are upper bounds. These are the lower ones.
+            "receipt_to_stored_at_least": quantiles(
+                [(first - s.received_at).total_seconds() for s, first in least]
             ),
+            "event_to_stored_at_least": quantiles(
+                [(first - s.signal_at).total_seconds() for s, first in least]
+            ),
+            "in_time": waits[True], "in_time_open": waits[None],
         }  # fmt: skip
     return out
 

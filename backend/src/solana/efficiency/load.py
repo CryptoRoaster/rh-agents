@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from bisect import bisect_left, bisect_right, insort
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Final
@@ -13,13 +13,14 @@ from typing import Any, Final
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from src.solana.efficiency import observation, replay, scenarios, study, windows
+from src.solana.efficiency import knowledge, observation, replay, scenarios, study, windows
 from src.solana.hub.flow import LIVE, discovery
 from src.solana.markets import measure
 from src.solana.markets import sql as m
-from src.solana.signals import rules
+from src.solana.signals import rules, storing, timing
 from src.solana.signals import sql as s
 from src.solana.signals.rules import SUPPORTED_KINDS
+from src.solana.signals.timing import Available
 from src.solana.wallets import discovery as dc
 from src.solana.wallets import sql as t
 from src.solana.wallets import watchproof
@@ -328,15 +329,17 @@ def traces(
         of_mint[signal.mint].append(signal)
     tally: dict[str, list[bool]] = defaultdict(list)
     entries: dict[str, list[bool]] = defaultdict(list)
+    whole: dict[str, list[bool]] = defaultdict(list)
     wait = timedelta(seconds=study.PRIMARY)
 
     def in_time(key: str, more: timedelta = timedelta(0)) -> bool:
+        """Surely stored that long before its end: by the end of its run, not its stamp."""
         now = operated.get(key)
-        return (
-            now is not None
-            and now.persisted_at is not None
-            and (now.persisted_at + more <= now.valid_until)
-        )
+        return now is not None and timing.stored_in_time(study.case_of(now), more) is True
+
+    def sound(key: str) -> bool:
+        now = operated.get(key)
+        return now is not None and timing.shown_causal(study.case_of(now)) is True
 
     def chain(
         signal: study.Signal, by: datetime | None = None, commit: timedelta = watchproof.COMMIT
@@ -358,9 +361,19 @@ def traces(
         if rated(signal):
             tally[signal.strategy].append(in_time(signal.key))
             entries[signal.strategy].append(in_time(signal.key, wait))
+            whole[signal.strategy].append(in_time(signal.key) and sound(signal.key))
     shares = {k: sum(v) / len(v) for k, v in tally.items()}
     entered = {k: sum(v) / len(v) for k, v in entries.items()}
+    sounds = {k: sum(v) / len(v) for k, v in whole.items()}
     idle = [(c["start"], c["end"]) for c in seen.connections if c["outcome"] == "IDLE"]
+    # A trade may arrive just after one watch and at the beginning of the next. It is one
+    # signal, and the later watch received it.
+    holder: dict[str, datetime] = {}
+    for watch in seen.watches:
+        w = watch.watched
+        for signal in of_mint.get(w.mint, []):
+            if w.start <= signal.received_at <= w.end + SETTLE:
+                holder[signal.key] = max(w.start, holder.get(signal.key, w.start))
     out = []
     for watch in seen.watches:
         w = watch.watched
@@ -381,14 +394,15 @@ def traces(
         kind = "comparison" if watch.by_chance else "rewatch" if watch.earlier else "fresh"
         raised = []
         for signal in of_mint.get(w.mint, []):
-            if w.start <= signal.received_at <= w.end + SETTLE:
+            if holder.get(signal.key) == w.start:
                 own, now = fast.get(signal.key), operated.get(signal.key)
                 decided = None if now is None else now.persisted_at  # it had read before
                 raised.append(
                     scenarios.Raised(
                         (signal.received_at - w.start).total_seconds(),
                         signal.strategy,
-                        signal.open, bool(signal.refused),
+                        None if now is None else knowledge.of(now.checks, now.notes),
+                        None if own is None else knowledge.of(own.checks, own.notes),
                         float(in_time(signal.key)) if rated(signal)
                         else shares.get(signal.strategy, 0.0),
                         own is not None and own.persisted_at <= own.valid_until,
@@ -398,6 +412,9 @@ def traces(
                         own is not None and own.persisted_at + wait <= own.valid_until,
                         chain(signal, decided) if decided is not None else 0.0,
                         chain(signal, own.detected_at, READ) if own is not None else 0.0,
+                        float(in_time(signal.key) and sound(signal.key)) if rated(signal)
+                        else sounds.get(signal.strategy, 0.0),
+                        rated=rated(signal),
                     )
                 )  # fmt: skip
 
@@ -427,30 +444,44 @@ def traces(
 async def operated(
     store: Sessions, source: Sessions, start: datetime, end: datetime
 ) -> list[study.Signal]:
-    """The signals the running operation stored, with their first decision."""
+    """The signals the running operation stored, with every decision in its order. The
+    signal carries the original one; none is moved, merged or taken for another."""
     g, d = s.signals.c, s.decisions.c
-    first = select(d.key, func.min(d.seq).label("seq")).group_by(d.key).subquery()
+    chosen = (
+        g.recorded_at >= start, g.signal_at < end, g.is_fixture.is_(False),
+        g.rules_version == rules.VERSION,
+    )  # fmt: skip
     async with store() as session:
         rows = (
             await session.execute(
                 select(
                     # Only the parts that are used: a month of whole documents is large.
-                    g.key, g.strategy, g.mint, g.signal_at, g.available_at,
+                    g.key, g.strategy, g.mint, g.signal_at, g.available_at, g.episode,
+                    g.document["trigger"].as_string().label("trigger"),
+                    g.document["wallets"].label("wallets"),
                     g.document[("market", "market_intelligence")].label("reading"),
                     g.document[("market", "market_kind")].as_string().label("kind"),
                     g.document[("market", "market_class")].as_string().label("market_class"),
                     g.recorded_at.label("written_at"),
-                    d.decided_at, d.recorded_at, d.document["gates"].label("gates"),
                 )
-                .join(first, first.c.key == g.key)
-                .join(s.decisions, (d.key == g.key) & (d.seq == first.c.seq))
-                .where(
-                    g.recorded_at >= start, g.signal_at < end, g.is_fixture.is_(False),
-                    g.rules_version == rules.VERSION,
-                )
+                .where(*chosen)
                 .order_by(g.signal_at, g.key)
             )
         ).all()  # fmt: skip
+        judged: dict[str, list[Any]] = defaultdict(list)
+        for row in await session.execute(
+            select(
+                d.key, d.seq, d.state, d.decided_at, d.recorded_at,
+                d.document["gates"].label("gates"),
+            )
+            .join(s.signals, g.key == d.key)
+            .where(*chosen)
+            .order_by(d.key, d.seq)
+        ):  # fmt: skip
+            judged[row.key].append(row)
+        stamps = {utc(x.recorded_at) for own in judged.values() for x in own}
+        stored = await storing.ends(session, stamps)
+    rows = [row for row in rows if judged[row.key]]
     runs: list[tuple[datetime, datetime]] = []
     async with source() as session:
         r = m.runs.c
@@ -463,31 +494,95 @@ async def operated(
                     .order_by(r.started_at)
                 )
             ]
-    return await asyncio.to_thread(_operated, rows, runs)
+        written = await _written(session, rows)
+    return await asyncio.to_thread(_operated, rows, judged, runs, stored, written)
 
 
-def _operated(rows: Sequence[Any], runs: Sequence[tuple[datetime, datetime]]) -> list[study.Signal]:
+@dataclass(frozen=True)
+class _Written:
+    """The stamps of the rows a decision used, from the store they lie in."""
+
+    trades: Mapping[tuple[str, str], datetime]  # (market, signature)
+    safety: Mapping[tuple[str, datetime], datetime]  # (market, receipt of the reading)
+
+
+async def _written(session: AsyncSession, rows: Sequence[Any]) -> _Written:
+    tr, ms = t.trades.c, t.market_security.c
+    signatures = sorted({str(r.trigger) for r in rows})
+    mints = sorted({str(r.mint) for r in rows})
+    trades: dict[tuple[str, str], datetime] = {}
+    safety: dict[tuple[str, datetime], datetime] = {}
+    for n in range(0, len(signatures), CHUNK):
+        for x in await session.execute(
+            select(tr.mint, tr.signature, func.min(tr.imported_at).label("at"))
+            .where(tr.signature.in_(signatures[n : n + CHUNK]))
+            .group_by(tr.mint, tr.signature)
+        ):
+            trades[x.mint, x.signature] = utc(x.at)
+    for n in range(0, len(mints), CHUNK):
+        for x in await session.execute(
+            select(ms.mint, ms.known_at, ms.recorded_at).where(ms.mint.in_(mints[n : n + CHUNK]))
+        ):
+            safety[x.mint, utc(x.known_at)] = utc(x.recorded_at)
+    return _Written(trades, safety)
+
+
+def _moment(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    return utc(value if isinstance(value, datetime) else datetime.fromisoformat(str(value)))
+
+
+def _operated(
+    rows: Sequence[Any], judged: Mapping[str, Sequence[Any]],
+    runs: Sequence[tuple[datetime, datetime]], stored: Mapping[datetime, Available],
+    written: _Written,
+) -> list[study.Signal]:  # fmt: skip
     begins = [a for a, _ in runs]
     out = []
     for row in rows:
         reading = dict(row.reading or {})
-        written = done = None
+        evaluated = done = None
         if reading.get("status") in ("AVAILABLE", "STALE") and reading.get("recorded_at"):
-            written = utc(datetime.fromisoformat(str(reading["recorded_at"])))
-            place = bisect_right(begins, written) - 1
-            if place >= 0 and runs[place][0] == written:
+            evaluated = _moment(reading["recorded_at"])
+            assert evaluated is not None
+            place = bisect_right(begins, evaluated) - 1
+            if place >= 0 and runs[place][0] == evaluated:
                 done = runs[place][1]
+        own = tuple(
+            study.Decision(
+                int(x.seq), str(x.state), utc(x.decided_at), utc(x.recorded_at),
+                {str(c["key"]): str(c["status"]) for c in x.gates},
+                stored[utc(x.recorded_at)],
+            )
+            for x in judged[row.key]
+        )  # fmt: skip
+        first = own[0]
+        gates: dict[str, dict[str, Any]] = {str(c["key"]): c for c in judged[row.key][0].gates}
+        read_at = _moment(gates.get("security", {}).get("at"))
+        wallets = [dict(w) for w in row.wallets or []]
         out.append(
             study.Signal(
                 row.key, row.strategy, row.mint, utc(row.signal_at), utc(row.available_at),
-                utc(row.decided_at), utc(row.recorded_at),
-                {str(x["key"]): str(x["status"]) for x in row.gates},
+                first.decided_at, first.persisted_at, first.checks,
                 row.kind in SUPPORTED_KINDS,
-                written, done,
+                evaluated, done,
+                imported_at=written.trades.get((row.mint, str(row.trigger))),
                 detected_at=utc(row.written_at), market_class=row.market_class,
+                stored_by=first.stored_by,
+                # Of a reading whose row is gone only its receipt is left: the earliest.
+                safety_at=None if read_at is None
+                else written.safety.get((row.mint, read_at), read_at),
+                decisions=own, wallets=tuple(sorted(str(w["address"]) for w in wallets)),
+                groups=len({w["group"] for w in wallets}), episode=str(row.episode),
+                trigger=str(row.trigger), notes=notes(gates.values()), kind=row.kind,
             )
         )  # fmt: skip
     return out
+
+
+def notes(gates: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    return {str(g["key"]): str(g["reason"]) for g in gates if g.get("reason")}
 
 
 async def _has_markets(session: AsyncSession) -> bool:
@@ -496,7 +591,12 @@ async def _has_markets(session: AsyncSession) -> bool:
     return await marketport.version(session) is not None
 
 
-def replayed(found: Mapping[str, replay.Found]) -> list[study.Signal]:
+def replayed(
+    found: Mapping[str, replay.Found], model: replay.Model | None = None
+) -> list[study.Signal]:
+    """The signals of the replay. Everything they were judged from could be read when the
+    detector looked, one computation before it was done: simulated moments, marked so."""
+    took = timedelta(seconds=(model or replay.Model()).compute)
     return [
         study.Signal(
             key, f.candidate.strategy, f.candidate.mint, f.candidate.signal_at,
@@ -504,6 +604,10 @@ def replayed(found: Mapping[str, replay.Found]) -> list[study.Signal]:
             f.candidate.market.market_kind in SUPPORTED_KINDS,
             imported_at=f.imported_at, detected_at=f.detected_at,
             market_class=f.candidate.market.market_class,
+            seen_at=f.detected_at - took,
+            wallets=tuple(sorted(w.address for w in f.candidate.wallets)),
+            groups=len(f.candidate.groups), episode=f.candidate.episode,
+            trigger=f.candidate.trigger, notes=f.notes, kind=f.candidate.market.market_kind,
         )
         for key, f in sorted(found.items())
     ]  # fmt: skip

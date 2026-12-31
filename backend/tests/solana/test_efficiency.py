@@ -35,6 +35,7 @@ from src.solana.efficiency import (
     scenarios,
     study,
 )
+from src.solana.efficiency.knowledge import Checks
 from src.solana.efficiency.observation import Course, Pause, Watched
 from src.solana.signals import runner, sources, timing
 from src.solana.signals.contracts import State
@@ -268,8 +269,8 @@ def case(**kw: Any) -> Case:
         ({}, 30, False, Class.UNEXECUTABLE),
         ({}, 30, None, Class.UNEXECUTABLE),  # an unknown price is none
         ({"persisted_at": None}, 30, True, Class.INSUFFICIENT),
-        ({"decided_at": at(5), "persisted_at": at(4)}, 30, True, Class.INSUFFICIENT),
-        ({"decided_at": at(-1)}, 30, True, Class.INSUFFICIENT),
+        ({"decided_at": at(5), "persisted_at": at(4)}, 30, True, Class.CONTRADICTORY),
+        ({"decided_at": at(-1)}, 30, True, Class.CONTRADICTORY),
         (
             {
                 "evidence": timing.Available(at(900), Basis.PROVEN, "history"),
@@ -294,9 +295,9 @@ def test_the_same_stamp_in_two_sources_is_not_yet_available() -> None:
     assert not row.before(at(10)) and row.before(at(10.001))
     assert timing.available(recorded_at=at(10), source="mi").at is None  # no bound: unknown
     run = timing.available(recorded_at=at(10), committed_by=at(40), source="mi")
-    assert run.at == at(40) and run.basis is Basis.ESTIMATED
+    assert run.at == at(40) and run.basis is Basis.BOUNDED
     missing = timing.together([row, timing.available(recorded_at=None, source="x")])
-    assert missing.at is None and missing.basis is Basis.MISSING
+    assert missing.at is None and missing.basis is Basis.UNKNOWN
 
 
 def signal(**kw: Any) -> study.Signal:
@@ -311,8 +312,11 @@ def signal(**kw: Any) -> study.Signal:
 def test_a_market_evaluation_counts_from_the_end_of_its_run() -> None:
     early = signal(market_at=at(0.5), market_done=at(40))
     found = study.case_of(early)
-    assert found.evidence.at == at(40) and found.earliest_executable_at == at(40)
-    assert study.early_market_readings([early])["run_ended_later"] == 1
+    # The end of the run is only the latest: it neither moves the decision nor disproves it.
+    assert found.evidence.at == at(40) and found.earliest_executable_at is None
+    assert (found.decided_at, found.persisted_at) == (at(2), at(3))
+    told = timing.classify(found, delay=30, price_proven=True)
+    assert told is Class.ORDER_NOT_PROVEN
     open_run = study.case_of(signal(market_at=at(0.5)))
     assert open_run.evidence.at is None  # a run that never ended proves nothing
     assert timing.classify(open_run, delay=30, price_proven=True) is Class.INSUFFICIENT
@@ -400,7 +404,7 @@ def traces(count: int = 30, **kw: Any) -> list[scenarios.Trace]:
     return [
         scenarios.Trace(
             kind, 300.0, 60, (10.0, 200.0), (10.0, 200.0), (10.0,),
-            (scenarios.Raised(20.0, "A", frozenset(), False, n % 2 == 0, True),),
+            (scenarios.Raised(20.0, "A", Checks(), Checks(), n % 2 == 0, True),),
             mint=f"{kind}{n}", **kw,
         )
         for kind in scenarios.CLASSES
@@ -909,6 +913,19 @@ def test_a_signal_from_before_the_service_weighs_its_measured_share() -> None:
     ]  # fmt: skip
     found = load.traces(seen_with([], *watched), own, {}, {s.key: s for s in own}, at(1_000))
     assert [x.signals[0].timely_now for _, x in found] == [0.5, 1.0, 0.0, 1.0, 0.0]
+
+
+def test_a_signal_between_two_watches_counts_in_one_of_them() -> None:
+    watched = [
+        observation.Watched("m", at(0), at(100)), observation.Watched("m", at(101), at(300)),
+    ]  # fmt: skip
+    own = [
+        study.Signal("late", "D", "m", at(99), at(101.5), at(500), at(120), {}, True),
+        study.Signal("tail", "D", "m", at(99), at(100.5), at(500), at(120), {}, True),
+    ]
+    found = load.traces(seen_with([], *watched), own, {}, {s.key: s for s in own}, at(0))
+    # Just after the end of one and in the next: the next received it.
+    assert [len(x.signals) for _, x in found] == [1, 1]
 
 
 def test_a_flooded_market_rests_as_long_as_after_a_storm() -> None:

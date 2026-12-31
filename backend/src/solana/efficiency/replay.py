@@ -54,6 +54,15 @@ class Model:
     persist: float = 0.05
 
 
+# The same steps, each slower than anything seen so far: what is found in time must not hang
+# on the quickest case. Assumed, not measured.
+SLOWER: Final[dict[str, Model]] = {
+    "SLOW_5": Model(commit=2.5, poll=2.5, compute=0.75, persist=0.25),
+    "SLOW_10": Model(commit=5.0, poll=5.0, compute=1.5, persist=0.5),
+    "SLOW_STEP": Model(poll=30.0),  # looked every half a minute, else as before
+}
+
+
 @dataclass
 class Recording:
     batch: exits.Batch
@@ -271,6 +280,7 @@ class Found:
     persisted_at: datetime
     state: State
     checks: Mapping[str, str] = field(default_factory=dict)
+    notes: Mapping[str, str] = field(default_factory=dict)  # the reason a check gave
 
     @property
     def valid_until(self) -> datetime:
@@ -332,6 +342,9 @@ def replay(rec: Recording, model: Model, *, tick: datetime) -> Result:
                     State.WAITING_FOR_EVIDENCE if decision is None else decision.state,
                     {} if decision is None
                     else {str(g["key"]): str(g["status"]) for g in decision.gates},
+                    {} if decision is None
+                    else {str(g["key"]): str(g["reason"]) for g in decision.gates
+                          if g.get("reason")},
                 )  # fmt: skip
             took = time.perf_counter() - began
             out.steps += 1
