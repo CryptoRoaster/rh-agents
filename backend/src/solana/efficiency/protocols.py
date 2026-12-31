@@ -54,11 +54,23 @@ def unchanged() -> dict[str, bool]:
 
 _CAUSAL: Final[dict[str, Any]] = {
     "time_model": timing.document(),
-    "available": "erste belegte Lesung durch einen unabhängigen Leser; für Historie das Ende des "
-    "schreibenden Laufs oder Zeitstempel plus dessen Obergrenze, als ESTIMATED ausgewiesen",
-    "decision_at": "frühestens, wenn der letzte nötige Beleg verfügbar ist",
-    "entry_at": "spätester Zeitpunkt aus Verfügbarkeit, Entscheidung und Speicherung, plus "
-    "Verzögerung",
+    "available": "erste belegte Lesung durch einen unabhängigen Leser; sonst das Ende des "
+    "schreibenden Laufs als belegte Schranke; sonst Zeitstempel plus angenommene Dauer, als "
+    "ESTIMATED ausgewiesen und nie als Beweis gezählt",
+    "decision_at": "der Zeitpunkt, zu dem geurteilt wurde, gelesen von der Uhr des Laufs; nie der "
+    "Empfang, nie nachträglich verschoben, auch nicht auf den Zeitpunkt eines Belegs",
+    "order": "jeder Beleg nachweislich vor der Entscheidung, die Speicherung nachweislich danach; "
+    "gleiche Zeitstempel zweier Quellen gelten als nicht geordnet; ein später Beleg macht die "
+    "gespeicherte Entscheidung unzulässig und nie später",
+    "stored_at": "nach dem Commit gelesen; der Zeitstempel in der Zeile ist nur die untere Grenze",
+    "entry_at": "späteste belegte Speicherung plus Verzögerung; liegt ein Trade in derselben "
+    "Sekunde, gilt der Preis als offen",
+    "safety": "ein Sicherheitsnachweis zählt ab dem Schreiben seiner Zeile; eine frühere "
+    "Entscheidung bleibt ohne ihn, eine neue mit ihm hat ihren eigenen Zeitpunkt",
+    "price": "nur der erste Preis nach entry_at derselben Entscheidung; ein besserer aus einer "
+    "früheren oder späteren wird nie eingesetzt",
+    "status": "Regeln, die an einer Aufzeichnung gewählt wurden, sind auf ihr EXPLORATORY; "
+    "bestätigend ist nur eine Stichprobe, die ganz nach dem Einfrieren entstand",
     "validity": "unverändert; ein Einstieg danach findet nicht statt",
     "late": "nicht gehandelt; als LATE oder EXPIRED gezählt, nie verworfen",
     "missing": "INSUFFICIENT_TIMESTAMP_EVIDENCE, nie geschätzt",
@@ -76,6 +88,45 @@ _CAUSAL: Final[dict[str, Any]] = {
     "excluded_for": [str(c) for c in timing.Class if c is not timing.Class.ON_TIME],
     "looks": "jeder Termin genau einmal, nur der letzte entscheidet",
 }
+
+# What each of the five risks is stopped by: the field above and where the code asks for it.
+GUARDS: Final[dict[str, dict[str, str]]] = {
+    "BACKDATED_DECISION": {
+        "risk": "rückdatierte Entscheidung", "by": "decision_at, order",
+        "asked_in": "timing.causality",
+    },
+    "LATER_EVIDENCE": {
+        "risk": "Nutzung später bekannter Belege", "by": "available, order, control",
+        "asked_in": "timing.causality, lookahead.examine",
+    },
+    "RETROACTIVE_SAFETY": {
+        "risk": "rückwirkend verfügbare Sicherheitsdaten", "by": "safety, redecision",
+        "asked_in": "timing.reach, study.case_of",
+    },
+    "IMPROVED_ENTRY": {
+        "risk": "nachträglich verbesserter Einstieg", "by": "stored_at, entry_at, price",
+        "asked_in": "timing.entry_at, study.same_second",
+    },
+    "MIXED_RESEARCH": {
+        "risk": "explorative und bestätigende Forschung vermischt", "by": "status, looks",
+        "asked_in": "holdout.state",
+    },
+}  # fmt: skip
+# What the protocols in force may still be read for. Nothing stored was changed.
+USABLE: Final[dict[str, str]] = {
+    "wi-research-1": "Rangfolge der Regeln auf derselben Zeitachse; keine Aussage über "
+    "erreichbare Einstiege, weil die Verzögerung ab der Blockzeit zählt",
+    "wi-exit-1": "Vergleich von Ausstiegen nach demselben Einstieg; der Einstieg selbst ist "
+    "hypothetisch",
+    "mi-rules-1": "uneingeschränkt für Marktklassen; als Beleg eines Signals erst ab dem Ende "
+    "des Laufs, der sie schrieb",
+    "si-rules-1": "Auslöser, Prüfungen und Ablehnungen; Zeitstempel der Entscheidung ist der "
+    "Empfang und kein Beleg, wann geurteilt wurde; Ergebnisse nach Kosten nur explorativ",
+    "si-operation-1": "uneingeschränkt; regelt nur den Betrieb",
+    "si-d1": "läuft unverändert weiter; der Anteil mit später geschriebener Beobachtung ist "
+    "beim Lesen des Urteils mit anzugeben",
+    "si-e1": "läuft unverändert weiter; bisher ohne Fall",
+}  # fmt: skip
 
 _NEXT: Final[dict[str, dict[str, Any]]] = {
     "wi-research-2": {
@@ -118,6 +169,7 @@ def proposal(family: str) -> dict[str, Any]:
         "thresholds_of": f"{own['replaces']}:{IN_FORCE[own['replaces']]}",
         **own,
         "causal": _CAUSAL,
+        "guards": GUARDS,
     }
     digest = signals.digest_of(body)[:12]
     return {"id": f"{family}:{digest}", "state": STATE, "frozen_at": None, "digest": digest, **body}
@@ -127,4 +179,13 @@ def proposals() -> Mapping[str, dict[str, Any]]:
     return {family: proposal(family) for family in _NEXT}
 
 
-__all__ = ["DELAYS", "IN_FORCE", "current", "proposal", "proposals", "unchanged"]
+__all__ = [
+    "DELAYS",
+    "GUARDS",
+    "IN_FORCE",
+    "USABLE",
+    "current",
+    "proposal",
+    "proposals",
+    "unchanged",
+]

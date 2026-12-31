@@ -4,7 +4,8 @@ An extension of `markets.simulate`, whose arrival process and constants it uses.
 draws a watch that was really recorded; its trades, new wallets and signals count only
 up to the moment the simulated rule would have ended it, and only as far as they were
 recorded. A watch that would have gone on longer adds time, never trades: what nobody
-saw is not assumed.
+saw is not assumed. A check is answered only by what the simulated rule would have known:
+see `knowledge`. What it cannot tell is counted apart, as possible and never as reached.
 
 Watches are drawn from one part of the recording to choose parameters and from the later
 part to judge them. Everything here is SIMULATED; nothing is reserved and nothing asked.
@@ -22,6 +23,8 @@ from functools import partial
 from statistics import mean
 from typing import Any, Final
 
+from src.solana.efficiency import knowledge
+from src.solana.efficiency.knowledge import Checks
 from src.solana.hub.parts import share
 from src.solana.markets.simulate import STEP, _arrivals
 from src.solana.wallets import dayplan, watchpolicy
@@ -29,6 +32,8 @@ from src.solana.wallets import discovery as dc
 
 DAY: Final = 86_400
 DAY_CREDITS: Final = 2_000
+# What the day's approval of the running discovery carries: `DiscoveryLedger._approval`.
+APPROVED_REQUESTS: Final = DAY_CREDITS // dc.SESSION_RESERVED + 1
 CLASSES: Final = ("fresh", "comparison", "rewatch")
 OF_ROTATION: Final = {"FRESH": "fresh", "COMPARISON": "comparison", "REWATCH": "rewatch"}
 REASON_OF: Final = {kind: reason for reason, kind in OF_ROTATION.items()}
@@ -59,8 +64,10 @@ class Raised:
 
     offset: float  # seconds into the watch
     strategy: str
-    open_checks: frozenset[str]
-    refused: bool  # by a check on its merits: decided, whatever else is open
+    # The answers of the decision the running operation stored, and of the fast one. A
+    # decision made again within the validity counts if it knew more. None: no decision.
+    now: Checks | None
+    fast: Checks | None
     # Stored before its end by the running operation: 0 or 1, and for a signal from before
     # that operation existed the measured share of its strategy.
     timely_now: float
@@ -73,6 +80,12 @@ class Raised:
     # Of `chain`, what the rows there at the decision proved: as it runs, and detected fast.
     chain_now: float = 0.0
     chain_fast: float = 0.0
+    # In time, and its evidence shown to have been there before the decision.
+    sound_now: float = 0.0
+    sound_fast: bool = True  # the replay lets it be read before: SIMULATED, never measured
+    # False: from before the running service. Its shares are those of others, so it is a
+    # weight in a simulated day and never a case of its own.
+    rated: bool = True
 
 
 @dataclass(frozen=True)
@@ -106,6 +119,27 @@ class Setup:
     rotation: tuple[str, ...] = dc.ROTATION
     extend_bytes: int = 0  # a running connection may reserve this much more, again and again
     proofs: bool = False  # what a running watch has proven counts at the decision
+    # Requests of one day: connections and extensions. None: as many as the credits carry,
+    # which today's approval does not allow (`APPROVED_REQUESTS`).
+    requests: int | None = None
+    # Sources that a worse condition of the recording has changed (`stress`).
+    altered: frozenset[str] = frozenset()
+
+    @property
+    def changed(self) -> frozenset[str]:
+        """Which sources of a check would have said something else under these rules."""
+        same = Setup(
+            fast=self.fast, security_first=self.security_first, disconnects=self.disconnects,
+            proofs=self.proofs, requests=self.requests, altered=self.altered,
+        )  # fmt: skip
+        capture = frozenset() if self == same else frozenset(
+            {knowledge.WATCHES, knowledge.WALLETS, knowledge.READING}
+        )  # fmt: skip
+        return (
+            self.altered
+            | capture
+            | (frozenset({knowledge.READING}) if self.security_first else frozenset())
+        )
 
     @property
     def cost(self) -> int:
@@ -146,14 +180,26 @@ class Day:
     timely: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     # in time and with a final answer
     decided: dict[str, float] = field(default_factory=lambda: defaultdict(float))
-    # in time, every check answered
+    # in time, sound, every check answered: the primary figure
     checkable: dict[str, float] = field(default_factory=lambda: defaultdict(float))
+    # What the rule may have reached beyond that: it rests on what nobody recorded.
+    decided_open: dict[str, float] = field(default_factory=lambda: defaultdict(float))
+    checkable_open: dict[str, float] = field(default_factory=lambda: defaultdict(float))
+    qualified: dict[str, float] = field(default_factory=lambda: defaultdict(float))
+    qualified_open: dict[str, float] = field(default_factory=lambda: defaultdict(float))
+    safe: dict[str, float] = field(default_factory=lambda: defaultdict(float))
+    safe_open: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     # undecided for a reading alone
     readable: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     positions: Counter[str] = field(default_factory=Counter)  # observed through the exit
     outcomes: Counter[str] = field(default_factory=Counter)
     pauses: list[tuple[float, float]] = field(default_factory=list)
     by_hour: list[int] = field(default_factory=lambda: [0] * 24)
+
+    @property
+    def requests(self) -> int:
+        """Every reservation is one: a connection, and each extension of it."""
+        return self.connections + self.extensions
 
 
 @dataclass
@@ -300,12 +346,22 @@ def _close(day: Day, slot: _Slot, setup: Setup) -> None:
         if not timely:
             continue
         day.timely[name] += timely
-        day.decided[name] += timely * (raised.refused or not raised.open_checks)
-        if not raised.open_checks:
-            day.checkable[name] += timely
-        elif (
-            setup.security_first and not raised.refused
-            and raised.open_checks <= {"security", "program", "limits"}
+        checks = raised.fast if setup.fast else raised.now
+        told = knowledge.judge(checks, setup.changed)
+        sound = timely * raised.sound_fast if setup.fast else min(timely, raised.sound_now)
+        for part, open_, answer, weight in (
+            (day.decided, day.decided_open, told.decided, timely),
+            (day.checkable, day.checkable_open, told.complete, sound),
+            (day.qualified, day.qualified_open, told.qualified, sound),
+            (day.safe, day.safe_open, told.safety, timely),
+        ):
+            if answer is None:
+                open_[name] += weight
+            elif answer:
+                part[name] += weight
+        if (
+            setup.security_first and checks is not None and checks.open
+            and not checks.refused and checks.open <= knowledge.SAFETY
         ):  # fmt: skip
             day.readable[name] += timely
 
@@ -316,7 +372,7 @@ def _connection(
 ) -> tuple[float, int, bool]:  # fmt: skip
     """`grant`: asks for the credits of an extension, by the seconds into the connection."""
     policy = setup.policy
-    limit = setup.session_bytes - (0 if policy is None else policy.margin_bytes)
+    limit = setup.session_bytes - watchpolicy.reserve_of(policy)
     refill = policy is not None and policy.refill_after is not None
     wait = min(dc.IDLE_SECONDS, policy.refill_after or 1e9) if policy else dc.IDLE_SECONDS
     most = setup.slots if policy is None or policy.slots is None else policy.slots
@@ -421,6 +477,8 @@ def simulate_day(
             pacing, day_credits, start + timedelta(seconds=at), used=day.credits, cost=cost,
             last_start=last, wanted=wanted,
         )  # fmt: skip
+        if setup.requests is not None and day.requests >= setup.requests:
+            return False
         return day.credits + cost <= min(most, day_credits)
 
     def spend(at: float, cost: int) -> None:
@@ -490,6 +548,11 @@ def report(days: Sequence[Day]) -> dict[str, Any]:
     pauses = [[b - a for a, b in d.pauses if b > a] for d in days]
     strategies = sorted({s for d in days for s in d.signals})
     evaluable = total("checkable")
+
+    def possible(name: str) -> Any:
+        """The certain ones and those nobody can answer: the most it can have been."""
+        return lambda d: total(name)(d) + total(f"{name}_open")(d)
+
     return {
         "state": "SIMULATED", "days": len(days),
         "credits": _range([d.credits for d in days], 0),
@@ -515,6 +578,8 @@ def report(days: Sequence[Day]) -> dict[str, Any]:
         "provable_windows": {str(n): _range([d.provable[n] for d in days]) for n in LENGTHS},
         "executable": _range([total("executable")(d) for d in days]),
         "extensions": _range([d.extensions for d in days], 1),
+        "requests": _range([d.requests for d in days], 1),
+        "most_requests": max(d.requests for d in days),
         "by_kind": {
             k: share(sum(d.kinds[k] for d in days), sum(d.watches for d in days)) for k in CLASSES
         },
@@ -523,6 +588,8 @@ def report(days: Sequence[Day]) -> dict[str, Any]:
             for name, part in (
                 ("signals", total("signals")), ("timely", total("timely")),
                 ("decided", total("decided")), ("checkable", evaluable),
+                ("checkable_possible", possible("checkable")),
+                ("decided_possible", possible("decided")), ("safety", total("safe")),
                 ("executable", total("executable")), ("positions", total("positions")),
                 ("usable_trades", lambda d: d.usable), ("new_wallets", lambda d: d.new_wallets),
                 ("windows_300", lambda d: d.long[300]),
@@ -537,13 +604,29 @@ def report(days: Sequence[Day]) -> dict[str, Any]:
         "timely": _range([total("timely")(d) for d in days], 1),
         "decided": _range([total("decided")(d) for d in days], 1),
         "checkable": _range([evaluable(d) for d in days]),
+        "checkable_possible": _range([possible("checkable")(d) for d in days]),
+        "decided_possible": _range([possible("decided")(d) for d in days], 1),
+        "qualified": _range([total("qualified")(d) for d in days]),
+        "qualified_possible": _range([possible("qualified")(d) for d in days]),
+        "safety": _range([total("safe")(d) for d in days]),
+        "safety_possible": _range([possible("safe")(d) for d in days]),
+        # The primary figure is only comparable where no check lost its ground.
+        "checks": "NOT_VERIFIED" if any(d.checkable_open or d.decided_open for d in days)
+        else "VERIFIED",
+        "without_price_share": share(
+            sum(total("signals")(d) - total("positions")(d) for d in days),
+            sum(total("signals")(d) for d in days),
+        ),
+        "whole_watch_share": share(
+            sum(d.recorded[300] for d in days), sum(d.watches for d in days)
+        ),
         "readable": _range([total("readable")(d) for d in days]),
         "positions": _range([total("positions")(d) for d in days], 1),
         "by_strategy": {
             s: {
                 k: round(mean(getattr(d, k)[s] for d in days), 2)
-                for k in ("signals", "timely", "decided", "checkable", "readable",
-                          "positions")
+                for k in ("signals", "timely", "decided", "checkable", "checkable_open",
+                          "readable", "positions")
             }
             for s in strategies
         },
@@ -570,7 +653,11 @@ def run(
     traces: Mapping[str, Sequence[Trace]], setup: Setup, prices: Prices, *,
     days: int, day_credits: int = DAY_CREDITS,
 ) -> dict[str, Any]:  # fmt: skip
-    return report([simulate_day(traces, setup, prices, n, day_credits) for n in range(days)])
+    found = report([simulate_day(traces, setup, prices, n, day_credits) for n in range(days)])
+    pool = sum(len(own) for own in traces.values())
+    # The same recorded watch is drawn again and again: no simulated day is a day of trading.
+    return {**found, "recorded_watches": pool,
+            "drawn_per_recorded": round(found["watches"]["mean"] * days / pool, 1)}  # fmt: skip
 
 
 def grouped(traces: Sequence[Trace]) -> dict[str, list[Trace]]:

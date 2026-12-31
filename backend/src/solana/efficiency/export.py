@@ -10,20 +10,30 @@ from typing import Any, Final
 RANGES: Final = (
     "credits", "connections", "extensions", "time_share", "market_hours",
     "market_hours_with_trades", "markets", "usable_trades", "new_wallets", "signals", "timely",
-    "decided", "checkable", "readable", "positions", "executable", "pause_hours",
+    "decided", "decided_possible", "checkable", "checkable_possible", "readable", "positions",
+    "executable", "pause_hours", "requests",
 )  # fmt: skip
+PLAIN: Final = ("checks", "most_requests", "worst_case_credits", "whole_watch_share",
+                "recorded_watches", "drawn_per_recorded")  # fmt: skip
 
 
 def rows(simulation: Mapping[str, Any]) -> list[dict[str, Any]]:
     names = simulation.get("names") or {}
     out = []
-    for group in ("results", "variants", "sensitivity"):
-        for key, found in (simulation.get(group) or {}).items():
+    limits = simulation.get("limits_by_scenario") or {}
+    groups = {k: simulation.get(k) or {} for k in ("results", "approved", "variants",
+                                                   "sensitivity")}  # fmt: skip
+    for group, own in groups.items():
+        for key, found in own.items():
             row: dict[str, Any] = {
                 "group": group, "key": key,
                 "name": names.get(key) or found.get("name") or names.get(key.split(":")[0], ""),
                 "class": found.get("state"), "days": found.get("days"),
             }  # fmt: skip
+            row["status"] = simulation.get("status")  # EXPLORATORY: chosen on what it shows
+            row["approval"] = (limits.get(key) or {}).get("approval")
+            for name in PLAIN:
+                row[name] = found.get(name)
             for name in RANGES:
                 for part in ("mean", "low", "high"):
                     row[f"{name}_{part}"] = (found.get(name) or {}).get(part)
