@@ -1040,6 +1040,10 @@ class FakePort:
         self.connections = connections
         self.opened = 0
 
+    def limited(self, max_frame_bytes: int) -> "FakePort":
+        self.frame_limit = max_frame_bytes
+        return self
+
     async def connect(self, url: str, *, timeout_seconds: float) -> FakeConnection:
         self.opened += 1
         item = self.connections.pop(0)

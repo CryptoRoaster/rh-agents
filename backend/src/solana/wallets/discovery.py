@@ -1170,11 +1170,21 @@ class TradeWatcher:
     async def session(self) -> str:
         """One connection under one reservation; returns why it ended."""
         self._say_wanted(self.running)
+        frame_limit = 0 if self.policy is None else self.policy.frame_bytes
+        if frame_limit and watchpolicy.reserve_of(self.policy) >= self.session_bytes:
+            # Before anything is reserved: it would pay for a connection and read nothing.
+            return "FRAME_LIMIT_NEEDS_MORE_BYTES"
+        port = self.port
+        if frame_limit:  # a port that cannot do it is not used in its place, nor paid for
+            try:
+                port = self.port.limited(frame_limit)  # type: ignore[attr-defined]
+            except (AttributeError, ValueError):
+                return "FRAME_LIMIT_NOT_POSSIBLE"
         reservation = await self.ledger.reserve_session(estimated_credits(self.session_bytes))
         if reservation is None:
             return "BUDGET"  # asked again later, still for the market that was running
         self.running = False
-        received = 0
+        counted = received = 0
         further: list[Any] = []
         self.messages = 0
         self.last_frame_at = None
@@ -1182,7 +1192,7 @@ class TradeWatcher:
         connection: WsConnectionLike | None = None
         try:
             try:
-                connection = await self.port.connect(
+                connection = await port.connect(
                     self.url(), timeout_seconds=SUBSCRIBE_TIMEOUT_SECONDS
                 )
             except Exception as error:  # noqa: BLE001 - classified below
@@ -1201,7 +1211,7 @@ class TradeWatcher:
             if policy is not None and policy.refill_after is not None:
                 wait = min(IDLE_SECONDS, policy.refill_after)
             refill = self.refill_on_idle or wait < IDLE_SECONDS
-            byte_limit = self.session_bytes - (0 if policy is None else policy.margin_bytes)
+            byte_limit = self.session_bytes - watchpolicy.reserve_of(policy)
             if self.extend_bytes:  # asked for before the reserved bytes are used up
                 byte_limit = min(byte_limit, self.session_bytes - EXTEND_MARGIN_BYTES)
             self.byte_limit = byte_limit
@@ -1216,7 +1226,11 @@ class TradeWatcher:
                     last_frame = self.monotonic()
                     self.last_frame_at = now
                     size = len(frame.encode() if isinstance(frame, str) else frame)
-                    received += size
+                    if frame_limit:  # whether heads are billed is unknown: they count
+                        size += watchpolicy.FRAME_HEAD
+                    counted += size
+                    # With a limit also what was taken from the socket and not read yet.
+                    received = max(counted, _taken(connection)) if frame_limit else counted
                     self.status.session_bytes = received
                     first_message, refills = True, 0
                     message = _json_object(frame)
@@ -1274,6 +1288,8 @@ class TradeWatcher:
             if connection is not None:
                 with contextlib.suppress(Exception):
                     await connection.close()
+                if frame_limit:  # a refused message was never handed on, and did arrive
+                    received = max(received, _taken(connection))
             try:
                 await self.ledger.settle_session(
                     reservation, received_bytes=received, outcome=outcome, messages=self.messages
@@ -1351,6 +1367,10 @@ class TradeWatcher:
     async def _wait(self, seconds: float) -> None:
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self.stop.wait(), seconds)
+
+
+def _taken(connection: object) -> int:
+    return getattr(connection, "taken_bytes", None) or 0
 
 
 def _connect_failure(error: Exception) -> str:

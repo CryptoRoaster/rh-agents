@@ -44,6 +44,9 @@ class WatchPolicy:
     slots: int | None = None  # markets at once; never more than the caller's own limit
     rotation: tuple[str, ...] | None = None
     margin_bytes: int = 0  # end this far below the reserved bytes, for one last usual frame
+    # The largest frame a connection accepts; a larger one ends it. With it the margin is the
+    # most that can still arrive, not what usually does (`reserve_of`). 0: as it runs today.
+    frame_bytes: int = 0
     hold_seconds: int = 0  # a market keeps its slot at least so long ...
     hold_trades: int = 0  # ... once it has shown so many trades
     near_seconds: int = 0  # a window this close to being full is not cut off
@@ -52,6 +55,28 @@ class WatchPolicy:
     # Reasons of a watch this policy leaves to the ordinary rules. The draw by chance is the
     # sample other choices are judged against: ended by what it showed, it would be none.
     spares: tuple[str, ...] = ("COMPARISON",)
+
+
+FRAME_HEAD: Final = 14  # the longest head of one WebSocket frame
+READ_AHEAD: Final = 2  # frames: the one that passes the limit and the one read behind it
+# What the event loop takes from the socket before a slow reader makes it wait. asyncio reads
+# up to 256 KiB at a time, over TLS with its overhead. There are two places to hold it, the
+# reader's queue and the TLS buffer; each can be just below its mark when one more read comes.
+SOCKET_READ: Final = 4 * 262_144
+CONTROL: Final = 256  # the handshake's rest, answers to pings, the closing frame
+
+
+def reserve_of(policy: WatchPolicy | None) -> int:
+    """Bytes kept free below the reserved ones. With a frame limit: what this side can still
+    take in after its limit was passed. It is more than a connection of 0.5 or 1 MB holds, so
+    such a one has no hard bound at all. What the provider had sent and this side never read
+    is not in it either: nothing here can bound that."""
+    if policy is None:
+        return 0
+    if not policy.frame_bytes:
+        return policy.margin_bytes
+    most = READ_AHEAD * (policy.frame_bytes + FRAME_HEAD) + SOCKET_READ + CONTROL
+    return max(policy.margin_bytes, most)
 
 
 def rules_for(policy: WatchPolicy | None, reason: str) -> WatchPolicy | None:
@@ -122,5 +147,5 @@ POLICIES: Final[Mapping[str, WatchPolicy]] = {
 
 __all__ = [
     "POLICIES", "ROTATION_FRESH", "WINDOWS", "WatchPolicy", "ends_early", "goes_on", "holds",
-    "rules_for", "slots_now",
+    "reserve_of", "rules_for", "slots_now",
 ]  # fmt: skip
