@@ -53,6 +53,7 @@ BEAT_SECONDS: Final = 5.0
 SAMPLES: Final = 20_000
 GIVE_UP: Final = timedelta(minutes=4)  # before the guard for the oldest row ends the run
 READ_LIMIT_SECONDS: Final = 30  # one statement at the source
+EVALUATE_SECONDS: Final = 120  # one statement of an evaluation, which goes through days
 END_SECONDS: Final = 10.0  # what is asked to end has so long, then it is cancelled
 OVERDUE: Final = timedelta(seconds=60)
 START_LIMIT_SECONDS: Final = 60.0  # what was open is read then
@@ -66,7 +67,12 @@ GAPS_KEPT: Final = 500  # by their times; more than these are only counted
 COVERED: Final = 0.99  # the least share of a window that was watched, for a result
 RECENT: Final = timedelta(minutes=10)  # what a guard on work and on failing reads looks at
 FAILING: Final = (20, 0.25)  # reads that failed within it, and their share of all
+SLOW: Final = (20, 60.0)  # reads for a 95th part; or seconds spent in those over the limit
+MARKETS: Final = 3  # fewer that cannot be read are their own fault, not that of the source
+LEAP_SECONDS: Final = 1.0  # from one look at the clock to the next: it was set
+SET_BACK_SECONDS: Final = 30.0  # more than that, and no moment of the run could be trusted
 DECIDED: Final = (str(State.REJECTED), str(State.PAPER_SIGNAL))
+SIZED: Final = timedelta(minutes=5)  # asking for it goes through every file of the store
 SETTLED: Final = timedelta(minutes=30)  # until the operation has stored what it found
 
 
@@ -161,6 +167,33 @@ async def _hold(session: AsyncSession, run_id: str, now: datetime) -> None:
 # --------------------------------------------------------------------------- what is seen
 
 
+class Moments:
+    """The two times of a run. `now` is the clock on the wall, but it never goes back: if
+    that is set back, the run's moments go on and are late by as much, never early. `lasting`
+    only counts what the run lived through: neither a clock that is set nor a machine that
+    sleeps makes anything wait longer."""
+
+    def __init__(self, wall: Callable[[], datetime], tick: Callable[[], float]) -> None:
+        self.wall, self.tick = wall, tick
+        self.first = self.last = self._wall = wall()
+        self.began = self._tick = tick()
+        self.back = 0.0  # seconds the clock on the wall is behind this one
+        self.most = 0.0  # the most it ever was
+
+    def now(self) -> datetime:
+        wall, tick = self.wall(), self.tick()
+        leap = (wall - self._wall).total_seconds() - (tick - self._tick)
+        self._wall, self._tick = wall, tick
+        if leap < -LEAP_SECONDS or (self.back and leap > LEAP_SECONDS):
+            self.back = max(0.0, self.back - leap)
+            self.most = max(self.most, self.back)
+        self.last = max(self.last, wall + timedelta(seconds=self.back))
+        return self.last
+
+    def lasting(self) -> datetime:
+        return self.first + timedelta(seconds=self.tick() - self.began)
+
+
 @dataclass
 class Meter:
     """Times of one step in milliseconds. Bounded; what was dropped is counted."""
@@ -187,22 +220,26 @@ Event = tuple[str, str]  # market, the row's own key
 class Tracker:
     """Which rows of the source were gone through. What is pending holds the safe mark."""
 
-    pending: dict[Event, tuple[datetime, datetime]] = field(default_factory=dict)
+    # Its stamp, when it was first seen, and the same by what the run lived through.
+    pending: dict[Event, tuple[datetime, datetime, datetime]] = field(default_factory=dict)
     handled: dict[Event, tuple[datetime, datetime, datetime, str]] = field(default_factory=dict)
     known: dict[Event, datetime] = field(default_factory=dict)  # stamps still in the overlap
     counts: Counter[str] = field(default_factory=Counter)
 
-    def told(self, rows: Sequence[tuple[str, datetime, tuple[str, str]]], now: datetime) -> None:
+    def told(
+        self, rows: Sequence[tuple[str, datetime, tuple[str, str]]], now: datetime,
+        lasting: datetime | None = None,
+    ) -> None:  # fmt: skip
         for mint, stamp, key in rows:
             event = (mint, "|".join(key))
             if event not in self.known:
                 self.known[event] = stamp
-                self.pending[event] = (stamp, now)
+                self.pending[event] = (stamp, now, lasting or now)
                 self.counts["events"] += 1
 
     def done(self, mint: str, now: datetime) -> None:
         for event in [e for e in self.pending if e[0] == mint]:
-            stamp, seen = self.pending.pop(event)
+            stamp, seen, _ = self.pending.pop(event)
             self.handled[event] = (stamp, seen, now, "HANDLED")
             self.counts["handled"] += 1
 
@@ -210,21 +247,21 @@ class Tracker:
         """The detector could never read this market and lets go of what it had by its last
         try. Only its word counts: a row that merely waits stays pending, and the guard for
         the oldest one sees it."""
-        mine = [e for e, (_, seen) in self.pending.items() if e[0] == mint and seen <= tried]
+        mine = [e for e, (*_, since) in self.pending.items() if e[0] == mint and since <= tried]
         for event in mine:
-            stamp, seen = self.pending.pop(event)
+            stamp, seen, _ = self.pending.pop(event)
             self.handled[event] = (stamp, seen, now, "GIVEN_UP")
             self.counts["given_up"] += 1
 
     def safe(self, mark: datetime) -> datetime:
         """Up to here a restart need not look again."""
-        return min([mark, *(stamp for stamp, _ in self.pending.values())])
+        return min([mark, *(stamp for stamp, *_ in self.pending.values())])
 
     def forget(self, before: datetime) -> None:
         self.known = {e: s for e, s in self.known.items() if s >= before or e in self.pending}
 
 
-def read_only(source: Sessions) -> Sessions:
+def read_only(source: Sessions, seconds: float = READ_LIMIT_SECONDS) -> Sessions:
     """Its transactions can write nothing and no statement lasts for ever, whatever the
     engine that was handed in allows."""
 
@@ -234,7 +271,7 @@ def read_only(source: Sessions) -> Sessions:
             if session.get_bind().dialect.name == "postgresql":
                 await session.execute(text("SET TRANSACTION READ ONLY"))
                 await session.execute(
-                    text(f"SET LOCAL statement_timeout = '{READ_LIMIT_SECONDS}s'")
+                    text(f"SET LOCAL statement_timeout = '{int(1_000 * seconds)}ms'")
                 )
             yield session
 
@@ -244,12 +281,16 @@ def read_only(source: Sessions) -> Sessions:
 class Feed(detect.DatabaseFeed):
     """The same reads, timed, with every row they returned noted."""
 
-    def __init__(self, source: Sessions, tracker: Tracker, clock: Callable[[], datetime]) -> None:
+    def __init__(
+        self, source: Sessions, tracker: Tracker, clock: Callable[[], datetime],
+        lasting: Callable[[], datetime] | None = None,
+    ) -> None:  # fmt: skip
         super().__init__(read_only(source))
-        self.tracker, self.clock = tracker, clock
+        self.tracker, self.clock, self.lasting = tracker, clock, lasting or clock
         self.polls, self.loads = Meter(), Meter()
         self.limit = CLIENT_LIMIT_SECONDS
-        self.recent: deque[tuple[float, bool]] = deque()  # when each read ended, and failed
+        # When each read ended, whether it failed, its seconds and its kind.
+        self.recent: deque[tuple[float, bool, float, str]] = deque()
 
     async def _timed[T](self, meter: Meter, work: Coroutine[Any, Any, T]) -> T:
         """One that fails costs the source as much as one that answers: it is measured, too.
@@ -262,18 +303,32 @@ class Feed(detect.DatabaseFeed):
         finally:
             ended = time.monotonic()
             meter.add(ended - began, failed=failed)
-            self.recent.append((ended, failed))
+            kind = "poll" if meter is self.polls else "load"
+            self.recent.append((ended, failed, ended - began, kind))
 
     def failing(self) -> tuple[int, float]:
         """Of the reads of the last minutes: how many failed, and their share."""
         while self.recent and time.monotonic() - self.recent[0][0] > RECENT.total_seconds():
             self.recent.popleft()
-        bad = sum(1 for _, failed in self.recent if failed)
+        bad = sum(1 for _, failed, *_ in self.recent if failed)
         return bad, bad / len(self.recent) if self.recent else 0.0
+
+    def slow(self, limit_ms: float) -> bool:
+        """The source is slow now, not once and not over the whole run: of the reads of the
+        last minutes the 95th part, or much time spent in single ones over the limit."""
+        self.failing()  # lets go of what is older
+        for kind in ("poll", "load"):
+            own = [1_000 * seconds for *_, seconds, k in self.recent if k == kind]
+            over = [x for x in own if x > limit_ms]
+            if sum(over) > 1_000 * SLOW[1]:
+                return True
+            if len(own) >= SLOW[0] and (quantiles(own)["p95"] or 0.0) > limit_ms:
+                return True
+        return False
 
     async def rows(self, since: datetime) -> list[tuple[str, datetime, tuple[str, str]]]:
         found = await self._timed(self.polls, super().rows(since))
-        self.tracker.told(found, self.clock())
+        self.tracker.told(found, self.clock(), self.lasting())
         self.tracker.forget(since)
         return found
 
@@ -451,7 +506,7 @@ class Guards:
 
     more_memory_mb: float = 400.0  # above what the process had when it began
     store_mb: float = 1_000.0  # MB of 10^6 bytes; what the run may still grow by is kept free
-    read_ms: float = 2_000.0  # the 95th part of the source's reads
+    read_ms: float = 2_000.0  # the 95th part of the source's reads of the last minutes
     faults: int = 50  # in a row, and for at least as long as a row may wait
     # The oldest row not gone through, or the last look at the source: a source that is away
     # for a moment, as when it is restarted, ends nothing.
@@ -483,6 +538,7 @@ class Run:
     hours: float
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     guards: Guards = field(default_factory=Guards)
+    tick: Callable[[], float] = time.monotonic  # stands still while the machine sleeps
     measure: Callable[[], Usage] = usage
     # Without a word about the places there is no room: a run has to be told where to look.
     room: Callable[[], room.Room] = room.Room
@@ -499,9 +555,14 @@ class Run:
     first: Usage | None = None
     skipped: tuple[datetime, datetime] | None = None  # before this run: nobody looked
     looked: datetime | None = None  # the last look, as the last beat saw it
+    sized: tuple[datetime, float] | None = None  # the size of the store in MB, and when asked
     gaps: list[tuple[datetime, datetime]] = field(default_factory=list)
     gaps_more: int = 0
     work: deque[tuple[datetime, float]] = field(default_factory=deque)  # processor seconds
+
+    def __post_init__(self) -> None:
+        self.moments = Moments(self.clock, self.tick)
+        self.clock = self.moments.now
 
     async def start(self) -> detect.Detector:
         """Takes the lease, registers the run and goes on where the last one was safe."""
@@ -534,7 +595,8 @@ class Run:
                 .where(r.state == "RUNNING")
                 .values(state="BROKEN_OFF", reason="NO_END")
             )
-            mark = now if before is None else utc(before.safe_mark)
+            # One that lies ahead is of a clock that was set back since.
+            mark = now if before is None else min(now, utc(before.safe_mark))
             if before is not None and mark < now - LOOK_BACK:
                 # To catch up with days would end this run before it is at the present. The
                 # mark also stands still while nothing is written: only what came after the
@@ -554,14 +616,14 @@ class Run:
             )  # fmt: skip
         self.began, self.first = now, self.measure()
         self.looked = now
-        self.work.append((now, self.first.processor_seconds))
-        self.feed = Feed(self.source, self.tracker, self.clock)
+        self.work.append((self.moments.lasting(), self.first.processor_seconds))
+        self.feed = Feed(self.source, self.tracker, self.clock, self.moments.lasting)
         self.sink = Sink(self.store, self.run_id, self.clock)
         self.detector = detect.Detector(
             self.feed, self.sink, mark, self.clock, self.limit,
             done=lambda mint: self.tracker.done(mint, self.clock()),
             gave_up=lambda mint, tried: self.tracker.give_up(mint, tried, self.clock()),
-            give_up=GIVE_UP,
+            give_up=GIVE_UP, lasting=self.moments.lasting,
         )  # fmt: skip
         await self.sink.end_overdue(())
         await self.detector.resume()
@@ -573,23 +635,25 @@ class Run:
     def status(self) -> dict[str, Any]:
         run, used = self.detector, self.measure()
         assert run is not None and self.first is not None and self.began is not None
-        now = self.clock()
-        lived = max(1e-9, (now - self.began).total_seconds())
+        now = self.moments.lasting()
+        lived = max(1e-9, (now - self.moments.first).total_seconds())
         since, spent = self.work[0]
         bad, share = self.feed.failing()
-        waits = [run.waits_since(e[0], seen) for e, (_, seen) in self.tracker.pending.items()]
+        waits = [run.waits_since(e[0], seen) for e, (*_, seen) in self.tracker.pending.items()]
         oldest = min((since for since in waits if since is not None), default=None)
         return {
             **run.status(), "label": LABEL, "events": dict(self.tracker.counts),
             "pending": len(self.tracker.pending),
             # Everything stamped well before it was taken up.
             "looked_until": None if run.polled_at is None else min(
-                [run.polled_at, *(stamp for stamp, _ in self.tracker.pending.values())]
+                [run.polled_at, *(stamp for stamp, *_ in self.tracker.pending.values())]
             ).isoformat(),
             "waiting_seconds": 0.0 if oldest is None else (now - oldest).total_seconds(),
             # Also when nothing waits: a look that hangs reports no row that could.
             "last_look": None if run.polled_at is None else run.polled_at.isoformat(),
-            "since_last_look": (now - (run.polled_at or self.began)).total_seconds(),
+            "since_last_look": (now - (run.polled_for or self.moments.first)).total_seconds(),
+            "source_slow": self.feed.slow(self.guards.read_ms),
+            "clock_set_back_seconds": round(self.moments.most, 1),
             "failing_reads": {"count": bad, "share": round(share, 4)},
             "skipped": None if self.skipped is None
             else [x.isoformat() for x in self.skipped],
@@ -618,25 +682,27 @@ class Run:
 
     def broken(self, told: Mapping[str, Any], store_mb: float) -> str | None:
         g, res = self.guards, told["resources"]
-        reads = [told["milliseconds"][k]["p95"] or 0.0 for k in ("poll", "load")]
         failing = told["failing_reads"]
         detector, long = self.detector, timedelta(seconds=g.waiting_seconds)
         going_on = {} if detector is None else {
             part: count for part, count in detector.streak.items()
             if part in detector.failing
             and detector.failing[part][1] - detector.failing[part][0] >= long
+            # A market that cannot be read is given up by name, however often it trades.
+            and (part != "step" or len(detector.faulty) >= MARKETS)
         }  # fmt: skip
         checks = (
             ("MEMORY", res["more_memory_mb"] > g.more_memory_mb),
             ("STORE_SIZE", store_mb > g.store_mb),
-            ("SOURCE_SLOW", max(reads) > g.read_ms),
+            ("CLOCK_SET_BACK", told["clock_set_back_seconds"] > SET_BACK_SECONDS),
+            ("SOURCE_SLOW", told["source_slow"]),
             ("READS_FAIL", failing["count"] >= FAILING[0] and failing["share"] >= FAILING[1]),
             ("FAULTS", max(going_on.values(), default=0) >= g.faults),
             ("BACKLOG", told["waiting_seconds"] > g.waiting_seconds),
             ("NOT_LOOKING", told["since_last_look"] > g.waiting_seconds),
             # Over the first minute the start itself would count.
             ("PROCESSOR", self.began is not None
-             and (self.clock() - self.began).total_seconds() > 60
+             and (self.moments.lasting() - self.moments.first).total_seconds() > 60
              and res["processor_share"] > g.processor_share),
         )  # fmt: skip
         short = self.room().short(g.growth(store_mb))
@@ -649,42 +715,50 @@ class Run:
         run, now = self.detector, self.clock()
         assert run is not None
         self.depth.add(len(run.queue))
+        self._watched(now)  # before the store is asked: whether it answers is another matter
         await self.sink.end_overdue(list(run.waiting))
         # Both now, before anything is awaited: the detector goes on meanwhile, and what it
         # goes through then is neither in this batch nor below this mark.
         batch, safe = dict(self.tracker.handled), self.tracker.safe(run.mark)
-        self._watched(now)
         told = self.status()
         async with self.store.begin() as session:
             await _hold(session, self.run_id, now)
-            e = q.events.c
-            for mint in sorted({m for m, _ in batch}):
-                own = {ev: v for (m, ev), v in batch.items() if m == mint}
-                there = set(
-                    (
-                        await session.execute(
-                            select(e.event).where(e.mint == mint, e.event.in_(sorted(own)))
-                        )
-                    ).scalars()
-                )
-                self.tracker.counts["repeated"] += len(there)
-                rows = [
-                    {"mint": mint, "event": ev, "run_id": self.run_id, "stamp": stamp,
-                     "first_seen_at": seen, "handled_at": at if state == "HANDLED" else None,
-                     "state": state}
-                    for ev, (stamp, seen, at, state) in own.items() if ev not in there
-                ]  # fmt: skip
-                if rows:
-                    await session.execute(insert(q.events), rows)
+            await self._events(session, batch)
             await session.execute(
                 update(q.runs)
                 .where(q.runs.c.run_id == self.run_id)
                 .values(heartbeat_at=now, safe_mark=safe, status=_plain(told))
             )
-            size = await _size(session)
+            lived = self.moments.lasting()
+            if self.sized is None or lived - self.sized[0] >= SIZED:
+                self.sized = lived, await _size(session)
         for event in batch:  # only now are they written down
             self.tracker.handled.pop(event, None)
-        return self.broken(told, size)
+        return self.broken(told, self.sized[1])
+
+    async def _events(
+        self, session: AsyncSession,
+        batch: Mapping[Event, tuple[datetime, datetime, datetime, str]],
+    ) -> None:  # fmt: skip
+        e = q.events.c
+        for mint in sorted({m for m, _ in batch}):
+            own = {ev: v for (m, ev), v in batch.items() if m == mint}
+            there = set(
+                (
+                    await session.execute(
+                        select(e.event).where(e.mint == mint, e.event.in_(sorted(own)))
+                    )
+                ).scalars()
+            )
+            self.tracker.counts["repeated"] += len(there)
+            rows = [
+                {"mint": mint, "event": ev, "run_id": self.run_id, "stamp": stamp,
+                 "first_seen_at": seen, "handled_at": at if state == "HANDLED" else None,
+                 "state": state}
+                for ev, (stamp, seen, at, state) in own.items() if ev not in there
+            ]  # fmt: skip
+            if rows:
+                await session.execute(insert(q.events), rows)
 
     def _watched(self, now: datetime) -> None:
         """Notes when nobody looked: the machine slept, its clock jumped, or the source was
@@ -698,13 +772,17 @@ class Run:
                 else:
                     self.gaps_more += 1
             self.looked = seen
-        self.work.append((now, self.measure().processor_seconds))
-        while len(self.work) > 2 and now - self.work[1][0] >= RECENT:
+        lived = self.moments.lasting()
+        self.work.append((lived, self.measure().processor_seconds))
+        while len(self.work) > 2 and lived - self.work[1][0] >= RECENT:
             self.work.popleft()
 
     async def finish(self, state: str, reason: str | None) -> None:
+        """What this status says was looked at is written down with it: the last beats may
+        have failed."""
         async with self.store.begin() as session:
             now = self.clock()
+            await self._events(session, self.tracker.handled)
             await session.execute(
                 update(q.runs)
                 .where(q.runs.c.run_id == self.run_id)
@@ -781,7 +859,11 @@ async def within[T](work: Coroutine[Any, Any, T], seconds: float) -> T:
     """Its result, or TimeoutError after so long, even if it does not let itself be cancelled:
     a connection that hangs may hang in its own end, too."""
     task = asyncio.create_task(work)
-    await asyncio.wait({task}, timeout=seconds)
+    try:
+        await asyncio.wait({task}, timeout=seconds)
+    except asyncio.CancelledError:  # nobody waits for it any more: it does not go on alone
+        task.cancel()
+        raise
     if not task.done():
         task.cancel()
         raise TimeoutError
@@ -827,6 +909,9 @@ async def evaluate(
         raise ValueError(f"WINDOW:{hours}")
     r, g, e, d = q.runs.c, q.signals.c, q.events.c, q.decisions.c
     tr, ms = t.trades.c, t.market_security.c
+    store = read_only(store, EVALUATE_SECONDS)
+    source = read_only(source, EVALUATE_SECONDS)
+    reference = None if reference is None else read_only(reference, EVALUATE_SECONDS)
     async with store() as session:
         run = (await session.execute(select(q.runs).where(r.run_id == run_id))).one()
         begun = utc(run.started_at)
@@ -840,6 +925,8 @@ async def evaluate(
         if last < until:
             return {**out, "state": "NOT_RUN", "reason": "RUN_SHORTER_THAN_WINDOW"}
         out["watched"] = watched(run.status, begun, until)
+        # By so much the run's moments may be late against the clock of the source.
+        out["clock_set_back_seconds"] = run.status.get("clock_set_back_seconds")
         if (out["watched"]["share"] or 0.0) < COVERED:
             return {**out, "state": "NOT_RUN", "reason": "WINDOW_NOT_WATCHED"}
         noted = (

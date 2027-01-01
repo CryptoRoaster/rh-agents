@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import subprocess
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -66,8 +67,13 @@ class Rig:
         self.now += timedelta(milliseconds=1)  # no two moments are the same
         return self.now
 
+    def tick(self) -> float:
+        """Here time passes with the clock, unless a test says otherwise."""
+        return self.now.timestamp()
+
     def run(self, **kw: Any) -> shadow.Run:
-        base = {"code_sha": "c" * 40, "hours": 1.0, "clock": self.clock, "measure": lambda: CALM,
+        base = {"code_sha": "c" * 40, "hours": 1.0, "clock": self.clock, "tick": self.tick,
+                "measure": lambda: CALM,
                 "check": _no_check, "room": places}  # fmt: skip
         return shadow.Run(self.store, self.source, **{**base, **kw})
 
@@ -521,6 +527,9 @@ async def test_what_came_after_the_last_try_is_not_given_up_with_the_rest(rig: R
     while rig.now - began < shadow.GIVE_UP - timedelta(seconds=3):
         await work(run)
         rig.now += timedelta(seconds=1)
+    await work(run)
+    (held,) = detector.failed.values()  # and it is not its turn again within a second
+    held.again = max(held.again or rig.now, rig.now + timedelta(seconds=1))
     fresh = await reading(rig, rig.now)
     await detector.poll()
     assert detector.failed and next(iter(detector.failed.values())).news
@@ -930,7 +939,7 @@ def beating(run: shadow.Run) -> asyncio.Event:
 
 
 async def test_a_clock_put_forward_is_no_time_watched(rig: Rig) -> None:
-    run = rig.run(hours=168.0)
+    run = rig.run(hours=168.0, tick=time.monotonic)
     first = beating(run)
     task = asyncio.create_task(run.go(asyncio.Event(), beat_seconds=0.02))
     await asyncio.wait_for(first.wait(), 10)

@@ -276,6 +276,7 @@ class _Item:
     failed_at: datetime | None = None  # the first of them
     tried_at: datetime | None = None  # the last of them
     again: datetime | None = None  # not before
+    # These three are moments of the detector's `lasting`, not of the clock on the wall.
     news: bool = False  # something came since then
 
 
@@ -299,6 +300,9 @@ class Detector:
     mark: datetime
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     limit: int = QUEUE_LIMIT
+    # How long something waits is not read from a clock that may be set or sleep. None: the
+    # clock itself.
+    lasting: Callable[[], datetime] | None = None
     queue: dict[str, _Item] = field(default_factory=dict)
     prints: OrderedDict[str, frozenset[Any]] = field(default_factory=OrderedDict)
     seen: OrderedDict[str, None] = field(default_factory=OrderedDict)
@@ -308,14 +312,19 @@ class Detector:
     seconds: list[float] = field(default_factory=list)  # one market each, monotonic
     done: Callable[[str], None] | None = None  # told of every market that was gone through
     # And of every one that never could be: what came after the moment is not meant by it.
-    gave_up: Callable[[str, datetime], None] | None = None
+    gave_up: Callable[[str, datetime], None] | None = None  # by `lasting`
     give_up: timedelta = GIVE_UP
     streak: Counter[str] = field(default_factory=Counter)  # faults in a row, by part
     # The first and the last of each row: one that nobody adds to is no fault that goes on.
     failing: dict[str, tuple[datetime, datetime]] = field(default_factory=dict)
+    faulty: set[str] = field(default_factory=set)  # the markets of the row of failed steps
     trying: tuple[_Item, datetime] | None = None  # the market being read, since when
     polled_at: datetime | None = None  # the last look that took up all it found
+    polled_for: datetime | None = None  # the same by `lasting`
     _order: int = 0
+
+    def _lasted(self) -> datetime:
+        return self.clock() if self.lasting is None else self.lasting()
 
     async def resume(self) -> None:
         """After a restart: what was found stays found, and the mark is looked behind."""
@@ -330,14 +339,14 @@ class Detector:
 
     async def poll(self) -> int:
         for mint, item in list(self.failed.items()):
-            now = self.clock()
+            now = self._lasted()
             if now - (item.failed_at or now) > self.give_up:
                 self.counts["given_up"] += 1
                 if self.gave_up is not None:
                     self.gave_up(mint, item.tried_at or now)
                 if item.news:  # nobody has tried with this yet
                     self._order += 1
-                    self.queue.setdefault(mint, _Item(item.change, now, self._order))
+                    self.queue.setdefault(mint, _Item(item.change, self.clock(), self._order))
             elif item.again is not None and now < item.again:
                 continue
             else:
@@ -372,18 +381,20 @@ class Detector:
             self.prints.popitem(last=False)
         # Never past now: a stamp from a clock ahead must not hide what comes next.
         self.mark = max(self.mark, min(newest, now))
-        self.polled_at = now
+        self.polled_at, self.polled_for = now, self._lasted()
         self.counts["polls"] += 1
         return added
 
     def _fault(self, part: str) -> None:
         self.streak[part] += 1
-        now = self.clock()
+        now = self._lasted()
         self.failing[part] = self.failing.get(part, (now, now))[0], now
 
     def _sound(self, part: str) -> None:
         self.streak[part] = 0
         self.failing.pop(part, None)
+        if part == "step":
+            self.faulty.clear()
 
     def _next(self) -> _Item | None:
         """A market with an undecided signal first, then the more urgent, then the older."""
@@ -413,7 +424,8 @@ class Detector:
         if item is None:
             return 0
         mint, started, began = item.change.mint, self.clock(), time.monotonic()
-        self.trying = item, started
+        self.trying = item, self._lasted()
+        began_at = self.trying[1]
         try:
             loaded = await self.feed.load(mint)
             seen = self.clock()  # only now is it proven that these rows could be read
@@ -425,7 +437,8 @@ class Detector:
         except Exception as error:  # noqa: BLE001 - named, and tried again with the next poll
             self.counts[f"failed:{type(error).__name__}"] += 1
             self._fault("step")
-            self.failed[mint] = later(item, started, self.clock())
+            self.faulty.add(mint)
+            self.failed[mint] = later(item, began_at, self._lasted())
             return 0
         finally:
             self.trying = None
@@ -447,9 +460,12 @@ class Detector:
             candidate, [], subject.known_at(trade), seen, started, detected,
         )  # fmt: skip
         until = detection.valid_until
-        detection.decisions = timely(judge(candidate, loaded, detected), until, self.clock())
-        if detection.decisions:
-            detection.decided_at = max(detected, detection.decisions[-1].decided_at)
+        judged = judge(candidate, loaded, detected)
+        made = self.clock()
+        detection.decisions = timely(judged, until, made)
+        if detection.decisions:  # one that came too late was made when that was seen
+            late = len(detection.decisions) > len(judged)
+            detection.decided_at = made if late else max(detected, judged[-1].decided_at)
         if await self.sink.put(detection):
             self.counts["found"] += 1
             await self._confirm(detection)
@@ -470,9 +486,13 @@ class Detector:
         if that was past its end. Until then it counts as unconfirmed, never as in time."""
         stored = self.clock()
         ended = timely(detection.decisions, detection.valid_until, stored)
-        if len(ended) > len(detection.decisions):
+        late = len(ended) > len(detection.decisions)
+        if late:
             self.counts["expired_while_stored"] += 1
-        final = replace(detection, decisions=ended, persisted_at=stored)
+        final = replace(
+            detection, decisions=ended, persisted_at=stored,
+            decided_at=stored if late else detection.decided_at,
+        )  # fmt: skip
         if final.state in (State.PAPER_SIGNAL, State.EXPIRED):
             await self.sink.update(final)
         detection.decisions, detection.persisted_at = ended, stored
@@ -538,7 +558,8 @@ class Detector:
         asked = 0.0  # no look at the source before
         while not stop.is_set():
             began = time.monotonic()
-            for part in (self.expire, self.poll) if began >= asked else (self.expire,):
+            looks = began >= asked
+            for part in (self.expire, self.poll) if looks else (self.expire,):
                 try:
                     await part()
                 except Exception as error:  # noqa: BLE001 - one part never stops the other
@@ -551,6 +572,8 @@ class Detector:
                     self._sound(part.__name__)
             # The poll does not count: however slow it is, at least one market has its turn.
             working = time.monotonic()
+            if looks and working - began > poll_seconds:  # a slow source rests as long
+                asked = max(asked, working + (working - began))
             while self.queue and not stop.is_set():
                 await self.step()
                 if time.monotonic() - working >= poll_seconds:

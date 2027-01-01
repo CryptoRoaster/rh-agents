@@ -1,0 +1,477 @@
+"""The shadow run against its own clock, its own guards and its own end.
+
+Each of these failed, or had no test, when the run was reviewed a last time.
+SYNTHETIC FIXTURES only, in databases made for the test.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from sqlalchemy import func, insert, select, update
+
+from src.solana.efficiency import detect, shadow
+from src.solana.efficiency import shadowsql as q
+from src.solana.signals.contracts import State
+from src.solana.wallets import sql as t
+from src.solana.wallets.research.history import utc
+from tests.solana.signal_support import consensus_market
+from tests.solana.test_shadow_run import Rig, closed, reading, rig, rows, work  # noqa: F401
+
+NOW = datetime(2027, 1, 5, tzinfo=UTC)
+
+
+class Steady:
+    """What the run lives through, apart from the clock on the wall."""
+
+    def __init__(self) -> None:
+        self.seconds = 0.0
+
+    def __call__(self) -> float:
+        return self.seconds
+
+
+def lives(rig: Rig, steady: Steady, seconds: float) -> None:  # noqa: F811
+    rig.now += timedelta(seconds=seconds)
+    steady.seconds += seconds
+
+
+def as_paper(monkeypatch: pytest.MonkeyPatch, state: State = State.PAPER_SIGNAL) -> None:
+    real = detect.judge
+
+    def judge(candidate: Any, loaded: Any, now: datetime) -> Any:
+        found = real(candidate, loaded, now)
+        return [*found[:-1], replace(found[-1], state=state, reason="ALL")]
+
+    monkeypatch.setattr(detect, "judge", judge)
+
+
+# ------------------------------------------------------------------------- the two times
+
+
+def test_the_moments_of_a_run_never_go_back_and_its_waiting_counts_no_sleep() -> None:
+    wall, tick = [NOW], [0.0]
+    moments = shadow.Moments(lambda: wall[0], lambda: tick[0])
+
+    def passes(real: float, shown: float) -> datetime:
+        tick[0] += real
+        wall[0] += timedelta(seconds=shown)
+        return moments.now()
+
+    assert passes(10, 10) == NOW + timedelta(seconds=10) and moments.back == 0
+    assert passes(5, 5.4) == NOW + timedelta(seconds=15.4)  # trimmed, not set
+    before = moments.now()
+    assert passes(25, -15) == before + timedelta(seconds=25)  # set back by forty
+    assert moments.back == pytest.approx(40)
+    assert passes(10, 10) == before + timedelta(seconds=35)
+    assert passes(0, 40) == before + timedelta(seconds=35) and moments.back == 0  # and forth
+    assert moments.most == pytest.approx(40)
+    slept = moments.lasting()
+    assert passes(0, 3_600) == before + timedelta(seconds=35 + 3_600)
+    assert moments.lasting() == slept == NOW + timedelta(seconds=50)
+
+
+def test_a_clock_that_is_trimmed_for_days_is_followed() -> None:
+    wall, tick = [NOW], [0.0]
+    moments = shadow.Moments(lambda: wall[0], lambda: tick[0])
+    for _ in range(20_000):  # half a second for each half a second and a hundredth
+        tick[0] += 0.51
+        wall[0] += timedelta(seconds=0.5)
+        moments.now()
+    assert moments.now() == wall[0] and moments.most == 0
+
+
+async def test_a_machine_that_slept_ends_nothing_whoever_wakes_first(rig: Rig) -> None:  # noqa: F811
+    steady = Steady()
+    run = rig.run(tick=steady, hours=168.0)
+    await run.start()
+    await rig.arrive(rig.now)
+    assert run.detector is not None
+    await run.detector.poll()  # and its rows still wait for their turn
+    rig.now += timedelta(hours=6)
+    assert await run.beat() is None  # the beat comes before the first look
+    assert await work(run) is None and not run.tracker.pending
+    lives(rig, steady, 5)
+    assert await work(run) is None
+    assert len(run.gaps) == 1 and run.status()["gaps"]["seconds"] > 21_000
+    lives(rig, steady, 301)  # the same again, lived through without a look
+    assert await run.beat() == "GUARD:NOT_LOOKING"
+
+
+async def test_what_arrives_after_the_clock_was_set_back_is_found(rig: Rig) -> None:  # noqa: F811
+    steady = Steady()
+    run = rig.run(tick=steady)
+    await run.start()
+    lives(rig, steady, 60)
+    assert await work(run) is None
+    rig.now -= timedelta(seconds=25)
+    lives(rig, steady, 1)
+    key = await reading(rig, rig.now)
+    assert await work(run) is None
+    assert f"{detect.READING}|{key}" in {e.event for e in await rows(rig, q.events)}
+    assert run.status()["clock_set_back_seconds"] == pytest.approx(25, abs=0.1)
+
+
+async def test_a_clock_set_far_back_ends_the_run_and_the_next_one_looks_from_now(
+    rig: Rig,  # noqa: F811
+) -> None:
+    steady = Steady()
+    run = rig.run(tick=steady)
+    await run.start()
+    lives(rig, steady, 3_000)
+    await work(run)
+    rig.now -= timedelta(minutes=40)
+    lives(rig, steady, 1)
+    assert await work(run) == "GUARD:CLOCK_SET_BACK"
+    await run.finish("ENDED_BY_GUARD", "GUARD:CLOCK_SET_BACK")
+    async with rig.store.begin() as session:  # its last moment lies ahead of this clock
+        await session.execute(update(q.lease).values(until=rig.now - timedelta(seconds=1)))
+    second = rig.run(tick=steady)
+    detector = await second.start()
+    assert detector.mark <= rig.now
+    key = await reading(rig, rig.now)
+    await work(second)
+    assert f"{detect.READING}|{key}" in {e.event for e in await rows(rig, q.events)}
+
+
+async def test_nothing_is_confirmed_before_it_was_stored(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    as_paper(monkeypatch)
+    steady = Steady()
+    run = rig.run(tick=steady)
+    await run.start()
+    await rig.arrive(rig.now)
+    confirmed = run.sink._confirmed
+    first = True
+
+    async def back(keys: Any) -> None:  # the clock is set back by 25 s between the two
+        nonlocal first
+        if first:
+            first = False
+            (found,) = await rows(rig, q.signals)  # the commit takes until after its end
+            left = (utc(found.valid_until) - rig.now).total_seconds()
+            lives(rig, steady, left + 10)
+            rig.now -= timedelta(seconds=25)
+        await confirmed(keys)
+
+    run.sink._confirmed = back  # type: ignore[method-assign]
+    await work(run)
+    (found,) = await rows(rig, q.signals)
+    assert utc(found.confirmed_at) > utc(found.valid_until) > rig.now > utc(found.stored_at)
+    assert not shadow._timely(found, found) and found.state == str(State.EXPIRED)
+
+
+# --------------------------------------------------------------------------- the guards
+
+
+def reads(run: shadow.Run, *seconds: float, kind: str = "poll") -> None:
+    now = time.monotonic()
+    run.feed.recent.extend((now, False, x, kind) for x in seconds)
+
+
+@pytest.mark.parametrize("kind", ["poll", "load"])
+async def test_one_slow_read_ends_nothing_and_a_slow_source_does_soon(
+    rig: Rig,  # noqa: F811
+    kind: str,
+) -> None:
+    run = rig.run()
+    await run.start()
+    reads(run, 2.1, kind=kind)
+    assert await work(run) is None  # the first read, from a cold cache
+    meter = run.feed.polls if kind == "poll" else run.feed.loads
+    for _ in range(20_000):  # hours without a fault
+        meter.add(0.001)
+    reads(run, *[2.5] * 19, kind=kind)
+    assert await work(run) == "GUARD:SOURCE_SLOW"
+    run.feed.recent.clear()
+    reads(run, *[0.01] * 500, 29.0, 29.0, kind=kind)
+    assert await work(run) is None
+    reads(run, 29.0, kind=kind)  # a minute and a half at the source for three answers
+    assert await work(run) == "GUARD:SOURCE_SLOW"
+
+
+async def test_a_slow_source_rests_as_long_as_it_worked(rig: Rig) -> None:  # noqa: F811
+    run, asked = rig.run(), 0
+    detector = await run.start()
+
+    async def slow(_: datetime) -> Any:
+        nonlocal asked
+        asked += 1
+        await asyncio.sleep(0.2)
+        return []
+
+    run.feed.rows = slow  # type: ignore[method-assign]
+    halt = asyncio.Event()
+    task = asyncio.create_task(detector.run(halt, poll_seconds=0.01))
+    await asyncio.sleep(1.1)
+    halt.set()
+    await task
+    assert 2 <= asked <= 3  # one after the other it would be five
+
+
+async def test_a_single_market_that_cannot_be_read_ends_no_run(rig: Rig) -> None:  # noqa: F811
+    run = rig.run()
+    await run.start()
+
+    async def bad(_: str) -> Any:
+        raise KeyError("unreadable")
+
+    run.feed.load = bad  # type: ignore[method-assign]
+    for n in range(260):  # 21 minutes, a new row in each of them
+        if n % 12 == 0:
+            await reading(rig, rig.now)
+        assert await work(run) is None, n
+        rig.now += timedelta(seconds=5)
+    assert run.detector is not None and run.detector.streak["step"] >= run.guards.faults
+    assert run.detector.counts["given_up"] >= 2
+    run.detector.faulty |= {"another", "a third"}  # then it is not the market
+    assert await run.beat() == "GUARD:FAULTS"
+    run.detector._sound("step")
+    assert await run.beat() is None and not run.detector.faulty
+
+
+async def test_a_store_beyond_its_size_ends_the_run(rig: Rig) -> None:  # noqa: F811
+    run = rig.run()
+    await run.start()
+    assert run.broken(run.status(), 999.0) is None
+    assert run.broken(run.status(), 1_001.0) == "GUARD:STORE_SIZE"
+
+
+async def test_the_size_of_the_store_is_asked_for_every_few_minutes(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked, size = 0, 1.0
+
+    async def told(_: Any) -> float:
+        nonlocal asked
+        asked += 1
+        return size
+
+    monkeypatch.setattr(shadow, "_size", told)
+    run = rig.run()
+    await run.start()
+    assert await work(run) is None and asked == 1
+    size = 1_001.0
+    for _ in range(14):
+        rig.now += timedelta(seconds=20)
+        assert await work(run) is None
+    assert asked == 1  # within five minutes the last answer stands
+    rig.now += timedelta(seconds=20)
+    assert await work(run) == "GUARD:STORE_SIZE" and asked == 2
+
+
+async def test_a_run_that_lost_its_lease_ends_at_once_and_writes_no_end(rig: Rig) -> None:  # noqa: F811
+    run = rig.run()
+    real, beats = run.beat, 0
+
+    async def beat() -> str | None:
+        nonlocal beats
+        beats += 1
+        if beats == 2:
+            async with rig.store.begin() as session:
+                await session.execute(update(q.lease).values(run_id="another"))
+        return await real()
+
+    run.beat = beat  # type: ignore[method-assign]
+    told = await asyncio.wait_for(run.go(asyncio.Event(), beat_seconds=0.01), 20)
+    assert told == "FAILED:LEASE_LOST" and beats == 2
+    (row,) = await rows(rig, q.runs)
+    assert row.state == "RUNNING"  # the one that holds it says what became of this one
+
+
+# ----------------------------------------------------------------- what is written, and when
+
+
+async def test_a_beat_that_fails_keeps_its_events_for_the_next(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    real = shadow._size
+
+    async def broken(_: Any) -> float:  # after the events, before the commit
+        raise ConnectionError("gone")
+
+    monkeypatch.setattr(shadow, "_size", broken)
+    with pytest.raises(ConnectionError):
+        await work(run)
+    assert await rows(rig, q.events) == [] and run.tracker.handled
+    monkeypatch.setattr(shadow, "_size", real)
+    await work(run)
+    assert await rows(rig, q.events) and not run.tracker.handled
+
+
+async def test_a_store_that_is_away_is_no_gap_at_the_source(rig: Rig) -> None:  # noqa: F811
+    run = rig.run()
+    await run.start()
+    await work(run)
+    good = run.sink.end_overdue
+
+    async def away(_: Any) -> int:
+        raise ConnectionError("store")
+
+    run.sink.end_overdue = away  # type: ignore[method-assign]
+    assert run.detector is not None
+    for _ in range(4):
+        rig.now += timedelta(seconds=20)
+        await run.detector.poll()
+        with pytest.raises(ConnectionError):
+            await run.beat()
+    run.sink.end_overdue = good  # type: ignore[method-assign]
+    assert await work(run) is None and run.gaps == []
+
+
+async def test_the_end_writes_what_it_says_was_looked_at(rig: Rig) -> None:  # noqa: F811
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    assert run.detector is not None
+    await run.detector.poll()
+    while run.detector.queue:
+        await run.detector.step()
+    await run.finish("STOPPED", "ASKED")  # every beat since then has failed
+    assert {e.state for e in await rows(rig, q.events)} == {"HANDLED"}
+
+
+async def test_the_moment_of_sight_is_the_end_of_the_read(rig: Rig) -> None:  # noqa: F811
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    good, done = run.feed.load, list[datetime]()
+
+    async def slow(mint: str) -> Any:
+        found = await good(mint)
+        rig.now += timedelta(seconds=7)
+        done.append(rig.now)
+        return found
+
+    run.feed.load = slow  # type: ignore[method-assign]
+    await work(run)
+    (found,) = await rows(rig, q.signals)
+    assert utc(found.seen_at) >= done[0] > utc(found.started_at) + timedelta(seconds=6)
+
+
+async def test_a_stamp_from_a_clock_ahead_hides_nothing_that_comes(rig: Rig) -> None:  # noqa: F811
+    run = rig.run()
+    await run.start()
+    await reading(rig, rig.now + timedelta(hours=1))
+    await work(run)
+    assert run.detector is not None and run.detector.mark <= rig.now
+    rig.now += timedelta(seconds=10)
+    key = await reading(rig, rig.now)
+    await work(run)
+    assert f"{detect.READING}|{key}" in {e.event for e in await rows(rig, q.events)}
+
+
+async def test_what_the_detector_still_holds_is_ended_by_it(rig: Rig) -> None:  # noqa: F811
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    await work(run)
+    assert run.detector is not None
+    held = list(run.detector.waiting)
+    assert held
+    rig.now += timedelta(hours=1)
+    assert await run.sink.end_overdue(held) == 0
+    assert await run.sink.end_overdue(()) == len(held)
+
+
+async def test_an_end_noticed_while_storing_is_stamped_when_it_was_noticed(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    as_paper(monkeypatch)
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    put = run.sink.put
+
+    async def slow(detection: Any) -> bool:
+        found = await put(detection)
+        rig.now += timedelta(minutes=20)
+        return found
+
+    run.sink.put = slow  # type: ignore[method-assign]
+    await work(run)
+    (found,) = await rows(rig, q.signals)
+    last = max(await rows(rig, q.decisions), key=lambda d: d.seq)
+    assert last.state == str(State.EXPIRED) and str(last.reason).startswith(detect.OVER)
+    assert utc(found.valid_until) < utc(last.decided_at) <= utc(last.stored_at)
+
+
+async def test_a_decision_stored_too_late_is_none_in_time(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    as_paper(monkeypatch)
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    await work(run)
+    (found,) = await rows(rig, q.signals)
+    late = utc(found.valid_until) + timedelta(seconds=1)
+    async with rig.store.begin() as session:
+        await session.execute(update(q.decisions).values(confirmed_at=late))
+    signals = (await closed(rig, run))["signals"]
+    assert (signals["found_in_time"], signals["decided"], signals["paper_signals"]) == (1, 1, 1)
+    assert (signals["decided_in_time"], signals["paper_signals_in_time"]) == (0, 0)
+
+
+# ------------------------------------------------------------------------ what goes on
+
+
+async def test_who_waits_no_longer_leaves_nothing_running() -> None:
+    begun, ended = asyncio.Event(), asyncio.Event()
+
+    async def read() -> None:
+        begun.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.set()
+
+    task = asyncio.create_task(shadow.within(read(), 60))
+    await begun.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.wait_for(ended.wait(), 1)
+
+
+async def test_an_evaluation_opens_every_store_for_reading_alone(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = rig.run()
+    await run.start()
+    await work(run)
+    await closed(rig, run)
+    opened: list[tuple[Any, float]] = []
+    real: Callable[..., Any] = shadow.read_only
+
+    def spy(source: Any, seconds: float = shadow.READ_LIMIT_SECONDS) -> Any:
+        opened.append((source, seconds))
+        return real(source, seconds)
+
+    monkeypatch.setattr(shadow, "read_only", spy)
+    await shadow.evaluate(rig.store, rig.source, None, run.run_id, 1)
+    assert [s for s, _ in opened] == [rig.store, rig.source]
+    assert all(seconds == shadow.EVALUATE_SECONDS for _, seconds in opened)
+    async with real(rig.source, 120)() as session:
+        if session.get_bind().dialect.name == "postgresql":
+            assert (await session.scalar(select(func.current_setting("statement_timeout")))) in (
+                "2min", "120s",
+            )  # fmt: skip
+            with pytest.raises(Exception, match="read-only"):
+                await session.execute(insert(t.trades).values(consensus_market()[0]))
