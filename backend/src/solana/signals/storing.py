@@ -6,8 +6,11 @@ latest it was stored. Runs exclude each other: the first stamp of any later run 
 earlier one whose own row is gone (the store keeps the last few hundred). Such a stamp is on
 every row a run writes, so all tables are asked; a run that wrote nothing leaves none.
 
-It rests on two things nobody records: that the clock of the host was not set back between
-the runs, and that the lock of the service held for the whole of each.
+It rests on three things nobody records: that the clock of the host was not set back between
+the runs, that the lock of the service held for the whole of each, and that the host did not
+sleep during one. A run takes its end as its beginning plus the time of a monotonic clock, and
+that clock stands still while a Mac sleeps: the end it writes is then too early, and nothing in
+the store shows it.
 """
 
 from __future__ import annotations
@@ -63,7 +66,9 @@ async def ends(session: AsyncSession, stamps: Collection[datetime]) -> dict[date
             finished[began] = utc(row.finished_at)
             took = finished[began] - began
             longest = took if longest is None else max(longest, took)
-    if len(stamps) == 1:
+    if finished.keys() >= set(stamps):
+        pass  # each has the end of its own run: nothing else can say more
+    elif len(stamps) == 1:
         for column in STAMPS:
             at = await session.scalar(select(func.min(column)).where(column > first))
             if at is not None:

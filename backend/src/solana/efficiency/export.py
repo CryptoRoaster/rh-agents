@@ -11,7 +11,7 @@ RANGES: Final = (
     "credits", "connections", "extensions", "time_share", "market_hours",
     "market_hours_with_trades", "markets", "usable_trades", "new_wallets", "signals", "timely",
     "decided", "decided_possible", "checkable", "checkable_possible", "readable", "positions",
-    "executable", "pause_hours", "requests",
+    "timely_possible", "pause_hours", "requests",
 )  # fmt: skip
 PLAIN: Final = ("checks", "most_requests", "worst_case_credits", "whole_watch_share",
                 "recorded_watches", "drawn_per_recorded")  # fmt: skip

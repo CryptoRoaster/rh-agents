@@ -117,6 +117,11 @@ class Signal:
         return frozenset(k for k, v in self.checks.items() if v in OPEN)
 
     @property
+    def answered(self) -> bool:
+        """Every check has an answer. A signal without a single check was never checked."""
+        return bool(self.checks) and not self.open
+
+    @property
     def refused(self) -> frozenset[str]:
         return frozenset(k for k, v in self.checks.items() if v == "REJECTED")
 
@@ -375,6 +380,9 @@ def compare(
                         answers.append(steps(s, case, None if start is None else found, delay))
                     # The existing measure asks no validity: that is what it is compared for.
                     allowed = basis == "BLOCK" or class_ is timing.Class.ON_TIME
+                    # A trade in the second of the entry leaves the price open: no sample.
+                    if found.order_open:
+                        continue
                     if allowed and entered:
                         entered_[basis, strategy, delay][s.key] = found
                     if found.position is not None and allowed:

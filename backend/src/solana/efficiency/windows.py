@@ -104,11 +104,19 @@ class Market:
         """When the observation of the whole stretch could be read. None: never."""
         # The trigger itself is received a moment after its block time.
         whole = [p for p in self.proofs if p.start <= start]
-        if self._gap(start, end) or not covers(spans(self.proofs), start, end):
+        if self._gap(start, end):
             return None
         own = [p.recorded_at for p in whole if p.until >= end]
+        for p in whole:
+            # A running proof ends a moment before its frame (`ARRIVAL`). The trades from
+            # there to the trigger have to follow one another without one missing.
+            if not p.final and start < p.until < end:
+                tail = self.chain(p.until, end)
+                own += [] if tail is None else [max(p.recorded_at, tail)]
         if own:
             return min(own)
+        if not covers(spans(self.proofs), start, end):
+            return None
         # Several overlapping watches together: known with the last of them.
         inside = [p for p in self.proofs if p.start < end and p.until > start]
         return max(p.recorded_at for p in inside)

@@ -18,15 +18,22 @@ from src.solana.wallets.research.history import utc
 
 STREAM: Final = "stream:helius-logs:"
 KEY: Final = "simulation"
+LONGEST: Final = timedelta(days=1)  # how long before an extension its connection may have begun
 GRACE: Final = timedelta(seconds=5)  # the last trades are stored just after the end
 
 
 async def measured(
-    session: AsyncSession, sessions_full: Sequence[tuple[datetime, datetime]]
+    session: AsyncSession,
+    sessions_full: Sequence[tuple[datetime, datetime]],
+    until: datetime | None = None,
 ) -> simulate.Measured:
     """`sessions_full`: the connections that ended because their bytes were used, each
-    exactly `SESSION_BYTES`, so the bytes of a message follow from their messages."""
-    mw = t.market_watches
+    exactly `SESSION_BYTES`, so the bytes of a message follow from their messages. `until`:
+    only what was written by then."""
+    mw, sw = t.market_watches, t.state_watches
+    watched = [] if until is None else [mw.c.recorded_at <= until]
+    traded = [] if until is None else [t.trades.c.imported_at <= until]
+    followed = [] if until is None else [sw.c.recorded_at <= until]
     rows = (
         await session.execute(
             select(
@@ -39,7 +46,7 @@ async def measured(
                 m.markets.c.token_created_at,
             )
             .join(m.markets, m.markets.c.mint == mw.c.mint)
-            .where(mw.c.source_key.like(f"{STREAM}%"))
+            .where(mw.c.source_key.like(f"{STREAM}%"), *watched)
         )
     ).all()
     # A wallet is new in the watch in which it was first known at all.
@@ -48,7 +55,7 @@ async def measured(
     for r in await session.execute(
         select(t.trades.c.mint, t.trades.c.wallet, t.trades.c.known_at)
         .join(wa, wa.c.address == t.trades.c.wallet)
-        .where(t.trades.c.known_at == wa.c.first_known_at)
+        .where(t.trades.c.known_at == wa.c.first_known_at, *traded)
         .distinct()
     ):
         first.setdefault(r.mint, []).append(utc(r.known_at))
@@ -84,9 +91,10 @@ async def measured(
     markets = Counter[str]()
     seconds_of, bytes_of = Counter[str](), Counter[str]()
     seen: set[tuple[str, str]] = set()
-    sw = t.state_watches
     for r in await session.execute(
-        select(sw.c.mint, sw.c.venue, sw.c.subscribed_at, sw.c.ended_at, sw.c.bytes)
+        select(sw.c.mint, sw.c.venue, sw.c.subscribed_at, sw.c.ended_at, sw.c.bytes).where(
+            *followed
+        )
     ):
         seconds_of[r.venue] += round((utc(r.ended_at) - utc(r.subscribed_at)).total_seconds())
         bytes_of[r.venue] += int(r.bytes)
@@ -104,7 +112,9 @@ async def measured(
 async def connections(
     budget: async_sessionmaker[AsyncSession], since: datetime
 ) -> list[dict[str, Any]]:
-    """The discovery's settled connections from the ledger (read only)."""
+    """The discovery's settled connections from the ledger (read only), those that began
+    since then. An extension belongs to the connection it was reserved in. If that one began
+    earlier, or is not settled, neither of the two is here."""
     from src.solana.providerbudget.sql import reservations as rv
 
     async with budget() as session:
@@ -113,17 +123,20 @@ async def connections(
             .where(
                 rv.c.consumer == "DISCOVERY",
                 rv.c.method == "websocket",
-                rv.c.created_at >= since,
+                rv.c.created_at >= since - LONGEST,
                 rv.c.settled_at.is_not(None),
             )
             .order_by(rv.c.created_at)
         )
         found: list[dict[str, Any]] = []
         for r in rows:
-            if str(r.outcome) == "EXTENDED" and found:
+            if str(r.outcome) == "EXTENDED":
                 # More credits for the connection that was open: no connection of its own.
-                found[-1]["reserved"] += int(r.reserved)
-                found[-1]["extensions"] = found[-1].get("extensions", 0) + 1
+                at = utc(r.created_at)
+                own = next((c for c in reversed(found) if c["start"] <= at <= c["end"]), None)
+                if own is not None:
+                    own["reserved"] += int(r.reserved)
+                    own["extensions"] = own.get("extensions", 0) + 1
                 continue
             found.append(
                 {
@@ -133,7 +146,7 @@ async def connections(
                     "reserved": int(r.reserved),
                 }
             )
-        return found
+        return [c for c in found if c["start"] >= since]
 
 
 def actual(items: Sequence[dict[str, Any]], market_seconds: float) -> dict[str, Any]:

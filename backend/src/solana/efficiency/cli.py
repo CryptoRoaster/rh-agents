@@ -1,7 +1,8 @@
 """Measures and simulates; prints or writes one JSON file. No store is written.
 
     verify   the digests of the protocols in force, and the proposed ones
-    report   baseline, replay of the arrivals, S0 to S13, causal comparison
+    report   baseline, replay of the arrivals, S0 to S13, causal comparison, always from the
+             recording up to `holdout.SEEN_UNTIL`: what came later is kept for one look
 
 It reads `SOLANA_WALLET_DATABASE_URL`, `SOLANA_SIGNAL_DATABASE_URL` and, for connections
 and credits, `SOLANA_BUDGET_DATABASE_URL`, each in read-only transactions.
@@ -15,13 +16,12 @@ import json
 import os
 import sys
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
-from src.solana.efficiency import export, protocols, report
+from src.solana.efficiency import export, holdout, protocols, report
 from src.solana.providerbudget.persistence import budget_url
 from src.solana.signals.persistence import database_url
 from src.solana.wallets.persistence import read_only, wallet_url
@@ -62,7 +62,7 @@ async def run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     try:
         found = await report.everything(
             makers[0], makers[1], makers[2] if with_budget else None,
-            now=datetime.now(UTC), hours=args.hours, days=args.days,
+            now=holdout.SEEN_UNTIL, hours=args.hours, days=args.days,
             workers=max(1, min(args.workers, 4)),
             say=lambda text: print(text, file=sys.stderr),
         )  # fmt: skip

@@ -16,6 +16,7 @@ from the rows that could be read at each of the two moments, with the strategy's
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -37,6 +38,8 @@ KINDS: Final[dict[str, str]] = {
 }
 SOURCES: Final[dict[str, str]] = {
     "trade": "wi_trades: die Zeile des auslösenden Trades, gemessen am Beginn des Laufs",
+    "history": "wi_trades: frühere abgeschlossene Positionen der Wallets, gemessen am Empfang "
+    "ihres letzten Trades",
     "market": "mi_score_history: Bewertung, verfügbar mit dem Ende ihres Laufs",
     "safety": "wi_market_security: Sicherheitsnachweis",
     "watch": "wi_market_watches: Beobachtung, erst nach ihrem Ende gespeichert (Stunden, Schritte)",
@@ -139,6 +142,20 @@ def used(s: study.Signal, rec: replay.Recording) -> dict[str, Available]:
     return out
 
 
+def histories(view: replay.View, s: study.Signal, begun: datetime) -> Available | None:
+    """The record of the signal's wallets as the run could read it. The strategy takes every
+    position closed before the signal, also one whose trades were fetched only later: the
+    newest receipt among them says from when that record was known."""
+    newest: list[datetime] = []
+    for wallet in s.wallets:
+        found = view._history(wallet, begun)
+        if found is not None:
+            newest += found._known[: bisect_left(found._closed_at, s.signal_at)]
+    if not newest:
+        return None
+    return timing.available(recorded_at=max(newest), seen_at=max(newest), source="wi_trades")
+
+
 # The market evaluation is not part of the recording: judged again, a check that rests on it
 # is open whatever was known. Such a difference is none of the evidence.
 NOT_REPLAYED: Final = frozenset({"liquidity_usd"})
@@ -175,6 +192,9 @@ def examine(job: tuple[replay.Recording, Sequence[study.Signal]]) -> list[Checke
             stated_at, begun = s.decided_at, s.persisted_at
             if stated_at is None or begun is None:
                 continue
+            rows = used(s, rec)
+            if (record := histories(view, s, begun)) is not None:
+                rows["history"] = record
             found = {
                 # A trade is known with its receipt, which is the stated moment itself; its row
                 # is what the run read, so its row is asked for the run.
@@ -182,7 +202,7 @@ def examine(job: tuple[replay.Recording, Sequence[study.Signal]]) -> list[Checke
                     kind(x, begun if name == "trade" else stated_at),
                     x.not_before is not None and x.not_before <= begun,
                 )
-                for name, x in used(s, rec).items()
+                for name, x in rows.items()
             }
             stated = judged = None
             if s.imported_at is not None:
@@ -239,6 +259,13 @@ def summary(found: Sequence[Checked]) -> dict[str, Any]:
                     "strategy": strategy, "moment": moment.upper(), "asked": len(asked),
                     "not_askable": len(own) - len(asked),
                     "trigger_gone": len(asked) - len(there),
+                    # Not there at the other moment either: the recording does not have it,
+                    # whatever was known when.
+                    "trigger_gone_at_both": sum(
+                        1 for x, y in asked
+                        if not y.there
+                        and all(z is not None and not z.there for z in (x.stated, x.judged))
+                    ),
                     "checks_changed": sum(1 for x, _ in there if getattr(x, f"changed_{moment}")),
                     "verdict_not_comparable": len(there) - len(both),
                     "verdict_changed": sum(

@@ -306,6 +306,29 @@ async def test_the_comparison_reports_what_was_measured_and_what_was_not(db):
     assert actual["credits_per_market_hour"] == 82.0
 
 
+async def test_the_measurement_reads_nothing_written_after_its_end(db):
+    await ms.add(db, t.discovery_markets, ms.discovery_row(TOKEN, seen=NOW - timedelta(days=2)))
+    await runner.run(db, now=NOW)
+    start = NOW - timedelta(hours=3)
+    for n in range(2):  # the second watch and the second hour of the pool end an hour later
+        begun = start + timedelta(hours=n)
+        ended = begun + timedelta(hours=1)
+        await ms.add(db, t.market_watches, ms.watch_row(TOKEN, begun, ended, n=5))
+        row = {
+            "watch_key": f"{n:064d}", "chain": "solana", "mint": TOKEN, "venue": "PUMP_AMM",
+            "stage": "ACTIVE", "source_key": "stream:x", "subscribed_at": begun,
+            "ended_at": ended, "end_reason": "QUIET", "messages": 1, "bytes": 1_000 * 10**n,
+            "states": 1, "recorded_at": ended, "is_fixture": False,
+        }  # fmt: skip
+        names = set(t.state_watches.c.keys())
+        await ms.add(db, t.state_watches, {k: v for k, v in row.items() if k in names})
+    async with db() as session:
+        early = await measure.measured(session, [], start + timedelta(hours=1))
+        whole = await measure.measured(session, [])
+    assert early.pool_bytes_per_hour == 1_000 and whole.pool_bytes_per_hour == 5_500
+    assert (len(early.draws["all"]), len(whole.draws["all"])) == (1, 2)
+
+
 def test_a_later_price_is_never_used_for_an_earlier_moment():
     early = money.Price(money.USDC_MINT, Decimal(1), NOW, NOW, "a")
     late = money.Price(

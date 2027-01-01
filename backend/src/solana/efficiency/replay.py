@@ -38,7 +38,6 @@ from src.solana.wallets.research.history import utc as utc
 from src.solana.wallets.watchproof import Proof, known
 
 BATCH: Final = 20
-MAX_MINTS: Final = 2_000
 
 
 @dataclass(frozen=True)
@@ -84,7 +83,8 @@ async def record(
     source: async_sessionmaker[AsyncSession], since: datetime, until: datetime,
     *, fixture: bool = False,
 ) -> Recording:  # fmt: skip
-    """The markets with live trades of the span, with all that was recorded about them."""
+    """The markets with live trades of the span, every one of them, with all that was
+    recorded about them by `until`: what was written later is not there, not even as a price."""
     tr, wl, ms = t.trades.c, t.launches, t.market_security.c
     async with source() as session:
         rows = await session.execute(
@@ -99,7 +99,7 @@ async def record(
         live: dict[str, list[datetime]] = defaultdict(list)
         for mint, at in rows:
             live[str(mint)].append(utc(at))
-        mints = sorted(live)[:MAX_MINTS]
+        mints = sorted(live)
         whole = exits.Batch(research.Batch({}, {}, {}, {}, {}), {}, {}, {}, {}, {})
         launches: dict[str, Any] = {}
         imported: dict[tuple[str, int], datetime] = {}
@@ -145,11 +145,42 @@ async def record(
                 ):
                     key = (name, str(r[0]), utc(r[1]))
                     written[key] = max(utc(r[2]), written.get(key, utc(r[2])))
-        hints = await detect.hints(session)
-    return Recording(
+        hints = [h for h in await detect.hints(session) if h.seen_at <= until]
+    rec = Recording(
         whole, launches, hints, imported, recorded,
         {m: sorted(live[m]) for m in mints}, set(mints) if fixture else set(), written,
     )  # fmt: skip
+    bound(rec, until)
+    return rec
+
+
+def bound(rec: Recording, until: datetime) -> None:
+    """Takes out every row that was written after `until`."""
+    base = rec.batch.base
+
+    def there(name: str, mint: str, start: datetime, end: datetime) -> bool:
+        return rec.written.get((name, mint, start), end) <= until
+
+    for rows in (base.trades, base.wallets):
+        for key, own in rows.items():
+            rows[key] = [r for r in own if _row(rec, r) <= until]
+    for mint, readings in base.security.items():
+        base.security[mint] = [
+            r for r in readings if rec.recorded.get((mint, r.known_at), r.known_at) <= until
+        ]
+    for mint, spans in base.watches.items():
+        base.watches[mint] = [x for x in spans if there("watch", mint, x[0], x[1])]
+    for mint, watches in rec.batch.watches.items():
+        rec.batch.watches[mint] = [w for w in watches if there("watch", mint, w.start, w.end)]
+    for mint, intervals in rec.batch.intervals.items():
+        rec.batch.intervals[mint] = [
+            i for i in intervals if there("interval", mint, i.start, i.end)
+        ]
+    for mint, states in rec.batch.states.items():
+        rec.batch.states[mint] = [x for x in states if there("state", mint, x.known_at, x.known_at)]
+    rec.imported = {k: at for k, at in rec.imported.items() if at <= until}
+    rec.recorded = {k: at for k, at in rec.recorded.items() if at <= until}
+    rec.written = {k: at for k, at in rec.written.items() if at <= until}
 
 
 def _row(rec: Recording, row: Mapping[Any, Any]) -> datetime:

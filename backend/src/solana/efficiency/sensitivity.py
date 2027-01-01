@@ -162,7 +162,7 @@ def summary(
         if proof is None or start is None or class_ is not timing.Class.ON_TIME:
             continue
         priced = study.price(proof, signal, start, study.PRIMARY, now)
-        if priced.entered:
+        if priced.entered and not priced.order_open:
             results[x.strategy, x.lag][x.key] = priced
     for (strategy, lag), own in sorted(counts.items()):
         priced_now, priced_then = results[strategy, lag], results[strategy, 0]

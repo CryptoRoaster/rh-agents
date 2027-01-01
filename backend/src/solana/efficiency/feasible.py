@@ -46,7 +46,7 @@ def strategies(
             {
                 "strategy": strategy, **needs, "validity": rules.VALID_SECONDS[strategy],
                 "signals": len(own), "markets": len({s.mint for s in own}),
-                "complete": sum(1 for s in own if not s.open),
+                "complete": sum(1 for s in own if s.answered),
                 "refused": sum(1 for s in own if s.refused),
                 "unknown_share": {k: share(v, len(own)) for k, v in unknown.most_common(6)},
                 "refused_by": dict(refused.most_common(6)),

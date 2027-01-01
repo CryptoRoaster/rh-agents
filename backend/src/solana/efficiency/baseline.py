@@ -236,12 +236,12 @@ def candidates(
 
     groups = {
         "all": live,
-        "complete": [s for s in live if not s.open],
-        "complete_in_time": [s for s in live if not s.open and timely(s)],
+        "complete": [s for s in live if s.answered],
+        "complete_in_time": [s for s in live if s.answered and timely(s)],
         # Refused on its merits: no missing answer could have saved it.
-        "decided_in_time": [s for s in live if timely(s) and (s.refused or not s.open)],
-        "refused_with_every_answer": [s for s in live if not s.open and s.refused],
-        "qualified": [s for s in live if not s.open and not s.refused],
+        "decided_in_time": [s for s in live if timely(s) and (s.refused or s.answered)],
+        "refused_with_every_answer": [s for s in live if s.answered and s.refused],
+        "qualified": [s for s in live if s.answered and not s.refused],
         "safety_in_time": [s for s in live if timely(s)
                            and s.checks.get("security") in ("PASS", "REJECTED")],
     }  # fmt: skip
@@ -298,8 +298,8 @@ def efficiency(
         and (s.received_at - s.signal_at).total_seconds() <= timing.LIVE_SECONDS
     ]  # fmt: skip
     timely = [s for s in live if study.in_time(s)]
-    checked = [s for s in timely if not s.open]
-    decided = [s for s in timely if s.refused or not s.open]
+    checked = [s for s in timely if s.answered]
+    decided = [s for s in timely if s.refused or s.answered]
     return {
         "connections": len(own) if seen.connections else None,
         "credits": {

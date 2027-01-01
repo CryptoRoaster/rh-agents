@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -134,17 +134,24 @@ def choose(
     ), steps  # fmt: skip
 
 
+def halves(
+    ordered: Sequence[tuple[datetime, scenarios.Trace]],
+) -> tuple[datetime, datetime, datetime]:
+    """Where the recorded watches begin, where the later half begins, and where they end."""
+    first, last = ordered[0][0], ordered[-1][0]
+    return first, first + (last - first) * TUNE_SHARE, last
+
+
 def simulation(
     traces: Sequence[tuple[datetime, scenarios.Trace]], prices: scenarios.Prices, *, days: int,
     workers: int, seen: load.Observed | None = None, until: datetime | None = None,
 ) -> dict[str, Any]:  # fmt: skip
     """Parameters from the earlier half of the recording, results from the later one."""
     ordered = sorted(traces, key=lambda x: x[0])
-    first, last = ordered[0][0], ordered[-1][0]
-    border = first + (last - first) * TUNE_SHARE
+    first, border, last = halves(ordered)
     earlier = scenarios.grouped([x for at, x in ordered if at < border])
     later = scenarios.grouped([x for at, x in ordered if at >= border])
-    breaks = 0.0 if seen is None else disconnects(seen)
+    breaks = 0.0 if seen is None else disconnects(seen.until(border))
     pool = ProcessPoolExecutor(workers) if workers > 1 else None
     apply: Callable[..., Any] = map if pool is None else pool.map
     few = max(2, days // 2)  # for choosing and for the single dimensions
@@ -187,6 +194,9 @@ def simulation(
         for key, setup in setups.items()
         if results[key]["most_requests"] > scenarios.APPROVED_REQUESTS
     ]  # fmt: skip
+    # The frozen rule by itself: what this report would choose can be another one.
+    if (frozen := holdout.setup()) is not None:
+        within.append((holdout.ROW, later, replace(frozen, disconnects=breaks), prices, days))
     approved: dict[str, dict[str, Any]] = dict(apply(_simulate, within))
     if pool is not None:
         pool.shutdown()
@@ -361,6 +371,19 @@ def check(
     }
 
 
+def explored(simulated: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The third criterion of the plan, for the rule of the plan, on the data it was chosen
+    on: no result, but whoever plans the look should know it. What this report would choose
+    today is another question, and may be another rule."""
+    rule, per = simulated["approved"].get(holdout.ROW), "per_1000_credits"
+    if rule is None:
+        return None
+    return {
+        "usable_trades_per_1000": rule[per]["usable_trades"],
+        "usable_trades_per_1000_s0": simulated["results"]["S0"][per]["usable_trades"],
+    }
+
+
 def _sizes(groups: dict[str, list[scenarios.Trace]]) -> dict[str, int]:
     return {k: len(v) for k, v in groups.items()}
 
@@ -403,7 +426,9 @@ async def dollar(source: Sessions, now: datetime) -> dict[str, Any]:
     async with source() as session:
         dollars = (
             await session.execute(
-                select(tr.mint).where(tr.quote_mint.in_(reference.DOLLARS)).distinct()
+                select(tr.mint)
+                .where(tr.quote_mint.in_(reference.DOLLARS), tr.imported_at <= now)
+                .distinct()
             )
         ).scalars()
         mints = list(dollars)
@@ -411,7 +436,7 @@ async def dollar(source: Sessions, now: datetime) -> dict[str, Any]:
             await session.execute(
                 select(
                     tr.mint, tr.event_time, tr.quote_mint, tr.quote_amount, tr.token_amount
-                ).where(tr.mint.in_(mints), tr.token_amount > 0)
+                ).where(tr.mint.in_(mints), tr.token_amount > 0, tr.imported_at <= now)
             )
         ).all()
     sol = (None, "So11111111111111111111111111111111111111112")
@@ -521,13 +546,15 @@ async def everything(
     source: Sessions, store: Sessions, budget: Sessions | None, *, now: datetime,
     hours: int = 168, days: int = 40, workers: int = 4, say: Callable[[str], None] = print,
 ) -> dict[str, Any]:  # fmt: skip
+    """Everything the recording says up to `now`, which may not reach into the unseen part."""
+    holdout.guard(now)
     began = time.monotonic()
 
     def step(name: str) -> None:
         say(f"{time.monotonic() - began:6.1f} s  {name}")
 
     start = now - timedelta(hours=hours)
-    seen = await load.observed(source, budget, start, now)
+    seen = await load.observed(source, budget, start, now, drawn=True)
     signals = await load.operated(store, source, start, now)
     begun = await load.began(store)
     step(f"read {len(seen.watches)} watches, {len(signals)} signals")
@@ -607,12 +634,26 @@ async def everything(
     out["feasibility"] = feasible.strategies(
         fast, span, spent / hours if hours else None, out["dollar_reference"]
     )
-    prices = load.byte_prices(seen, dc.SESSION_BYTES)
+    out["states"] = observation.STATES
+    out["holdout"] = holdout.state(None, now, {})
+    try:
+        ordered = sorted(load.traces(seen, fast, found.found, by_key, begun, markets),
+                         key=lambda x: x[0])  # fmt: skip
+        border = halves(ordered)[1]
+    except (IndexError, ValueError):
+        out["simulation"] = {"state": "NOT_COMPUTABLE", "reason": "TOO_FEW_WATCHES"}
+        return out
+    # What a message costs is part of the choice: only the earlier half may tell it.
+    prices = load.byte_prices(seen.until(border), dc.SESSION_BYTES)
     if prices is None:
         out["simulation"] = {"state": "NOT_COMPUTABLE", "reason": "BYTE_PRICES_NOT_MEASURED"}
         return out
-    traces = load.traces(seen, fast, found.found, by_key, begun, markets)
     drawn = [w.by_chance for w in seen.watches]
+    try:
+        simulated = simulation(ordered, prices, days=days, workers=workers, seen=seen, until=now)
+    except ValueError as error:  # too few watches of one kind in a half
+        out["simulation"] = {"state": "NOT_COMPUTABLE", "reason": str(error).split(":")[0]}
+        return out
     out["simulation"] = {
         # Why a market was picked is not recorded: its key tells it, checked by the rotation.
         "by_chance": {
@@ -621,24 +662,24 @@ async def everything(
         },
         "bytes": {"plain": round(prices.plain), "trade": round(prices.trade)},
         "signal_service_since": iso(begun),
-        **simulation(traces, prices, days=days, workers=workers, seen=seen, until=now),
+        **simulated,
     }
     full = [(c["start"], c["end"]) for c in seen.connections if c["outcome"] == "SESSION_BYTES"]
     async with source() as session:
-        pools = await measure.measured(session, full)
+        pools = await measure.measured(session, full, now)
     out["established"] = {
         **established(pools, days),
         "graded": feasible.pools(
             pools.pool_bytes_per_hour, pools.pool_markets, scenarios.DAY_CREDITS
         ),
     }
-    unseen = [x for at, x in traces if at > holdout.SEEN_UNTIL]
-    out["holdout"] = holdout.state(
-        min((at for at, _ in traces if at > holdout.SEEN_UNTIL), default=None), now,
-        complete({"all": unseen}),
-        out["simulation"]["register"]["approved"].get(holdout.NUMBER, {}).get("id"),
-    )  # fmt: skip
-    out["states"] = observation.STATES
+    register_ = out["simulation"]["register"]
+    out["holdout"] |= {
+        "chosen_by_this_report": register_["approved"].get(holdout.NUMBER, {}).get("id"),
+        "explored": explored(out["simulation"]),
+    }
+    chosen = out["holdout"]["chosen_by_this_report"]
+    out["holdout"]["chosen_is_the_plan"] = chosen == holdout.PLAN["rule"]
     step("simulated")
     return out
 

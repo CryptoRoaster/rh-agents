@@ -63,10 +63,20 @@ class Observed:
     def spans(self) -> list[observation.Watched]:
         return [w.watched for w in (*self.watches, *self.running)]
 
+    def until(self, end: datetime) -> Observed:
+        """The same as far as it was over by `end`."""
+        return replace(
+            self, watches=[w for w in self.watches if w.watched.end <= end], running=[],
+            connections=[c for c in self.connections if c["end"] <= end],
+        )  # fmt: skip
+
 
 async def observed(
-    source: Sessions, budget: Sessions | None, start: datetime, end: datetime
-) -> Observed:
+    source: Sessions, budget: Sessions | None, start: datetime, end: datetime, *,
+    drawn: bool = False,
+) -> Observed:  # fmt: skip
+    """Only rows written by `end`. `drawn`: also which watches were the draw by chance. That
+    goes through every registered market, so it is asked for where it is used."""
     w, tr, dm, wa = t.market_watches.c, t.trades.c, t.discovery_markets.c, t.wallet_activity.c
     async with source() as session:
         first = await session.scalar(
@@ -81,7 +91,8 @@ async def observed(
                 .join(t.discovery_markets, dm.mint == w.mint, isouter=True)
                 .join(t.launches, t.launches.c.mint == w.mint, isouter=True)
                 .where(
-                    w.recorded_at >= start, w.subscribed_at < end, w.source_key.like(LIVE),
+                    w.recorded_at >= start, w.recorded_at <= end, w.subscribed_at < end,
+                    w.source_key.like(LIVE),
                     w.is_fixture.is_(False),
                 )
                 .order_by(w.subscribed_at, w.mint)
@@ -116,12 +127,8 @@ async def observed(
             )
             for r in rows
         ]
-        for watch, drawn in zip(
-            watches, chance([(w.watched.mint, w.watched.start) for w in watches], known_markets),
-            strict=True,
-        ):  # fmt: skip
+        for watch in watches:
             watch.earlier = watch.watched.mint in before
-            watch.by_chance = drawn
             before.add(watch.watched.mint)
         running = []
         state = await discovery(source, end)
@@ -139,7 +146,7 @@ async def observed(
         wallets: set[str] = set()
         for r in await session.execute(
             select(tr.mint, tr.wallet, tr.known_at, tr.curve_kind).where(
-                tr.imported_at >= start, tr.imported_at < end + timedelta(minutes=1),
+                tr.imported_at >= start, tr.imported_at <= end,
                 tr.source_key.like(LIVE), tr.is_fixture.is_(False),
             )
         ):  # fmt: skip
@@ -158,6 +165,12 @@ async def observed(
                 )
             ):
                 known[r.address] = utc(r.first_known_at)
+    if drawn:
+        starts = [(w.watched.mint, w.watched.start) for w in watches]
+        for watch, own in zip(
+            watches, await asyncio.to_thread(chance, starts, known_markets), strict=True
+        ):
+            watch.by_chance = own
     for watch in running:
         watch.watched = replace(watch.watched, trades=len(watch.trades))
     found = [] if budget is None else await measure.connections(budget, start - BEFORE)
@@ -165,9 +178,16 @@ async def observed(
         found += await _open_connections(budget, end)
     return Observed(
         None if first is None else utc(first), watches, known,
-        [c for c in found if c["start"] < end], running, registered,
+        [_by(c, end) for c in found if c["start"] < end], running, registered,
         {} if budget is None else await _counters(budget),
     )  # fmt: skip
+
+
+def _by(connection: dict[str, Any], end: datetime) -> dict[str, Any]:
+    """As it stood at `end`: how one that went on then came to its end is no part of it."""
+    if connection["end"] <= end:
+        return connection
+    return {**connection, "end": end, "outcome": "RUNNING"}
 
 
 def chance(
@@ -299,16 +319,18 @@ def with_running(
     seen: Observed, markets: Mapping[str, windows.Market]
 ) -> dict[str, windows.Market]:
     """The same markets as if every watch had recorded its running proofs: one at each
-    received trade, there after a flush. Other frames also prove; when they came was not
-    recorded, so this is the least it would have been. SIMULATED."""
+    received trade, up to `ARRIVAL` before it and there after a flush. Other frames also
+    prove; when they came was not recorded, so this is the least it would have been.
+    SIMULATED."""
     late = timedelta(seconds=dc.FLUSH_SECONDS)
     more: dict[str, list[watchproof.Proof]] = defaultdict(list)
     for watch in seen.watches:
         w = watch.watched
         key = watchproof.watch_key(w.mint, "", w.start)
         for at, _, _ in watch.trades:
-            if w.start < at <= w.end:
-                more[w.mint].append(watchproof.Proof(key, w.mint, w.start, at, at + late))
+            until = at - watchproof.ARRIVAL
+            if w.start < until and at <= w.end:
+                more[w.mint].append(watchproof.Proof(key, w.mint, w.start, until, at + late))
     return {
         mint: replace(market, proofs=[*market.proofs, *more.get(mint, [])])
         for mint, market in markets.items()
@@ -445,10 +467,12 @@ async def operated(
     store: Sessions, source: Sessions, start: datetime, end: datetime
 ) -> list[study.Signal]:
     """The signals the running operation stored, with every decision in its order. The
-    signal carries the original one; none is moved, merged or taken for another."""
+    signal carries the original one; none is moved, merged or taken for another. Only rows
+    written by `end`."""
     g, d = s.signals.c, s.decisions.c
     chosen = (
-        g.recorded_at >= start, g.signal_at < end, g.is_fixture.is_(False),
+        g.recorded_at >= start, g.recorded_at <= end, g.signal_at < end,
+        g.is_fixture.is_(False),
         g.rules_version == rules.VERSION,
     )  # fmt: skip
     async with store() as session:
@@ -475,7 +499,7 @@ async def operated(
                 d.document["gates"].label("gates"),
             )
             .join(s.signals, g.key == d.key)
-            .where(*chosen)
+            .where(*chosen, d.recorded_at <= end)
             .order_by(d.key, d.seq)
         ):  # fmt: skip
             judged[row.key].append(row)

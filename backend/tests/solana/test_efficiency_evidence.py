@@ -20,6 +20,7 @@ from src.solana.efficiency import (
     baseline,
     export,
     feasible,
+    holdout,
     load,
     observation,
     priority,
@@ -170,6 +171,14 @@ def test_the_stages_keep_strategies_and_evidence_apart_and_name_the_unknown() ->
     assert live["steps"]["T4-T5"]["unknown_share"] == 1.0  # one transaction, no own stamp
     assert rows["A", "RECONSTRUCTED"]["within"]["validity"] == 0.0
     assert stages.table(own, simulated=True)["state"] == "SIMULATED"
+
+
+def test_the_readable_moment_is_named_as_assumed_on_both_sides() -> None:
+    for simulated in (True, False):
+        told = stages.table([signal(imported_at=at(2))], simulated=simulated)
+        assert told["unknown"]["T3"].startswith("angenommen")
+    found = stages.moments(signal(imported_at=at(2)), False)
+    assert found["T3"] == at(2) + stages.COMMIT
 
 
 def way(event: float, received: float, found: float, stored: float, **kw: Any) -> dict[str, Any]:
@@ -422,8 +431,9 @@ def test_fewer_slots_only_with_little_left_and_never_more_than_allowed() -> None
 
 def allowed(key: str, hour: float, used: int = 0, **kw: Any) -> int:
     return dayplan.allowance(
-        dayplan.PLANS[key], 2_000, DAY + timedelta(hours=hour), used=used, cost=41, **kw
-    )
+        dayplan.PLANS[key], 2_000, DAY + timedelta(hours=hour), used=used, cost=41, before=used,
+        **kw,
+    )  # fmt: skip
 
 
 def test_a_purpose_opens_its_own_share_and_the_reserve_only_late() -> None:
@@ -454,16 +464,18 @@ def test_a_new_utc_day_starts_from_nothing_and_never_from_yesterday(key: str) ->
     before = DAY + timedelta(days=1, seconds=-1)
     after = DAY + timedelta(days=1)
     plan = dayplan.PLANS[key]
-    last = dayplan.allowance(plan, 2_000, before, used=1_968, cost=41, last_start=before)
-    first = dayplan.allowance(plan, 2_000, after, used=0, cost=41, last_start=before)
+    last = dayplan.allowance(
+        plan, 2_000, before, used=1_968, cost=41, last_start=before, before=1_968
+    )
+    first = dayplan.allowance(plan, 2_000, after, used=0, cost=41, last_start=before, before=0)
     assert last <= 2_000 and first <= 300
     assert before < dayplan.next_release(plan, before) <= after + timedelta(hours=1)
     # The same moment in another zone is the same release: only UTC counts.
     from zoneinfo import ZoneInfo
 
     berlin = after.astimezone(ZoneInfo("Europe/Berlin")).astimezone(UTC)
-    assert dayplan.allowance(plan, 2_000, berlin, used=0, cost=41) == dayplan.allowance(
-        plan, 2_000, after, used=0, cost=41
+    assert dayplan.allowance(plan, 2_000, berlin, used=0, cost=41, before=0) == dayplan.allowance(
+        plan, 2_000, after, used=0, cost=41, before=0
     )
 
 
@@ -483,6 +495,20 @@ def test_the_table_has_every_scenario_with_its_class(simulated: dict[str, Any]) 
     assert {"S0", "S1", "S13"} <= set(main) and all(r["class"] == "SIMULATED" for r in rows)
     assert all(float(r["credits_high"]) <= 2_000 for r in rows)
     assert export.table({}) == ""
+
+
+def test_the_frozen_rule_is_simulated_beside_the_one_a_report_would_choose(
+    simulated: dict[str, Any],
+) -> None:
+    row = simulated["register"]["approved"][holdout.ROW]
+    assert row["id"].split(":")[1] == holdout.PLAN["rule"].split(":")[1]
+    chosen = {**simulated["approved"][holdout.ROW], "per_1000_credits": {"usable_trades": -1.0}}
+    told = report.explored(
+        {**simulated, "approved": {**simulated["approved"], holdout.NUMBER: chosen}}
+    )
+    own = simulated["approved"][holdout.ROW]["per_1000_credits"]["usable_trades"]
+    assert told is not None and told["usable_trades_per_1000"] == own != -1.0
+    assert report.explored({**simulated, "approved": {}}) is None
 
 
 def test_a_better_simulation_never_stands_as_a_measurement(simulated: dict[str, Any]) -> None:

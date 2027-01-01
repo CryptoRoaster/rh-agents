@@ -34,7 +34,7 @@ LENGTHS: Final = ("60", "300", "600", "3600")
 SHOWN: Final = (
     "time_share", "market_hours", "market_hours_with_trades", "usable_trades", "new_wallets",
     "signals", "timely", "decided", "decided_possible", "checkable", "checkable_possible",
-    "credits", "requests", "pause_hours", "at_least_300", "executable",
+    "credits", "requests", "pause_hours", "at_least_300", "timely_possible",
 )  # fmt: skip
 
 
@@ -42,6 +42,7 @@ SHOWN: Final = (
 SHOWN_APPROVED: Final[dict[str, str]] = {
     "S13@49": "Gesamtkonfiguration mit den freigegebenen Anfragen",
     "goal:TRADES@49": "frühere Regel mit den freigegebenen Anfragen",
+    "PLAN@49": "festgeschriebene Regel der unabhängigen Prüfung",
 }
 
 
@@ -107,6 +108,9 @@ def _read(environ: Mapping[str, str]) -> dict[str, Any]:
                 for x in simulation["targets"]
             ],
             "limits": simulation["limits"],
+            # The model of today's rule against the same hours as they were: all of it, also
+            # what it misses by more than the coverage.
+            "validation": simulation["validation"],
             # Chosen on the recording they are judged by: no confirmation of anything.
             "status": simulation["status"],
             "primary": {
@@ -118,7 +122,7 @@ def _read(environ: Mapping[str, str]) -> dict[str, Any]:
                     "key": key, "name": SHOWN_APPROVED.get(key) or simulation["names"][key],
                     **{k: own[k] for k in SHOWN},
                     "credits_per_decided": own["credits_per_decided"],
-                    "executable_per_1000": own["per_1000_credits"]["executable"],
+                    "timely_possible_per_1000": own["per_1000_credits"]["timely_possible"],
                     # What the row assumes, beside what it brings.
                     "checks": own["checks"], "most_requests": own["most_requests"],
                     "whole_watch_share": own["whole_watch_share"],
@@ -265,6 +269,7 @@ def _method(environ: Mapping[str, str]) -> dict[str, Any]:
                 "verdict_not_comparable": sum(r.get("verdict_not_comparable", 0) for r in again),
                 "checks_changed": sum(r["checks_changed"] for r in again),
                 "trigger_gone": sum(r["trigger_gone"] for r in again),
+                "trigger_gone_at_both": sum(r["trigger_gone_at_both"] for r in again),
             },
             "obstacles": {
                 side: {k: own[k] for k in ("signals", "ways", "rows", "without_any",
@@ -275,7 +280,11 @@ def _method(environ: Mapping[str, str]) -> dict[str, Any]:
                 k: {x: own[x] for x in ("model", "found", "in_time", "still_in_time", "lost")}
                 for k, own in whole["slower"].items()
             },
-            "holdout": {k: holdout[k] for k in ("state", "reason", "unseen_days", "earliest")},
+            "holdout": {
+                k: holdout[k]
+                for k in ("state", "reason", "unseen_days", "earliest", "looked_until",
+                          "needs_its_own_recording", "explored")
+            },
         }  # fmt: skip
     except (KeyError, TypeError, AttributeError) as error:
         raise NotAvailable("SIMULATION_REPORT_UNREADABLE") from error

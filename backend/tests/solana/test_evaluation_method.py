@@ -5,20 +5,28 @@ SYNTHETIC FIXTURES only.
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from src.solana.efficiency import (
+    baseline,
+    cli,
     cohorts,
+    feasible,
     holdout,
+    load,
     lookahead,
+    observation,
     obstacles,
     protocols,
     register,
+    replay,
     report,
     scenarios,
     stress,
@@ -227,18 +235,158 @@ def test_the_primary_figure_stays_and_says_when_it_decides_nothing(
 # ------------------------------------------------------------------ the look not yet taken
 
 
-def test_the_independent_look_waits_for_days_and_for_cases() -> None:
-    begun, enough = holdout.SEEN_UNTIL, {"running": 30, "fast": 30}
+def test_the_independent_look_waits_for_days_for_cases_and_for_its_own_recording() -> None:
+    begun, enough = holdout.LOOKED_UNTIL, {"running": 30, "fast": 30}
     late = begun + timedelta(days=14)
-    assert holdout.state(begun, late, enough)["state"] == "READY"
-    assert holdout.state(begun, late, {**enough, "running": 29})["state"] == "NOT_RUN"
-    assert holdout.state(begun, late - timedelta(hours=1), enough)["state"] == "NOT_RUN"
-    assert holdout.state(None, late, enough)["state"] == "NOT_RUN"
+
+    def told(first: Any = begun, last: datetime = late, **kw: Any) -> dict[str, Any]:
+        own = {"cases": enough, "chosen": None, "outages": (), "recorded": True, **kw}
+        return holdout.state(first, last, own.pop("cases"), own.pop("chosen"), **own)
+
+    assert told()["state"] == "READY"
+    assert told(cases={**enough, "running": 29})["reason"] == "TOO_FEW_CASES"
+    assert told(last=late - timedelta(hours=1))["reason"] == "UNSEEN_DATA_TOO_SHORT"
+    assert told(first=None)["state"] == "NOT_RUN"
+    # The recording of the running rule cannot tell what the other one would have known.
+    other = told(recorded=False)
+    assert (other["state"], other["reason"]) == ("NOT_RUN", "RULE_NEEDS_ITS_OWN_RECORDING")
+    assert other["needs_its_own_recording"] is True
+    assert told(outages=None)["reason"] == "OUTAGES_UNKNOWN"
     # What a report chooses by itself on the new data is another rule and no part of the plan.
-    other = holdout.state(begun, late, enough, "v3/S13@49:000000000000")
+    other = told(chosen="v3/S13@49:000000000000")
     assert other["state"] == "READY" and other["chosen_is_the_plan"] is False
-    before = holdout.state(begun - timedelta(days=90), begun, enough)
+    before = told(first=begun - timedelta(days=90), last=begun)
     assert (before["state"], before["unseen_days"]) == ("NOT_RUN", 0.0)
+
+
+def test_what_was_looked_at_before_the_limit_was_drawn_is_not_unseen() -> None:
+    seen = holdout.state(holdout.SEEN_UNTIL, holdout.LOOKED_UNTIL, {})
+    assert holdout.LOOKED_UNTIL > holdout.SEEN_UNTIL and seen["unseen_days"] == 0.0
+    assert datetime.fromisoformat(seen["earliest"]) == holdout.LOOKED_UNTIL + timedelta(days=14)
+
+
+def test_a_day_with_a_long_outage_does_not_count() -> None:
+    begun = datetime(2027, 1, 1, tzinfo=UTC)
+    end, hour = begun + timedelta(days=3), timedelta(hours=1)
+    noon = begun + timedelta(hours=36)
+    for length, days in ((2.0, 3.0), (2.1, 2.0)):
+        assert holdout.counted(begun, end, [(noon, noon + length * hour)]) == days
+    # Two short ones of one day belong together, one over midnight to both days.
+    two = [(noon, noon + hour), (noon + 3 * hour, noon + 5 * hour)]
+    assert holdout.counted(begun, end, two) == 2.0
+    over = [(begun + 22 * hour, begun + 26 * hour)]
+    assert holdout.counted(begun, end, over) == 3.0
+    assert holdout.counted(begun + 12 * hour, end, [(noon, noon + 3 * hour)]) == 1.5
+
+
+async def test_no_report_reaches_into_the_unseen_part() -> None:
+    def never() -> Any:
+        raise AssertionError("nothing may be read")
+
+    later = holdout.SEEN_UNTIL + timedelta(microseconds=1)
+    with pytest.raises(ValueError, match="UNSEEN_DATA"):
+        await report.everything(never, never, None, now=later)  # type: ignore[arg-type]
+
+
+async def test_the_command_always_asks_for_the_part_already_seen(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    asked: dict[str, Any] = {}
+
+    async def everything(*_: Any, **kw: Any) -> dict[str, Any]:
+        asked.update(kw)
+        return {"simulation": {}}
+
+    monkeypatch.setattr(report, "everything", everything)
+    url = "postgresql+asyncpg://nobody@127.0.0.1:1/{}"
+    environ = {
+        "SOLANA_WALLET_DATABASE_URL": url.format("solana_wallet_x"),
+        "SOLANA_SIGNAL_DATABASE_URL": url.format("solana_signal_x"),
+    }
+    assert await cli.run(["report", "--out", str(tmp_path / "r.json")], environ) == 0
+    assert asked["now"] == holdout.SEEN_UNTIL
+
+
+def test_a_row_written_after_the_limit_is_not_in_the_recording() -> None:
+    def row(name: str, moment: float) -> dict[str, Any]:
+        return {"signature": name, "event_index": 0, "known_at": at(moment), "mint": "m"}
+
+    rows = [row("a", 1), row("b", 2), row("c", 3)]
+    reading = [SimpleNamespace(known_at=at(x)) for x in (1, 2)]
+    watches = [SimpleNamespace(start=at(0), end=at(x)) for x in (4,)]
+    base = SimpleNamespace(
+        trades={"m": list(rows)}, wallets={"w": list(rows)}, security={"m": reading},
+        watches={"m": [(at(0), at(4))]},
+    )  # fmt: skip
+    batch = SimpleNamespace(
+        base=base, watches={"m": watches}, intervals={"m": list(watches)},
+        states={"m": [SimpleNamespace(known_at=at(x)) for x in (1, 9)]},
+    )  # fmt: skip
+    rec = replay.Recording(
+        batch, {}, (), {("a", 0): at(5), ("b", 0): at(11), ("c", 0): at(10)},  # type: ignore[arg-type]
+        {("m", at(1)): at(5), ("m", at(2)): at(11)}, {"m": [at(5)]}, set(),
+        {("watch", "m", at(0)): at(11), ("interval", "m", at(0)): at(10)},
+    )  # fmt: skip
+    replay.bound(rec, at(10))
+    assert (
+        [r["signature"] for r in base.trades["m"]]
+        == ["a", "c"]
+        == [r["signature"] for r in base.wallets["w"]]
+    )
+    assert base.security["m"] == reading[:1]
+    assert base.watches["m"] == [] == batch.watches["m"]  # over by then, but written later
+    assert len(batch.intervals["m"]) == 1 and len(batch.states["m"]) == 2
+    assert set(rec.imported) == {("a", 0), ("c", 0)}
+
+
+def test_a_signal_without_one_check_is_neither_complete_nor_qualified() -> None:
+    bare = replace(running("bare", 5), checks={})
+    assert not bare.open and not bare.answered
+    rows = baseline.candidates([bare], at(0), at(600), 100.0)["rows"]
+    assert [rows[k]["signals"] for k in ("all", "complete", "qualified")] == [1, 0, 0]
+    assert rows["decided_in_time"]["signals"] == 0
+    lacks = feasible.strategies([bare], 1.0, None, {})["rows"]
+    assert next(r for r in lacks if r["strategy"] == "A")["complete"] == 0
+    assert "UNCHECKED" in obstacles.of(bare, study.Priced("PROVEN"), 30)
+
+
+def test_a_position_learned_of_later_is_named_as_later_evidence() -> None:
+    s = running("a", 5, wallets=("w",))
+
+    def told(known: float) -> str:
+        record = SimpleNamespace(_closed_at=[at(-50), at(90)], _known=[at(known), at(95)])
+        view = SimpleNamespace(_history=lambda wallet, moment: record)
+        found = lookahead.histories(view, s, at(4))  # type: ignore[arg-type]
+        assert found is not None and s.decided_at is not None
+        return lookahead.kind(found, s.decided_at)
+
+    assert (told(-40), told(1_000)) == ("IN_TIME", "CONFIRMED")
+    empty = SimpleNamespace(_history=lambda wallet, moment: None)
+    assert lookahead.histories(empty, s, at(4)) is None  # type: ignore[arg-type]
+
+
+def test_a_trigger_missing_at_both_moments_is_told_apart() -> None:
+    gone, there = lookahead.Again(False), lookahead.Again(True, "REJECTED", {})
+    own = [
+        lookahead.Checked(str(n), "A", "ADMISSIBLE", "REJECTED", {}, gone, judged)
+        for n, judged in enumerate((gone, there))
+    ]
+    told = {r["moment"]: r for r in lookahead.summary(own)["again"]}
+    assert (told["STATED"]["trigger_gone"], told["STATED"]["trigger_gone_at_both"]) == (2, 1)
+
+
+def test_what_a_message_costs_is_told_by_the_earlier_half_alone() -> None:
+    def watched(start: float, end: float) -> load.Watch:
+        return load.Watch(observation.Watched("m", at(start), at(end), "IDLE"), 1, None)
+
+    links = [
+        {"start": at(a), "end": at(b), "outcome": "DISCONNECTED", "reserved": 41}
+        for a, b in ((0, 5), (5, 15))
+    ]
+    whole = load.Observed(at(0), [watched(0, 5), watched(5, 15)], {}, links, [watched(1, 9)])
+    half = whole.until(at(10))
+    assert (len(half.watches), len(half.connections), half.running) == (1, 1, [])
+    assert report.disconnects(half) == 1 / (5 / 3_600)
 
 
 def test_the_plan_is_fixed_by_its_digest() -> None:
@@ -439,12 +587,12 @@ def test_a_worse_recording_leaves_its_checks_open() -> None:
     prices = scenarios.Prices(552.0, 3363.0)
     named = {k: (k, Setup()) for k in stress.TESTED}
     jobs = {key: job for key, *job in stress.jobs(named, pool, prices, 1)}
-    for case, open_ in (("half_trades", True), ("fewer_markets", True), ("bytes_0.7", False)):
+    for case, open_ in [(k, k != "without_proofs") for k in stress.CASES]:
         own_pool, setup, price, days = jobs[f"S0~{case}"]
         found = scenarios.run(own_pool, setup, price, days=days)
         assert found["checks"] == ("NOT_VERIFIED" if open_ else "VERIFIED"), case
-        assert (found["checkable"]["mean"] == 0) is open_
-        assert found["checkable_possible"]["mean"] > 0
+        assert found["checkable"]["mean"] == 0
+        assert (found["checkable_possible"]["mean"] > 0) is open_
         assert register.parameters(setup) == register.parameters(Setup())  # the rule is the same
 
 
@@ -565,3 +713,56 @@ def test_a_later_evaluation_of_the_market_makes_no_history_of_a_signal() -> None
     assert timing.classify(case, delay=30, price_proven=True) is timing.Class.ON_TIME
     old = study.case_of(signal(imported_at=at(3_600), persisted_at=at(3_700)))
     assert timing.classify(old, delay=30, price_proven=True) is timing.Class.RECONSTRUCTED
+
+
+# ------------------------------------------------------------------ the document and its data
+
+DOCS = Path(__file__).resolve().parents[3] / "docs"
+
+
+def _table(text: str, head: str) -> dict[str, list[str]]:
+    """The rows of the table that begins with `head`, by their first cell."""
+    lines = text[text.index(head) :].splitlines()
+    rows = [x for x in lines[: lines.index("")] if x.startswith("|")][2:]
+    cells = [[c.strip().replace("*", "") for c in x.strip("|").split("|")] for x in rows]
+    return {c[0]: c[1:] for c in cells}
+
+
+def test_the_document_says_what_its_data_says() -> None:
+    text = (DOCS / "intelligence-efficiency.md").read_text()
+    data = json.loads((DOCS / "data" / "intelligence-efficiency.json").read_text())
+    own = {**data["simulation"]["results"], **data["simulation"]["approved"]}
+    shown = _table(text, "| | Rules | Credits |")
+    assert {"S0", "S7", "S13", "S13@49", "PLAN@49"} <= set(shown)
+    for key, cells in shown.items():
+        if key not in own:
+            continue  # a variant; its row is in the table of the scenarios
+        row = own[key]
+        assert cells[1:6] == [
+            f"{row['credits']['mean']:,.0f}", str(row["most_requests"]),
+            f"{100 * row['time_share']['mean']:.0f} %", f"{row['usable_trades']['mean']:,.0f}",
+            f"{row['decided']['mean']:.0f}",
+        ], key  # fmt: skip
+    groups = _table(text, "| | Group | Signals |")
+    assert {k: v[1] for k, v in groups.items()} == {
+        k: f"{g['signals']:,}" for k, g in data["cohorts"]["groups"].items()
+    }
+    found = data["lookahead"]
+    later = _table(text, "| Strongest finding |")
+    assert [v[0] for v in later.values()] == [
+        str(found["strongest"][k]) for k in ("CONFIRMED", "POSSIBLE", "NO_PROOF", "IN_TIME")
+    ]
+    assert f"{found['signals']:,} live signals were examined" in text
+    for side, place in (("OPERATED", 1), ("FAST", 2)):
+        counted = {r["obstacle"]: r["affected"] for r in data["obstacles"][side]["rows"]}
+        stands = _table(text, "| Obstacle | Way out |")
+        for name, obstacle in (("Safety reading missing", "SAFETY"), ("Creator unknown", "CREATOR"),
+                               ("Refused on its merits", "REFUSED")):  # fmt: skip
+            assert stands[name][place] == f"{counted[obstacle]:,}"
+    for row in data["cohorts"]["latency"]:
+        if row["cases"]:
+            cells = _table(text, "| | Running, at most |")[row["strategy"]]
+            assert cells[2] == f"{row['in_time_running']} to {row['in_time_fast']}"
+    # The data ends where the plan of the holdout begins.
+    assert data["at"] == holdout.SEEN_UNTIL.isoformat()
+    assert data["holdout"]["digest"] == holdout.DIGEST

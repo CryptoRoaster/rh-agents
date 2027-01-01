@@ -99,6 +99,7 @@ def table(
         "state": "SIMULATED" if simulated else "MEASURED", "names": NAMES,
         "before_the_service": early, "rows": rows,
         "unknown": {
+            "T3": "angenommen, nicht gemessen: 0,5 s nach T2, kein Commit wird aufgezeichnet",
             "T5": None if simulated else "Prüfung und Speicherung sind im Betrieb eine Transaktion",
             "T7": "Abrufe werden nicht aufgezeichnet; die Schnittstelle hält Antworten bis 60 s",
             "T8": "Anzeige geschieht im Browser; die Seite fragt alle 30 s",

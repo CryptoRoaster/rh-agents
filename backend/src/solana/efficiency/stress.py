@@ -59,14 +59,17 @@ def without_proofs(pool: Pool) -> dict[str, list[Trace]]:
 
 # key: (name, what happens to the watches, to the prices, to the rules' surroundings)
 _SAME: Final[Callable[[Pool], Any]] = lambda pool: pool  # noqa: E731
-# Fewer trades, or fewer markets, and the checks that rest on them would have said something
-# else: nobody recorded what, so they are open there.
+# Under every one of these conditions other trades would have been seen, or other markets, or
+# the same for another time, and the checks that rest on them would have said something else:
+# nobody recorded what, so they are open there.
 _THINNER: Final = frozenset(
     {knowledge.WATCH, knowledge.WATCHES, knowledge.WALLETS, knowledge.READING}
 )
 _ELSEWHERE: Final = frozenset({knowledge.WALLETS, knowledge.READING})
 ALTERED: Final[dict[str, frozenset[str]]] = {
-    "half_trades": _THINNER, "fewer_markets": _ELSEWHERE,
+    "bytes_0.7": _THINNER, "bytes_1.3": _THINNER, "plain_x2": _THINNER, "trade_x2": _THINNER,
+    "half_trades": _THINNER, "breaks_x3": _THINNER, "longer_quiet": _THINNER,
+    "fewer_markets": _ELSEWHERE,
 }  # fmt: skip
 CASES: Final[dict[str, tuple[str, Callable[[Pool], Any], Callable[[Prices], Prices], float]]] = {
     "bytes_0.7": ("30 % weniger Bytes", _SAME, lambda p: p.times(0.7), 1),

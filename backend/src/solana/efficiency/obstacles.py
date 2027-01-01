@@ -52,6 +52,7 @@ OBSTACLES: Final[dict[str, tuple[str, str]]] = {
     "LIQUIDITY": ("unbekannte Liquidität", WATCHING),
     "VOLUME_DAY": ("fehlende 24-Stunden-Daten", WATCHING),
     "DOLLAR": ("unbekannter SOL/USD-Kurs", SOURCE),
+    "UNCHECKED": ("keine einzige Prüfung gespeichert", FASTER),
     "HISTORY": ("Vorgeschichte der Wallets nicht bekannt", EXISTING),
     "VALIDITY": ("schon beim Empfang zu spät", LOST),
     "PROCESSING": ("rechtzeitig empfangen, zu spät verarbeitet", FASTER),
@@ -75,7 +76,7 @@ _OPEN: Final[dict[str, str]] = {
 
 def of(s: study.Signal, priced: study.Priced | None, delay: int) -> frozenset[str]:
     """Everything that stands between this candidate and a case judged and priced in full."""
-    found = {_OPEN[k] for k in s.open}
+    found = {_OPEN[k] for k in s.open} if s.checks else {"UNCHECKED"}
     # The check refuses both a market of another kind and one whose kind nobody could tell.
     # Only the first is unfit; the price of the second is missing like any other.
     nameless = s.kind == "UNKNOWN" or s.checks.get("venue") == "UNKNOWN"

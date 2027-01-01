@@ -172,7 +172,7 @@ class Day:
     # stretch could be proven when they were decided, in time.
     before: Counter[int] = field(default_factory=Counter)
     provable: dict[int, float] = field(default_factory=lambda: defaultdict(float))
-    executable: dict[str, float] = field(default_factory=lambda: defaultdict(float))
+    timely_possible: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     trades: int = 0
     usable: int = 0
     new_wallets: int = 0
@@ -342,7 +342,7 @@ def _close(day: Day, slot: _Slot, setup: Setup) -> None:
             day.provable[length] += timely * (there or (setup.proofs and watched))
         if raised.offset + AFTER <= seen:
             day.positions[name] += 1
-            day.executable[name] += raised.exec_fast if setup.fast else raised.exec_now
+            day.timely_possible[name] += raised.exec_fast if setup.fast else raised.exec_now
         if not timely:
             continue
         day.timely[name] += timely
@@ -467,25 +467,29 @@ def simulate_day(
     day, clock, position, start = Day(), 0.0, 0, datetime(2027, 1, 1, tzinfo=UTC)
     pacing = setup.pacing or dayplan.PLANS["HOURLY"]
     last: datetime | None = None
+    began: tuple[datetime, int] | None = None  # the step, and what was reserved by then
     idle_from: float | None = None
     running = False
     rotation = (setup.policy and setup.policy.rotation) or setup.rotation
 
     def allowed(at: float, cost: int, runs: bool, place: int) -> bool:
+        nonlocal began
+        now = start + timedelta(seconds=at)
         wanted = dayplan.purposes(rotation[place % len(rotation)], runs)
+        step = dayplan.step_of(pacing, now)
+        if began is None or began[0] != step:
+            began = step, day.credits
         most = dayplan.allowance(
-            pacing, day_credits, start + timedelta(seconds=at), used=day.credits, cost=cost,
-            last_start=last, wanted=wanted,
+            pacing, day_credits, now, used=day.credits, cost=cost, last_start=last,
+            wanted=wanted, before=began[1],
         )  # fmt: skip
         if setup.requests is not None and day.requests >= setup.requests:
             return False
         return day.credits + cost <= min(most, day_credits)
 
     def spend(at: float, cost: int) -> None:
-        nonlocal last
         day.credits += cost
         day.by_hour[int(at // 3_600)] += cost
-        last = start + timedelta(seconds=at)
 
     def extended(into: float, runs: bool, place: int, opened: float) -> bool:
         at = opened + into
@@ -506,6 +510,7 @@ def simulate_day(
             day.pauses.append((idle_from, clock))
             idle_from = None
         spend(clock, setup.cost)
+        last = now  # an extension begins no connection
         day.connections += 1
         took, position, running = _connection(
             rng, traces, setup, prices, day, DAY - clock, position,
@@ -576,7 +581,7 @@ def report(days: Sequence[Day]) -> dict[str, Any]:
         },
         "signal_windows": {str(n): _range([d.before[n] for d in days]) for n in LENGTHS},
         "provable_windows": {str(n): _range([d.provable[n] for d in days]) for n in LENGTHS},
-        "executable": _range([total("executable")(d) for d in days]),
+        "timely_possible": _range([total("timely_possible")(d) for d in days]),
         "extensions": _range([d.extensions for d in days], 1),
         "requests": _range([d.requests for d in days], 1),
         "most_requests": max(d.requests for d in days),
@@ -590,7 +595,7 @@ def report(days: Sequence[Day]) -> dict[str, Any]:
                 ("decided", total("decided")), ("checkable", evaluable),
                 ("checkable_possible", possible("checkable")),
                 ("decided_possible", possible("decided")), ("safety", total("safe")),
-                ("executable", total("executable")), ("positions", total("positions")),
+                ("timely_possible", total("timely_possible")), ("positions", total("positions")),
                 ("usable_trades", lambda d: d.usable), ("new_wallets", lambda d: d.new_wallets),
                 ("windows_300", lambda d: d.long[300]),
                 ("windows_300_with_trades", lambda d: d.long_active[300]),

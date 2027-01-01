@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import threading
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -25,6 +26,7 @@ from src.solana.efficiency import (
     baseline,
     cli,
     detect,
+    holdout,
     load,
     observation,
     priority,
@@ -45,6 +47,7 @@ from src.solana.wallets import dayplan, watchpolicy
 from src.solana.wallets import discovery as dc
 from src.solana.wallets import sql as t
 from src.solana.wallets.exits.evidence import Watch as exits_watch
+from src.solana.wallets.research.history import utc
 from tests.solana.signal_support import (
     MINT,
     SOL,
@@ -85,11 +88,14 @@ def at(seconds: float) -> datetime:
 def course(pacing: dayplan.Pacing, *, starts_at: int = 0, busy: int = 900) -> list[float]:
     """The starts of connections when every one is taken as soon as the plan allows."""
     clock, used, last, starts = float(starts_at), 0, None, list[float]()
+    step, before = None, 0
     while clock < 86_400:
         now = at(clock)
-        if dayplan.allowance(pacing, LIMIT, now, used=used, cost=COST, last_start=last) >= (
-            used + COST
-        ):
+        if step != dayplan.step_of(pacing, now):
+            step, before = dayplan.step_of(pacing, now), used
+        if dayplan.allowance(
+            pacing, LIMIT, now, used=used, cost=COST, last_start=last, before=before
+        ) >= (used + COST):
             used, last = used + COST, now
             starts.append(clock)
             clock += busy
@@ -110,7 +116,7 @@ def test_no_plan_ever_releases_more_than_the_day(key: str) -> None:
         used = draw.randrange(0, LIMIT + 1)
         released = dayplan.allowance(
             plan, LIMIT, at(draw.uniform(0, 86_399)), used=used, cost=COST,
-            last_start=draw.choice([None, at(0)]),
+            last_start=draw.choice([None, at(0)]), before=draw.randrange(0, used + 1),
         )  # fmt: skip
         assert released <= LIMIT
 
@@ -127,6 +133,18 @@ def test_the_even_plan_has_no_long_pause_and_no_burst_after_waiting() -> None:
     assert len(even) == LIMIT // COST and max(gaps) < 2_000 and min(gaps) >= 900
     late = course(dayplan.PLANS["SPREAD"], starts_at=43_200)
     assert min(b - a for a, b in zip(late, late[1:], strict=False)) >= 880
+
+
+def test_only_one_connection_is_saved_up() -> None:
+    """Ten hours without a connection: the plan as it runs takes up all of them at once."""
+    plain = course(dayplan.PLANS["HOURLY"], starts_at=36_000, busy=60)
+    saved = course(dayplan.PLANS["CARRY"], starts_at=36_000, busy=60)
+    in_the_first_hour = [sum(1 for x in own if x < 39_600) for own in (plain, saved)]
+    share = -(-LIMIT // 24)
+    assert in_the_first_hour == [11 * LIMIT // 24 // COST, (share + 41) // COST]
+    assert in_the_first_hour[1] < in_the_first_hour[0]
+    with pytest.raises(ValueError, match="BEFORE"):  # it cannot tell without, and says so
+        dayplan.allowance(dayplan.PLANS["CARRY"], LIMIT, at(36_000), used=0, cost=COST)
 
 
 def test_the_reserve_is_kept_until_its_hour() -> None:
@@ -196,8 +214,10 @@ async def test_a_limit_ends_a_watch_whatever_the_policy(db) -> None:  # noqa: F8
     run.held[TOKEN] = NOW + timedelta(hours=1)
     for end in ("GRADUATED", "STORM_CAP", "WATCH_TIME"):
         assert run._by_policy(policy, watch(), end, NOW) == end
-    assert run._by_policy(policy, watch(), "QUIET", NOW) is None  # a begun position stays
-    assert run._by_policy(policy, watch(), "QUIET", NOW + timedelta(hours=2)) == "QUIET"
+        assert not run._kept(watch(), end, NOW)
+    assert run._kept(watch(), "QUIET", NOW)  # a begun position stays
+    assert not run._kept(watch(), "QUIET", NOW + timedelta(hours=2)) and not run.held
+    assert run._by_policy(policy, watch(), "QUIET", NOW) == "QUIET"
 
 
 # ------------------------------------------------------------ what was really observed
@@ -1011,6 +1031,43 @@ async def test_the_stored_signals_keep_their_moments_and_stay_as_they_are(
     assert pair.writes == [] and (await dump(pair))["si_decisions"] == before["si_decisions"]
 
 
+async def test_nothing_written_after_the_end_is_read(pair: Pair) -> None:  # noqa: F811
+    """The rows of a market, its watches and its signals up to the end, and no later one."""
+    await fill(pair, 2)
+    await runner.run(pair.store, pair.source, now=WHEN)
+    await real(pair)
+    start = NOW - timedelta(days=30)
+    tr = t.trades.c
+    async with pair.source.begin() as session:  # the later half came an hour after
+        slots = sorted((await session.execute(select(tr.slot))).scalars())
+        first = utc(await session.scalar(select(tr.imported_at).limit(1)))
+        late = first + timedelta(hours=1)
+        await session.execute(
+            update(t.trades).where(tr.slot > slots[len(slots) // 2]).values(imported_at=late)
+        )
+    counts = []
+    for end in (late - timedelta(seconds=1), late):
+        rec = await replay.record(pair.source, start, end)
+        assert max(utc(at) for at in rec.imported.values()) <= end
+        base = rec.batch.base
+        counts.append([sum(map(len, own.values())) for own in (base.trades, base.wallets)])
+    assert all(0 < a < b for a, b in zip(*counts, strict=True))
+    early = await load.operated(pair.store, pair.source, start, WHEN - timedelta(microseconds=1))
+    assert early == [] and await load.operated(pair.store, pair.source, start, WHEN)
+    await add_watches(pair.source, NOW - timedelta(hours=2))
+    whole = (await load.observed(pair.source, None, start, NOW)).watches
+    edge = whole[-1].watched.end - timedelta(seconds=1)  # it is under way, its row not there
+    seen = (await load.observed(pair.source, None, start, edge)).watches
+    assert whole[-1].watched.start < edge and len(seen) == len(whole) - 1
+
+
+def test_how_a_connection_ended_after_the_end_is_not_told() -> None:
+    own = {"start": NOW, "end": NOW + timedelta(minutes=9), "outcome": "IDLE", "reserved": 41}
+    edge = NOW + timedelta(minutes=5)
+    assert load._by(own, own["end"]) == own
+    assert load._by(own, edge) == {**own, "end": edge, "outcome": "RUNNING"}
+
+
 async def add_watches(source: Any, start: datetime) -> None:
     rows = [
         {
@@ -1055,6 +1112,36 @@ async def test_the_hub_shows_the_measured_and_names_the_missing_simulation(
     assert (await get("6")).json()["simulation"]["reason"] == "SIMULATION_REPORT_UNREADABLE"
     assert (await get("720")).status_code == 200 and (await get("5")).status_code == 422
     assert pair.writes == []
+
+
+async def test_an_empty_recording_is_a_report_that_says_so(pair: Pair) -> None:  # noqa: F811
+    """The hub reads the holdout from every report, also from one that could not simulate."""
+    found = await report.everything(
+        pair.source, pair.store, None, now=holdout.SEEN_UNTIL, hours=24, days=2, workers=1,
+        say=lambda _: None,
+    )  # fmt: skip
+    assert found["simulation"]["state"] == "NOT_COMPUTABLE"
+    assert found["holdout"]["state"] == "NOT_RUN" and found["states"]
+    assert found["at"].startswith("2026-12-30T08:22:56")
+
+
+async def test_only_the_report_goes_through_every_registered_market(
+    pair: Pair,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await add_watches(pair.source, NOW - timedelta(hours=2))
+    asked = []
+
+    def chance(watches: Any, registered: Any) -> list[bool]:
+        asked.append(threading.current_thread() is threading.main_thread())
+        return [True] * len(watches)
+
+    monkeypatch.setattr(load, "chance", chance)
+    start = NOW - timedelta(days=1)
+    plain = await load.observed(pair.source, None, start, NOW)
+    assert asked == [] and plain.watches and not any(w.by_chance for w in plain.watches)
+    whole = await load.observed(pair.source, None, start, NOW, drawn=True)
+    assert asked == [False] and all(w.by_chance for w in whole.watches)  # beside the loop
 
 
 async def test_the_command_only_verifies_or_reads(capsys: pytest.CaptureFixture[str]) -> None:
