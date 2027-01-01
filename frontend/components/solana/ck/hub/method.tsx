@@ -18,7 +18,8 @@ const SLOW: Record<string, string> = {
   SLOW_STEP: "nur alle 30 s nachgesehen",
 };
 const WAY: Record<string, string> = {
-  FASTER_AND_EXISTING: "Verarbeitung und vorhandene Daten zusammen",
+  FASTER_AND_EXISTING:
+    "laufender Dienst, Verarbeitung und vorhandene Daten zusammen",
   WITHOUT_A_NEW_SOURCE: "alles ohne neue Quelle",
   EVERYTHING: "alles zusammen",
 };
@@ -39,6 +40,7 @@ export function Method({ data }: { data: MethodReport }) {
         Aus dem gespeicherten Bericht vom {dayTime(data.at)} Uhr.
       </p>
       <Groups data={data} />
+      <SinceService data={data.since_service} />
       <Lookahead data={data.lookahead} />
       <Obstacles data={data.obstacles} />
       <Block title="Hängt die schnelle Erkennung an der angenommenen Dauer?">
@@ -71,6 +73,8 @@ const WAITS: Record<string, string> = {
     "nicht durchgeführt, Ausfälle der Aufzeichnung sind nicht geprüft.",
   RULE_NEEDS_ITS_OWN_RECORDING:
     "nicht durchführbar, die Regel braucht eine eigene Aufzeichnung.",
+  LOOK_ALREADY_TAKEN:
+    "bereits durchgeführt, vorgesehen ist genau eine Auswertung.",
   TOO_FEW_CASES: "nicht durchgeführt, zu wenige vollständig prüfbare Fälle.",
 };
 
@@ -110,7 +114,7 @@ function Groups({ data }: { data: MethodReport }) {
         head={[
           "Vergleichsgruppe",
           "Signale",
-          "davon unabhängig",
+          "davon unabhängig, höchstens",
           "qualifiziert",
           "ausführbar",
           "explorativ bepreisbar",
@@ -133,6 +137,42 @@ function Groups({ data }: { data: MethodReport }) {
         }))}
       />
     </>
+  );
+}
+
+// What was received before the service ran waited for its start, not for a faster one.
+function SinceService({ data }: { data: MethodReport["since_service"] }) {
+  return (
+    <Block title="Was eine schnellere Erkennung seit dem Start des Signaldienstes ändert">
+      {data ? (
+        <>
+          <p>
+            Nur Signale, die ab {dayTime(data.from)} Uhr eingingen.{" "}
+            {num(data.before)} ältere zählen hier nicht: Sie warteten auf den
+            Dienst, nicht auf eine schnellere Erkennung.
+          </p>
+          <Table
+            head={[
+              "Strategie",
+              "Signale",
+              "rechtzeitig, Betrieb gemessen",
+              "rechtzeitig, schnell simuliert",
+            ]}
+            rows={data.rows.map((row) => ({
+              key: row.strategy,
+              cells: [
+                <Strategy key="s" id={row.strategy} />,
+                num(row.cases),
+                num(row.in_time_running),
+                num(row.in_time_fast),
+              ],
+            }))}
+          />
+        </>
+      ) : (
+        <p>Dieser Bericht trennt die Zeit vor dem Dienst nicht ab.</p>
+      )}
+    </Block>
   );
 }
 

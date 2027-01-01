@@ -555,6 +555,19 @@ describe("Betrieb & Budget", () => {
 });
 
 describe("Effizienz", () => {
+  type Report = {
+    day: {
+      pauses: { seconds: Json | null };
+      limits: { rows: Record<string, Json> };
+      candidates: { rows: Record<string, Json> };
+      credits: Json;
+    };
+    stages: { operated: { rows: Json[] } };
+  };
+  const evidence = () =>
+    (data.efficiency as unknown as { evidence: Report }).evidence as Report & {
+      day: { pauses: { seconds: Json } };
+    };
   const open = async () => {
     render(<OperationsArea />);
     return (await screen.findByText("Effizienz der Beobachtung")).closest(
@@ -729,6 +742,136 @@ describe("Effizienz", () => {
     expect(text).toContain("Schnelle Erkennung, nicht aktiv simuliert");
     expect(text).toContain("Schnelle Erkennung nachgespielt");
     expect(text).toContain("Ziele, keine Messwerte");
+  });
+
+  it("nennt Zeiten des Betriebs Schranken, simulierte nicht", async () => {
+    const box = await open();
+    const stages = (
+      await within(box).findByText(
+        "Vom Ereignis bis zur gespeicherten Entscheidung",
+      )
+    ).closest("details")!;
+    const [running, fast] = [...stages.querySelectorAll("table")].map((table) =>
+      [...table.querySelectorAll("th")].map((x) => x.textContent),
+    );
+    expect(running).toEqual([
+      "Strategie",
+      "Signale",
+      "Median, höchstens",
+      "P95, höchstens",
+      "binnen 10 s, mindestens",
+      "in der Gültigkeit, mindestens",
+    ]);
+    expect(fast.join()).not.toMatch(/höchstens|mindestens/);
+    // What was only read in afterwards has no way to time.
+    const own = evidence().stages.operated.rows as Json[];
+    const live = own.filter((row) => row.class === "LIVE").length;
+    expect(own.length).toBeGreaterThan(live);
+    expect(
+      stages.querySelectorAll("table")[0].querySelectorAll("tbody tr"),
+    ).toHaveLength(live);
+  });
+
+  it("macht aus fehlenden Werten keine Null", async () => {
+    const own = evidence();
+    for (const row of own.stages.operated.rows as Json[]) {
+      row.total = { ...(row.total as Json), p50: null, p95: null };
+      row.within = { ...(row.within as Json), "10": null, validity: null };
+    }
+    own.day.credits.in_window = null;
+    for (const row of Object.values(own.day.limits.rows) as Json[])
+      row.seconds = null;
+    for (const row of Object.values(own.day.candidates.rows) as Json[])
+      row.per_1000 = null;
+    const observed = data.efficiency.observation as unknown as {
+      coverage: Json;
+    };
+    observed.coverage.longest_pause_seconds = null;
+    for (const row of (data.efficiency.signals as unknown as { rows: Json[] })
+      .rows)
+      row.receipt_to_stored = { n: 0, p50: null, p75: null, p95: null };
+    const box = await open();
+    const table = (title: string) =>
+      within(box).getByText(title).closest("table")!;
+    await within(box).findByText("Bindende Grenze");
+    for (const row of table("Median, höchstens").querySelectorAll("tbody tr"))
+      expect(
+        [...row.querySelectorAll("td")].slice(2).map((x) => x.textContent),
+      ).toEqual(["unbekannt", "unbekannt", "–", "–"]);
+    for (const row of table("Bindende Grenze").querySelectorAll("tbody tr"))
+      expect(row.lastElementChild!.textContent).toBe("unbekannt");
+    for (const row of table("je 1.000 Credits").querySelectorAll("tbody tr"))
+      expect(row.lastElementChild!.textContent).toBe("unbekannt");
+    expect(box.textContent).toContain("unbekannt reservierte Credits");
+    for (const row of table("Live empfangen").querySelectorAll("tbody tr"))
+      expect(row.lastElementChild!.textContent).toMatch(/ bis –.*kein Fall/);
+    expect(
+      within(box).getByText("Längste Pause").closest("tr")!.textContent,
+    ).toMatch(/–$/);
+  });
+
+  it("nennt jede Art von Pause und rät ohne Budgetdaten keine", async () => {
+    const pauses = evidence().day.pauses;
+    pauses.seconds.STOPPED = 7_200;
+    const box = await open();
+    expect(await within(box).findByText(/Angehalten: 2 h/)).toBeTruthy();
+    cleanup();
+    (pauses as { seconds: Json | null }).seconds = null;
+    const again = await open();
+    expect(
+      await within(again).findByText(/Ohne Budgetdaten sind Pausen nicht/),
+    ).toBeTruthy();
+    expect(again.textContent).not.toContain("Technisch unterbrochen");
+  });
+
+  it("nennt an jeder Stelle, woher eine Zahl kommt", async () => {
+    const groups = (
+      data.efficiency as unknown as { method: { groups: Json[] } }
+    ).method.groups;
+    groups[0].side = "SOMETHING_NEW";
+    const box = await open();
+    const block = async (title: string) =>
+      [
+        ...(await within(box).findByText(title))
+          .closest("details")!
+          .querySelectorAll("h4"),
+      ].map((x) => x.textContent);
+    expect(await block("Einstieg 30 Sekunden nach der Speicherung")).toEqual([
+      "Betrieb geschätzt",
+      "Schnelle Erkennung, nicht aktiv simuliert",
+    ]);
+    const way = await block("Was einer vollständigen Prüfung im Weg steht");
+    expect(way[0]).toMatch(/gemessen$/);
+    expect(way[1]).toMatch(/simuliert$/);
+    expect(box.textContent).toContain("Herkunft unbekannt");
+    expect(box.textContent).toContain("davon unabhängig, höchstens");
+  });
+
+  it("zählt den Gewinn erst ab dem Start des Dienstes", async () => {
+    const method = (data.efficiency as unknown as { method: Json }).method;
+    method.since_service = {
+      from: "2026-12-29T15:00:28+00:00",
+      before: 612,
+      rows: [
+        { strategy: "D", cases: 64, in_time_running: 64, in_time_fast: 64 },
+      ],
+    };
+    const title =
+      "Was eine schnellere Erkennung seit dem Start des Signaldienstes ändert";
+    const own = (await within(await open()).findByText(title)).closest(
+      "details",
+    )!;
+    expect(own.textContent).toContain("612 ältere zählen hier nicht");
+    expect(
+      [...own.querySelectorAll("tbody td")].slice(1).map((x) => x.textContent),
+    ).toEqual(["64", "64", "64"]);
+    cleanup();
+    delete method.since_service; // an older report: no other figure in its place
+    const bare = (await within(await open()).findByText(title)).closest(
+      "details",
+    )!;
+    expect(bare.textContent).toContain("trennt die Zeit vor dem Dienst nicht");
+    expect(bare.querySelector("table")).toBeNull();
   });
 
   it("nennt die bindende Grenze und zählt Kandidaten je 1.000 Credits", async () => {

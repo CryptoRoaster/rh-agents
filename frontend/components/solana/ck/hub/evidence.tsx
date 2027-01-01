@@ -152,7 +152,7 @@ function Budget({ day }: { day: EvidenceReport["day"] }) {
         {dayTime(day.from)} bis {dayTime(day.until)} Uhr:{" "}
         <b>{num(day.credits.in_window)}</b> reservierte Credits.{" "}
         {pauses.seconds
-          ? `Technisch unterbrochen: ${seconds(pauses.seconds.RECONNECT ?? 0)}. Ursache unbekannt: ${seconds(pauses.seconds.UNKNOWN ?? 0)}.`
+          ? `Technisch unterbrochen: ${seconds(pauses.seconds.RECONNECT ?? 0)}. Ursache unbekannt: ${seconds(pauses.seconds.UNKNOWN ?? 0)}. Angehalten: ${seconds(pauses.seconds.STOPPED ?? 0)}.`
           : "Ohne Budgetdaten sind Pausen nicht trennbar."}
       </p>
       <Table
@@ -264,25 +264,27 @@ function Stages({ data }: { data: EvidenceReport["stages"] }) {
           share(row.within.validity),
         ],
       }));
-  const head = [
+  // The running one is stored within the bounds of its run, and the end of them counts here:
+  // a duration is the longest it can have been, a share the least.
+  const head = (bound: boolean) => [
     "Strategie",
     "Signale",
-    "Median",
-    "P95",
-    "binnen 10 s",
-    "in der Gültigkeit",
+    bound ? "Median, höchstens" : "Median",
+    bound ? "P95, höchstens" : "P95",
+    bound ? "binnen 10 s, mindestens" : "binnen 10 s",
+    bound ? "in der Gültigkeit, mindestens" : "in der Gültigkeit",
   ];
   return (
     <Block title="Vom Ereignis bis zur gespeicherten Entscheidung">
       <h4>
         Betrieb <EvidenceClass state={data.operated.state} />
       </h4>
-      <Table head={head} rows={rows("operated", data.operated.rows)} />
+      <Table head={head(true)} rows={rows("operated", data.operated.rows)} />
       <h4>
         Schnelle Erkennung, nicht aktiv{" "}
         <EvidenceClass state={data.fast.state} />
       </h4>
-      <Table head={head} rows={rows("fast", data.fast.rows)} />
+      <Table head={head(false)} rows={rows("fast", data.fast.rows)} />
       <details>
         <summary>Zeitpunkte T0 bis T8</summary>
         <ul>

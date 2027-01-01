@@ -582,6 +582,23 @@ describe("Signaldetail", () => {
     expect(card.textContent).toMatch(/vor der Entscheidung\s*nicht belegt/);
   });
 
+  it("nennt den Lauf eine untere Schranke und lässt Unbekanntes offen", async () => {
+    const timing = {
+      ...(DATA.detail as { timing: object }).timing,
+      left_when_stored: null,
+    };
+    answers.detail = { ...DATA.detail, timing };
+    open();
+    const card = (
+      await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
+    ).closest(".sr-box")!;
+    // The moment is the beginning of the run that found it.
+    expect(card.textContent).toContain("Erkannt, frühestens");
+    expect(card.textContent).toMatch(
+      /Restgültigkeit bei Speicherung, mindestens\s*unbekannt/,
+    );
+  });
+
   it("gilt für die erste Entscheidung und nennt die spätere, die qualifizierte", async () => {
     const first = (DATA.detail as { decisions: object[] }).decisions[0];
     const of = (seq: number, state: string) => ({

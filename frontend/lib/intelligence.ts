@@ -506,6 +506,17 @@ export interface MethodReport {
     executable: Answers;
     exploratory: Answers;
   }[];
+  // Missing from an older report: the gain of its whole time is no stand-in.
+  since_service?: {
+    from: string;
+    before: number;
+    rows: {
+      strategy: StrategyId;
+      cases: number;
+      in_time_running: number;
+      in_time_fast: number;
+    }[];
+  } | null;
   decisions: { state: string; rows: Record<string, number | string>[] };
   lookahead: {
     state: string;

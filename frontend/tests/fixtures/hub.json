@@ -6828,7 +6828,7 @@
           "rewatch": 165
         }
       },
-      "optimism": 1.017,
+      "optimism": 1.05,
       "targets": [
         {
           "share": 0.5,
@@ -6864,18 +6864,18 @@
         "evaluation": {
           "time_share": {
             "measured": 0.351,
-            "simulated": 0.357,
-            "ratio": 1.017
+            "simulated": 0.364,
+            "ratio": 1.036
           },
           "connected_share": {
             "measured": 0.369,
-            "simulated": 0.364,
-            "ratio": 0.986
+            "simulated": 0.37,
+            "ratio": 1.003
           },
           "market_hours": {
             "measured": 28.764,
-            "simulated": 33.29,
-            "ratio": 1.157
+            "simulated": 33.91,
+            "ratio": 1.179
           },
           "connections": {
             "measured": 48.091,
@@ -6884,35 +6884,35 @@
           },
           "idle_share": {
             "measured": 0.25,
-            "simulated": 0.109,
-            "ratio": 0.435
+            "simulated": 0.101,
+            "ratio": 0.404
           },
           "usable_trades": {
             "measured": 2294.335,
-            "simulated": 1807.8,
-            "ratio": 0.788
+            "simulated": 1788.5,
+            "ratio": 0.78
           },
           "watches": {
             "measured": 843.594,
-            "simulated": 972.1,
-            "ratio": 1.152
+            "simulated": 992.0,
+            "ratio": 1.176
           }
         },
         "tuning": {
           "time_share": {
             "measured": 0.361,
-            "simulated": 0.367,
-            "ratio": 1.015
+            "simulated": 0.379,
+            "ratio": 1.05
           },
           "connected_share": {
             "measured": 0.385,
-            "simulated": 0.374,
-            "ratio": 0.97
+            "simulated": 0.387,
+            "ratio": 1.003
           },
           "market_hours": {
             "measured": 28.882,
-            "simulated": 34.05,
-            "ratio": 1.179
+            "simulated": 35.25,
+            "ratio": 1.22
           },
           "connections": {
             "measured": 54.21,
@@ -6921,18 +6921,18 @@
           },
           "idle_share": {
             "measured": 0.278,
-            "simulated": 0.107,
-            "ratio": 0.386
+            "simulated": 0.106,
+            "ratio": 0.381
           },
           "usable_trades": {
             "measured": 2766.694,
-            "simulated": 2287.9,
-            "ratio": 0.827
+            "simulated": 2414.6,
+            "ratio": 0.873
           },
           "watches": {
             "measured": 888.434,
-            "simulated": 1027.3,
-            "ratio": 1.156
+            "simulated": 1057.1,
+            "ratio": 1.19
           }
         }
       },
@@ -6952,49 +6952,49 @@
           "key": "S0",
           "name": "Bestand",
           "time_share": {
-            "mean": 0.357,
-            "low": 0.2884,
-            "high": 0.4076
+            "mean": 0.3638,
+            "low": 0.306,
+            "high": 0.4231
           },
           "market_hours": {
-            "mean": 33.29,
-            "low": 26.89,
-            "high": 37.99
+            "mean": 33.91,
+            "low": 28.54,
+            "high": 39.41
           },
           "market_hours_with_trades": {
-            "mean": 10.12,
-            "low": 7.59,
+            "mean": 10.15,
+            "low": 8.53,
             "high": 12.08
           },
           "usable_trades": {
-            "mean": 1807.8,
-            "low": 1338,
-            "high": 2142
+            "mean": 1788.5,
+            "low": 1497,
+            "high": 2182
           },
           "new_wallets": {
-            "mean": 811.6,
-            "low": 625,
-            "high": 953
+            "mean": 812.4,
+            "low": 671,
+            "high": 999
           },
           "signals": {
-            "mean": 300.6,
-            "low": 241,
-            "high": 348
+            "mean": 304.3,
+            "low": 237,
+            "high": 351
           },
           "timely": {
-            "mean": 85.9,
-            "low": 66.2,
-            "high": 100.9
+            "mean": 87.2,
+            "low": 67.9,
+            "high": 98.5
           },
           "decided": {
-            "mean": 84.2,
-            "low": 63.7,
-            "high": 100.2
+            "mean": 85.1,
+            "low": 67.1,
+            "high": 98.2
           },
           "decided_possible": {
-            "mean": 84.2,
-            "low": 63.7,
-            "high": 100.2
+            "mean": 85.1,
+            "low": 67.1,
+            "high": 98.2
           },
           "checkable": {
             "mean": 0,
@@ -7017,25 +7017,25 @@
             "high": 48
           },
           "pause_hours": {
-            "mean": 15.19,
-            "low": 13.79,
-            "high": 16.24
+            "mean": 15.04,
+            "low": 13.63,
+            "high": 16.33
           },
           "at_least_300": {
-            "mean": 15.7,
-            "low": 7,
+            "mean": 14.9,
+            "low": 10,
             "high": 23
           },
           "timely_possible": {
-            "mean": 30.76,
-            "low": 19.76,
-            "high": 41.31
+            "mean": 31.41,
+            "low": 21.33,
+            "high": 42.87
           },
-          "credits_per_decided": 23.37,
-          "timely_possible_per_1000": 15.63,
+          "credits_per_decided": 23.13,
+          "timely_possible_per_1000": 15.96,
           "checks": "VERIFIED",
           "most_requests": 48,
-          "whole_watch_share": 0.0128,
+          "whole_watch_share": 0.012,
           "requests_allowed": 49,
           "approval": "NONE"
         },
@@ -7043,49 +7043,49 @@
           "key": "S1",
           "name": "Freie Plätze nachbesetzen",
           "time_share": {
-            "mean": 0.3607,
-            "low": 0.3047,
-            "high": 0.4022
+            "mean": 0.3696,
+            "low": 0.3218,
+            "high": 0.4142
           },
           "market_hours": {
-            "mean": 33.65,
-            "low": 28.4,
-            "high": 37.58
+            "mean": 34.47,
+            "low": 30.02,
+            "high": 38.66
           },
           "market_hours_with_trades": {
-            "mean": 10.51,
-            "low": 8.91,
-            "high": 12.18
+            "mean": 10.57,
+            "low": 8.97,
+            "high": 11.86
           },
           "usable_trades": {
-            "mean": 1997.9,
-            "low": 1660,
-            "high": 2538
+            "mean": 2071.5,
+            "low": 1591,
+            "high": 2602
           },
           "new_wallets": {
-            "mean": 872.0,
-            "low": 747,
-            "high": 997
+            "mean": 889.9,
+            "low": 726,
+            "high": 1055
           },
           "signals": {
-            "mean": 321.5,
-            "low": 280,
-            "high": 369
+            "mean": 329.6,
+            "low": 282,
+            "high": 374
           },
           "timely": {
-            "mean": 92.9,
-            "low": 81.8,
-            "high": 105.5
+            "mean": 93.2,
+            "low": 72.0,
+            "high": 110.3
           },
           "decided": {
-            "mean": 90.5,
-            "low": 79.3,
-            "high": 104.9
+            "mean": 91.3,
+            "low": 71.5,
+            "high": 108.1
           },
           "decided_possible": {
-            "mean": 92.9,
-            "low": 81.8,
-            "high": 105.5
+            "mean": 93.2,
+            "low": 72.0,
+            "high": 110.3
           },
           "checkable": {
             "mean": 0,
@@ -7093,9 +7093,9 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 7.71,
-            "low": 0.53,
-            "high": 19.01
+            "mean": 7.47,
+            "low": 0.39,
+            "high": 20.23
           },
           "credits": {
             "mean": 1968,
@@ -7108,25 +7108,25 @@
             "high": 48
           },
           "pause_hours": {
-            "mean": 14.6,
-            "low": 13.61,
-            "high": 15.9
+            "mean": 14.39,
+            "low": 12.94,
+            "high": 15.45
           },
           "at_least_300": {
-            "mean": 14.7,
-            "low": 10,
-            "high": 20
+            "mean": 15.1,
+            "low": 9,
+            "high": 23
           },
           "timely_possible": {
-            "mean": 31.82,
-            "low": 20.6,
-            "high": 43.4
+            "mean": 30.62,
+            "low": 20.74,
+            "high": 43.51
           },
-          "credits_per_decided": 21.75,
-          "timely_possible_per_1000": 16.17,
+          "credits_per_decided": 21.56,
+          "timely_possible_per_1000": 15.56,
           "checks": "NOT_VERIFIED",
           "most_requests": 48,
-          "whole_watch_share": 0.0109,
+          "whole_watch_share": 0.0108,
           "requests_allowed": 49,
           "approval": "NONE"
         },
@@ -7134,49 +7134,49 @@
           "key": "S2",
           "name": "Andere Reservierungsgröße",
           "time_share": {
-            "mean": 0.4714,
-            "low": 0.4119,
-            "high": 0.5277
+            "mean": 0.4253,
+            "low": 0.3629,
+            "high": 0.4801
           },
           "market_hours": {
-            "mean": 44.13,
-            "low": 38.61,
-            "high": 49.37
+            "mean": 39.7,
+            "low": 33.92,
+            "high": 44.82
           },
           "market_hours_with_trades": {
-            "mean": 12.1,
-            "low": 10.33,
-            "high": 14.03
+            "mean": 11.35,
+            "low": 9.1,
+            "high": 13.0
           },
           "usable_trades": {
-            "mean": 1794.8,
-            "low": 1421,
-            "high": 2091
+            "mean": 1948.7,
+            "low": 1574,
+            "high": 2218
           },
           "new_wallets": {
-            "mean": 887.9,
-            "low": 705,
-            "high": 1024
+            "mean": 884.6,
+            "low": 706,
+            "high": 1037
           },
           "signals": {
-            "mean": 377.6,
-            "low": 332,
-            "high": 426
+            "mean": 334.1,
+            "low": 285,
+            "high": 373
           },
           "timely": {
-            "mean": 115.3,
-            "low": 95.7,
-            "high": 134.4
+            "mean": 98.2,
+            "low": 80.8,
+            "high": 114.7
           },
           "decided": {
-            "mean": 114.8,
-            "low": 95.3,
-            "high": 134.0
+            "mean": 96.2,
+            "low": 80.4,
+            "high": 112.1
           },
           "decided_possible": {
-            "mean": 115.3,
-            "low": 95.7,
-            "high": 134.4
+            "mean": 98.2,
+            "low": 80.8,
+            "high": 114.7
           },
           "checkable": {
             "mean": 0,
@@ -7184,40 +7184,40 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 11.46,
-            "low": 1.29,
-            "high": 23.5
+            "mean": 8.41,
+            "low": 0.56,
+            "high": 19.09
           },
           "credits": {
-            "mean": 1991,
-            "low": 1991,
-            "high": 1991
+            "mean": 1995,
+            "low": 1995,
+            "high": 1995
           },
           "requests": {
-            "mean": 181,
-            "low": 181,
-            "high": 181
+            "mean": 95,
+            "low": 95,
+            "high": 95
           },
           "pause_hours": {
-            "mean": 11.97,
-            "low": 10.53,
-            "high": 13.3
+            "mean": 13.39,
+            "low": 12.09,
+            "high": 14.54
           },
           "at_least_300": {
-            "mean": 7.4,
-            "low": 3,
-            "high": 12
+            "mean": 11.2,
+            "low": 6,
+            "high": 15
           },
           "timely_possible": {
-            "mean": 21.73,
-            "low": 15.0,
-            "high": 27.29
+            "mean": 28.35,
+            "low": 20.23,
+            "high": 40.23
           },
-          "credits_per_decided": 17.34,
-          "timely_possible_per_1000": 10.91,
+          "credits_per_decided": 20.75,
+          "timely_possible_per_1000": 14.21,
           "checks": "NOT_VERIFIED",
-          "most_requests": 181,
-          "whole_watch_share": 0.004,
+          "most_requests": 95,
+          "whole_watch_share": 0.0072,
           "requests_allowed": 49,
           "approval": "HIGHER_REQUEST_LIMIT"
         },
@@ -7225,49 +7225,49 @@
           "key": "S3",
           "name": "Budget gleichmäßiger über den Tag",
           "time_share": {
-            "mean": 0.357,
-            "low": 0.2884,
-            "high": 0.4076
+            "mean": 0.3636,
+            "low": 0.306,
+            "high": 0.4231
           },
           "market_hours": {
-            "mean": 33.29,
-            "low": 26.89,
-            "high": 37.99
+            "mean": 33.9,
+            "low": 28.54,
+            "high": 39.41
           },
           "market_hours_with_trades": {
-            "mean": 10.12,
-            "low": 7.59,
+            "mean": 10.14,
+            "low": 8.53,
             "high": 12.08
           },
           "usable_trades": {
-            "mean": 1807.8,
-            "low": 1338,
-            "high": 2142
+            "mean": 1788.5,
+            "low": 1497,
+            "high": 2182
           },
           "new_wallets": {
-            "mean": 811.6,
-            "low": 625,
-            "high": 953
+            "mean": 812.4,
+            "low": 671,
+            "high": 999
           },
           "signals": {
-            "mean": 300.6,
-            "low": 241,
-            "high": 348
+            "mean": 304.2,
+            "low": 237,
+            "high": 351
           },
           "timely": {
-            "mean": 85.9,
-            "low": 66.2,
-            "high": 100.9
+            "mean": 87.2,
+            "low": 67.9,
+            "high": 98.5
           },
           "decided": {
-            "mean": 84.2,
-            "low": 63.7,
-            "high": 100.2
+            "mean": 85.1,
+            "low": 67.1,
+            "high": 98.2
           },
           "decided_possible": {
-            "mean": 85.9,
-            "low": 66.2,
-            "high": 100.9
+            "mean": 87.2,
+            "low": 67.9,
+            "high": 98.5
           },
           "checkable": {
             "mean": 0,
@@ -7275,8 +7275,8 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 7.58,
-            "low": 0.65,
+            "mean": 7.64,
+            "low": 0.18,
             "high": 18.09
           },
           "credits": {
@@ -7290,25 +7290,25 @@
             "high": 48
           },
           "pause_hours": {
-            "mean": 15.19,
-            "low": 13.79,
-            "high": 16.24
+            "mean": 15.05,
+            "low": 13.63,
+            "high": 16.33
           },
           "at_least_300": {
-            "mean": 15.7,
-            "low": 7,
+            "mean": 14.9,
+            "low": 10,
             "high": 23
           },
           "timely_possible": {
-            "mean": 30.76,
-            "low": 19.76,
-            "high": 41.31
+            "mean": 31.39,
+            "low": 21.33,
+            "high": 42.87
           },
-          "credits_per_decided": 23.37,
-          "timely_possible_per_1000": 15.63,
+          "credits_per_decided": 23.14,
+          "timely_possible_per_1000": 15.95,
           "checks": "NOT_VERIFIED",
           "most_requests": 48,
-          "whole_watch_share": 0.0128,
+          "whole_watch_share": 0.012,
           "requests_allowed": 49,
           "approval": "NONE"
         },
@@ -7316,49 +7316,49 @@
           "key": "S4",
           "name": "Marktauswahl und Verlängerung",
           "time_share": {
-            "mean": 0.6374,
-            "low": 0.5563,
-            "high": 0.7016
+            "mean": 0.6711,
+            "low": 0.5716,
+            "high": 0.7815
           },
           "market_hours": {
-            "mean": 58.91,
-            "low": 51.38,
-            "high": 64.74
+            "mean": 62.03,
+            "low": 52.81,
+            "high": 72.15
           },
           "market_hours_with_trades": {
-            "mean": 17.14,
-            "low": 14.46,
-            "high": 19.28
+            "mean": 18.03,
+            "low": 14.81,
+            "high": 20.96
           },
           "usable_trades": {
-            "mean": 1437.1,
-            "low": 942,
-            "high": 2062
+            "mean": 1641.1,
+            "low": 1045,
+            "high": 2379
           },
           "new_wallets": {
-            "mean": 575.5,
-            "low": 462,
-            "high": 649
+            "mean": 618.1,
+            "low": 473,
+            "high": 714
           },
           "signals": {
-            "mean": 395.2,
-            "low": 305,
-            "high": 467
+            "mean": 401.1,
+            "low": 321,
+            "high": 480
           },
           "timely": {
-            "mean": 107.1,
-            "low": 82.5,
-            "high": 135.7
+            "mean": 113.3,
+            "low": 90.1,
+            "high": 138.5
           },
           "decided": {
-            "mean": 107.0,
-            "low": 82.5,
-            "high": 135.5
+            "mean": 113.2,
+            "low": 90.0,
+            "high": 138.2
           },
           "decided_possible": {
-            "mean": 107.1,
-            "low": 82.5,
-            "high": 135.7
+            "mean": 113.3,
+            "low": 90.1,
+            "high": 138.5
           },
           "checkable": {
             "mean": 0,
@@ -7366,9 +7366,9 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 18.36,
-            "low": 2.93,
-            "high": 38.02
+            "mean": 22.02,
+            "low": 7.53,
+            "high": 38.65
           },
           "credits": {
             "mean": 1968,
@@ -7381,25 +7381,25 @@
             "high": 48
           },
           "pause_hours": {
-            "mean": 8.45,
-            "low": 6.82,
-            "high": 10.25
+            "mean": 7.64,
+            "low": 4.34,
+            "high": 9.75
           },
           "at_least_300": {
-            "mean": 17.0,
-            "low": 8,
-            "high": 26
+            "mean": 18.2,
+            "low": 9,
+            "high": 27
           },
           "timely_possible": {
-            "mean": 53.68,
-            "low": 38.93,
-            "high": 68.15
+            "mean": 55.99,
+            "low": 40.52,
+            "high": 71.39
           },
-          "credits_per_decided": 18.39,
-          "timely_possible_per_1000": 27.28,
+          "credits_per_decided": 17.38,
+          "timely_possible_per_1000": 28.45,
           "checks": "NOT_VERIFIED",
           "most_requests": 48,
-          "whole_watch_share": 0.007,
+          "whole_watch_share": 0.0073,
           "requests_allowed": 49,
           "approval": "NONE"
         },
@@ -7407,49 +7407,49 @@
           "key": "S5",
           "name": "Weniger Märkte, länger",
           "time_share": {
-            "mean": 0.2612,
+            "mean": 0.2766,
             "low": 0.2043,
-            "high": 0.3288
+            "high": 0.35
           },
           "market_hours": {
-            "mean": 12.15,
+            "mean": 12.87,
             "low": 9.51,
-            "high": 15.3
+            "high": 16.27
           },
           "market_hours_with_trades": {
-            "mean": 4.08,
-            "low": 2.7,
-            "high": 5.37
+            "mean": 4.31,
+            "low": 2.75,
+            "high": 5.66
           },
           "usable_trades": {
-            "mean": 886.0,
-            "low": 554,
-            "high": 1348
+            "mean": 993.5,
+            "low": 656,
+            "high": 1549
           },
           "new_wallets": {
-            "mean": 367.3,
-            "low": 237,
-            "high": 531
+            "mean": 390.5,
+            "low": 297,
+            "high": 512
           },
           "signals": {
-            "mean": 127.5,
-            "low": 82,
-            "high": 164
+            "mean": 133.6,
+            "low": 92,
+            "high": 170
           },
           "timely": {
-            "mean": 34.8,
-            "low": 22.2,
-            "high": 45.5
+            "mean": 37.7,
+            "low": 26.3,
+            "high": 50.9
           },
           "decided": {
-            "mean": 33.8,
-            "low": 22.0,
-            "high": 45.4
+            "mean": 36.6,
+            "low": 26.0,
+            "high": 50.5
           },
           "decided_possible": {
-            "mean": 34.8,
-            "low": 22.2,
-            "high": 45.5
+            "mean": 37.7,
+            "low": 26.3,
+            "high": 50.9
           },
           "checkable": {
             "mean": 0,
@@ -7457,9 +7457,9 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 2.68,
+            "mean": 3.31,
             "low": 0,
-            "high": 7.33
+            "high": 7.58
           },
           "credits": {
             "mean": 1968,
@@ -7472,25 +7472,25 @@
             "high": 48
           },
           "pause_hours": {
-            "mean": 16.52,
-            "low": 14.68,
-            "high": 17.9
+            "mean": 16.15,
+            "low": 14.37,
+            "high": 17.79
           },
           "at_least_300": {
-            "mean": 7.5,
-            "low": 4,
+            "mean": 7.7,
+            "low": 2,
             "high": 12
           },
           "timely_possible": {
-            "mean": 13.09,
-            "low": 5.0,
-            "high": 22.15
+            "mean": 15.1,
+            "low": 6.0,
+            "high": 24.46
           },
-          "credits_per_decided": 58.14,
-          "timely_possible_per_1000": 6.65,
+          "credits_per_decided": 53.75,
+          "timely_possible_per_1000": 7.67,
           "checks": "NOT_VERIFIED",
           "most_requests": 48,
-          "whole_watch_share": 0.0151,
+          "whole_watch_share": 0.015,
           "requests_allowed": 49,
           "approval": "NONE"
         },
@@ -7498,49 +7498,49 @@
           "key": "S6",
           "name": "Sicherheitsprüfung nach Dringlichkeit",
           "time_share": {
-            "mean": 0.357,
-            "low": 0.2884,
-            "high": 0.4076
+            "mean": 0.3638,
+            "low": 0.306,
+            "high": 0.4231
           },
           "market_hours": {
-            "mean": 33.29,
-            "low": 26.89,
-            "high": 37.99
+            "mean": 33.91,
+            "low": 28.54,
+            "high": 39.41
           },
           "market_hours_with_trades": {
-            "mean": 10.12,
-            "low": 7.59,
+            "mean": 10.15,
+            "low": 8.53,
             "high": 12.08
           },
           "usable_trades": {
-            "mean": 1807.8,
-            "low": 1338,
-            "high": 2142
+            "mean": 1788.5,
+            "low": 1497,
+            "high": 2182
           },
           "new_wallets": {
-            "mean": 811.6,
-            "low": 625,
-            "high": 953
+            "mean": 812.4,
+            "low": 671,
+            "high": 999
           },
           "signals": {
-            "mean": 300.6,
-            "low": 241,
-            "high": 348
+            "mean": 304.3,
+            "low": 237,
+            "high": 351
           },
           "timely": {
-            "mean": 85.9,
-            "low": 66.2,
-            "high": 100.9
+            "mean": 87.2,
+            "low": 67.9,
+            "high": 98.5
           },
           "decided": {
-            "mean": 84.2,
-            "low": 63.7,
-            "high": 100.2
+            "mean": 85.1,
+            "low": 67.1,
+            "high": 98.2
           },
           "decided_possible": {
-            "mean": 85.9,
-            "low": 66.2,
-            "high": 100.9
+            "mean": 87.2,
+            "low": 67.9,
+            "high": 98.5
           },
           "checkable": {
             "mean": 0,
@@ -7548,8 +7548,8 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 7.51,
-            "low": 0.61,
+            "mean": 7.57,
+            "low": 0.18,
             "high": 18.09
           },
           "credits": {
@@ -7563,25 +7563,25 @@
             "high": 48
           },
           "pause_hours": {
-            "mean": 15.19,
-            "low": 13.79,
-            "high": 16.24
+            "mean": 15.04,
+            "low": 13.63,
+            "high": 16.33
           },
           "at_least_300": {
-            "mean": 15.7,
-            "low": 7,
+            "mean": 14.9,
+            "low": 10,
             "high": 23
           },
           "timely_possible": {
-            "mean": 30.76,
-            "low": 19.76,
-            "high": 41.31
+            "mean": 31.41,
+            "low": 21.33,
+            "high": 42.87
           },
-          "credits_per_decided": 23.37,
-          "timely_possible_per_1000": 15.63,
+          "credits_per_decided": 23.13,
+          "timely_possible_per_1000": 15.96,
           "checks": "NOT_VERIFIED",
           "most_requests": 48,
-          "whole_watch_share": 0.0128,
+          "whole_watch_share": 0.012,
           "requests_allowed": 49,
           "approval": "NONE"
         },
@@ -7589,57 +7589,57 @@
           "key": "S7",
           "name": "Schnelle lokale Erkennung",
           "time_share": {
-            "mean": 0.357,
-            "low": 0.2884,
-            "high": 0.4076
+            "mean": 0.3638,
+            "low": 0.306,
+            "high": 0.4231
           },
           "market_hours": {
-            "mean": 33.29,
-            "low": 26.89,
-            "high": 37.99
+            "mean": 33.91,
+            "low": 28.54,
+            "high": 39.41
           },
           "market_hours_with_trades": {
-            "mean": 10.12,
-            "low": 7.59,
+            "mean": 10.15,
+            "low": 8.53,
             "high": 12.08
           },
           "usable_trades": {
-            "mean": 1807.8,
-            "low": 1338,
-            "high": 2142
+            "mean": 1788.5,
+            "low": 1497,
+            "high": 2182
           },
           "new_wallets": {
-            "mean": 811.6,
-            "low": 625,
-            "high": 953
+            "mean": 812.4,
+            "low": 671,
+            "high": 999
           },
           "signals": {
-            "mean": 300.6,
-            "low": 241,
-            "high": 348
+            "mean": 304.3,
+            "low": 237,
+            "high": 351
           },
           "timely": {
-            "mean": 300.6,
-            "low": 241.0,
-            "high": 348.0
+            "mean": 304.3,
+            "low": 237.0,
+            "high": 351.0
           },
           "decided": {
-            "mean": 219.7,
-            "low": 168.0,
-            "high": 267.0
+            "mean": 225.8,
+            "low": 185.0,
+            "high": 262.0
           },
           "decided_possible": {
-            "mean": 219.7,
-            "low": 168.0,
-            "high": 267.0
+            "mean": 225.8,
+            "low": 185.0,
+            "high": 262.0
           },
           "checkable": {
-            "mean": 3.12,
+            "mean": 2.95,
             "low": 0,
             "high": 6.0
           },
           "checkable_possible": {
-            "mean": 3.12,
+            "mean": 2.95,
             "low": 0,
             "high": 6.0
           },
@@ -7654,25 +7654,25 @@
             "high": 48
           },
           "pause_hours": {
-            "mean": 15.19,
-            "low": 13.79,
-            "high": 16.24
+            "mean": 15.04,
+            "low": 13.63,
+            "high": 16.33
           },
           "at_least_300": {
-            "mean": 15.7,
-            "low": 7,
+            "mean": 14.9,
+            "low": 10,
             "high": 23
           },
           "timely_possible": {
-            "mean": 111.15,
-            "low": 68.0,
-            "high": 146.0
+            "mean": 115.75,
+            "low": 76.0,
+            "high": 159.0
           },
-          "credits_per_decided": 8.96,
-          "timely_possible_per_1000": 56.48,
+          "credits_per_decided": 8.71,
+          "timely_possible_per_1000": 58.82,
           "checks": "VERIFIED",
           "most_requests": 48,
-          "whole_watch_share": 0.0128,
+          "whole_watch_share": 0.012,
           "requests_allowed": 49,
           "approval": "NONE"
         },
@@ -7680,49 +7680,49 @@
           "key": "S9",
           "name": "Beste Kombination",
           "time_share": {
-            "mean": 0.7987,
-            "low": 0.7754,
-            "high": 0.8196
+            "mean": 0.798,
+            "low": 0.7593,
+            "high": 0.8334
           },
           "market_hours": {
-            "mean": 55.26,
-            "low": 53.65,
-            "high": 56.67
+            "mean": 55.2,
+            "low": 52.51,
+            "high": 57.63
           },
           "market_hours_with_trades": {
-            "mean": 16.51,
-            "low": 14.95,
-            "high": 17.72
+            "mean": 17.08,
+            "low": 15.84,
+            "high": 18.39
           },
           "usable_trades": {
-            "mean": 1310.2,
-            "low": 1026,
-            "high": 1556
+            "mean": 1397.0,
+            "low": 1083,
+            "high": 1787
           },
           "new_wallets": {
-            "mean": 684.0,
-            "low": 609,
-            "high": 752
+            "mean": 655.9,
+            "low": 599,
+            "high": 694
           },
           "signals": {
-            "mean": 405.9,
-            "low": 335,
-            "high": 470
+            "mean": 424.5,
+            "low": 367,
+            "high": 490
           },
           "timely": {
-            "mean": 405.9,
-            "low": 335.0,
-            "high": 470.0
+            "mean": 424.5,
+            "low": 367.0,
+            "high": 490.0
           },
           "decided": {
-            "mean": 376.6,
-            "low": 314.0,
-            "high": 441.0
+            "mean": 395.8,
+            "low": 343.0,
+            "high": 451.0
           },
           "decided_possible": {
-            "mean": 405.9,
-            "low": 335.0,
-            "high": 470.0
+            "mean": 424.5,
+            "low": 367.0,
+            "high": 490.0
           },
           "checkable": {
             "mean": 0,
@@ -7730,40 +7730,40 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 176.0,
-            "low": 126.0,
-            "high": 221.0
+            "mean": 204.45,
+            "low": 161.0,
+            "high": 245.0
           },
           "credits": {
-            "mean": 1803.0,
-            "low": 1683,
-            "high": 1925
+            "mean": 1908.0,
+            "low": 1722,
+            "high": 1995
           },
           "requests": {
-            "mean": 163.9,
-            "low": 153,
-            "high": 175
+            "mean": 90.8,
+            "low": 82,
+            "high": 95
           },
           "pause_hours": {
-            "mean": 0.25,
+            "mean": 0.86,
             "low": 0.0,
-            "high": 0.61
+            "high": 2.03
           },
           "at_least_300": {
-            "mean": 11.7,
-            "low": 7,
-            "high": 18
+            "mean": 14.9,
+            "low": 8,
+            "high": 22
           },
           "timely_possible": {
-            "mean": 73.65,
-            "low": 44.0,
-            "high": 94.0
+            "mean": 151.15,
+            "low": 109.0,
+            "high": 188.0
           },
-          "credits_per_decided": 4.79,
-          "timely_possible_per_1000": 40.85,
+          "credits_per_decided": 4.82,
+          "timely_possible_per_1000": 79.23,
           "checks": "NOT_VERIFIED",
-          "most_requests": 177,
-          "whole_watch_share": 0.0036,
+          "most_requests": 95,
+          "whole_watch_share": 0.0049,
           "requests_allowed": 49,
           "approval": "HIGHER_REQUEST_LIMIT"
         },
@@ -7771,49 +7771,49 @@
           "key": "S10",
           "name": "Robuste Kombination mit Reserve",
           "time_share": {
-            "mean": 0.6845,
-            "low": 0.6529,
-            "high": 0.7235
+            "mean": 0.6998,
+            "low": 0.656,
+            "high": 0.7325
           },
           "market_hours": {
-            "mean": 47.36,
-            "low": 45.17,
-            "high": 50.03
+            "mean": 48.41,
+            "low": 45.35,
+            "high": 50.68
           },
           "market_hours_with_trades": {
-            "mean": 14.18,
-            "low": 12.8,
-            "high": 15.36
+            "mean": 14.98,
+            "low": 13.54,
+            "high": 16.26
           },
           "usable_trades": {
-            "mean": 1126.3,
-            "low": 886,
-            "high": 1346
+            "mean": 1222.7,
+            "low": 929,
+            "high": 1605
           },
           "new_wallets": {
-            "mean": 584.5,
-            "low": 513,
-            "high": 646
+            "mean": 575.9,
+            "low": 505,
+            "high": 642
           },
           "signals": {
-            "mean": 345.7,
-            "low": 290,
-            "high": 395
+            "mean": 374.4,
+            "low": 324,
+            "high": 425
           },
           "timely": {
-            "mean": 345.7,
-            "low": 290.0,
-            "high": 395.0
+            "mean": 374.4,
+            "low": 324.0,
+            "high": 425.0
           },
           "decided": {
-            "mean": 320.9,
-            "low": 256.0,
-            "high": 374.0
+            "mean": 349.7,
+            "low": 303.0,
+            "high": 390.0
           },
           "decided_possible": {
-            "mean": 345.7,
-            "low": 290.0,
-            "high": 395.0
+            "mean": 374.4,
+            "low": 324.0,
+            "high": 425.0
           },
           "checkable": {
             "mean": 0,
@@ -7821,40 +7821,40 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 149.07,
-            "low": 110.0,
-            "high": 185.0
+            "mean": 180.45,
+            "low": 146.0,
+            "high": 206.0
           },
           "credits": {
-            "mean": 1542.0,
-            "low": 1474,
-            "high": 1628
+            "mean": 1680,
+            "low": 1554,
+            "high": 1764
           },
           "requests": {
-            "mean": 140.2,
-            "low": 134,
-            "high": 148
+            "mean": 80,
+            "low": 74,
+            "high": 84
           },
           "pause_hours": {
-            "mean": 3.63,
-            "low": 2.56,
-            "high": 4.44
+            "mean": 3.73,
+            "low": 2.66,
+            "high": 4.82
           },
           "at_least_300": {
-            "mean": 9.9,
-            "low": 5,
-            "high": 15
+            "mean": 13.1,
+            "low": 7,
+            "high": 19
           },
           "timely_possible": {
-            "mean": 63.17,
-            "low": 39.0,
-            "high": 83.0
+            "mean": 134.88,
+            "low": 97.0,
+            "high": 181.0
           },
-          "credits_per_decided": 4.81,
-          "timely_possible_per_1000": 40.96,
+          "credits_per_decided": 4.8,
+          "timely_possible_per_1000": 80.28,
           "checks": "NOT_VERIFIED",
-          "most_requests": 149,
-          "whole_watch_share": 0.0036,
+          "most_requests": 86,
+          "whole_watch_share": 0.0049,
           "requests_allowed": 49,
           "approval": "HIGHER_REQUEST_LIMIT"
         },
@@ -7862,49 +7862,49 @@
           "key": "S11",
           "name": "Laufende Beobachtungsnachweise",
           "time_share": {
-            "mean": 0.357,
-            "low": 0.2884,
-            "high": 0.4076
+            "mean": 0.3638,
+            "low": 0.306,
+            "high": 0.4231
           },
           "market_hours": {
-            "mean": 33.29,
-            "low": 26.89,
-            "high": 37.99
+            "mean": 33.91,
+            "low": 28.54,
+            "high": 39.41
           },
           "market_hours_with_trades": {
-            "mean": 10.12,
-            "low": 7.59,
+            "mean": 10.15,
+            "low": 8.53,
             "high": 12.08
           },
           "usable_trades": {
-            "mean": 1807.8,
-            "low": 1338,
-            "high": 2142
+            "mean": 1788.5,
+            "low": 1497,
+            "high": 2182
           },
           "new_wallets": {
-            "mean": 811.6,
-            "low": 625,
-            "high": 953
+            "mean": 812.4,
+            "low": 671,
+            "high": 999
           },
           "signals": {
-            "mean": 300.6,
-            "low": 241,
-            "high": 348
+            "mean": 304.3,
+            "low": 237,
+            "high": 351
           },
           "timely": {
-            "mean": 85.9,
-            "low": 66.2,
-            "high": 100.9
+            "mean": 87.2,
+            "low": 67.9,
+            "high": 98.5
           },
           "decided": {
-            "mean": 84.2,
-            "low": 63.7,
-            "high": 100.2
+            "mean": 85.1,
+            "low": 67.1,
+            "high": 98.2
           },
           "decided_possible": {
-            "mean": 84.2,
-            "low": 63.7,
-            "high": 100.2
+            "mean": 85.1,
+            "low": 67.1,
+            "high": 98.2
           },
           "checkable": {
             "mean": 0,
@@ -7927,25 +7927,25 @@
             "high": 48
           },
           "pause_hours": {
-            "mean": 15.19,
-            "low": 13.79,
-            "high": 16.24
+            "mean": 15.04,
+            "low": 13.63,
+            "high": 16.33
           },
           "at_least_300": {
-            "mean": 15.7,
-            "low": 7,
+            "mean": 14.9,
+            "low": 10,
             "high": 23
           },
           "timely_possible": {
-            "mean": 30.76,
-            "low": 19.76,
-            "high": 41.31
+            "mean": 31.41,
+            "low": 21.33,
+            "high": 42.87
           },
-          "credits_per_decided": 23.37,
-          "timely_possible_per_1000": 15.63,
+          "credits_per_decided": 23.13,
+          "timely_possible_per_1000": 15.96,
           "checks": "VERIFIED",
           "most_requests": 48,
-          "whole_watch_share": 0.0128,
+          "whole_watch_share": 0.012,
           "requests_allowed": 49,
           "approval": "NONE"
         },
@@ -7953,57 +7953,57 @@
           "key": "S12",
           "name": "Korrekte Verfügbarkeit, realistischer Einstieg",
           "time_share": {
-            "mean": 0.357,
-            "low": 0.2884,
-            "high": 0.4076
+            "mean": 0.3638,
+            "low": 0.306,
+            "high": 0.4231
           },
           "market_hours": {
-            "mean": 33.29,
-            "low": 26.89,
-            "high": 37.99
+            "mean": 33.91,
+            "low": 28.54,
+            "high": 39.41
           },
           "market_hours_with_trades": {
-            "mean": 10.12,
-            "low": 7.59,
+            "mean": 10.15,
+            "low": 8.53,
             "high": 12.08
           },
           "usable_trades": {
-            "mean": 1807.8,
-            "low": 1338,
-            "high": 2142
+            "mean": 1788.5,
+            "low": 1497,
+            "high": 2182
           },
           "new_wallets": {
-            "mean": 811.6,
-            "low": 625,
-            "high": 953
+            "mean": 812.4,
+            "low": 671,
+            "high": 999
           },
           "signals": {
-            "mean": 300.6,
-            "low": 241,
-            "high": 348
+            "mean": 304.3,
+            "low": 237,
+            "high": 351
           },
           "timely": {
-            "mean": 300.6,
-            "low": 241.0,
-            "high": 348.0
+            "mean": 304.3,
+            "low": 237.0,
+            "high": 351.0
           },
           "decided": {
-            "mean": 219.7,
-            "low": 168.0,
-            "high": 267.0
+            "mean": 225.8,
+            "low": 185.0,
+            "high": 262.0
           },
           "decided_possible": {
-            "mean": 219.7,
-            "low": 168.0,
-            "high": 267.0
+            "mean": 225.8,
+            "low": 185.0,
+            "high": 262.0
           },
           "checkable": {
-            "mean": 3.12,
+            "mean": 2.95,
             "low": 0,
             "high": 6.0
           },
           "checkable_possible": {
-            "mean": 3.12,
+            "mean": 2.95,
             "low": 0,
             "high": 6.0
           },
@@ -8018,25 +8018,25 @@
             "high": 48
           },
           "pause_hours": {
-            "mean": 15.19,
-            "low": 13.79,
-            "high": 16.24
+            "mean": 15.04,
+            "low": 13.63,
+            "high": 16.33
           },
           "at_least_300": {
-            "mean": 15.7,
-            "low": 7,
+            "mean": 14.9,
+            "low": 10,
             "high": 23
           },
           "timely_possible": {
-            "mean": 111.15,
-            "low": 68.0,
-            "high": 146.0
+            "mean": 115.75,
+            "low": 76.0,
+            "high": 159.0
           },
-          "credits_per_decided": 8.96,
-          "timely_possible_per_1000": 56.48,
+          "credits_per_decided": 8.71,
+          "timely_possible_per_1000": 58.82,
           "checks": "VERIFIED",
           "most_requests": 48,
-          "whole_watch_share": 0.0128,
+          "whole_watch_share": 0.012,
           "requests_allowed": 49,
           "approval": "NONE"
         },
@@ -8044,49 +8044,49 @@
           "key": "S13",
           "name": "Gesamtkonfiguration, Kandidat für einen Versuch",
           "time_share": {
-            "mean": 0.7987,
-            "low": 0.7754,
-            "high": 0.8196
+            "mean": 0.798,
+            "low": 0.7593,
+            "high": 0.8334
           },
           "market_hours": {
-            "mean": 55.26,
-            "low": 53.65,
-            "high": 56.67
+            "mean": 55.2,
+            "low": 52.51,
+            "high": 57.63
           },
           "market_hours_with_trades": {
-            "mean": 16.51,
-            "low": 14.95,
-            "high": 17.72
+            "mean": 17.08,
+            "low": 15.84,
+            "high": 18.39
           },
           "usable_trades": {
-            "mean": 1310.2,
-            "low": 1026,
-            "high": 1556
+            "mean": 1397.0,
+            "low": 1083,
+            "high": 1787
           },
           "new_wallets": {
-            "mean": 684.0,
-            "low": 609,
-            "high": 752
+            "mean": 655.9,
+            "low": 599,
+            "high": 694
           },
           "signals": {
-            "mean": 405.9,
-            "low": 335,
-            "high": 470
+            "mean": 424.5,
+            "low": 367,
+            "high": 490
           },
           "timely": {
-            "mean": 405.9,
-            "low": 335.0,
-            "high": 470.0
+            "mean": 424.5,
+            "low": 367.0,
+            "high": 490.0
           },
           "decided": {
-            "mean": 376.6,
-            "low": 314.0,
-            "high": 441.0
+            "mean": 395.8,
+            "low": 343.0,
+            "high": 451.0
           },
           "decided_possible": {
-            "mean": 405.9,
-            "low": 335.0,
-            "high": 470.0
+            "mean": 424.5,
+            "low": 367.0,
+            "high": 490.0
           },
           "checkable": {
             "mean": 0,
@@ -8094,40 +8094,40 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 176.0,
-            "low": 126.0,
-            "high": 221.0
+            "mean": 204.45,
+            "low": 161.0,
+            "high": 245.0
           },
           "credits": {
-            "mean": 1803.0,
-            "low": 1683,
-            "high": 1925
+            "mean": 1908.0,
+            "low": 1722,
+            "high": 1995
           },
           "requests": {
-            "mean": 163.9,
-            "low": 153,
-            "high": 175
+            "mean": 90.8,
+            "low": 82,
+            "high": 95
           },
           "pause_hours": {
-            "mean": 0.25,
+            "mean": 0.86,
             "low": 0.0,
-            "high": 0.61
+            "high": 2.03
           },
           "at_least_300": {
-            "mean": 11.7,
-            "low": 7,
-            "high": 18
+            "mean": 14.9,
+            "low": 8,
+            "high": 22
           },
           "timely_possible": {
-            "mean": 73.65,
-            "low": 44.0,
-            "high": 94.0
+            "mean": 151.15,
+            "low": 109.0,
+            "high": 188.0
           },
-          "credits_per_decided": 4.79,
-          "timely_possible_per_1000": 40.85,
+          "credits_per_decided": 4.82,
+          "timely_possible_per_1000": 79.23,
           "checks": "NOT_VERIFIED",
-          "most_requests": 177,
-          "whole_watch_share": 0.0036,
+          "most_requests": 95,
+          "whole_watch_share": 0.0049,
           "requests_allowed": 49,
           "approval": "HIGHER_REQUEST_LIMIT"
         },
@@ -8135,49 +8135,49 @@
           "key": "S13@49",
           "name": "Gesamtkonfiguration mit den freigegebenen Anfragen",
           "time_share": {
-            "mean": 0.242,
-            "low": 0.1927,
-            "high": 0.291
+            "mean": 0.4354,
+            "low": 0.3688,
+            "high": 0.4785
           },
           "market_hours": {
-            "mean": 16.74,
-            "low": 13.27,
-            "high": 20.16
+            "mean": 30.11,
+            "low": 25.52,
+            "high": 33.12
           },
           "market_hours_with_trades": {
-            "mean": 5.01,
-            "low": 3.68,
-            "high": 6.37
+            "mean": 9.33,
+            "low": 7.83,
+            "high": 10.81
           },
           "usable_trades": {
-            "mean": 392.5,
-            "low": 253,
-            "high": 532
+            "mean": 799.2,
+            "low": 523,
+            "high": 1126
           },
           "new_wallets": {
-            "mean": 202.6,
-            "low": 161,
-            "high": 241
+            "mean": 365.4,
+            "low": 288,
+            "high": 424
           },
           "signals": {
-            "mean": 120.6,
-            "low": 95,
-            "high": 144
+            "mean": 230.0,
+            "low": 192,
+            "high": 268
           },
           "timely": {
-            "mean": 120.6,
-            "low": 95.0,
-            "high": 144.0
+            "mean": 230.0,
+            "low": 192.0,
+            "high": 268.0
           },
           "decided": {
-            "mean": 111.0,
-            "low": 84.0,
-            "high": 134.0
+            "mean": 213.9,
+            "low": 179.0,
+            "high": 250.0
           },
           "decided_possible": {
-            "mean": 120.6,
-            "low": 95.0,
-            "high": 144.0
+            "mean": 230.0,
+            "low": 192.0,
+            "high": 268.0
           },
           "checkable": {
             "mean": 0,
@@ -8185,14 +8185,14 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 51.6,
-            "low": 30.0,
-            "high": 66.0
+            "mean": 108.9,
+            "low": 82.0,
+            "high": 136.0
           },
           "credits": {
-            "mean": 539,
-            "low": 539,
-            "high": 539
+            "mean": 1029,
+            "low": 1029,
+            "high": 1029
           },
           "requests": {
             "mean": 49,
@@ -8200,25 +8200,25 @@
             "high": 49
           },
           "pause_hours": {
-            "mean": 16.82,
-            "low": 15.55,
-            "high": 18.03
+            "mean": 11.36,
+            "low": 9.97,
+            "high": 12.72
           },
           "at_least_300": {
-            "mean": 3.7,
-            "low": 1,
-            "high": 6
+            "mean": 8.6,
+            "low": 4,
+            "high": 14
           },
           "timely_possible": {
-            "mean": 22.27,
-            "low": 8.0,
-            "high": 35.0
+            "mean": 82.88,
+            "low": 62.0,
+            "high": 112.0
           },
-          "credits_per_decided": 4.85,
-          "timely_possible_per_1000": 41.33,
+          "credits_per_decided": 4.81,
+          "timely_possible_per_1000": 80.54,
           "checks": "NOT_VERIFIED",
           "most_requests": 49,
-          "whole_watch_share": 0.0038,
+          "whole_watch_share": 0.005,
           "requests_allowed": 49,
           "approval": "NONE"
         },
@@ -8226,49 +8226,49 @@
           "key": "goal:TRADES@49",
           "name": "frühere Regel mit den freigegebenen Anfragen",
           "time_share": {
-            "mean": 0.1767,
-            "low": 0.1437,
-            "high": 0.2164
+            "mean": 0.2651,
+            "low": 0.2218,
+            "high": 0.322
           },
           "market_hours": {
-            "mean": 8.21,
-            "low": 6.65,
-            "high": 10.08
+            "mean": 24.61,
+            "low": 20.63,
+            "high": 29.92
           },
           "market_hours_with_trades": {
-            "mean": 3.29,
-            "low": 2.19,
-            "high": 4.39
+            "mean": 8.3,
+            "low": 7.18,
+            "high": 9.95
           },
           "usable_trades": {
-            "mean": 501.9,
-            "low": 353,
-            "high": 727
+            "mean": 1082.9,
+            "low": 891,
+            "high": 1375
           },
           "new_wallets": {
-            "mean": 247.8,
-            "low": 174,
-            "high": 349
+            "mean": 550.5,
+            "low": 412,
+            "high": 693
           },
           "signals": {
-            "mean": 105.5,
-            "low": 69,
-            "high": 136
+            "mean": 218.7,
+            "low": 187,
+            "high": 252
           },
           "timely": {
-            "mean": 105.5,
-            "low": 69.0,
-            "high": 136.0
+            "mean": 218.7,
+            "low": 187.0,
+            "high": 252.0
           },
           "decided": {
-            "mean": 86.0,
-            "low": 52.0,
-            "high": 107.0
+            "mean": 183.8,
+            "low": 151.0,
+            "high": 216.0
           },
           "decided_possible": {
-            "mean": 105.5,
-            "low": 69.0,
-            "high": 136.0
+            "mean": 218.7,
+            "low": 187.0,
+            "high": 252.0
           },
           "checkable": {
             "mean": 0,
@@ -8276,14 +8276,14 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 38.4,
-            "low": 16.0,
-            "high": 47.0
+            "mean": 94.65,
+            "low": 61.0,
+            "high": 113.0
           },
           "credits": {
-            "mean": 539,
-            "low": 539,
-            "high": 539
+            "mean": 1029,
+            "low": 1029,
+            "high": 1029
           },
           "requests": {
             "mean": 49,
@@ -8291,25 +8291,25 @@
             "high": 49
           },
           "pause_hours": {
-            "mean": 17.34,
-            "low": 15.54,
-            "high": 18.07
+            "mean": 17.03,
+            "low": 15.0,
+            "high": 17.76
           },
           "at_least_300": {
-            "mean": 3.5,
-            "low": 0,
-            "high": 8
+            "mean": 6.3,
+            "low": 3,
+            "high": 10
           },
           "timely_possible": {
-            "mean": 19.65,
-            "low": 5.0,
-            "high": 28.0
+            "mean": 81.7,
+            "low": 47.0,
+            "high": 110.0
           },
-          "credits_per_decided": 6.26,
-          "timely_possible_per_1000": 36.46,
+          "credits_per_decided": 5.6,
+          "timely_possible_per_1000": 79.4,
           "checks": "NOT_VERIFIED",
           "most_requests": 49,
-          "whole_watch_share": 0.0053,
+          "whole_watch_share": 0.0058,
           "requests_allowed": 49,
           "approval": "NONE"
         },
@@ -8317,49 +8317,49 @@
           "key": "PLAN@49",
           "name": "festgeschriebene Regel der unabhängigen Prüfung",
           "time_share": {
-            "mean": 0.2287,
-            "low": 0.1826,
-            "high": 0.2676
+            "mean": 0.2306,
+            "low": 0.1765,
+            "high": 0.2728
           },
           "market_hours": {
-            "mean": 15.87,
-            "low": 12.66,
-            "high": 18.63
+            "mean": 16.0,
+            "low": 12.16,
+            "high": 19.0
           },
           "market_hours_with_trades": {
-            "mean": 4.7,
-            "low": 3.22,
-            "high": 5.72
+            "mean": 4.67,
+            "low": 3.21,
+            "high": 5.76
           },
           "usable_trades": {
-            "mean": 385.1,
-            "low": 249,
-            "high": 551
+            "mean": 384.4,
+            "low": 256,
+            "high": 502
           },
           "new_wallets": {
-            "mean": 201.6,
+            "mean": 199.6,
             "low": 145,
             "high": 243
           },
           "signals": {
-            "mean": 117.5,
-            "low": 86,
-            "high": 149
+            "mean": 121.3,
+            "low": 96,
+            "high": 140
           },
           "timely": {
-            "mean": 117.5,
-            "low": 86.0,
-            "high": 149.0
+            "mean": 121.3,
+            "low": 96.0,
+            "high": 140.0
           },
           "decided": {
-            "mean": 108.7,
-            "low": 78.0,
-            "high": 137.0
+            "mean": 112.5,
+            "low": 90.0,
+            "high": 130.0
           },
           "decided_possible": {
-            "mean": 117.5,
-            "low": 86.0,
-            "high": 149.0
+            "mean": 121.3,
+            "low": 96.0,
+            "high": 140.0
           },
           "checkable": {
             "mean": 0,
@@ -8367,8 +8367,8 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 51.48,
-            "low": 28.0,
+            "mean": 54.55,
+            "low": 36.0,
             "high": 71.0
           },
           "credits": {
@@ -8382,25 +8382,25 @@
             "high": 49
           },
           "pause_hours": {
-            "mean": 16.99,
-            "low": 15.81,
-            "high": 18.12
+            "mean": 16.9,
+            "low": 15.62,
+            "high": 18.07
           },
           "at_least_300": {
-            "mean": 11.5,
+            "mean": 11.6,
             "low": 4,
-            "high": 18
+            "high": 19
           },
           "timely_possible": {
-            "mean": 22.43,
-            "low": 8.0,
-            "high": 39.0
+            "mean": 22.45,
+            "low": 11.0,
+            "high": 35.0
           },
-          "credits_per_decided": 4.96,
-          "timely_possible_per_1000": 41.6,
+          "credits_per_decided": 4.79,
+          "timely_possible_per_1000": 41.65,
           "checks": "NOT_VERIFIED",
           "most_requests": 49,
-          "whole_watch_share": 0.004,
+          "whole_watch_share": 0.0036,
           "requests_allowed": 49,
           "approval": "NONE"
         }
@@ -10831,6 +10831,36 @@
           }
         }
       ],
+      "since_service": {
+        "from": "2026-12-29T15:00:28.547952+00:00",
+        "before": 656,
+        "rows": [
+          {
+            "strategy": "A",
+            "cases": 109,
+            "in_time_running": 7,
+            "in_time_fast": 109
+          },
+          {
+            "strategy": "B",
+            "cases": 58,
+            "in_time_running": 1,
+            "in_time_fast": 58
+          },
+          {
+            "strategy": "C",
+            "cases": 24,
+            "in_time_running": 1,
+            "in_time_fast": 24
+          },
+          {
+            "strategy": "D",
+            "cases": 64,
+            "in_time_running": 64,
+            "in_time_fast": 64
+          }
+        ]
+      },
       "decisions": {
         "state": "MEASURED",
         "rows": [
@@ -11134,6 +11164,7 @@
         "OPERATED": {
           "signals": 1185,
           "ways": {
+            "RUNNING_SERVICE": "laufender Signaldienst, seit dessen Start gegeben",
             "FASTER_PROCESSING": "schnellere Verarbeitung",
             "EXISTING_DATA": "vorhandene Daten und Abfragen, andere Reihenfolge",
             "BETTER_OBSERVATION": "bessere Marktbeobachtung, möglicherweise",
@@ -11193,20 +11224,20 @@
               }
             },
             {
-              "obstacle": "PROCESSING",
-              "name": "rechtzeitig empfangen, zu spät verarbeitet",
-              "way": "FASTER_PROCESSING",
-              "affected": 876,
+              "obstacle": "BEFORE_SERVICE",
+              "name": "vor dem Start des Signaldienstes empfangen",
+              "way": "RUNNING_SERVICE",
+              "affected": 698,
               "alone": 0,
-              "with_others": 876,
+              "with_others": 698,
               "by_strategy": {
-                "A": 408,
-                "B": 211,
-                "C": 98,
+                "A": 305,
+                "B": 157,
+                "C": 77,
                 "D": 159
               },
               "if_removed": {
-                "fully_checkable": 5,
+                "fully_checkable": 4,
                 "without_a_refusal": 0
               }
             },
@@ -11318,6 +11349,23 @@
                 "B": 68,
                 "C": 14,
                 "D": 80
+              }
+            },
+            {
+              "obstacle": "PROCESSING",
+              "name": "rechtzeitig empfangen, zu spät verarbeitet",
+              "way": "FASTER_PROCESSING",
+              "affected": 178,
+              "alone": 0,
+              "with_others": 178,
+              "by_strategy": {
+                "A": 103,
+                "B": 54,
+                "C": 21
+              },
+              "if_removed": {
+                "fully_checkable": 1,
+                "without_a_refusal": 0
               }
             },
             {
@@ -11442,8 +11490,12 @@
           ],
           "without_any": 0,
           "if_improved": {
+            "RUNNING_SERVICE": {
+              "fully_checkable": 4,
+              "without_a_refusal": 0
+            },
             "FASTER_PROCESSING": {
-              "fully_checkable": 5,
+              "fully_checkable": 1,
               "without_a_refusal": 0
             },
             "EXISTING_DATA": {
@@ -11476,6 +11528,7 @@
         "FAST": {
           "signals": 1061,
           "ways": {
+            "RUNNING_SERVICE": "laufender Signaldienst, seit dessen Start gegeben",
             "FASTER_PROCESSING": "schnellere Verarbeitung",
             "EXISTING_DATA": "vorhandene Daten und Abfragen, andere Reihenfolge",
             "BETTER_OBSERVATION": "bessere Marktbeobachtung, möglicherweise",
@@ -11719,6 +11772,10 @@
           ],
           "without_any": 0,
           "if_improved": {
+            "RUNNING_SERVICE": {
+              "fully_checkable": 0,
+              "without_a_refusal": 0
+            },
             "FASTER_PROCESSING": {
               "fully_checkable": 0,
               "without_a_refusal": 0
@@ -11809,8 +11866,8 @@
         "looked_until": "2026-12-30T10:00:49.729914+00:00",
         "needs_its_own_recording": true,
         "explored": {
-          "usable_trades_per_1000": 714.47,
-          "usable_trades_per_1000_s0": 918.58
+          "usable_trades_per_1000": 713.13,
+          "usable_trades_per_1000_s0": 908.79
         }
       }
     },
