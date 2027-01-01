@@ -127,6 +127,10 @@ FLUSH_TRADES: Final = 200
 TICK_SECONDS: Final = 1.0
 TRADING_SECONDS: Final = 60  # a market with a trade this recent is running
 CLOCK_LEAP_SECONDS: Final = 1.0  # more than this between two frames is no adjustment
+# Only with proofs. Who waited this long for a frame had read all others before it; and a frame
+# that came within `PROMPT` of such a moment is as good as new: `watchproof.ARRIVAL` covers it.
+WAITED_SECONDS: Final = 0.05
+PROMPT_SECONDS: Final = 1.0
 EXTEND_MARGIN_BYTES: Final = 16_000  # room for one more usual frame while credits are asked for
 BUDGET_RECHECK_SECONDS: Final = 300.0  # the ledger refused a connection: look again
 IDLE_RECHECK_SECONDS: Final = 60.0  # no market ready to watch
@@ -942,6 +946,10 @@ class TradeWatcher:
         self.request_id = 100
         self.watches_before: dict[str, int] = {}
         self.last_frame_at: datetime | None = None
+        # With proofs: up to when everything that had arrived was read, by this clock and by
+        # `monotonic`, and how far the frames read since then may speak.
+        self._drained: tuple[datetime, float] | None = None
+        self.proven_at: datetime | None = None
         self.byte_limit = session_bytes
         # When the last connection ended, if a market was trading then.
         self.running_at: datetime | None = None
@@ -1016,7 +1024,7 @@ class TradeWatcher:
             await self.proofs.note(
                 list(self.watches.values()),
                 source_key=self.source.source_key,
-                last_frame_at=self.last_frame_at,
+                last_frame_at=self.proven_at,
                 now=now,
                 traded=traded,
                 fixture=self.fixture,
@@ -1033,8 +1041,21 @@ class TradeWatcher:
             if watch.confirmed_at is not None and mint in (None, watch.mint):
                 watch.blind_at = min(watch.blind_at or moment, moment)
 
-    def _check_clock(self, now: datetime) -> None:
-        """A clock that was put forward would prove time that has not been yet."""
+    def _arrived(self, now: datetime, asked: float, *, frame: bool) -> None:
+        """A frame is stamped when it is read. One that was there at once may have waited in
+        the queue while this loop did something else, and others may wait behind it: all that
+        is known is that it came after the queue was last found empty."""
+        tick = self.monotonic()
+        if self._drained is None or tick - asked >= WAITED_SECONDS:
+            self._drained = (now, tick)
+        if frame:
+            empty, then = self._drained
+            reach = now if tick - then <= PROMPT_SECONDS else empty
+            self.proven_at = reach if self.proven_at is None else max(self.proven_at, reach)
+
+    def _check_clock(self, now: datetime, ending: Watch | None = None) -> None:
+        """A clock that was put forward would prove time that has not been yet. `ending`: a
+        watch that is no longer among the running ones, and not written down yet."""
         if self.proofs is None:
             return
         tick = self.monotonic()
@@ -1044,6 +1065,8 @@ class TradeWatcher:
                 self.clock_leapt = True
                 self.status.errors["CLOCK_LEAPT"] += 1
                 self._lose(min(before, now))
+                if ending is not None:
+                    ending.blind_at = min(ending.blind_at or now, before, now)
         self._pace = (now, tick)
 
     async def _more_credits(self) -> Any | None:
@@ -1202,14 +1225,16 @@ class TradeWatcher:
         await end_watch(self.sessions, watch, end, now)
         # Where proofs are written this row is one: what was done before it took its time.
         began = 0.0 if self.proofs is None else self.monotonic()
-        now = now if self.proofs is None else self.clock()
+        if self.proofs is not None:
+            now = self.clock()
+            self._check_clock(now, watch)
         try:
             stored = await record_watch(
                 self.sessions,
                 watch,
                 end,
                 source_key=self.source.source_key,
-                last_frame_at=self.last_frame_at,
+                last_frame_at=self.last_frame_at if self.proofs is None else self.proven_at,
                 now=now,
                 fixture=self.fixture,
             )
@@ -1255,7 +1280,7 @@ class TradeWatcher:
         counted = received = 0
         further: list[Any] = []
         self.messages = 0
-        self.last_frame_at = None
+        self.last_frame_at = self.proven_at = self._drained = None
         outcome = "ENDED"
         connection: WsConnectionLike | None = None
         try:
@@ -1285,6 +1310,7 @@ class TradeWatcher:
             self.byte_limit = byte_limit
             await self._start_watches(connection, self.clock())
             while not self.stop.is_set():
+                asked = 0.0 if self.proofs is None else self.monotonic()
                 try:
                     frame = await asyncio.wait_for(connection.recv(), TICK_SECONDS)
                 except TimeoutError:
@@ -1294,6 +1320,8 @@ class TradeWatcher:
                         self.status.session_bytes = received
                 now = self.clock()
                 self._check_clock(now)
+                if self.proofs is not None:
+                    self._arrived(now, asked, frame=frame is not None)
                 if frame is not None:
                     last_frame = self.monotonic()
                     self.last_frame_at = now

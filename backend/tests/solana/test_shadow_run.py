@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import time
+from collections import deque
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -999,6 +1000,12 @@ async def test_every_read_ends_and_is_measured_also_one_that_fails(rig: Rig) -> 
     run.feed.source = good
     polls = run.status()["milliseconds"]["poll"]
     assert (polls["count"], polls["failed"]) == (40, 20) and polls["p95"] >= 20
+    # So many within seconds are an outage, and early in a run a large share of all reads.
+    assert await run.beat() is None
+    begun, *rest = run.feed.recent
+    bad = next(x for x in rest if x[1])
+    long = run.guards.waiting_seconds
+    run.feed.recent = deque([(begun[0] - long, *bad[1:]), *rest])
     assert await run.beat() == "GUARD:READS_FAIL"  # though none failed twice in a row
     run.feed.recent.clear()
     assert await run.beat() is None
@@ -1239,6 +1246,7 @@ async def test_a_signal_at_the_edge_is_dated_the_same_way_on_both_sides(
     async with rig.store.begin() as session:
         await session.execute(
             update(q.signals).values(
+                signal_at=edge - timedelta(seconds=2),
                 received_at=edge - timedelta(seconds=1),
                 candidate={
                     **own.candidate,
@@ -1333,3 +1341,100 @@ async def test_every_refusal_has_its_name(rig: Rig, tmp_path: Path) -> None:
             await shadow.create(await session.connection(), now=rig.now, check=_no_check)
     with pytest.raises(shadow.ShadowRefused, match="SCHEMA_VERSION"):
         await rig.run().start()
+
+
+async def test_what_a_start_left_out_is_kept_though_it_broke_off(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mark that leaves it out is stored at once. So is that it does."""
+    first = rig.run()
+    await first.start()
+    await work(first)
+    await first.finish("STOPPED", "ASKED")
+    rig.now += timedelta(days=2)
+    await reading(rig, rig.now - timedelta(days=1))
+
+    async def fails(*_: Any) -> None:
+        raise ConnectionError
+
+    second = rig.run()
+    with monkeypatch.context() as patch:
+        patch.setattr(shadow.Sink, "end_overdue", fails)
+        with pytest.raises(ConnectionError):
+            await second.start()
+    rig.now += timedelta(seconds=70)
+    third = rig.run()
+    await third.start()
+    assert second.skipped is not None
+    told = {r.run_id: r.status.get("skipped") for r in await rows(rig, q.runs)}
+    assert told[second.run_id] == [x.isoformat() for x in second.skipped]
+
+
+async def test_a_signal_in_imported_history_is_no_find(rig: Rig) -> None:
+    """One live reading makes the run go through the market, and through what was imported."""
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    async with rig.source.begin() as session:
+        await session.execute(update(t.trades).values(known_at=rig.now, imported_at=rig.now))
+    await moved(rig, -timedelta(hours=5))
+    await reading(rig, rig.now)
+    await work(run)
+    assert len(await rows(rig, q.signals)) == 1
+    told = await closed(rig, run)
+    assert (told["signals"]["imported_history"], told["signals"]["found"]) == (1, 0)
+    assert told["signals"]["never_decided"] == told["seconds"]["receipt_to_confirmed"]["n"] == 0
+
+
+@pytest.mark.parametrize("minutes", [5, 20, 70])
+async def test_the_same_key_is_the_same_signal_whatever_dates_it(
+    rig: Rig, tmp_path: Path, minutes: int
+) -> None:
+    """An older trade imported later moves the date of the operation, not the signal."""
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    await work(run)
+    (own,) = await rows(rig, q.signals)
+    await closed(rig, run)
+    o = shadow.operation.signals
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'same.db'}",
+        execution_options={"schema_translate_map": {o.schema: None}},
+    )
+    at = utc(own.signal_at) + timedelta(minutes=minutes)
+    async with engine.begin() as connection:
+        await connection.run_sync(lambda c: o.create(c))
+        await connection.execute(
+            insert(o).values(
+                key=own.key, strategy="D", variant="x", rules_version="x", mint=own.mint,
+                venue="x", signal_at=own.signal_at, episode="x", trigger="x", available_at=at,
+                document={}, is_fixture=False, recorded_at=at,
+            )
+        )  # fmt: skip
+    told = (
+        await shadow.evaluate(rig.store, rig.source, async_sessionmaker(engine), run.run_id, 1)
+    )["reference"]
+    await engine.dispose()
+    assert (told["in_both"], told["only_shadow"], told["only_reference"]) == (1, 0, 0)
+    assert (told["signals"], told["imported_history"]) == (1, 0)
+
+
+async def test_a_store_that_is_away_switches_no_guard_off(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    free = [500.0]
+    run = rig.run(room=lambda: places(free[0]))
+    detector = await run.start()
+
+    async def started() -> detect.Detector:
+        return detector
+
+    async def away(*_: Any) -> None:
+        free[0] = 1.0  # what fills the disk is often what stops the store
+        raise ConnectionError
+
+    monkeypatch.setattr(run, "start", started)
+    monkeypatch.setattr(run, "_events", away)
+    ended = await asyncio.wait_for(run.go(asyncio.Event(), beat_seconds=0.01), 20)
+    assert ended.startswith("ENDED_BY_GUARD:GUARD:FREE_DISK")

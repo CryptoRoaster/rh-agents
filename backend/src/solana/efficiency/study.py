@@ -392,7 +392,7 @@ def compare(
                     # A trade in the second of the entry leaves the price open: no sample.
                     if found.order_open:
                         continue
-                    if allowed and entered:
+                    if allowed and entered and not found.exit_open:
                         entered_[basis, strategy, delay][s.key] = found
                     if found.certain and found.position is not None and allowed:
                         kept.setdefault((basis, strategy, delay), {})[s.key] = found.position

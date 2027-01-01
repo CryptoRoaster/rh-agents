@@ -512,8 +512,9 @@ export interface MethodReport {
     before: number;
     rows: {
       strategy: StrategyId;
-      cases: number;
+      signals: number | null;
       in_time_running: number;
+      in_time_running_open: number | null;
       in_time_fast: number;
     }[];
   } | null;
@@ -693,7 +694,12 @@ export interface Efficiency {
     at: string;
     evaluation: { from: string; until: string };
     optimism: number;
-    targets: { share: number; state: string; by: string[] }[];
+    targets: {
+      share: number;
+      state: string;
+      by: string[]; // on the weakest of the simulated days
+      by_the_mean_only?: string[];
+    }[];
     limits: string[];
     // Per half of the recording: the model of today's rule against what was measured.
     validation?: Record<

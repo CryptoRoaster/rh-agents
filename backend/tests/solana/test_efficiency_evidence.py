@@ -213,6 +213,8 @@ def test_a_reader_sees_when_and_whether_an_entry_was_possible(
 ) -> None:
     found = way(*moments, safety=safety_)
     assert [x["key"] for x in found["labels"]] == labels
+    if "IN_TIME" in labels:  # nobody looked for a price: it is not said to be missing
+        assert found["class_text"] == timing.PRICE_UNCHECKED
     assert found["reachable"] == reachable and found["visible_at"] is None
     assert found["reasons"]  # an unknown price is a reason, too
     assert found["earliest_entry_at"] == found["stored_by"] + timedelta(seconds=30)

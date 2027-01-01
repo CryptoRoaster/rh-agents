@@ -221,7 +221,7 @@ def decode_notification(
             rejects.append((event.index, "TRADE_DECODE_FAILED"))
     return LineResult(
         kind, trades=tuple(found), rejects=tuple(rejects),
-        incomplete=bool(extraction.flags),
+        incomplete=bool(extraction.flags) or not tx.log_is_whole(envelope.logs),
     )  # fmt: skip
 
 

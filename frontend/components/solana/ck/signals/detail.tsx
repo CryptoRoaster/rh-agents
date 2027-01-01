@@ -349,7 +349,9 @@ function TimingCard({
       <Row label={`Modellierter Einstieg (Empfang + ${timing.delay} s)`}>
         {exact(timing.modelled_entry_at)}
       </Row>
-      <Row label={`Frühester Einstieg (Speicherung + ${timing.delay} s)`}>
+      <Row
+        label={`Frühester belegter Einstieg (Speicherung + ${timing.delay} s)`}
+      >
         {exact(timing.earliest_entry_at)}
       </Row>
       <Row label="Einordnung">{timing.class_text ?? "nicht angegeben"}</Row>

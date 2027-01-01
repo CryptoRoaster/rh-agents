@@ -792,3 +792,11 @@ def test_the_hub_package_neither_writes_nor_calls_out():
     for word in ("insert", "update", "delete", "httpx", "websockets", "subprocess", "aiohttp"):
         assert not re.search(rf"\b{word}\b", imported), word
     assert not re.search(r"\.begin\(|\.commit\(|\bpost\(|write_text", source)
+
+
+async def test_each_span_of_the_efficiency_has_an_answer_of_its_own(pair: Pair) -> None:  # noqa: F811
+    """They are kept for two minutes: the one asked for first must not answer the other."""
+    await ready(pair)
+    async with client(pair) as http:
+        for hours in (24, 168, 24):
+            assert (await get(http, f"/efficiency?hours={hours}"))["hours"] == hours

@@ -595,6 +595,61 @@ describe("Effizienz", () => {
     expect(box.textContent).toContain("8 zeitlich unsicher");
   });
 
+  it("verwechselt empfangen, rechtzeitig und unsicher nicht", async () => {
+    const own = data.efficiency as unknown as { signals: { rows: Json[] } };
+    Object.assign(own.signals.rows[0], {
+      live: 119,
+      in_time: 7,
+      in_time_open: 8,
+    });
+    const box = await open();
+    const head = await within(box).findByText(
+      "Eingang bis Speicherung, Median",
+    );
+    const cells = [
+      ...head.closest("table")!.querySelector("tbody tr")!.children,
+    ].map((x) => x.textContent);
+    expect(cells[1]).toBe("119");
+    expect(cells[2]).toBe("78 zeitlich unsicher"); // 7, and 8 below it
+  });
+
+  it("zeigt erreichbar, nicht und unbekannt je in seiner Spalte", async () => {
+    const own = data.efficiency as unknown as {
+      evidence: { reach: { rows: Record<string, Json> } };
+    };
+    own.evidence.reach.rows.FAST = {
+      A: { YES: 31, NO: 394, UNKNOWN: 5, NO_PRICE: 325 },
+    };
+    const box = await open();
+    const block = (
+      await within(box).findByText("Einstieg 30 Sekunden nach der Speicherung")
+    ).closest("details")!;
+    const fast = [...block.querySelectorAll("table")].at(-1)!;
+    expect(
+      [...fast.querySelectorAll("tbody td")]
+        .slice(1, 4)
+        .map((x) => x.textContent),
+    ).toEqual(["31", "394", "5"]);
+  });
+
+  it("sagt, welche Zielstufe nur im Mittel erreicht wäre", async () => {
+    const own = data.efficiency as unknown as { simulation: Json };
+    own.simulation.targets = [
+      {
+        share: 0.6,
+        state: "SIMULATED_REACHED",
+        by: ["S13"],
+        by_the_mean_only: ["S4"],
+      },
+    ];
+    const box = await open();
+    await within(box).findByText("Warum Beobachtungen endeten");
+    expect(box.textContent).toContain("am schwächsten der simulierten Tage");
+    expect(box.textContent).toContain(
+      "60 %: simuliert erreicht (S13), nur im Mittel: S4",
+    );
+  });
+
   it("trennt Ausführbares, nur Bepreisbares und Unsicheres je Vergleichsgruppe", async () => {
     const box = await open();
     const table = (await within(box).findByText("Vergleichsgruppe")).closest(
@@ -613,7 +668,7 @@ describe("Effizienz", () => {
     ).toContain("Betrieb, gemessen");
     expect(cells[3]).toBe("0"); // qualified
     expect(cells[4]).toMatch(/^0/); // somebody could have acted on it
-    expect(cells[5]).toMatch(/^257.*29 unsicher/); // only has a price
+    expect(cells[5]).toMatch(/^256.*29 unsicher/); // only has a price
     expect(box.textContent).toContain("Das ist kein Signal, dem jemand hätte");
   });
 
@@ -853,7 +908,20 @@ describe("Effizienz", () => {
       from: "2026-12-29T15:00:28+00:00",
       before: 612,
       rows: [
-        { strategy: "D", cases: 64, in_time_running: 64, in_time_fast: 64 },
+        {
+          strategy: "D",
+          signals: 64,
+          in_time_running: 61,
+          in_time_running_open: 2,
+          in_time_fast: 63,
+        },
+        {
+          strategy: "A", // an older report did not say how many were open
+          signals: null,
+          in_time_running: 7,
+          in_time_running_open: null,
+          in_time_fast: 109,
+        },
       ],
     };
     const title =
@@ -864,7 +932,15 @@ describe("Effizienz", () => {
     expect(own.textContent).toContain("612 ältere zählen hier nicht");
     expect(
       [...own.querySelectorAll("tbody td")].slice(1).map((x) => x.textContent),
-    ).toEqual(["64", "64", "64"]);
+    ).toEqual([
+      "64",
+      "61, 2 unsicher",
+      "63",
+      "A Wallet-Nachahmung",
+      "unbekannt",
+      "7, Unsicherheit nicht angegeben",
+      "109",
+    ]);
     cleanup();
     delete method.since_service; // an older report: no other figure in its place
     const bare = (await within(await open()).findByText(title)).closest(

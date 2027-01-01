@@ -162,8 +162,14 @@ function SinceService({ data }: { data: MethodReport["since_service"] }) {
               key: row.strategy,
               cells: [
                 <Strategy key="s" id={row.strategy} />,
-                num(row.cases),
-                num(row.in_time_running),
+                num(row.signals),
+                `${num(row.in_time_running)}${
+                  row.in_time_running_open === null
+                    ? ", Unsicherheit nicht angegeben"
+                    : row.in_time_running_open
+                      ? `, ${num(row.in_time_running_open)} unsicher`
+                      : ""
+                }`,
                 num(row.in_time_fast),
               ],
             }))}

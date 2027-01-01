@@ -6833,22 +6833,26 @@
         {
           "share": 0.5,
           "state": "SIMULATED_REACHED",
-          "by": ["S10", "S13", "S4", "S9"]
+          "by": ["S10", "S13", "S4", "S9"],
+          "by_the_mean_only": []
         },
         {
           "share": 0.6,
           "state": "SIMULATED_REACHED",
-          "by": ["S10", "S13", "S9"]
+          "by": ["S10", "S13", "S9"],
+          "by_the_mean_only": ["S4"]
         },
         {
           "share": 0.7,
           "state": "SIMULATED_REACHED",
-          "by": ["S13", "S9"]
+          "by": ["S13", "S9"],
+          "by_the_mean_only": []
         },
         {
           "share": 0.8,
           "state": "NOT_REACHED",
-          "by": []
+          "by": [],
+          "by_the_mean_only": []
         }
       ],
       "limits": [
@@ -6977,9 +6981,9 @@
             "high": 999
           },
           "signals": {
-            "mean": 304.3,
+            "mean": 303.7,
             "low": 237,
-            "high": 351
+            "high": 349
           },
           "timely": {
             "mean": 86.7,
@@ -7027,7 +7031,7 @@
             "high": 23
           },
           "timely_possible": {
-            "mean": 31.29,
+            "mean": 31.3,
             "low": 21.27,
             "high": 42.69
           },
@@ -7068,9 +7072,9 @@
             "high": 1055
           },
           "signals": {
-            "mean": 329.6,
-            "low": 282,
-            "high": 374
+            "mean": 328.9,
+            "low": 280,
+            "high": 373
           },
           "timely": {
             "mean": 92.7,
@@ -7094,7 +7098,7 @@
           },
           "checkable_possible": {
             "mean": 7.47,
-            "low": 0.39,
+            "low": 0.4,
             "high": 20.23
           },
           "credits": {
@@ -7159,9 +7163,9 @@
             "high": 1037
           },
           "signals": {
-            "mean": 334.1,
+            "mean": 333.5,
             "low": 285,
-            "high": 373
+            "high": 372
           },
           "timely": {
             "mean": 97.7,
@@ -7209,7 +7213,7 @@
             "high": 15
           },
           "timely_possible": {
-            "mean": 28.24,
+            "mean": 28.25,
             "low": 20.11,
             "high": 40.2
           },
@@ -7250,9 +7254,9 @@
             "high": 999
           },
           "signals": {
-            "mean": 304.2,
+            "mean": 303.6,
             "low": 237,
-            "high": 351
+            "high": 349
           },
           "timely": {
             "mean": 86.7,
@@ -7396,7 +7400,7 @@
             "high": 70.99
           },
           "credits_per_decided": 17.44,
-          "timely_possible_per_1000": 28.35,
+          "timely_possible_per_1000": 28.36,
           "checks": "NOT_VERIFIED",
           "most_requests": 48,
           "whole_watch_share": 0.0073,
@@ -7432,8 +7436,8 @@
             "high": 512
           },
           "signals": {
-            "mean": 133.6,
-            "low": 92,
+            "mean": 133.2,
+            "low": 91,
             "high": 170
           },
           "timely": {
@@ -7457,7 +7461,7 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 3.31,
+            "mean": 3.32,
             "low": 0,
             "high": 7.58
           },
@@ -7523,9 +7527,9 @@
             "high": 999
           },
           "signals": {
-            "mean": 304.3,
+            "mean": 303.7,
             "low": 237,
-            "high": 351
+            "high": 349
           },
           "timely": {
             "mean": 86.7,
@@ -7573,7 +7577,7 @@
             "high": 23
           },
           "timely_possible": {
-            "mean": 31.29,
+            "mean": 31.3,
             "low": 21.27,
             "high": 42.69
           },
@@ -7614,14 +7618,14 @@
             "high": 999
           },
           "signals": {
-            "mean": 304.3,
+            "mean": 303.7,
             "low": 237,
-            "high": 351
+            "high": 349
           },
           "timely": {
-            "mean": 304.3,
+            "mean": 303.7,
             "low": 237.0,
-            "high": 351.0
+            "high": 349.0
           },
           "decided": {
             "mean": 225.8,
@@ -7887,9 +7891,9 @@
             "high": 999
           },
           "signals": {
-            "mean": 304.3,
+            "mean": 303.7,
             "low": 237,
-            "high": 351
+            "high": 349
           },
           "timely": {
             "mean": 86.7,
@@ -7937,7 +7941,7 @@
             "high": 23
           },
           "timely_possible": {
-            "mean": 31.29,
+            "mean": 31.3,
             "low": 21.27,
             "high": 42.69
           },
@@ -7978,14 +7982,14 @@
             "high": 999
           },
           "signals": {
-            "mean": 304.3,
+            "mean": 303.7,
             "low": 237,
-            "high": 351
+            "high": 349
           },
           "timely": {
-            "mean": 304.3,
+            "mean": 303.7,
             "low": 237.0,
-            "high": 351.0
+            "high": 349.0
           },
           "decided": {
             "mean": 225.8,
@@ -8431,10 +8435,10 @@
           }
         },
         "B": {
-          "live": 258,
-          "in_time": 258,
+          "live": 257,
+          "in_time": 257,
           "receipt_to_stored": {
-            "n": 258,
+            "n": 257,
             "min": 0.7,
             "p50": 2.1,
             "p75": 2.7,
@@ -8444,7 +8448,7 @@
             "max": 3.9
           },
           "event_to_stored": {
-            "n": 258,
+            "n": 257,
             "min": 1.2,
             "p50": 3.2,
             "p75": 3.7,
@@ -9010,12 +9014,12 @@
               }
             },
             "B": {
-              "signals": 164,
+              "signals": 163,
               "lengths": {
                 "60": {
-                  "ever_in_the_market": 149,
-                  "before_the_signal": 32,
-                  "PROVABLE_AT_DECISION": 24,
+                  "ever_in_the_market": 148,
+                  "before_the_signal": 31,
+                  "PROVABLE_AT_DECISION": 23,
                   "PROVEN_ONLY_LATER": 8,
                   "TECHNICAL_BREAK": 10,
                   "BUDGET_PAUSE": 1,
@@ -9023,10 +9027,10 @@
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 3,
                   "UNKNOWN": 0,
-                  "chain": 24,
-                  "watch": 32,
+                  "chain": 23,
+                  "watch": 31,
                   "watch_only": 8,
-                  "in_validity": 28
+                  "in_validity": 27
                 },
                 "300": {
                   "ever_in_the_market": 26,
@@ -9035,7 +9039,7 @@
                   "PROVEN_ONLY_LATER": 1,
                   "TECHNICAL_BREAK": 23,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 128,
+                  "WATCH_BEGAN_LATER": 127,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 3,
                   "UNKNOWN": 0,
@@ -9051,7 +9055,7 @@
                   "PROVEN_ONLY_LATER": 0,
                   "TECHNICAL_BREAK": 25,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 132,
+                  "WATCH_BEGAN_LATER": 131,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 3,
                   "UNKNOWN": 1,
@@ -9067,7 +9071,7 @@
                   "PROVEN_ONLY_LATER": 0,
                   "TECHNICAL_BREAK": 25,
                   "BUDGET_PAUSE": 4,
-                  "WATCH_BEGAN_LATER": 124,
+                  "WATCH_BEGAN_LATER": 123,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 0,
                   "UNKNOWN": 11,
@@ -9291,12 +9295,12 @@
               }
             },
             "B": {
-              "signals": 164,
+              "signals": 163,
               "lengths": {
                 "60": {
-                  "ever_in_the_market": 149,
-                  "before_the_signal": 32,
-                  "PROVABLE_AT_DECISION": 30,
+                  "ever_in_the_market": 148,
+                  "before_the_signal": 31,
+                  "PROVABLE_AT_DECISION": 29,
                   "PROVEN_ONLY_LATER": 2,
                   "TECHNICAL_BREAK": 10,
                   "BUDGET_PAUSE": 1,
@@ -9304,10 +9308,10 @@
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 3,
                   "UNKNOWN": 0,
-                  "chain": 24,
-                  "watch": 32,
+                  "chain": 23,
+                  "watch": 31,
                   "watch_only": 8,
-                  "in_validity": 32
+                  "in_validity": 31
                 },
                 "300": {
                   "ever_in_the_market": 26,
@@ -9316,7 +9320,7 @@
                   "PROVEN_ONLY_LATER": 0,
                   "TECHNICAL_BREAK": 23,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 128,
+                  "WATCH_BEGAN_LATER": 127,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 3,
                   "UNKNOWN": 0,
@@ -9332,7 +9336,7 @@
                   "PROVEN_ONLY_LATER": 0,
                   "TECHNICAL_BREAK": 25,
                   "BUDGET_PAUSE": 1,
-                  "WATCH_BEGAN_LATER": 132,
+                  "WATCH_BEGAN_LATER": 131,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 3,
                   "UNKNOWN": 1,
@@ -9348,7 +9352,7 @@
                   "PROVEN_ONLY_LATER": 0,
                   "TECHNICAL_BREAK": 25,
                   "BUDGET_PAUSE": 4,
-                  "WATCH_BEGAN_LATER": 124,
+                  "WATCH_BEGAN_LATER": 123,
                   "ENDED_BY_RULE": 0,
                   "NOT_OBSERVED": 0,
                   "UNKNOWN": 11,
@@ -10185,7 +10189,7 @@
             {
               "strategy": "B",
               "class": "LIVE",
-              "signals": 258,
+              "signals": 257,
               "within": {
                 "5": 1.0,
                 "10": 1.0,
@@ -10196,7 +10200,7 @@
                 "validity": 1.0
               },
               "total": {
-                "n": 258,
+                "n": 257,
                 "min": 1.2,
                 "p50": 3.2,
                 "p75": 3.7,
@@ -10469,7 +10473,7 @@
               "NO_PRICE": 162,
               "NO_SAFETY_PROOF": 236,
               "PRICE_ORDER_OPEN": 7,
-              "YES": 20,
+              "YES": 19,
               "UNKNOWN": 1,
               "PRICE_NOT_CHECKED": 1
             },
@@ -10524,12 +10528,12 @@
             "readings": 150,
             "credits": 300,
             "worst_day_credits": 100,
-            "signals": 209,
-            "before": 63,
-            "in_time": 96,
+            "signals": 208,
+            "before": 62,
+            "in_time": 95,
             "complete": 0,
-            "in_time_share": 0.4593,
-            "per_1000_credits": 320.0,
+            "in_time_share": 0.4567,
+            "per_1000_credits": 316.7,
             "without_a_signal": 112,
             "repeated": 6,
             "by_tier": {
@@ -10544,11 +10548,11 @@
             "readings": 119,
             "credits": 238,
             "worst_day_credits": 100,
-            "signals": 209,
+            "signals": 208,
             "before": 47,
             "in_time": 70,
             "complete": 0,
-            "in_time_share": 0.3349,
+            "in_time_share": 0.3365,
             "per_1000_credits": 294.1,
             "without_a_signal": 90,
             "repeated": 5,
@@ -10564,12 +10568,12 @@
             "readings": 150,
             "credits": 300,
             "worst_day_credits": 100,
-            "signals": 209,
-            "before": 63,
-            "in_time": 96,
+            "signals": 208,
+            "before": 62,
+            "in_time": 95,
             "complete": 0,
-            "in_time_share": 0.4593,
-            "per_1000_credits": 320.0,
+            "in_time_share": 0.4567,
+            "per_1000_credits": 316.7,
             "without_a_signal": 112,
             "repeated": 6,
             "by_tier": {
@@ -10585,11 +10589,11 @@
             "readings": 119,
             "credits": 238,
             "worst_day_credits": 100,
-            "signals": 209,
+            "signals": 208,
             "before": 43,
             "in_time": 82,
             "complete": 0,
-            "in_time_share": 0.3923,
+            "in_time_share": 0.3942,
             "per_1000_credits": 344.5,
             "without_a_signal": 83,
             "repeated": 3,
@@ -10607,11 +10611,11 @@
             "readings": 48,
             "credits": 96,
             "worst_day_credits": 42,
-            "signals": 209,
+            "signals": 208,
             "before": 18,
             "in_time": 96,
             "complete": 0,
-            "in_time_share": 0.4593,
+            "in_time_share": 0.4615,
             "per_1000_credits": 1000.0,
             "without_a_signal": 0,
             "repeated": 0,
@@ -10636,16 +10640,16 @@
           "group": "G0",
           "name": "alle aufgezeichneten oder gefundenen Kandidaten",
           "side": "MIXED",
-          "signals": 1033,
+          "signals": 1032,
           "independent": 75,
           "qualified": 0,
           "executable": {
             "yes": 0,
-            "no": 1033,
+            "no": 1032,
             "unknown": 0
           },
           "exploratory": {
-            "yes": 30,
+            "yes": 29,
             "no": 985,
             "unknown": 18
           }
@@ -10672,16 +10676,16 @@
           "group": "G2",
           "name": "schnelle Erkennung",
           "side": "FAST",
-          "signals": 988,
+          "signals": 987,
           "independent": 77,
           "qualified": 0,
           "executable": {
             "yes": 0,
-            "no": 988,
+            "no": 987,
             "unknown": 0
           },
           "exploratory": {
-            "yes": 257,
+            "yes": 256,
             "no": 702,
             "unknown": 29
           }
@@ -10744,16 +10748,16 @@
           "group": "G5",
           "name": "nur schnelle Erkennung",
           "side": "FAST",
-          "signals": 77,
+          "signals": 76,
           "independent": 18,
           "qualified": 0,
           "executable": {
             "yes": 0,
-            "no": 77,
+            "no": 76,
             "unknown": 0
           },
           "exploratory": {
-            "yes": 5,
+            "yes": 4,
             "no": 65,
             "unknown": 7
           }
@@ -10837,26 +10841,30 @@
         "rows": [
           {
             "strategy": "A",
-            "cases": 109,
+            "signals": 109,
             "in_time_running": 7,
+            "in_time_running_open": 8,
             "in_time_fast": 109
           },
           {
             "strategy": "B",
-            "cases": 58,
+            "signals": 58,
             "in_time_running": 1,
+            "in_time_running_open": 3,
             "in_time_fast": 58
           },
           {
             "strategy": "C",
-            "cases": 24,
+            "signals": 24,
             "in_time_running": 1,
+            "in_time_running_open": 2,
             "in_time_fast": 24
           },
           {
             "strategy": "D",
-            "cases": 62,
+            "signals": 64,
             "in_time_running": 62,
+            "in_time_running_open": 2,
             "in_time_fast": 64
           }
         ]
@@ -11526,7 +11534,7 @@
           "note": "Zeilen überschneiden sich und werden nie addiert. Die möglichen Fälle sind eine Obergrenze: ob eine bessere Beobachtung den Nachweis geliefert hätte, ist offen, und vollständig prüfbar heißt nicht qualifiziert."
         },
         "FAST": {
-          "signals": 1061,
+          "signals": 1060,
           "ways": {
             "RUNNING_SERVICE": "laufender Signaldienst, seit dessen Start gegeben",
             "FASTER_PROCESSING": "schnellere Verarbeitung",
@@ -11559,12 +11567,12 @@
               "obstacle": "CREATOR",
               "name": "fehlende Creator-Informationen",
               "way": "BETTER_OBSERVATION",
-              "affected": 859,
+              "affected": 858,
               "alone": 4,
-              "with_others": 855,
+              "with_others": 854,
               "by_strategy": {
                 "A": 339,
-                "B": 213,
+                "B": 212,
                 "C": 88,
                 "D": 219
               },
@@ -11605,12 +11613,12 @@
               "obstacle": "WINDOW_BEFORE",
               "name": "fehlendes Beobachtungsfenster vor dem Signal",
               "way": "BETTER_OBSERVATION",
-              "affected": 449,
+              "affected": 448,
               "alone": 8,
-              "with_others": 441,
+              "with_others": 440,
               "by_strategy": {
                 "A": 172,
-                "B": 120,
+                "B": 119,
                 "C": 36,
                 "D": 121
               },
@@ -11786,8 +11794,8 @@
               "without_a_refusal": 0
             },
             "BETTER_OBSERVATION": {
-              "fully_checkable": 74,
-              "without_a_refusal": 54
+              "fully_checkable": 73,
+              "without_a_refusal": 53
             },
             "NEW_SOURCE": {
               "fully_checkable": 0,
@@ -11798,12 +11806,12 @@
               "without_a_refusal": 0
             },
             "WITHOUT_A_NEW_SOURCE": {
-              "fully_checkable": 791,
-              "without_a_refusal": 209
+              "fully_checkable": 790,
+              "without_a_refusal": 208
             },
             "EVERYTHING": {
-              "fully_checkable": 1054,
-              "without_a_refusal": 209
+              "fully_checkable": 1053,
+              "without_a_refusal": 208
             }
           },
           "note": "Zeilen überschneiden sich und werden nie addiert. Die möglichen Fälle sind eine Obergrenze: ob eine bessere Beobachtung den Nachweis geliefert hätte, ist offen, und vollständig prüfbar heißt nicht qualifiziert."
@@ -11817,9 +11825,9 @@
             "compute": 0.15,
             "persist": 0.05
           },
-          "found": 1061,
-          "in_time": 1061,
-          "still_in_time": 1061,
+          "found": 1060,
+          "in_time": 1060,
+          "still_in_time": 1060,
           "lost": 0
         },
         "SLOW_5": {
@@ -11829,9 +11837,9 @@
             "compute": 0.75,
             "persist": 0.25
           },
-          "found": 1061,
-          "in_time": 1061,
-          "still_in_time": 1061,
+          "found": 1060,
+          "in_time": 1060,
+          "still_in_time": 1060,
           "lost": 0
         },
         "SLOW_10": {
@@ -11841,9 +11849,9 @@
             "compute": 1.5,
             "persist": 0.5
           },
-          "found": 1061,
-          "in_time": 1061,
-          "still_in_time": 1061,
+          "found": 1060,
+          "in_time": 1060,
+          "still_in_time": 1060,
           "lost": 0
         },
         "SLOW_STEP": {
@@ -11853,9 +11861,9 @@
             "compute": 0.15,
             "persist": 0.05
           },
-          "found": 1061,
-          "in_time": 1061,
-          "still_in_time": 1061,
+          "found": 1060,
+          "in_time": 1060,
+          "still_in_time": 1060,
           "lost": 0
         }
       },

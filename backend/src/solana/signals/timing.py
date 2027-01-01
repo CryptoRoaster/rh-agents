@@ -178,6 +178,7 @@ CLASSES: Final[dict[Class, str]] = {
     Class.UNEXECUTABLE: "rechtzeitig, aber ohne belegten Marktzustand beim Einstieg",
     Class.RECONSTRUCTED: "Belege erst nachträglich eingelesen",
 }
+PRICE_UNCHECKED: Final = "rechtzeitig, Kurs beim Einstieg nicht geprüft"
 
 
 class Basis(StrEnum):
@@ -591,7 +592,10 @@ def timeline(
         "left_when_stored": left(),
         "delay": delay, "earliest_entry_at": told.entry_at,
         "reachable": told.answer, "basis": str(told.basis), "basis_text": BASES[told.basis],
-        "order": str(order.state), "class": str(told.class_), "class_text": CLASSES[told.class_],
+        "order": str(order.state), "class": str(told.class_),
+        # The price is not looked up here: that is no price that was looked for in vain.
+        "class_text": PRICE_UNCHECKED if told.class_ is Class.UNEXECUTABLE
+        else CLASSES[told.class_],
         "reasons": [REASONS[r] for r in told.reasons],
         "labels": [{"key": k, "text": LABELS[k]} for k in labels],
         "slowest": None if slowest is None

@@ -110,7 +110,7 @@ def _read(environ: Mapping[str, str]) -> dict[str, Any]:
             "state": "SIMULATED", "at": whole["at"],
             "evaluation": simulation["evaluation"], "optimism": simulation["optimism"],
             "targets": [
-                {"share": x["share"], "state": x["state"], "by": x["by"]}
+                {k: x[k] for k in ("share", "state", "by", "by_the_mean_only")}
                 for x in simulation["targets"]
             ],
             "limits": simulation["limits"],
@@ -260,10 +260,11 @@ def _since(found: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """The same cases on both sides, only those received while the signal service ran."""
     if found is None:
         return None
-    names = ("strategy", "cases", "in_time_running", "in_time_fast")
+    names = ("strategy", "signals", "in_time_running", "in_time_running_open", "in_time_fast")
     return {
         "from": found["from"], "before": found["before"],
-        "rows": [{k: row[k] for k in names} for row in found["rows"]],
+        # A report of before did not say how many were open: that is unknown, not none.
+        "rows": [{k: row.get(k) for k in names} for row in found["rows"]],
     }  # fmt: skip
 
 

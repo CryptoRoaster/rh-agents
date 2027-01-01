@@ -145,13 +145,37 @@ async def record(
                 ):
                     key = (name, str(r[0]), utc(r[1]))
                     written[key] = max(utc(r[2]), written.get(key, utc(r[2])))
-        hints = [h for h in await detect.hints(session) if h.seen_at <= until]
+        hints = await _hints(session, until)
     rec = Recording(
         whole, launches, hints, imported, recorded,
         {m: sorted(live[m]) for m in mints}, set(mints) if fixture else set(), written,
     )  # fmt: skip
     bound(rec, until)
     return rec
+
+
+async def _hints(session: AsyncSession, until: datetime) -> list[Hint]:
+    """The relations as a detector of that time read them. The row says when a pass found one
+    last, not when a later pass dropped it: until then it counted. Where no finished pass
+    proves the drop within `until`, it goes on counting; that can only join wallets."""
+    runs = t.analytics_runs.c
+    found = await session.execute(
+        select(runs.started_at, runs.finished_at, runs.notes).where(runs.finished_at <= until)
+    )
+    passes = sorted(
+        (utc(r.started_at), utc(r.finished_at))
+        for r in found
+        if ((r.notes or {}).get("relations") or {}).get("state") == "REFRESHED"
+    )
+    out: list[Hint] = []
+    for hint in await detect.hints(session):
+        if hint.seen_at > until:
+            continue
+        if isinstance(hint, detect.Known) and (last := hint.until) is not None:
+            dropped = next((end for start, end in passes if start > last), None)
+            hint = replace(hint, until=dropped)
+        out.append(hint)
+    return out
 
 
 def bound(rec: Recording, until: datetime) -> None:

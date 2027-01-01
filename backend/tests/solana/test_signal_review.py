@@ -6,7 +6,7 @@ import contextlib
 import os
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -40,6 +40,7 @@ from src.solana.signals import (
 from src.solana.signals import sql as s
 from src.solana.signals.contracts import State
 from src.solana.wallets import sql as t
+from src.solana.wallets.research.history import utc
 from tests.solana.signal_support import (
     CREATOR,
     ESTABLISHED,
@@ -594,6 +595,33 @@ async def test_a_signal_shows_its_way_and_whether_an_entry_was_possible(pair: Pa
         if found["decision"]["state"] != "PAPER_SIGNAL":
             assert told["reasons"]
     assert pair.writes == []
+
+
+async def test_the_page_says_when_the_run_ended_and_when_no_safety_was_read(pair):  # noqa: F811
+    """A decision carries the beginning of its run; it was stored by the run's end."""
+    await fill(pair)
+    await go(pair)
+    async with pair.store() as session:
+        first = (await session.execute(select(s.decisions).order_by(s.decisions.c.seq))).first()
+        (began,) = (await session.execute(select(s.runs.c.started_at))).scalars()
+    assert first is not None and utc(first.recorded_at) == utc(began)
+    ended = utc(began) + timedelta(seconds=40)
+    gates = [g for g in first.document["gates"] if g["key"] != "security"]
+    for left in (first.document["gates"], gates):
+        async with pair.store.begin() as session:
+            await session.execute(update(s.runs).values(finished_at=ended))
+            await session.execute(
+                update(s.decisions)
+                .where(s.decisions.c.key == first.key, s.decisions.c.seq == first.seq)
+                .values(document={**first.document, "gates": left})
+            )
+        told = (await views.Views(pair.store).detail(first.key))["timing"]
+        assert (told["stored_at"], told["stored_by"]) == (utc(began).isoformat(), ended.isoformat())
+        entry = datetime.fromisoformat(told["earliest_entry_at"])
+        assert entry == ended + timedelta(seconds=told["delay"])
+        known = [x["name"] for x in told["proofs"]]
+        assert ("Sicherheitsnachweis" in known) is (left is not gates)
+    assert "NO_PROOF" in [x["key"] for x in told["labels"]]  # none was read: never a PASS
 
 
 async def test_the_timing_is_that_of_the_first_decision_and_of_its_own_proofs(pair):  # noqa: F811

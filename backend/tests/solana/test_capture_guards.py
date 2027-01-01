@@ -35,7 +35,7 @@ from tests.solana.test_market_intelligence import (
     watcher,
 )
 from tests.solana.test_strategy_research import NOW
-from tests.solana.test_wallet_discovery import ev, notification
+from tests.solana.test_wallet_discovery import NEWBIE, ev, notification
 from tests.solana.test_wallet_operation import controller, operation_rig
 from tests.solana.test_watch_proofs import (
     Beating,
@@ -200,7 +200,7 @@ async def test_a_proof_counts_only_from_its_commit_on(db) -> None:  # noqa: F811
 async def test_a_stamp_that_could_not_be_put_right_is_owed(db) -> None:  # noqa: F811
     """And nothing new is proven before: a reader would have it seconds before its commit."""
     await prepare(db)
-    ticks = [0.0, 8.0, 8.0, 8.5]
+    ticks = [0.0, 8.0, 8.0, 8.0, 8.5]
     store = wp.ProofStore(db, tick=lambda: ticks.pop(0))
     one = [watch(confirmed_at=at(0))]
     kw: dict[str, Any] = {"source_key": "s", "traded": False, "fixture": True}
@@ -424,3 +424,125 @@ def test_an_extended_connection_tells_no_price_of_a_byte() -> None:
 
 def replace_links(found: load.Observed, count: int) -> load.Observed:
     return load.Observed(found.since, found.watches[:count], {}, found.connections[:count])
+
+
+async def test_time_spent_on_what_was_owed_counts_for_the_next_proof(db) -> None:  # noqa: F811
+    """The stamp is taken before the older rows are put right, the row is readable after."""
+    await prepare(db)
+    clock = [0.0]
+    store = wp.ProofStore(db, tick=lambda: clock[0])
+    store._owed = [(wp.watch_proofs, {"watch_key": "old"}, at(1), at(9))]
+    real = store._pay
+
+    async def slowly() -> None:
+        clock[0] += 10 if store._owed else 0
+        await real()
+
+    store._pay = slowly  # type: ignore[method-assign]
+    await store.note(
+        [watch(confirmed_at=at(0))], source_key="s", last_frame_at=at(50), now=at(51),
+        traded=False, fixture=True,
+    )  # fmt: skip
+    (row,) = await rows_of(db)
+    assert utc(row.recorded_at) >= at(61)
+
+
+class Queued(QuietConnection):
+    """Frames by the second they arrive in. Who is busy finds them waiting."""
+
+    def __init__(self, clock: list[float], frames: list[tuple[float, dict[str, Any]]]) -> None:
+        super().__init__(clock)
+        self.frames = frames
+
+    async def recv(self) -> str:
+        await asyncio.sleep(0)
+        if self.inbox:
+            return self.inbox.pop(0)
+        if not self.frames:
+            self.clock[0] += 1
+            raise TimeoutError
+        arrives, _ = self.frames[0]
+        if arrives > self.clock[0] + 1:
+            self.clock[0] += 1
+            raise TimeoutError
+        self.clock[0] = max(self.clock[0], arrives)
+        return json.dumps(self.frames.pop(0)[1])
+
+
+def traded(number: int) -> dict[str, Any]:
+    return notification(
+        1, f"t{number}", 600 + number, [ev(NEWBIE, TOKEN, buy=True, sol=10**9, tokens=9)]
+    )
+
+
+BEAT: dict[str, Any] = {"jsonrpc": "2.0", "id": 9_999, "result": True}
+
+
+@pytest.mark.parametrize("pause", [0, 12])
+async def test_no_proof_passes_a_trade_that_waits_in_the_queue(db, pause: int) -> None:  # noqa: F811
+    """The loop was busy for twelve seconds: the first frame read after that is no news."""
+    await prepare(db)
+    await candidate(db, TOKEN)
+    clock = [0.0]
+    times = [
+        (5.0, traded(1)), (50.0, BEAT), (100.0, BEAT), (150.0, BEAT), (151.5, BEAT),
+        (152.5, traded(2)), (154.0, BEAT), (180.0, BEAT),
+    ]  # fmt: skip
+    run = watcher(db, FakePort([Queued(clock, times)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic, run.clock = (lambda: clock[0]), (lambda: at(clock[0]))
+    run.proofs = store = wp.ProofStore(db, tick=lambda: clock[0])
+    run.request_id, paused, real, told = 0, [], store.note, []
+
+    async def note(*args: Any, **kw: Any) -> int:
+        if clock[0] >= 150 and pause and not paused:
+            paused.append(True)
+            clock[0] += pause
+        written = await real(*args, **kw)
+        if written:  # without a watch there is nothing it says
+            told.append((kw["last_frame_at"], run.status.trades_new))
+        return written
+
+    store.note = note  # type: ignore[method-assign]
+    await run.session()
+    assert bool(paused) is bool(pause)
+    async with db() as session:
+        (final,) = await wp.finals(session, [TOKEN])
+        stored = len((await session.execute(select(t.trades))).all())
+    assert stored == 2 or final.until < at(152.5)  # lost, and then not claimed either
+    assert told and all(last < at(152.5) or n == 2 for last, n in told)
+    if not pause:
+        assert (stored, final.until > at(150)) == (2, True)  # who keeps up loses no proof
+
+
+async def test_a_clock_put_back_while_a_watch_ends_is_noticed(
+    db, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:  # fmt: skip
+    await prepare(db)
+    await candidate(db, TOKEN)
+    clock, back, real = [0.0], [0.0], dc.end_watch
+    run = watcher(db, FakePort([Beating(clock, 4)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic, run.clock = (lambda: clock[0]), (lambda: at(clock[0] - back[0]))
+    run.proofs = wp.ProofStore(db, tick=lambda: clock[0])
+
+    async def end_watch(*args: Any, **kw: Any) -> Any:
+        back[0] = 60.0
+        return await real(*args, **kw)
+
+    monkeypatch.setattr(dc, "end_watch", end_watch)
+    await run.session()
+    assert run.status.errors["CLOCK_LEAPT"] == 1
+    async with db() as session:
+        for final in await wp.finals(session, [TOKEN]):
+            assert final.until <= final.recorded_at
+
+
+@pytest.mark.parametrize("lines", [[], ["Program log: nothing"], "first"])
+async def test_a_log_that_breaks_off_without_saying_so_is_a_loss(db, lines: Any) -> None:  # noqa: F811
+    frame = traded(1)
+    value = frame["params"]["result"]["value"]
+    value["logs"] = value["logs"][:1] if lines == "first" else lines
+    run = await observed(db, frame)
+    assert run.status.trades_new == 0
+    async with db() as session:
+        (final,) = await wp.finals(session, [TOKEN])
+    assert final.until < at(LOST)

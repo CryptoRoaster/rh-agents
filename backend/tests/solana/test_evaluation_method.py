@@ -29,6 +29,7 @@ from src.solana.efficiency import (
     replay,
     report,
     scenarios,
+    sensitivity,
     stress,
     study,
 )
@@ -576,6 +577,7 @@ def test_money_is_compared_only_where_both_could_enter() -> None:
         assert told["groups"]["G7"]["signals"] == 1  # both have a price ...
         assert row["cases"] == row["running"]["positions"] == cases  # ... one is hindsight
         assert row["priced_in_hindsight"]["cases"] == 1
+        assert row["only_fast_priced"]["positions"] == 0  # the running side has a price too
         assert (row["paired_mean"] is None) is (cases == 0)
 
 
@@ -616,6 +618,15 @@ def test_a_trade_in_the_second_of_a_price_leaves_the_pair_out(end: str) -> None:
         told = cohorts.compare([side], [quick], lambda _: market.evidence, now, live={TOKEN: 1})
         assert told["groups"]["G7"]["signals"] == cases
         assert sum(r["priced_in_hindsight"]["cases"] for r in told["returns"]) == cases
+        whole = study.compare({"OPERATED": [side], "FAST": []}, lambda _: market.evidence, now)
+        full = [x for x in whole["full_samples"] if (x["basis"], x["delay"]) == ("OPERATED", 30)]
+        assert sum(x["signals"] for x in full) == cases
+        look = sensitivity.Look("x", "D", 0, True)
+        (own,) = sensitivity.summary(
+            [look, replace(look, waited=True)], [], {"x": replace(side, key="x")},
+            lambda _: market.evidence, now,
+        )["rows"]  # fmt: skip
+        assert (own["entry_in_validity"], own["enterable"]) == (1, cases)
 
 
 def test_the_gain_is_a_span_where_the_storing_is_one() -> None:
@@ -828,7 +839,14 @@ def test_the_document_says_what_its_data_says() -> None:
     assert [v[0] for v in later.values()] == [
         str(found["strongest"][k]) for k in ("CONFIRMED", "POSSIBLE", "NO_PROOF", "IN_TIME")
     ]
-    assert f"{found['signals']:,} live signals were examined" in text
+    assert f"{found['signals']:,} stored signals of markets with live trades" in text
+    order = found["order"]
+    assert (
+        f"is admissible for {order['ADMISSIBLE']:,}, not proven for {order['NOT_PROVEN']} (D) and "
+        f"without an answer for {order['MISSING']}."
+    ) in text
+    received = sum(x["trades"] for x in data["baseline"]["168"]["ends"].values())
+    assert f"{received:,} received trades" in text
     for side, place in (("OPERATED", 1), ("FAST", 2)):
         counted = {r["obstacle"]: r["affected"] for r in data["obstacles"][side]["rows"]}
         stands = _table(text, "| Obstacle | Way out |")
@@ -856,7 +874,10 @@ def test_the_document_says_what_its_data_says() -> None:
     (most,) = [x for x in data["simulation"]["targets"] if x["share"] == 0.6]
     assert most["by_the_mean_only"] == ["S4"] and "S4" not in most["by"]
     mean = own["S4"]["time_share"]["mean"] / 1.05
-    assert "on the worst of" in text and f"S4 reaches 60 % too ({100 * mean:.1f} %)" in text
+    assert (
+        "second\nworst of the 40 days" in text
+        and f"S4 reaches 60 % too ({100 * mean:.1f} %)" in text
+    )
     # The data ends where the plan of the holdout begins.
     assert data["at"] == holdout.SEEN_UNTIL.isoformat()
     assert data["holdout"]["digest"] == holdout.DIGEST

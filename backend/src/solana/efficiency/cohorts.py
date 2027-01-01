@@ -150,6 +150,9 @@ def paired(
         rows.append(
             {
                 "strategy": strategy, "cases": len(gains),
+                # Those in time are counted over all of them, also where the end of the
+                # storing is unknown and no gain can be told.
+                "signals": sum(1 for k in keys if running[k].strategy == strategy),
                 "running": quantiles(before), "running_at_least": quantiles(soonest),
                 "fast": quantiles(after),
                 "sooner_at_least": quantiles(least), "sooner_at_most": quantiles(gains),
@@ -158,6 +161,10 @@ def paired(
                 "surely_later": sum(1 for g in gains if g < 0),
                 "in_time_running": sum(
                     1 for k in keys if running[k].strategy == strategy and study.in_time(running[k])
+                ),
+                "in_time_running_open": sum(
+                    1 for k in keys if running[k].strategy == strategy
+                    and timing.stored_in_time(study.case_of(running[k])) is None
                 ),
                 "in_time_fast": sum(
                     1 for k in keys if fast[k].strategy == strategy and study.in_time(fast[k])
@@ -193,7 +200,8 @@ def returns(
         differences = [y.net - x.net for x, y in zip(a, b, strict=True)]
         size = a[0].size if a else 1
         hindsight = of("G7")
-        only = {k: [x for x in of("G3") if x not in set(fair)] for k in ("G1", "G2")}
+        # A case both sides have a price for is in one of the two tables above.
+        only = {k: [x for x in of("G3") if x not in set(hindsight)] for k in ("G1", "G2")}
         rows.append(
             {
                 "strategy": strategy, "cases": len(a),

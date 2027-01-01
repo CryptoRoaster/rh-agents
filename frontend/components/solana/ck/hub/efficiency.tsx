@@ -161,6 +161,10 @@ function Observation({ data }: { data: Ready<"observation"> }) {
         </table>
       </div>
       <h3>Warum Beobachtungen endeten</h3>
+      <p className="sr-muted">
+        Jede Beobachtung zählt ganz, auch mit ihrem Teil außerhalb des
+        Zeitraums. Die Summen liegen deshalb etwas höher als oben.
+      </p>
       <div className="ck-table-wrap ck-stacked">
         <table>
           <thead>
@@ -228,7 +232,7 @@ function Signals({
                 Davon vor Ablauf gespeichert
               </th>
               <th scope="col" className="ck-num">
-                Eingang bis Speicherung
+                Eingang bis Speicherung, Median
               </th>
             </tr>
           </thead>
@@ -260,7 +264,10 @@ function Signals({
                         : "keiner zeitlich unsicher"}
                   </small>
                 </td>
-                <td data-label="Eingang bis Speicherung" className="ck-num">
+                <td
+                  data-label="Eingang bis Speicherung, Median"
+                  className="ck-num"
+                >
                   {row.receipt_to_stored_at_least
                     ? `${seconds(row.receipt_to_stored_at_least.p50)} bis ${seconds(row.receipt_to_stored.p50)}`
                     : `höchstens ${seconds(row.receipt_to_stored.p50)}`}
@@ -501,7 +508,8 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
       <p className="sr-muted">
         Die Simulation überschätzt die Zeitabdeckung des Bestands um den Faktor{" "}
         {data.optimism.toLocaleString("de-DE", { maximumFractionDigits: 2 })}.
-        Danach gekürzte Zielstufen der Zeitabdeckung (Ziele, keine Messwerte):{" "}
+        Danach gekürzte Zielstufen der Zeitabdeckung am schwächsten der
+        simulierten Tage (Ziele, keine Messwerte):{" "}
         {data.targets
           .map(
             (goal) =>
@@ -509,6 +517,10 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
                 goal.state === "SIMULATED_REACHED"
                   ? `simuliert erreicht (${goal.by.join(", ")})`
                   : "nicht erreicht"
+              }${
+                goal.by_the_mean_only?.length
+                  ? `, nur im Mittel: ${goal.by_the_mean_only.join(", ")}`
+                  : ""
               }`,
           )
           .join(" · ")}

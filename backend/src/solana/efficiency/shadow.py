@@ -307,12 +307,15 @@ class Feed(detect.DatabaseFeed):
             kind = "poll" if meter is self.polls else "load"
             self.recent.append((ended, failed, ended - began, kind))
 
-    def failing(self) -> tuple[int, float]:
-        """Of the reads of the last minutes: how many failed, and their share."""
+    def failing(self) -> tuple[int, float, float]:
+        """Of the reads of the last minutes: how many failed, their share, and the seconds
+        from the first of them to the last."""
         while self.recent and time.monotonic() - self.recent[0][0] > RECENT.total_seconds():
             self.recent.popleft()
-        bad = sum(1 for _, failed, *_ in self.recent if failed)
-        return bad, bad / len(self.recent) if self.recent else 0.0
+        bad = [ended for ended, failed, *_ in self.recent if failed]
+        if not bad:
+            return 0, 0.0, 0.0
+        return len(bad), len(bad) / len(self.recent), bad[-1] - bad[0]
 
     def slow(self, limit_ms: float) -> bool:
         """The source is slow now, not once and not over the whole run: of the reads of the
@@ -617,7 +620,10 @@ class Run:
                     run_id=self.run_id, label=LABEL, started_at=now,
                     ends_at=now + timedelta(hours=self.hours), state="RUNNING",
                     code_sha=self.code_sha, rules_version=rules.VERSION, from_mark=mark,
-                    safe_mark=mark, heartbeat_at=now, status={},
+                    safe_mark=mark, heartbeat_at=now,
+                    # With the mark it explains: a start that breaks off leaves both.
+                    status={"skipped": None if self.skipped is None
+                            else [x.isoformat() for x in self.skipped]},
                 )
             )  # fmt: skip
         self.began, self.first = now, self.measure()
@@ -644,7 +650,7 @@ class Run:
         now = self.moments.lasting()
         lived = max(1e-9, (now - self.moments.first).total_seconds())
         since, spent = self.work[0]
-        bad, share = self.feed.failing()
+        bad, share, lasted = self.feed.failing()
         waits = [run.waits_since(e[0], seen) for e, (*_, seen) in self.tracker.pending.items()]
         oldest = min((since for since in waits if since is not None), default=None)
         return {
@@ -660,7 +666,9 @@ class Run:
             "since_last_look": (now - (run.polled_for or self.moments.first)).total_seconds(),
             "source_slow": self.feed.slow(self.guards.read_ms),
             "clock_set_back_seconds": round(self.moments.most, 1),
-            "failing_reads": {"count": bad, "share": round(share, 4)},
+            "failing_reads": {
+                "count": bad, "share": round(share, 4), "seconds": round(lasted, 1),
+            },
             "skipped": None if self.skipped is None
             else [x.isoformat() for x in self.skipped],
             "gaps": {
@@ -702,7 +710,9 @@ class Run:
             ("STORE_SIZE", store_mb > g.store_mb),
             ("CLOCK_SET_BACK", told["clock_set_back_seconds"] > SET_BACK_SECONDS),
             ("SOURCE_SLOW", told["source_slow"]),
-            ("READS_FAIL", failing["count"] >= FAILING[0] and failing["share"] >= FAILING[1]),
+            # Early in a run a short outage is a large share of all reads: it has to last.
+            ("READS_FAIL", failing["count"] >= FAILING[0] and failing["share"] >= FAILING[1]
+             and failing["seconds"] >= g.waiting_seconds),
             ("FAULTS", max(going_on.values(), default=0) >= g.faults),
             ("BACKLOG", told["waiting_seconds"] > g.waiting_seconds),
             ("NOT_LOOKING", told["since_last_look"] > g.waiting_seconds),
@@ -714,6 +724,10 @@ class Run:
         short = self.room().short(g.growth(store_mb))
         names = [*([] if short is None else [short]), *(name for name, bad in checks if bad)]
         return f"GUARD:{names[0]}" if names else None
+
+    def guarded(self) -> str | None:
+        """The guards without the store: one that does not answer switches none of them off."""
+        return self.broken(self.status(), 0.0 if self.sized is None else self.sized[1])
 
     async def beat(self) -> str | None:
         """Writes the events gone through with the mark that rests on them, in one
@@ -829,7 +843,8 @@ class Run:
                     missed += 1
                     detector.counts[f"beat_failed:{type(error).__name__}"] += 1
                     away = time.monotonic() - good > self.guards.waiting_seconds
-                    broken = "GUARD:STORE_AWAY" if away or missed >= self.guards.faults else None
+                    away = away or missed >= self.guards.faults
+                    broken = "GUARD:STORE_AWAY" if away else self.guarded()
                 if broken is not None:
                     state, reason = "ENDED_BY_GUARD", broken
                     break
@@ -957,13 +972,18 @@ async def evaluate(
                 )
             )
         ).all()
-        dated = {
-            str(x.key): str(x.at)
-            for x in await session.execute(
-                select(g.key, g.candidate["available_at"].as_string().label("at"))
-                .where(g.run_id == run_id)
+        own_rows = (
+            await session.execute(
+                select(
+                    g.key, g.signal_at, g.received_at,
+                    g.candidate["available_at"].as_string().label("at"),
+                ).where(g.run_id == run_id)
             )
-        }  # fmt: skip
+        ).all()  # fmt: skip
+        dated = {str(x.key): str(x.at) for x in own_rows}
+        imported = {
+            str(x.key) for x in own_rows if utc(x.received_at) - utc(x.signal_at) >= detect.RECENT
+        }
         judged: dict[str, Any] = {}  # by signal: its last decision that was no end
         ended: dict[str, str] = {}  # and where this run left it
         unseen: set[str] = set()
@@ -985,6 +1005,10 @@ async def evaluate(
         begun if looked is None else min(until, datetime.fromisoformat(looked) - detect.OVERLAP)
     )
     names = {(x.mint, x.event) for x in noted}
+    # A look goes through the whole market, so also through what was imported long after it
+    # happened. No signal of that could be in time, and its latency says nothing.
+    history = {str(x.key) for x in found if utc(x.received_at) - utc(x.signal_at) >= detect.RECENT}
+    found = [x for x in found if str(x.key) not in history]
     # What only a later run saw to be stored, this one did not.
     stored_at = {
         str(x.key): None if x.confirmed_at is None or utc(x.confirmed_at) > last
@@ -1069,7 +1093,7 @@ async def evaluate(
         },
         "evidence_basis": str(timing.Basis.PROVEN),
         "signals": {
-            "found": len(found),
+            "found": len(found), "imported_history": len(history),
             "found_in_time": sum(1 for x in found if _timely(x, stored_at[str(x.key)])),
             "decided": len(own_judged),
             "decided_in_time": sum(1 for x, y in own_judged if _timely(x, y.confirmed_at)),
@@ -1094,21 +1118,27 @@ async def evaluate(
                     )
                 )
             ).all()  # fmt: skip
-        # The run is not told of imported history and cannot have found a signal in it, and
-        # what came after its last look is open. Neither is a difference.
+            partners = set[str]()
+            for start in range(0, len(dated), 5_000):
+                part = sorted(dated)[start : start + 5_000]
+                asked = select(o.key).where(o.key.in_(part), o.is_fixture.is_(False))
+                partners |= {str(k) for k in (await session.execute(asked)).scalars()}
+        # One both sides know is the same signal whatever moment either gives it: the one of
+        # the operation moves when an older trade of the market is imported later.
+        stored = [x for x in stored if str(x.key) not in dated]
+        # Imported history is no difference, and what came after the last look is open.
         old = {
             str(x.key) for x in stored if utc(x.available_at) - utc(x.signal_at) >= detect.RECENT
         }
         late = {str(x.key) for x in stored if utc(x.available_at) > judged_until} - old
-        # The operation dates a signal by the last trade it used, the run by its trigger. Here
-        # both by the first: at the edge of the window the same signal is in both or in none.
-        own = {
-            key for key, at in dated.items() if begun <= datetime.fromisoformat(at) < until
-        }  # fmt: skip
+        # By the last trade the run used, not by its trigger, as the operation dates its own.
+        inside = {k for k, at in dated.items() if begun <= datetime.fromisoformat(at) < until}
+        own = inside - imported
         keys = {str(x.key) for x in stored} - old - late
         out["reference"] = {
-            "signals": len(keys), "in_both": len(keys & own), "only_reference": len(keys - own),
-            "only_shadow": len(own - keys - old - late), "imported_history": len(old),
+            "signals": len(keys) + len(own & partners), "in_both": len(own & partners),
+            "only_reference": len(keys), "only_shadow": len(own - partners),
+            "imported_history": len(old) + len(inside & imported),
             "after_the_last_look": len(late),
             # Before that the operation may still store what it has found by now.
             "settled": None if now is None else now >= until + SETTLED,

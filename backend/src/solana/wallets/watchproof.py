@@ -7,8 +7,9 @@ received frame, or before the first trade that was lost or not decoded, never up
 
 How shortly: a trade takes a moment to arrive, and a frame of another market says nothing of
 one that is still on its way. `ARRIVAL` is kept free for it. What it does not cover is a
-provider that is slower than it ever was in the recording, or a reader with frames waiting
-in its queue for longer: a proof is evidence of a connection that worked, not of silence.
+provider that is slower than it ever was in the recording. Frames that waited here while the
+reader was busy are covered: a proof goes no further than the queue was last found empty
+(`discovery`). It is evidence of a connection that worked, not of silence.
 A host clock that was wrong all along is not noticed either; one that leaps is (`discovery`).
 
 Rows are only added. Each says how far the observation had reached (`confirmed_until`, the
@@ -180,6 +181,7 @@ class ProofStore:
         self, watches: Sequence[Watching], *, source_key: str, last_frame_at: datetime | None,
         now: datetime, traded: bool, fixture: bool,
     ) -> int:  # fmt: skip
+        began = self.tick()  # `now` was taken a moment ago: all that follows comes after it
         await self._pay()
         rows: list[tuple[str, dict[str, Any]]] = []
         kept: dict[str, tuple[datetime, datetime, int]] = {}
@@ -206,14 +208,13 @@ class ProofStore:
                     },
                 )
             )  # fmt: skip
-        began = self.tick() if rows else 0.0
         if rows:
             async with self.sessions.begin() as session:
                 for _, row in rows:
                     await insert_ignore(
                         session, watch_proofs, row, ["watch_key", "confirmed_until"]
                     )
-        took = timedelta(seconds=self.tick() - began if rows else 0)
+        took = timedelta(seconds=self.tick() - began)
         # Only after the commit: a write that failed is tried again with the next frame.
         self._last = kept | {
             key: (row["confirmed_until"], now, int(row["trades"])) for key, row in rows

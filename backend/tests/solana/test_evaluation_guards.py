@@ -19,6 +19,7 @@ from sqlalchemy import delete, event, insert, select, update
 
 from src.solana.efficiency import (
     cohorts,
+    detect,
     holdout,
     load,
     observation,
@@ -281,6 +282,38 @@ async def test_a_later_decision_and_a_later_hint_are_not_read(pair: Pair) -> Non
     assert len(hints[1]) == len(hints[0]) + 1
 
 
+@pytest.mark.parametrize(
+    ("state", "finished", "dropped"),
+    [("REFRESHED", 20, True), ("NOT_DUE", 20, False), ("REFRESHED", 61, False)],
+)
+async def test_a_dropped_relation_counts_until_a_pass_of_the_recording_dropped_it(
+    pair: Pair, state: str, finished: int, dropped: bool,  # noqa: F811
+) -> None:  # fmt: skip
+    """The row says when it was found last. Between that and the next pass it was in force."""
+    await fill(pair, 2)
+    found, end = WHEN, WHEN + timedelta(seconds=60)
+    await put(pair.source, t.relation_hints, {
+        "hint_key": "h", "kind": "SAME_FUNDER", "category": "STATISTICAL",
+        "members": ["a", "b"], "member_count": 2, "strength": 80, "evidence": {},
+        "counter": "x", "first_seen_at": found, "last_seen_at": found, "current": False,
+        "rules_version": "x", "is_fixture": False,
+    })  # fmt: skip
+    await put(pair.source, t.analytics_runs, {
+        "run_id": uuid4(), "started_at": found + timedelta(seconds=10),
+        "finished_at": found + timedelta(seconds=finished), "state": "PARTIAL", "trigger": "x",
+        "marked_stale": 0, "computed": 0, "failed": 0, "remaining_stale": 1,
+        "notes": {"relations": {"state": state}}, "rules_version": "x",
+    })  # fmt: skip
+    rec = await replay.record(pair.source, NOW - timedelta(days=30), end, fixture=True)
+
+    def joined(seconds: int) -> bool:
+        at = found + timedelta(seconds=seconds)
+        return "a" in detect.research_groups(rec.hints, at).hinted
+
+    assert joined(15)  # no longer found, and nobody knew yet
+    assert joined(40) is not dropped
+
+
 @pytest.mark.parametrize("finished", [None, 80])
 async def test_a_run_after_the_end_proves_no_storing(pair: Pair, finished: int | None) -> None:  # noqa: F811
     """Neither by its beginning nor by its length: at the end of the recording nobody knew."""
@@ -499,9 +532,23 @@ def test_the_gain_is_told_for_the_time_the_service_ran() -> None:
     (row,) = since["rows"]
     assert (whole["cases"], whole["in_time_running"], whole["in_time_fast"]) == (2, 1, 2)
     assert (row["cases"], row["in_time_running"], row["in_time_fast"]) == (1, 1, 1)
+    assert (whole["signals"], whole["in_time_running_open"]) == (2, 0)
     assert since["before"] == 1 and since["from"] == at(40).isoformat()
     bare = cohorts.compare(stored, found, lambda _: None, at(7_200), live={})
     assert bare["latency_since_service"] is None
+
+
+def test_no_more_are_in_time_than_there_are_signals() -> None:
+    """One whose storing has no known end tells no gain, but it is a signal all the same."""
+    no_end = Available(None, Basis.UNKNOWN, "si_runs", at(60))
+    told = cohorts.paired(
+        ["a", "b"],
+        {"a": running("a", 60), "b": running("b", 60, stored_by=no_end)},
+        {"a": fast("a"), "b": fast("b")},
+    )
+    (row,) = told
+    assert (row["cases"], row["signals"], row["in_time_fast"]) == (1, 2, 2)
+    assert (row["in_time_running"], row["in_time_running_open"]) == (1, 1)
 
 
 # ------------------------------------------------------------- the page and a real report
@@ -523,6 +570,8 @@ def test_the_page_passes_on_what_the_stored_report_says(environ: dict[str, str])
         over = own["most_requests"] > scenarios.APPROVED_REQUESTS
         assert row["approval"] == ("HIGHER_REQUEST_LIMIT" if over else "NONE")
     assert {r["approval"] for r in rows.values()} == {"NONE", "HIGHER_REQUEST_LIMIT"}
+    for shown_goal, goal in zip(shown["targets"], told["targets"], strict=True):
+        assert shown_goal == {k: goal[k] for k in shown_goal} and "by_the_mean_only" in shown_goal
     evidence = hub._evidence(environ)
     assert evidence["stages"]["operated"]["state"] == "MEASURED"
     assert evidence["stages"]["fast"]["state"] == "SIMULATED"
@@ -539,6 +588,47 @@ def test_the_method_counts_every_signal_at_one_moment(environ: dict[str, str]) -
     sides = {(g["group"], g["side"]) for g in shown["groups"]}
     assert {("G0", "MIXED"), ("G1", "RUNNING"), ("G2", "FAST"), ("G3", "RUNNING"),
             ("G3", "FAST")} <= sides  # fmt: skip
+
+
+def test_every_figure_of_the_method_is_the_one_it_is_named_after(tmp_path: Path) -> None:
+    """Each figure gets a value of its own, so none can stand in the place of another."""
+    whole, unique = json.loads(DATA.read_text()), iter(range(10_000, 99_999))
+    for own in whole["cohorts"]["groups"].values():
+        own["signals"], own["independent"] = next(unique), next(unique)
+        for side in ("steps", "steps_fast"):
+            if side in own:
+                own[side]["steps"]["qualified"]["yes"] = next(unique)
+                for name in ("executable", "exploratory"):
+                    own[side][name] = {k: next(unique) for k in ("yes", "no", "unknown")}
+    for table in (whole["cohorts"]["latency"], whole["cohorts"]["latency_since_service"]["rows"]):
+        for row in table:
+            row |= {k: next(unique) for k in ("cases", "signals", "in_time_running",
+                                              "in_time_running_open", "in_time_fast")}  # fmt: skip
+    place = tmp_path / "report.json"
+    place.write_text(json.dumps(whole))
+    shown = hub._method({hub.REPORT_ENV: str(place)})
+    for row in shown["groups"]:
+        own = whole["cohorts"]["groups"][row["group"]]
+        fast = row["side"] == "FAST" and "steps_fast" in own
+        side = own["steps_fast" if fast else "steps"]
+        assert (row["signals"], row["independent"]) == (own["signals"], own["independent"])
+        assert row["qualified"] == side["steps"]["qualified"]["yes"]
+        assert (row["executable"], row["exploratory"]) == (side["executable"], side["exploratory"])
+    since = whole["cohorts"]["latency_since_service"]
+    assert shown["since_service"]["before"] == since["before"]
+    for row, own in zip(shown["since_service"]["rows"], since["rows"], strict=True):
+        assert row == {k: own[k] for k in row} and "signals" in row and "cases" not in row
+
+
+async def test_what_was_observed_is_passed_on_under_its_own_name(
+    pair: Pair,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await add_watches(pair.source, NOW - timedelta(hours=2))
+    own = {"trades": 11, "usable_trades": 7, "wallets": 5, "new_wallets": 3}
+    monkeypatch.setattr(hub.baseline, "efficiency", lambda *_: own)
+    told = await hub._observed(pair.source, NOW - timedelta(hours=1), NOW)
+    assert {k: told[k] for k in own} == own
 
 
 async def test_an_hour_half_recorded_is_not_called_whole(
