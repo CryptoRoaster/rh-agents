@@ -12,11 +12,12 @@ from typing import Any
 import pytest
 from sqlalchemy import func, select
 
-from src.solana.efficiency import scenarios
+from src.solana.efficiency import scenarios, windows
 from src.solana.wallets import discovery as dc
 from src.solana.wallets import sql as t
 from src.solana.wallets import watchpolicy
 from src.solana.wallets import watchproof as wp
+from src.solana.wallets.watchpolicy import WatchPolicy
 from tests.solana.fixture_builder import key
 from tests.solana.test_market_intelligence import (
     OTHER,
@@ -54,8 +55,11 @@ def test_nothing_is_proven_before_the_subscription_or_by_the_clock() -> None:
     assert wp.reached(watch(), at(400)) is None  # never confirmed
     assert wp.reached(watch(confirmed_at=at(10)), None) is None  # nothing received
     assert wp.reached(watch(confirmed_at=at(10)), at(10)) is None  # nothing since
-    # Ten minutes may have passed: only the last frame counts.
-    assert wp.reached(watch(confirmed_at=at(10)), at(70)) == at(70)
+    # Ten minutes may have passed: only the last frame counts, and not its last moments: a
+    # trade of this market may still have been on its way when it came.
+    assert wp.reached(watch(confirmed_at=at(10)), at(70)) == at(67)
+    assert wp.reached(watch(confirmed_at=at(10)), at(13)) is None
+    assert wp.reached(watch(confirmed_at=at(0), blind_at=at(69)), at(70)) == at(67)
 
 
 def test_a_trade_that_could_not_be_decoded_ends_the_proof_for_good() -> None:
@@ -126,9 +130,11 @@ async def test_a_row_is_added_only_for_new_frames(db) -> None:  # noqa: F811
     assert await note(5, 6) == 1
     assert await note(5, 60) == 0  # a minute passed and nothing came
     assert await note(12, 13) == 0  # not yet due
+    assert await note(12, 13, traded=True) == 0  # a trade, but of another market
+    one.trades = 1
     assert await note(12, 13, traded=True) == 1
     assert await note(40, 41) == 1
-    assert [utc(r.confirmed_until) for r in await rows_of(db)] == [at(5), at(12), at(40)]
+    assert [utc(r.confirmed_until) for r in await rows_of(db)] == [at(2), at(9), at(37)]
 
 
 async def test_a_failed_write_is_tried_again(db) -> None:  # noqa: F811
@@ -219,7 +225,7 @@ async def test_after_a_crash_the_last_proof_stands_and_the_next_watch_is_its_own
     async with db() as session:
         proofs = await wp.running(session, [TOKEN])
     proven = wp.spans(wp.known(proofs, at(1_000)))
-    assert proven == [(at(0), at(200)), (at(230), at(400))]
+    assert proven == [(at(0), at(197)), (at(230), at(397))]
     assert not wp.covers(proven, at(50), at(350))
 
 
@@ -408,3 +414,173 @@ async def test_a_refused_subscription_proves_nothing(db) -> None:  # noqa: F811
     async with db() as session:
         assert await wp.running(session, [TOKEN]) == []
         assert await wp.finals(session, [TOKEN]) == []
+
+
+# ------------------------------------------ what the review of 1 January 2027 found
+
+
+def test_the_last_moments_before_a_trigger_are_proven_by_the_trades_alone() -> None:
+    def link(moment: float, written: float, chained: bool) -> windows.Link:
+        return windows.Link(at(moment), at(written), chained)
+
+    running = [proof(0, 397, 402)]
+    for chained, known in ((True, at(403)), (False, None)):
+        market = windows.Market(
+            TOKEN, [link(390, 392, True), link(399, 401, True), link(400, 403, chained)], running
+        )
+        assert market.watch(at(100), at(400)) == known
+    late = windows.Market(TOKEN, [link(390, 392, True), link(400, 403, True)], [
+        proof(0, 397, 402, final=True),
+    ])  # fmt: skip
+    assert late.watch(at(100), at(400)) is None  # the watch had ended: nobody saw the rest
+
+
+class Large(Loud):
+    size = 1_000_000
+
+    async def recv(self) -> str:
+        await asyncio.sleep(0)
+        if self.inbox:
+            return self.inbox.pop(0)
+        self.clock[0] += 1
+        return json.dumps({"id": 9_999, "result": "x" * self.size})
+
+
+async def test_frames_larger_than_an_extension_never_outrun_what_is_reserved(db) -> None:  # noqa: F811
+    await candidate(db, TOKEN)
+    clock, gate = [0.0], Extending(30)
+    run = watcher(db, FakePort([Large(clock)]), gate, asyncio.Event())
+    run.monotonic, run.extend_bytes = (lambda: clock[0]), 500_000
+    assert await run.session() == "SESSION_BYTES"
+    reserved = run.session_bytes + 30 * 500_000
+    assert reserved - 1_000_000 <= gate.settled[0][0] <= reserved + Large.size + 1_000
+
+
+async def test_being_cancelled_in_one_settlement_leaves_no_other_open(db) -> None:  # noqa: F811
+    await candidate(db, TOKEN)
+    clock, gate, done = [0.0], Extending(3), list[str]()
+
+    async def settle(reservation: Any, **kw: Any) -> None:
+        done.append(kw["outcome"])
+        if done.count("EXTENDED") == 1:
+            raise asyncio.CancelledError
+
+    gate.settle_session = settle  # type: ignore[method-assign]
+    run = watcher(db, FakePort([Loud(clock)]), gate, asyncio.Event())
+    run.monotonic, run.extend_bytes = (lambda: clock[0]), 500_000
+    with pytest.raises(asyncio.CancelledError):
+        await run.session()
+    assert done == ["SESSION_BYTES", *["EXTENDED"] * 3]
+
+
+async def test_a_ledger_that_fails_to_extend_ends_the_connection_as_usual(db) -> None:  # noqa: F811
+    await candidate(db, TOKEN)
+    clock, gate = [0.0], Extending(3)
+
+    async def away(_: int) -> Any:
+        raise OSError("away")
+
+    gate.extend_session = away  # type: ignore[method-assign]
+    run = watcher(db, FakePort([Loud(clock)]), gate, asyncio.Event())
+    run.monotonic, run.extend_bytes = (lambda: clock[0]), 500_000
+    assert await run.session() == "SESSION_BYTES"  # and no fault of the connection
+    assert run.status.errors["EXTENSION_NOT_RESERVED"] == 1 and len(gate.settled) == 1
+
+
+@pytest.mark.parametrize(("margin", "extend", "size"), [(2_000_000, 0, 2_000_000), (0, 1, 16_000)])
+async def test_a_connection_that_could_read_nothing_is_never_paid_for(
+    db,  # noqa: F811
+    margin: int,
+    extend: int,
+    size: int,
+) -> None:
+    await candidate(db, TOKEN)
+    gate = FakeLedger(allow=5)
+    run = watcher(db, FakePort([]), gate, asyncio.Event())
+    run.policy = WatchPolicy("M", "M", margin_bytes=margin)
+    run.extend_bytes, run.session_bytes = extend, size
+    assert await run.session() == "MARGIN_NEEDS_MORE_BYTES"
+    assert gate.allow == 5 and not gate.settled
+
+
+async def test_what_is_no_message_counts_while_it_arrives(db) -> None:  # noqa: F811
+    """Pings reach the socket and never the reader."""
+
+    class Pinged(QuietConnection):
+        taken_bytes = 0
+
+        async def recv(self) -> str:
+            await asyncio.sleep(0)
+            if self.inbox:
+                return self.inbox.pop(0)
+            self.clock[0] += 1
+            self.taken_bytes += 500_000
+            raise TimeoutError
+
+    await candidate(db, TOKEN)
+    clock, gate = [0.0], FakeLedger(allow=1)
+    connection = Pinged(clock)
+
+    class Limited(FakePort):
+        def limited(self, _: int) -> Any:
+            return self
+
+    run = watcher(db, Limited([connection]), gate, asyncio.Event())
+    run.monotonic = lambda: clock[0]
+    run.policy = WatchPolicy("F", "F", frame_bytes=32_768)
+    assert await run.session() == "SESSION_BYTES"
+    assert gate.settled[0][0] <= run.session_bytes and clock[0] < dc.IDLE_SECONDS
+
+
+@pytest.mark.parametrize("reason", ["FRESH", "COMPARISON"])
+async def test_a_held_position_keeps_its_market_whatever_it_was_picked_for(
+    db,  # noqa: F811
+    reason: str,
+) -> None:
+    run = watcher(db, FakePort([]), FakeLedger(allow=0), asyncio.Event())
+    run.policy = watchpolicy.POLICIES["EFFICIENT"]
+    ended = list[str]()
+
+    async def end(_: Any, one: dc.Watch, why: str, __: datetime) -> None:
+        ended.append(why)
+        run.watches.pop(one.mint)
+
+    run._end = end  # type: ignore[method-assign]
+    run.watches[TOKEN] = watch(reason=reason, started_at=at(0))
+    run.held[TOKEN] = at(1_000)
+    await run._end_due(None, at(900))
+    assert ended == [] and TOKEN in run.watches
+    await run._end_due(None, at(1_001))
+    assert ended == ["QUIET"]
+
+
+async def test_a_refill_gives_up_every_slot_but_the_one_of_a_position(db) -> None:  # noqa: F811
+    """A silent socket observes nothing, whatever a market was promised: so the simulation
+    has it, and so the rule of the holdout was written down. Only a position stays."""
+    for n in range(8):
+        await candidate(db, key(f"refill{n}"))
+    clock, stop = [0.0], asyncio.Event()
+    run = watcher(db, FakePort([Silent(clock, stop, 100.0)]), FakeLedger(allow=1), stop)
+    run.monotonic, run.slots = (lambda: clock[0]), 4
+    run.clock = lambda: T0 + timedelta(seconds=clock[0])
+    rule = watchpolicy.POLICIES["REFILL"]
+    run.policy = WatchPolicy(
+        "R", "R", refill_after=rule.refill_after, max_refills=3, hold_seconds=600, hold_trades=0
+    )
+    begin, ended, end = run._start_watches, list[tuple[str, str, str]](), run._end
+
+    async def started(connection: Any, now: datetime) -> None:
+        await begin(connection, now)
+        if not run.held:
+            run.held[next(iter(run.watches))] = T0 + timedelta(hours=1)
+
+    async def noted(connection: Any, one: dc.Watch, why: str, now: datetime) -> None:
+        ended.append((one.mint, one.reason, why))
+        await end(connection, one, why, now)
+
+    run._start_watches, run._end = started, noted  # type: ignore[method-assign]
+    assert await run.session() == "STOPPED"
+    quiet = [(mint, reason) for mint, reason, why in ended if why == "QUIET"]
+    (position,) = run.held
+    assert len(quiet) == 3 and position not in {mint for mint, _ in quiet}
+    assert "COMPARISON" in {reason for _, reason in quiet}

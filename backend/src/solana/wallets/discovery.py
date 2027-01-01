@@ -105,6 +105,8 @@ FIRST_WATCH_SECONDS: Final = 300  # a first look
 MAX_WATCH_SECONDS: Final = 1_800  # one watch, however productive
 QUIET_SECONDS: Final = 150  # no trade for this long ends a watch
 EXTEND_NEW_TRADERS: Final = 3  # new traders in the first look that earn the full watch
+# Ends by the limits of the budget and of the market itself: nothing holds a watch beyond them.
+LIMITS: Final = ("GRADUATED", "STORM_CAP", "WATCH_TIME")
 STORM_MESSAGES: Final = 1_200  # notifications of one market in one watch: a storm
 MAX_WATCHES: Final = 4  # watches of one market in all
 REWATCH_SECONDS: Final = 3_600
@@ -1021,7 +1023,11 @@ class TradeWatcher:
         if not self.extend_bytes or extend is None or not self.watches:
             return None
         self._say_wanted(self._trading(self.clock()))
-        return await extend(estimated_credits(self.extend_bytes))
+        try:
+            return await extend(estimated_credits(self.extend_bytes))
+        except Exception:  # noqa: BLE001 - counted; the connection itself is sound
+            self.status.errors["EXTENSION_NOT_RESERVED"] += 1
+            return None
 
     def _trading(self, now: datetime) -> bool:
         recent = timedelta(seconds=TRADING_SECONDS)
@@ -1100,21 +1106,31 @@ class TradeWatcher:
                 self.watches_before[mint] = await self._watches_before(mint)
             end = watch_due_end(watch, now, watches_before=self.watches_before[mint])
             rule = watchpolicy.rules_for(self.policy, watch.reason)
+            if self._kept(watch, end, now):
+                continue
             if rule is not None:
                 end = self._by_policy(rule, watch, end, now)
             if end is not None:
                 self.watches_before.pop(mint, None)
                 await self._end(connection, watch, end, now)
 
+    def _kept(self, watch: Watch, end: str | None, now: datetime) -> bool:
+        """A position observed so far keeps its market, whatever it was picked for and
+        whatever a policy says. The limits of the budget and of the market end it all the
+        same."""
+        until = self.held.get(watch.mint)
+        if until is None or end in LIMITS:
+            return False
+        if now < until:
+            return True
+        del self.held[watch.mint]
+        return False
+
     def _by_policy(
         self, policy: watchpolicy.WatchPolicy, watch: Watch, end: str | None, now: datetime
     ) -> str | None:
-        if end in ("GRADUATED", "STORM_CAP", "WATCH_TIME"):
-            return end  # limits of the budget and of the market: no policy lifts them
-        if (until := self.held.get(watch.mint)) is not None:
-            if now < until:
-                return None  # a position observed so far keeps its market
-            self.held.pop(watch.mint)
+        if end in LIMITS:
+            return end  # no policy lifts them
         early = watchpolicy.ends_early(policy, watch, now)
         if early == "LOW_YIELD":
             return early if end is None else end  # what a flood costs, no window is worth
@@ -1171,9 +1187,12 @@ class TradeWatcher:
         """One connection under one reservation; returns why it ended."""
         self._say_wanted(self.running)
         frame_limit = 0 if self.policy is None else self.policy.frame_bytes
-        if frame_limit and watchpolicy.reserve_of(self.policy) >= self.session_bytes:
+        kept = watchpolicy.reserve_of(self.policy)
+        if self.extend_bytes:
+            kept = max(kept, EXTEND_MARGIN_BYTES)
+        if kept >= self.session_bytes:
             # Before anything is reserved: it would pay for a connection and read nothing.
-            return "FRAME_LIMIT_NEEDS_MORE_BYTES"
+            return "FRAME_LIMIT_NEEDS_MORE_BYTES" if frame_limit else "MARGIN_NEEDS_MORE_BYTES"
         port = self.port
         if frame_limit:  # a port that cannot do it is not used in its place, nor paid for
             try:
@@ -1221,6 +1240,9 @@ class TradeWatcher:
                     frame = await asyncio.wait_for(connection.recv(), TICK_SECONDS)
                 except TimeoutError:
                     frame = None
+                    if frame_limit:  # what is no message arrives, too: pings, a part of one
+                        received = max(counted, _taken(connection))
+                        self.status.session_bytes = received
                 now = self.clock()
                 if frame is not None:
                     last_frame = self.monotonic()
@@ -1247,6 +1269,8 @@ class TradeWatcher:
                         break
                     refills, last_frame = refills + 1, self.monotonic()
                     for watch in list(self.watches.values()):
+                        if self._kept(watch, "QUIET", now):
+                            continue
                         self.watches_before.pop(watch.mint, None)
                         await self._end(connection, watch, "QUIET", now)
                 if (
@@ -1259,14 +1283,17 @@ class TradeWatcher:
                     # Stamped now, not at the frame: the trades were written in between.
                     await self._prove(self.clock(), traded)
                 await self._end_due(connection, now)
-                if received >= byte_limit:
+                # One frame may be larger than one extension: every one is asked for.
+                while received >= byte_limit:
                     more = await self._more_credits()
                     if more is None:
-                        outcome, self.running = "SESSION_BYTES", self._trading(now)
                         break
                     further.append(more)
                     byte_limit += self.extend_bytes
                     self.byte_limit = byte_limit
+                if received >= byte_limit:
+                    outcome, self.running = "SESSION_BYTES", self._trading(now)
+                    break
                 if len(self.watches) < self._slots():
                     await self._start_watches(connection, now)
                 if not self.watches and frame is None:
@@ -1295,12 +1322,19 @@ class TradeWatcher:
                     reservation, received_bytes=received, outcome=outcome, messages=self.messages
                 )
             finally:
-                # Each on its own: a fault with one leaves no other reservation open.
+                # Each on its own: a fault with one, or being cancelled in it, leaves no
+                # other reservation open.
+                cancelled: asyncio.CancelledError | None = None
                 for more in further:  # the bytes are counted once, with the first one
                     try:
                         await self.ledger.settle_session(more, received_bytes=0, outcome="EXTENDED")
+                    except asyncio.CancelledError as error:
+                        cancelled = error
+                        self.status.errors["EXTENSION_NOT_SETTLED"] += 1
                     except Exception:  # noqa: BLE001 - counted; its credits stay reserved
                         self.status.errors["EXTENSION_NOT_SETTLED"] += 1
+                if cancelled is not None:
+                    raise cancelled
             self.status.session_bytes = 0
         return outcome
 

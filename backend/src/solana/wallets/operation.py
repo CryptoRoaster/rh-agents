@@ -29,7 +29,7 @@ from src.solana.providerbudget.ledger import (
     SharedBudget,
 )
 from src.solana.wallets import discovery as dc
-from src.solana.wallets.dayplan import Pacing, allowance, next_release
+from src.solana.wallets.dayplan import Pacing, allowance, next_release, step_of
 
 if TYPE_CHECKING:
     from src.solana.wallets.enrichseries import Controller
@@ -118,6 +118,7 @@ class DiscoveryLedger:
         self.pacing = pacing
         self.wanted: frozenset[str] = frozenset()  # what the next connection would serve
         self._last_start: datetime | None = None
+        self._step: tuple[datetime, int] | None = None  # and what was reserved as it began
         self.last_refusal: str | None = None
         self.binding: str | None = None
         self._opened_at: dict[str, datetime] = {}
@@ -199,9 +200,12 @@ class DiscoveryLedger:
         if self.pacing is None:
             return None
         limit = int(self._terms()["day_credit_limit"])
+        step = step_of(self.pacing, now)
+        if self._step is None or self._step[0] != step:  # nothing is reserved unasked
+            self._step = step, used
         return allowance(
             self.pacing, limit, now, used=used, cost=credits, last_start=self._last_start,
-            wanted=self.wanted,
+            wanted=self.wanted, before=self._step[1],
         )  # fmt: skip
 
     @property
@@ -299,9 +303,11 @@ class DiscoveryLedger:
     async def extend_session(self, credits: int) -> Any | None:
         """More credits for the connection that is open, under every cap of a new one. Its
         seconds are counted with the first reservation, not again with this one."""
+        started = self._last_start
         handle = await self.reserve_session(credits)
         if handle is not None:
             self._opened_at.pop(str(handle[1].id), None)
+            self._last_start = started  # no connection began: the next one waits from there
         return handle
 
     async def settle_session(

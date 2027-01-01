@@ -93,7 +93,7 @@ async def test_a_last_frame_of_the_largest_size_stays_below_the_reserved_bytes(
 async def test_a_connection_too_small_for_its_reserve_is_never_paid_for(
     wallet_sessions,  # noqa: F811
 ) -> None:
-    """The one that runs today has 0.5 MB: with TLS more than that can be read ahead."""
+    """Smaller than what runs today (2 MB): with TLS more than that can be read ahead."""
     await candidate(wallet_sessions, MINT)
     gate, port = FakeLedger(allow=1), FakePort([])
     run = watcher(wallet_sessions, port, gate, asyncio.Event())

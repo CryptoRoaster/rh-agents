@@ -909,13 +909,16 @@ async def test_an_extension_is_no_connection_of_its_own():
                 )
                 for a, b, outcome, credits in (
                     (0, 20, "SESSION_BYTES", 41), (9, 20, "EXTENDED", 11), (15, 20, "EXTENDED", 11),
-                    (60, 70, "IDLE", 41),
+                    (60, 70, "IDLE", 41), (80, 95, "EXTENDED", 11),
                 )
             ]  # fmt: skip
 
     found = await measure.connections(Rows(), T0)  # type: ignore[arg-type]
     assert [(c["outcome"], c["reserved"]) for c in found] == [("SESSION_BYTES", 63), ("IDLE", 41)]
     assert found[0]["extensions"] == 2
+    # A connection that began before the span, or is not settled, takes its extension along.
+    late = await measure.connections(Rows(), T0 + timedelta(minutes=5))  # type: ignore[arg-type]
+    assert [(c["outcome"], c["reserved"]) for c in late] == [("IDLE", 41)]
 
 
 async def test_the_day_approval_counts_requests_for_the_smallest_reservation(

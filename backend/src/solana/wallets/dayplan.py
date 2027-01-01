@@ -69,11 +69,14 @@ def allowance(
     cost: int,
     last_start: datetime | None = None,
     wanted: frozenset[str] = frozenset(),
+    before: int | None = None,
 ) -> int:
     """The credits that may have been reserved by `now`, never above the day's limit.
 
     `used` is what the day has reserved so far, `cost` one connection, `last_start` the
-    start of the newest one, `wanted` what the next connection would serve."""
+    start of the newest one, `wanted` what the next connection would serve, `before` what
+    the day had reserved when the current step began (`step_of`): what was saved up is
+    measured against that, and a plan that saves up cannot answer without it."""
     elapsed = _elapsed(now)
     usable = day_credits
     if elapsed < pacing.reserve_hour * HOUR:
@@ -99,9 +102,18 @@ def allowance(
         released = min(usable, released + pacing.borrow)
     if pacing.carry is not None:
         # What earlier shares left unused is lost beyond this much; the day only gets smaller.
+        # Measured from the beginning of the step: from `used` it would move along with every
+        # reservation and bound nothing.
+        if before is None:
+            raise ValueError("BEFORE_IS_NEEDED")
         share = math.ceil(usable / steps)
-        released = min(released, used + max(cost, share + pacing.carry))
+        released = min(released, before + max(cost, share + pacing.carry))
     return min(released, usable, day_credits)
+
+
+def step_of(pacing: Pacing, now: datetime) -> datetime:
+    """The beginning of the step `now` lies in."""
+    return _start(now) + timedelta(seconds=int(_elapsed(now) // pacing.step) * pacing.step)
 
 
 def next_release(pacing: Pacing, now: datetime) -> datetime:
@@ -134,5 +146,5 @@ PLANS: Final[Mapping[str, Pacing]] = {
 
 __all__ = [
     "BASE", "COMPARE", "EXTEND", "NEW", "PLANS", "RUNNING", "Pacing", "allowance", "next_release",
-    "purposes",
+    "purposes", "step_of",
 ]  # fmt: skip

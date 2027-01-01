@@ -34,7 +34,11 @@ class Watched(Protocol):
 class WatchPolicy:
     key: str
     name: str
-    refill_after: float | None = None  # seconds of a silent connection, then new markets
+    # Seconds of a silent connection, then new markets. It is a rule of the connection, not
+    # of a watch: every slot is given up, also those of `spares` and `hold_seconds`, because
+    # a socket that says nothing at all observes none of them. The simulation does the same,
+    # and the rule written down for the holdout means this. Only a held position stays.
+    refill_after: float | None = None
     max_refills: int = 1  # in a row without any frame: then the socket counts as dead
     probe_seconds: int = 0  # a market without a single message by then makes room
     yield_messages: int = 0  # from so many messages on ...

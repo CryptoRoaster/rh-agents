@@ -2,8 +2,13 @@
 
 `wi_market_watches` gets its row when a watch ends. Until then nothing in the store says
 that the market is observed, however long it already is. A proof here is written while the
-watch runs: from the confirmed subscription up to the connection's last received frame,
-or to the first trade that could not be decoded, never up to the clock.
+watch runs: from the confirmed subscription up to shortly before the connection's last
+received frame, or to the first trade that could not be decoded, never up to the clock.
+
+How shortly: a trade takes a moment to arrive, and a frame of another market says nothing of
+one that is still on its way. `ARRIVAL` is kept free for it. What it does not cover is a
+provider that is slower than it ever was in the recording, or a reader with frames waiting
+in its queue for longer: a proof is evidence of a connection that worked, not of silence.
 
 Rows are only added. Each says how far the observation had reached (`confirmed_until`, the
 event side) and when that was written down (`recorded_at`, the side of what could be
@@ -30,6 +35,8 @@ from src.solana.wallets.store import insert_ignore
 
 CHAIN: Final = "solana"
 EVERY: Final = timedelta(seconds=15)  # without a new trade, at most this often
+# From the block to the receipt: at most 1.8 s in all 269 live signals of the recording.
+ARRIVAL: Final = timedelta(seconds=3)
 COMMIT: Final = timedelta(seconds=1)  # assumed until another process can read a row
 
 metadata = MetaData(schema=t.SCHEMA)
@@ -73,7 +80,9 @@ def reached(watch: Watching, last_frame_at: datetime | None) -> datetime | None:
     """How far a watch is proven. None: not subscribed yet, or nothing received since."""
     if watch.confirmed_at is None or last_frame_at is None:
         return None
-    until = last_frame_at if watch.blind_at is None else min(last_frame_at, watch.blind_at)
+    until = last_frame_at - ARRIVAL
+    if watch.blind_at is not None:
+        until = min(until, watch.blind_at)
     return until if until > watch.confirmed_at else None
 
 
@@ -139,14 +148,15 @@ class ProofStore:
         self, sessions: async_sessionmaker[AsyncSession], every: timedelta = EVERY
     ) -> None:
         self.sessions, self.every = sessions, every
-        self._last: dict[str, tuple[datetime, datetime]] = {}  # key: (reached, written)
+        # key: (reached, written, its own trades by then)
+        self._last: dict[str, tuple[datetime, datetime, int]] = {}
 
     async def note(
         self, watches: Sequence[Watching], *, source_key: str, last_frame_at: datetime | None,
         now: datetime, traded: bool, fixture: bool,
     ) -> int:  # fmt: skip
         rows: list[tuple[str, dict[str, Any]]] = []
-        kept: dict[str, tuple[datetime, datetime]] = {}
+        kept: dict[str, tuple[datetime, datetime, int]] = {}
         for watch in watches:
             until, start = reached(watch, last_frame_at), watch.confirmed_at
             if until is None or start is None:
@@ -155,7 +165,8 @@ class ProofStore:
             before = self._last.get(key)
             if before is not None:
                 kept[key] = before
-                if until <= before[0] or (not traded and now - before[1] < self.every):
+                moved = traded and watch.trades != before[2]  # its own, not a neighbour's
+                if until <= before[0] or (not moved and now - before[1] < self.every):
                     continue
             rows.append(
                 (
@@ -176,7 +187,9 @@ class ProofStore:
                         session, watch_proofs, row, ["watch_key", "confirmed_until"]
                     )
         # Only after the commit: a write that failed is tried again with the next frame.
-        self._last = {**kept, **{key: (row["confirmed_until"], now) for key, row in rows}}
+        self._last = kept | {
+            key: (row["confirmed_until"], now, int(row["trades"])) for key, row in rows
+        }
         return len(rows)
 
 
