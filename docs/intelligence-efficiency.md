@@ -46,7 +46,7 @@ Data: [`data/intelligence-efficiency.json`](data/intelligence-efficiency.json) (
 | Time model, executability | `signals/timing.py` | hub view, signal page |
 | Way T0 to T8 | `efficiency/stages.py` | command |
 | Event-driven detection A to E, its replay | `efficiency/detect.py`, `replay.py` | nowhere / command |
-| Store and guards of a shadow run | `efficiency/shadow.py`, `shadowsql.py` | nowhere, no store created |
+| Store and guards of a shadow run | `efficiency/shadow.py`, `shadowsql.py`, `room.py` | nowhere, no store created |
 | Later evidence, groups, obstacles | `efficiency/lookahead.py`, `cohorts.py`, `obstacles.py` | command, hub view |
 | Limits, stress, holdout | `efficiency/register.py`, `stress.py`, `holdout.py` | command |
 | Delayed information, planted control | `efficiency/sensitivity.py` | command |
@@ -408,8 +408,14 @@ created outside tests.**
 - **Honest moments.** Seen, judged and confirmed after the commit are three stamps, the last one
   for every decision by itself: a signal is in time by its own storing, not by that of the first
   decision to wait. What was open when a run ended is ended by the next one.
-- **One writer**, by a lease of 60 s. **Guards** end only this run: memory, size of the store, free
-  disk, slow source, faults in a row, backlog, store away. A read that never returns is cancelled,
+- **Room first.** The reserve is the one of the backup: 40 GiB or five percent of the volume, or
+  what the operator wrote for the backup where that is stricter, never less. It is asked for at
+  each place by itself: the two data directories of PostgreSQL, the target of the backup, and the
+  directories for state, logs and temporary files. A start also needs room for what the run may
+  still grow by: its store up to its limit, and 1 GiB beside it. A place that is missing, cannot be
+  read or is no database directory refuses the start and ends a run.
+- **One writer**, by a lease of 60 s. **Guards** end only this run: memory, size of the store,
+  room, slow source, faults in a row, backlog, store away. A read that never returns is cancelled,
   and a store that hangs, at the start, during a beat or at the end, keeps the process no longer
   than its limit.
 - **Known limit.** When every single read runs into its limit of 30 s, only the guard for faults in a
@@ -440,7 +446,14 @@ Memory 83 to 103 MB. After a kill 0 of 500 events were lost, none was stored twi
 are no figures of a live run.
 
 Before a shadow run: an approval, a database, an entry for it in the access file of PostgreSQL, a
-service, and more free disk: on 31 December less was free than the reserve asks for.
+service, and more free disk: on 31 December less was free than the reserve asks for, and on
+1 January 12 GiB.
+
+**Corrected on 1 January 2027.** The guard for the free disk stood at 20 GB and looked only at `/`.
+20 GB are 18.6 GiB, less than half of the reserve in force, and it was asked for only after the
+start. A run begun on 31 December, with 23 GiB free, would have gone on until 18.6 GiB were left. It is now 40 GiB (or
+more, see above), 2.1 times as much, on every place, before the start. No figure of this document
+rests on it.
 
 ## Activation, one approval each
 

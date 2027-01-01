@@ -6,6 +6,7 @@ SYNTHETIC FIXTURES only, in databases made for the test. No run is started anywh
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import subprocess
 from collections.abc import AsyncIterator
@@ -20,7 +21,9 @@ from sqlalchemy import event, insert, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from src.solana.efficiency import detect, shadow
+from src.solana.backup.config import Config
+from src.solana.backup.place import Space, reserve, space
+from src.solana.efficiency import detect, room, shadow
 from src.solana.efficiency import shadowsql as q
 from src.solana.signals.contracts import State
 from src.solana.wallets import persistence as wallets
@@ -29,7 +32,22 @@ from src.solana.wallets.research.history import utc
 from tests.solana.signal_support import FACTS, consensus_market
 from tests.solana.test_wallet_analytics import _seed
 
-CALM = shadow.Usage(100.0, 0.0, 500.0)
+CALM = shadow.Usage(100.0, 0.0)
+GIB = 1024**3
+
+
+def places(free: float = 500.0, total: float = 700.0, **other: float | None) -> room.Room:
+    """Every place with so many GiB free, `other` ones by name."""
+    return room.Room(
+        tuple(
+            room.Place(name, None, None, "MISSING")
+            if (own := other.get(name, free)) is None
+            else room.Place(name, int(own * GIB), int(total * GIB))
+            for name in room.REQUIRED
+        )
+    )
+
+
 LAST: datetime = max(r["event_time"] for r in consensus_market())
 
 
@@ -50,7 +68,7 @@ class Rig:
 
     def run(self, **kw: Any) -> shadow.Run:
         base = {"code_sha": "c" * 40, "hours": 1.0, "clock": self.clock, "measure": lambda: CALM,
-                "check": _no_check}  # fmt: skip
+                "check": _no_check, "room": places}  # fmt: skip
         return shadow.Run(self.store, self.source, **{**base, **kw})
 
     async def arrive(self, stamp: datetime) -> None:
@@ -244,7 +262,6 @@ async def test_a_lost_event_is_found_and_a_short_run_has_no_result(rig: Rig) -> 
     ("guard", "used", "reason"),
     [
         ({"more_memory_mb": 10}, replace(CALM, memory_mb=200.0), "GUARD:MEMORY"),
-        ({"free_disk_gb": 20}, replace(CALM, free_disk_gb=19.0), "GUARD:FREE_DISK"),
         ({"read_ms": 0.0}, CALM, "GUARD:SOURCE_SLOW"),
         ({"waiting_seconds": -1.0}, CALM, "GUARD:BACKLOG"),
     ],
@@ -270,6 +287,117 @@ async def test_a_guard_ends_only_this_run(
     assert (row.state, row.reason) == ("ENDED_BY_GUARD", reason) and row.finished_at is not None
     (held,) = await rows(rig, q.lease)
     assert held.run_id is None  # the next one may write
+
+
+def test_the_reserve_is_the_one_of_the_backup_and_counts_in_gib(tmp_path: Path) -> None:
+    config = Config(tmp_path, tmp_path, ())
+    for total in (100 * GIB, 716 * GIB, 4_000 * GIB):
+        assert room.Reserve().of(total) == reserve(config, total) >= 40 * GIB
+    need = shadow.Guards().growth(0.0)
+    assert need == 1_000_000_000 + GIB  # what the store may hold, and what goes beside it
+    assert shadow.Guards().growth(400.0) == 600_000_000 + GIB
+    assert shadow.Guards().growth(2_000.0) == GIB
+    assert places(41.95).short(need) is None
+    # 42 GB are 39.1 GiB: counted in the wrong unit they would pass.
+    assert places(42e9 / GIB).short(0) == "FREE_DISK:source"
+    assert places(20e9 / GIB).short(0) == "FREE_DISK:source"
+    shown = places(42e9 / GIB).told()[0]
+    assert (shown["free_gib"], shown["reserve_gib"]) == (39.12, 40.0)
+    assert places(40.0).short(0) is None and places(40.0).short(1) == "ROOM_FORECAST:source"
+    assert places(39.999).short(0) == "FREE_DISK:source"
+    assert places(199.0, total=4_000.0).short(0) == "FREE_DISK:source"  # five percent are more
+
+
+@pytest.mark.parametrize("name", room.REQUIRED)
+def test_room_elsewhere_does_not_hide_a_full_place(name: str) -> None:
+    assert places(**{name: 12.0}).short(0) == f"FREE_DISK:{name}"
+    assert places(**{name: 41.0}).short(2 * GIB) == f"ROOM_FORECAST:{name}"
+    assert places(**{name: None}).short(0) == f"ROOM_UNKNOWN:{name}"
+    left = room.Room(tuple(p for p in places().places if p.name != name))
+    assert left.short(0) == f"ROOM_UNKNOWN:{name}"
+    assert room.Room().short(0) == "ROOM_UNKNOWN:source"
+
+
+def test_the_places_are_measured_where_they_are(tmp_path: Path) -> None:
+    for name in room.REQUIRED:
+        (tmp_path / name).mkdir()
+    paths = {name: tmp_path / name for name in room.REQUIRED}
+    assert {p.name: p.problem for p in room.look(paths).places} == {
+        **dict.fromkeys(room.REQUIRED), "source": "NO_DATABASE_THERE", "store": "NO_DATABASE_THERE",
+    }  # fmt: skip
+    for name in room.CLUSTERS:
+        (paths[name] / "PG_VERSION").write_text("17\n")
+    found = room.look(paths)
+    real: Space = space(tmp_path)
+    for place in found.places:
+        assert place.problem is None and place.total == real.total
+        assert place.free is not None and abs(place.free - real.free) < GIB
+    # A missing one is not measured at its parent, as the backup does for its own target.
+    gone = room.look({**paths, "state": tmp_path / "away" / "deeper"})
+    assert gone.short(0) == "ROOM_UNKNOWN:state"
+    assert {"name": "state", "problem": "MISSING", "free_gib": None, "reserve_gib": None} in (
+        gone.told()
+    )
+
+
+def test_what_the_operator_wrote_can_only_be_stricter(tmp_path: Path) -> None:
+    own = room.Reserve()
+    assert room.reserve(None) == room.reserve(tmp_path) == own
+    written = tmp_path / "settings.json"
+    for text_, wanted in (
+        ("not json", own), ("[]", own), (json.dumps({"reserve_bytes": "60"}), own),
+        (json.dumps({"reserve_bytes": 20 * GIB, "reserve_percent": 1}), own),
+        (json.dumps({"reserve_bytes": 60 * GIB, "reserve_percent": 10}),
+         room.Reserve(60 * GIB, 10.0)),
+        (json.dumps({"reserve_bytes": True, "reserve_percent": None}), own),
+    ):  # fmt: skip
+        written.write_text(text_)
+        assert room.reserve(tmp_path) == wanted
+        assert room.look({"backup": tmp_path}).reserve == wanted
+
+
+@pytest.mark.parametrize(
+    ("found", "why"),
+    [
+        (places(12.0), "FREE_DISK:source"), (places(backup=39.0), "FREE_DISK:backup"),
+        (places(41.0), "ROOM_FORECAST:source"), (places(logs=None), "ROOM_UNKNOWN:logs"),
+        (room.Room(), "ROOM_UNKNOWN:source"),
+    ],
+)  # fmt: skip
+async def test_without_room_nothing_is_started_nor_written(
+    rig: Rig, found: room.Room, why: str
+) -> None:
+    before = await rows(rig, q.lease)
+    with pytest.raises(shadow.ShadowRefused, match=why):
+        await rig.run(room=lambda: found).go(asyncio.Event(), beat_seconds=0.01)
+    assert await rows(rig, q.runs) == [] and await rows(rig, q.lease) == before
+
+
+async def test_a_run_that_was_not_told_where_to_look_does_not_start(rig: Rig) -> None:
+    run = shadow.Run(rig.store, rig.source, "c" * 40, 1.0, clock=rig.clock, check=_no_check)
+    with pytest.raises(shadow.ShadowRefused, match="ROOM_UNKNOWN:source"):
+        await run.start()
+
+
+@pytest.mark.parametrize(
+    ("later", "why"),
+    [
+        (places(temporary=39.9), "GUARD:FREE_DISK:temporary"),
+        (places(40.5), "GUARD:ROOM_FORECAST:source"),
+        (places(store=None), "GUARD:ROOM_UNKNOWN:store"),
+    ],
+)  # fmt: skip
+async def test_a_run_ends_when_a_place_fills_or_is_gone(
+    rig: Rig, later: room.Room, why: str
+) -> None:
+    seen = [places()]
+    run = rig.run(room=lambda: seen[-1])
+    await run.start()
+    assert await work(run) is None
+    seen.append(later)
+    assert await work(run) == why
+    told = run.status()["resources"]["room"]
+    assert [p["name"] for p in told] == list(room.REQUIRED)
 
 
 async def test_it_ends_when_asked_and_when_its_time_is_over(rig: Rig) -> None:

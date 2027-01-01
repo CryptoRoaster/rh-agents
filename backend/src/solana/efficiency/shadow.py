@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import os
 import resource
-import shutil
 import sys
 import time
 from collections import Counter
@@ -36,7 +35,7 @@ from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 from sqlalchemy.schema import CreateSchema
 
-from src.solana.efficiency import detect
+from src.solana.efficiency import detect, room
 from src.solana.efficiency import shadowsql as q
 from src.solana.efficiency.baseline import quantiles
 from src.solana.signals import rules, timing
@@ -414,27 +413,27 @@ class Guards:
     """What ends the run, and only the run. None of them touches another process."""
 
     more_memory_mb: float = 400.0  # above what the process had when it began
-    store_mb: float = 1_000.0
-    free_disk_gb: float = 20.0
+    store_mb: float = 1_000.0  # MB of 10^6 bytes; what the run may still grow by is kept free
     read_ms: float = 2_000.0  # the 95th part of the source's reads
     faults: int = 50  # in a row
     waiting_seconds: float = 300.0  # the oldest row not gone through
     processor_share: float = 0.5  # of one core, over the whole run
+
+    def growth(self, store_mb: float) -> int:
+        """Bytes the run may still need: its store up to the guard, and what goes beside it."""
+        return int(max(0.0, self.store_mb - store_mb) * 1e6) + room.BESIDE_BYTES
 
 
 @dataclass
 class Usage:
     memory_mb: float
     processor_seconds: float
-    free_disk_gb: float
 
 
-def usage(path: str = "/") -> Usage:
+def usage() -> Usage:
     own = resource.getrusage(resource.RUSAGE_SELF)
     unit = 1_048_576 if sys.platform == "darwin" else 1_024
-    return Usage(
-        own.ru_maxrss / unit, own.ru_utime + own.ru_stime, shutil.disk_usage(path).free / 1e9
-    )
+    return Usage(own.ru_maxrss / unit, own.ru_utime + own.ru_stime)
 
 
 @dataclass
@@ -446,6 +445,8 @@ class Run:
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     guards: Guards = field(default_factory=Guards)
     measure: Callable[[], Usage] = usage
+    # Without a word about the places there is no room: a run has to be told where to look.
+    room: Callable[[], room.Room] = room.Room
     check: Callable[[AsyncConnection], Any] = assert_isolated
     limit: int = detect.QUEUE_LIMIT
     end_seconds: float = END_SECONDS
@@ -463,6 +464,9 @@ class Run:
         now, r = self.clock(), q.runs.c
         if not 0 < self.hours <= WINDOWS[-1]:
             raise ShadowRefused("RUN_LENGTH")
+        # Before anything is written, by this run or for it.
+        if (short := self.room().short(self.guards.growth(0.0))) is not None:
+            raise ShadowRefused(short)
         async with self.store.begin() as session:
             await self.check(await session.connection())
             taken = await session.execute(
@@ -530,7 +534,7 @@ class Run:
                 "processor_share": round(
                     (used.processor_seconds - self.first.processor_seconds) / lived, 4
                 ),
-                "free_disk_gb": round(used.free_disk_gb, 1),
+                "room": self.room().told(),
             },
         }  # fmt: skip
 
@@ -540,7 +544,6 @@ class Run:
         checks = (
             ("MEMORY", res["more_memory_mb"] > g.more_memory_mb),
             ("STORE_SIZE", store_mb > g.store_mb),
-            ("FREE_DISK", res["free_disk_gb"] < g.free_disk_gb),
             ("SOURCE_SLOW", max(reads) > g.read_ms),
             ("FAULTS", self.detector is not None
              and max(self.detector.streak.values(), default=0) >= g.faults),
@@ -550,7 +553,9 @@ class Run:
              and (self.clock() - self.began).total_seconds() > 60
              and res["processor_share"] > g.processor_share),
         )  # fmt: skip
-        return next((f"GUARD:{name}" for name, bad in checks if bad), None)
+        short = self.room().short(g.growth(store_mb))
+        names = [*([] if short is None else [short]), *(name for name, bad in checks if bad)]
+        return f"GUARD:{names[0]}" if names else None
 
     async def beat(self) -> str | None:
         """Writes the events gone through with the mark that rests on them, in one
