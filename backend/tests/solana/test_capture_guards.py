@@ -197,6 +197,64 @@ async def test_a_proof_counts_only_from_its_commit_on(db) -> None:  # noqa: F811
     assert wp.known(proofs, at(31))[0].until == at(17)
 
 
+async def test_a_stamp_that_could_not_be_put_right_is_owed(db) -> None:  # noqa: F811
+    """And nothing new is proven before: a reader would have it seconds before its commit."""
+    await prepare(db)
+    ticks = [0.0, 8.0, 8.0, 8.5]
+    store = wp.ProofStore(db, tick=lambda: ticks.pop(0))
+    one = [watch(confirmed_at=at(0))]
+    kw: dict[str, Any] = {"source_key": "s", "traded": False, "fixture": True}
+    real = store._pay
+
+    async def away() -> None:
+        if store._owed:
+            raise ConnectionError
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(store, "_pay", away)
+        with pytest.raises(ConnectionError):
+            await store.note(one, last_frame_at=at(20), now=at(21), **kw)
+        with pytest.raises(ConnectionError):
+            await store.note(one, last_frame_at=at(50), now=at(51), **kw)
+        assert len(await rows_of(db)) == 1
+    assert store._pay == real
+    assert await store.note(one, last_frame_at=at(50), now=at(52), **kw) == 1
+    assert [utc(r.recorded_at) for r in await rows_of(db)] == [at(29), at(52)]
+
+
+@pytest.mark.parametrize("slow", ["before", "commit"])
+async def test_the_row_of_an_ended_watch_is_no_proof_before_it_was_written(
+    db,  # noqa: F811
+    slow: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await prepare(db)
+    await candidate(db, TOKEN)
+    clock, done = [0.0], []
+    run = watcher(db, FakePort([Beating(clock, 4)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic, run.clock = (lambda: clock[0]), (lambda: at(clock[0]))
+    run.proofs = wp.ProofStore(db, tick=lambda: 0.0)
+    name = {"before": "end_watch", "commit": "record_watch"}[slow]
+    real = getattr(dc, name)
+
+    async def late(*args: Any, **kw: Any) -> Any:
+        if slow == "before":
+            clock[0] += 20
+        found = await real(*args, **kw)
+        if slow == "commit":
+            clock[0] += 20
+        done.append(clock[0])
+        return found
+
+    monkeypatch.setattr(dc, name, late)
+    await run.session()
+    async with db() as session:
+        finals = await wp.finals(session, [TOKEN])
+    (end,) = done
+    assert finals and wp.known(finals, at(end)) == []
+    assert wp.known(finals, at(end) + 2 * wp.COMMIT) == finals
+
+
 # ------------------------------------------------------------------- credits and plans
 
 

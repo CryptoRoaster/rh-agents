@@ -991,6 +991,30 @@ async def test_a_restart_continues_the_day_within_its_unchanged_limit(
     ]  # a continuation is no series of its own
 
 
+@pytest.mark.parametrize("credits", [11, 21, dc.SESSION_RESERVED])
+async def test_a_restart_adds_no_request_to_the_day(tmp_path, wallet_sessions, ledger_db, credits):
+    """Smaller connections are stopped by the requests, and a stop began them anew: 131 of 11
+    credits were possible where the day has 49."""
+    rig = await continuous_rig(tmp_path, wallet_sessions, ledger_db, discovery_day_credits=480)
+    controller = continuous_controller(rig)
+    await controller._series()
+    most, made = 480 // dc.SESSION_RESERVED + 1, 0
+    for stop_after in (3, 4, 99):
+        gate = op.DiscoveryLedger(controller)
+        for _ in range(stop_after):
+            handle = await gate.reserve_session(credits)
+            if handle is None:
+                break
+            made += 1
+        await gate.close_day()
+    status = await rig.budget.status()
+    (day,) = [c for c in status["counters"] if c["kind"] == "CONSUMER_DAY" and c["requests"]]
+    assert day["requests"] == made <= most
+    assert made == (most if credits == 11 else 220 // credits)  # the rest is paced
+    if credits == 11:
+        assert await op.DiscoveryLedger(controller).reserve_session(credits) is None
+
+
 async def test_a_revoked_day_is_not_continued(tmp_path, wallet_sessions, ledger_db):
     rig = await continuous_rig(tmp_path, wallet_sessions, ledger_db, discovery_day_credits=480)
     controller = continuous_controller(rig)

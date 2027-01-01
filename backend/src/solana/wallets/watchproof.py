@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Protocol
@@ -152,6 +152,10 @@ class Recorder(Protocol):
         now: datetime, traded: bool, fixture: bool,
     ) -> int: ...  # fmt: skip
 
+    async def late(
+        self, table: Table, keys: Sequence[Mapping[str, Any]], stamp: datetime, readable: datetime
+    ) -> None: ...
+
 
 class ProofStore:
     """Writes running proofs. A watch gets a new one only after new frames: with a trade
@@ -159,7 +163,8 @@ class ProofStore:
 
     A row is stamped before its commit, and a reader adds `COMMIT`. One whose commit took
     longer gets the later stamp afterwards: until then it says more than a reader could have
-    had. A process that dies in between leaves it so."""
+    had. If that fails it is owed, and nothing new is proven before it is made good. A
+    process that dies in between leaves it so."""
 
     def __init__(
         self, sessions: async_sessionmaker[AsyncSession], every: timedelta = EVERY,
@@ -168,11 +173,14 @@ class ProofStore:
         self.sessions, self.every, self.tick = sessions, every, tick
         # key: (reached, written, its own trades by then)
         self._last: dict[str, tuple[datetime, datetime, int]] = {}
+        # Rows that could be read later than their stamp says: the table, their keys, both.
+        self._owed: list[tuple[Table, Mapping[str, Any], datetime, datetime]] = []
 
     async def note(
         self, watches: Sequence[Watching], *, source_key: str, last_frame_at: datetime | None,
         now: datetime, traded: bool, fixture: bool,
     ) -> int:  # fmt: skip
+        await self._pay()
         rows: list[tuple[str, dict[str, Any]]] = []
         kept: dict[str, tuple[datetime, datetime, int]] = {}
         for watch in watches:
@@ -198,35 +206,46 @@ class ProofStore:
                     },
                 )
             )  # fmt: skip
+        began = self.tick() if rows else 0.0
         if rows:
-            began = self.tick()
             async with self.sessions.begin() as session:
                 for _, row in rows:
                     await insert_ignore(
                         session, watch_proofs, row, ["watch_key", "confirmed_until"]
                     )
-            took = timedelta(seconds=self.tick() - began)
-            if took > COMMIT:
-                await self._restamp([row for _, row in rows], now + took)
+        took = timedelta(seconds=self.tick() - began if rows else 0)
         # Only after the commit: a write that failed is tried again with the next frame.
         self._last = kept | {
             key: (row["confirmed_until"], now, int(row["trades"])) for key, row in rows
         }
+        if took > COMMIT:
+            names = ("watch_key", "confirmed_until")
+            await self.late(
+                watch_proofs, [{k: row[k] for k in names} for _, row in rows], now, now + took
+            )
         return len(rows)
 
-    async def _restamp(self, rows: Sequence[dict[str, Any]], readable: datetime) -> None:
-        p = watch_proofs.c
+    async def late(
+        self, table: Table, keys: Sequence[Mapping[str, Any]], stamp: datetime, readable: datetime
+    ) -> None:
+        """These rows were stamped with `stamp` and could be read from `readable` on."""
+        self._owed += [(table, key, stamp, readable) for key in keys]
+        await self._pay()
+
+    async def _pay(self) -> None:
+        if not self._owed:
+            return
         async with self.sessions.begin() as session:
-            for row in rows:
+            for table, key, stamp, readable in self._owed:
                 await session.execute(
-                    update(watch_proofs)
+                    update(table)
                     .where(
-                        p.watch_key == row["watch_key"],
-                        p.confirmed_until == row["confirmed_until"],
-                        p.recorded_at == row["recorded_at"],
+                        *(table.c[name] == value for name, value in key.items()),
+                        table.c.recorded_at == stamp,
                     )
                     .values(recorded_at=readable)
                 )
+        self._owed.clear()
 
 
 def _utc(value: datetime) -> datetime:

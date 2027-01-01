@@ -57,7 +57,10 @@ class Observed:
     # its market, which can only be too late; its messages are not known yet.
     running: list[Watch] = field(default_factory=list)
     registered: int | None = None  # markets the discovery knew at the end; None: not asked
-    counters: Mapping[tuple[str, str], tuple[int | None, int]] = field(default_factory=dict)
+    # By kind and key: the limit, what was reserved, and when that last changed.
+    counters: Mapping[tuple[str, str], tuple[int | None, int, datetime]] = field(
+        default_factory=dict
+    )
 
     @property
     def at_work(self) -> list[dict[str, Any]]:
@@ -225,15 +228,20 @@ def _launched(row: Any) -> datetime | None:
     return None if row.launched_at is None else utc(row.launched_at)
 
 
-async def _counters(budget: Sessions) -> dict[tuple[str, str], tuple[int | None, int]]:
-    """Every spend row: (limit, reserved). They only grow, so what is left at the end of a
-    period was left at every moment of it."""
+async def _counters(budget: Sessions) -> dict[tuple[str, str], tuple[int | None, int, datetime]]:
+    """Every spend row as it stands now: (limit, reserved, last change). They only grow: what
+    is left now was left at every moment before. What is spent now was so since that change."""
     from src.solana.providerbudget.sql import counters
 
     c = counters.c
     async with budget() as session:
-        rows = await session.execute(select(c.kind, c.key, c.reserved_limit, c.reserved_used))
-        return {(r.kind, r.key): (r.reserved_limit, int(r.reserved_used)) for r in rows}
+        rows = await session.execute(
+            select(c.kind, c.key, c.reserved_limit, c.reserved_used, c.updated_at)
+        )
+        return {
+            (r.kind, r.key): (r.reserved_limit, int(r.reserved_used), utc(r.updated_at))
+            for r in rows
+        }
 
 
 async def _open_connections(budget: Sessions, end: datetime) -> list[dict[str, Any]]:
@@ -515,7 +523,7 @@ async def operated(
         ):  # fmt: skip
             judged[row.key].append(row)
         stamps = {utc(x.recorded_at) for own in judged.values() for x in own}
-        stored = await storing.ends(session, stamps)
+        stored = await storing.ends(session, stamps, end)
     rows = [row for row in rows if judged[row.key]]
     runs: list[tuple[datetime, datetime]] = []
     async with source() as session:
@@ -525,7 +533,7 @@ async def operated(
                 (utc(x.started_at), utc(x.finished_at))
                 for x in await session.execute(
                     select(r.started_at, r.finished_at)
-                    .where(r.finished_at.is_not(None), r.started_at >= start - timedelta(hours=1))
+                    .where(r.finished_at <= end, r.started_at >= start - timedelta(hours=1))
                     .order_by(r.started_at)
                 )
             ]

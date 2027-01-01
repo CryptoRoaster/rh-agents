@@ -613,7 +613,7 @@ describe("Effizienz", () => {
     ).toContain("Betrieb, gemessen");
     expect(cells[3]).toBe("0"); // qualified
     expect(cells[4]).toMatch(/^0/); // somebody could have acted on it
-    expect(cells[5]).toMatch(/^269.*17 unsicher/); // only has a price
+    expect(cells[5]).toMatch(/^257.*29 unsicher/); // only has a price
     expect(box.textContent).toContain("Das ist kein Signal, dem jemand hätte");
   });
 

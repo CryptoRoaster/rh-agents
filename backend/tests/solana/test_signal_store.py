@@ -614,6 +614,11 @@ async def test_any_later_run_proves_when_a_stored_decision_was_there(pair):
         for stamps in ([stamp], [stamp, stamp - timedelta(hours=1)]):  # both ways of asking
             found = (await storing.ends(session, stamps))[stamp]
             assert (found.at, found.basis, found.not_before) == (later, Basis.BOUNDED, stamp)
+        # For a look at an earlier state it was not there yet; at that very moment it was.
+        for stamps in ([stamp], [stamp, stamp - timedelta(hours=1)]):
+            early = await storing.ends(session, stamps, later - timedelta(seconds=1))
+            assert early[stamp].basis is Basis.UNKNOWN
+            assert (await storing.ends(session, stamps, later))[stamp].at == later
         # Its own rows prove nothing about itself.
         assert (await storing.ends(session, [later]))[later].basis is Basis.UNKNOWN
 

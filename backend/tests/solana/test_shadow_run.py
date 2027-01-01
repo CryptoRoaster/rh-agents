@@ -1117,6 +1117,161 @@ async def test_a_later_run_changes_nothing_of_an_earlier_one(
     assert after == before
 
 
+async def test_what_only_a_later_run_confirms_is_not_the_earlier_ones(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = rig.run()
+    await run.start()
+    assert run.began is not None and run.detector is not None
+    await watch(rig, run, run.began + timedelta(minutes=59, seconds=55))
+    await rig.arrive(rig.now)
+    await moved(rig, rig.now - LAST - timedelta(seconds=1))
+
+    async def away(_keys: Any) -> None:
+        raise ConnectionError("between the commit and its confirmation")
+
+    monkeypatch.setattr(run.sink, "_confirmed", away)
+    await run.detector.poll()
+    while run.detector.queue:
+        await run.detector.step()
+    rig.now = max(rig.now, run.began + timedelta(hours=1, seconds=1))
+    await run.detector.poll()
+    await run.finish("FINISHED", None)
+    before = await shadow.evaluate(rig.store, rig.source, None, run.run_id, 1)
+    assert before["signals"]["unconfirmed"] == before["signals"]["found"] > 0
+    second = rig.run()
+    await second.start()
+    await work(second)
+    assert all(x.confirmed_at is not None for x in await rows(rig, q.signals))
+    assert await shadow.evaluate(rig.store, rig.source, None, run.run_id, 1) == before
+
+
+async def moved(rig: Rig, by: timedelta) -> None:
+    async with rig.source.begin() as session:
+        for row in (await session.execute(select(t.trades))).all():
+            await session.execute(
+                update(t.trades)
+                .where(t.trades.c.signature == row.signature,
+                       t.trades.c.event_index == row.event_index)
+                .values(event_time=utc(row.event_time) + by)
+            )  # fmt: skip
+
+
+async def test_a_run_whose_lease_is_gone_writes_no_end(rig: Rig) -> None:
+    """It hung, another one took over and ended it: what it still holds is the other's."""
+    first = rig.run()
+    await first.start()
+    await work(first)
+    rig.now += timedelta(seconds=70)
+    second = rig.run()
+    await second.start()
+    await work(second)
+    rig.now += timedelta(seconds=2)
+    await reading(rig, rig.now)
+    assert first.detector is not None and second.began is not None
+    await first.detector.poll()
+    while first.detector.queue:
+        await first.detector.step()
+    with pytest.raises(shadow.LeaseLost):
+        await first.finish("STOPPED", "ASKED")
+    states = {r.run_id: r.state for r in await rows(rig, q.runs)}
+    assert states == {first.run_id: "BROKEN_OFF", second.run_id: "RUNNING"}
+    assert first.run_id not in {e.run_id for e in await rows(rig, q.events)}
+    await watch(rig, second, second.began + timedelta(hours=1, seconds=5))
+    await second.finish("FINISHED", None)
+    told = await shadow.evaluate(rig.store, rig.source, None, second.run_id, 1)
+    assert (told["events"]["lost"], told["events"]["noted"]) == (0, 1)
+
+
+async def test_a_stop_after_the_lease_went_is_told_as_what_it_is(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run, stop = rig.run(), asyncio.Event()
+    real = run.beat
+
+    async def beat() -> str | None:
+        found = await real()
+        if not stop.is_set():
+            async with rig.store.begin() as session:
+                await session.execute(update(q.lease).values(run_id="another"))
+                await session.execute(update(q.runs).values(state="BROKEN_OFF"))
+            stop.set()
+        return found
+
+    monkeypatch.setattr(run, "beat", beat)
+    assert await run.go(stop, beat_seconds=0.01) == "FAILED:LEASE_LOST"
+    assert [r.state for r in await rows(rig, q.runs)] == ["BROKEN_OFF"]
+    assert [r.run_id for r in await rows(rig, q.lease)] == ["another"]
+
+
+def test_gaps_after_a_window_take_nothing_from_it() -> None:
+    hour = timedelta(hours=1)
+
+    def told(first: timedelta, more: int, until: timedelta = hour) -> dict[str, Any]:
+        times = [
+            [(LAST + first + n * timedelta(minutes=10) + timedelta(seconds=s)).isoformat()
+             for s in (0, 31)]
+            for n in range(5)
+        ]  # fmt: skip
+        status = {
+            "gaps": {"times": times, "more": more},
+            "last_look": (LAST + 99 * hour).isoformat(),
+        }
+        return shadow.watched(status, LAST, LAST + until)
+
+    assert told(2 * hour, 7)["share"] == 1.0 and told(2 * hour, 7)["gaps"] == 0
+    assert told(timedelta(0), 0)["gaps"] == 5
+    for missing in (told(timedelta(0), 7), told(2 * hour, 7, 9 * hour)):  # one may lie within it
+        assert missing["share"] is None and missing["gaps"] == 12
+
+
+async def test_a_signal_at_the_edge_is_dated_the_same_way_on_both_sides(
+    rig: Rig, tmp_path: Path
+) -> None:
+    """The operation counts from the last trade it used, which may come after the trigger."""
+    await rig.arrive(rig.now)
+    run = rig.run()
+    await run.start()
+    await work(run)
+    (own,) = await rows(rig, q.signals)
+    assert run.began is not None
+    edge = run.began + timedelta(hours=1)
+    async with rig.store.begin() as session:
+        await session.execute(
+            update(q.signals).values(
+                received_at=edge - timedelta(seconds=1),
+                candidate={
+                    **own.candidate,
+                    "available_at": (edge + timedelta(seconds=2)).isoformat(),
+                },
+            )
+        )
+    await watch(rig, run, edge + timedelta(seconds=5))
+    await run.finish("FINISHED", None)
+    o = shadow.operation.signals
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'edge.db'}",
+        execution_options={"schema_translate_map": {o.schema: None}},
+    )
+    async with engine.begin() as connection:
+        await connection.run_sync(lambda c: o.create(c))
+        await connection.execute(
+            insert(o).values(
+                key=own.key, strategy="D", variant="x", rules_version="x", mint=own.mint,
+                venue="x", signal_at=edge - timedelta(seconds=2), episode="x", trigger="x",
+                available_at=edge + timedelta(seconds=2), document={}, is_fixture=False,
+                recorded_at=edge + timedelta(seconds=2),
+            )
+        )  # fmt: skip
+    told = await shadow.evaluate(
+        rig.store, rig.source, async_sessionmaker(engine), run.run_id, 1
+    )  # fmt: skip
+    assert told["signals"]["found"] == 1
+    for name in ("in_both", "only_reference", "only_shadow"):
+        assert told["reference"][name] == 0
+    await engine.dispose()
+
+
 async def test_the_comparison_names_what_is_no_difference(rig: Rig, tmp_path: Path) -> None:
     run = rig.run()
     await run.start()

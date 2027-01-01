@@ -585,7 +585,12 @@ async def test_a_signal_shows_its_way_and_whether_an_entry_was_possible(pair: Pa
         assert told["visible_at"] is None  # nobody records it: never guessed
         assert told["reachable"] in ("NO", "UNKNOWN")  # the price is not looked up here
         assert told["earliest_entry_at"] > told["stored_at"] >= told["received_at"]
-        assert [p["name"] for p in told["proofs"]][-1] == "Fenster vor dem Signal"
+        window = told["proofs"][-1]
+        assert window["name"] == "Fenster vor dem Signal"
+        proven = found["candidate"]["features"].get("course_proven")
+        assert window["reason"] == (None if proven else "WINDOW_NOT_PROVEN")
+        # The decision reads more than what has a moment here: it is named, not bounded.
+        assert len(told["evidence_unchecked"]) == 3
         if found["decision"]["state"] != "PAPER_SIGNAL":
             assert told["reasons"]
     assert pair.writes == []

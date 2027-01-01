@@ -37,9 +37,10 @@ from src.solana.efficiency.scenarios import APPROVED_REQUESTS, Raised, Setup, Tr
 from src.solana.signals import storing, timing
 from src.solana.signals.timing import Available, Basis
 from src.solana.wallets.watchpolicy import WatchPolicy
-from tests.solana.signal_support import consensus_market, subject
+from tests.solana.signal_support import FILLER, consensus_market, subject
 from tests.solana.test_causal_time import at, signal
 from tests.solana.test_market_intelligence import OTHER, TOKEN
+from tests.solana.test_wallet_analytics import SOL
 
 NOW = at(7_200)
 
@@ -535,6 +536,11 @@ def test_nothing_makes_a_case_checkable_that_came_too_late() -> None:
 
 def test_a_price_still_to_come_is_open_and_an_open_order_too() -> None:
     s = running("a", 5)
+    exit_ = study.Priced("PROVEN", exit_open=True)
+    assert obstacles.of(s, exit_, 30) == {"PRICE_OPEN"}
+    told = study.steps(s, study.case_of(s), exit_, 30)
+    assert (told["entry_price"], told["exit_price"]) == (True, None)
+    assert told["position"] is not True
     for priced in (study.Priced("PENDING"), study.Priced("PROVEN", order_open=True)):
         assert obstacles.of(s, priced, 30) == {"PRICE_OPEN"}
         assert study.steps(s, study.case_of(s), priced, 30)["entry_price"] is None
@@ -571,6 +577,45 @@ def test_money_is_compared_only_where_both_could_enter() -> None:
         assert row["cases"] == row["running"]["positions"] == cases  # ... one is hindsight
         assert row["priced_in_hindsight"]["cases"] == 1
         assert (row["paired_mean"] is None) is (cases == 0)
+
+
+@pytest.mark.parametrize("end", ["entry", "exit"])
+def test_a_trade_in_the_second_of_a_price_leaves_the_pair_out(end: str) -> None:
+    """Of the entry as of the exit, and of the comparison in hindsight, too."""
+    market = subject(consensus_market(after=[(FILLER, "BUY", SOL // 10, 247.0)]))
+    first = market.tape.trades[-5].at  # the others come 60, 120, 180 and 217 seconds later
+    now = first + timedelta(days=1)
+
+    def made(stored: float, **kw: Any) -> study.Signal:
+        def then(seconds: float) -> datetime:
+            return first + timedelta(seconds=seconds)
+
+        return signal(
+            strategy="D", signal_at=first, received_at=then(0.5), imported_at=then(0.5),
+            wallets=("w",), episode="e", decided_at=then(0.6), persisted_at=then(stored), **kw,
+        )  # fmt: skip
+
+    def at_(stored: float) -> study.Priced:
+        return study.price(
+            market.evidence, made(stored), first + timedelta(seconds=stored), 30, now
+        )
+
+    def open_(priced: study.Priced) -> tuple[bool, bool]:
+        return priced.order_open, priced.exit_open
+
+    found = {open_(at_(n + 0.2)): n + 0.2 for n in range(1, 190) if at_(n + 0.2).position}
+    clear = found[False, False]
+    (hit,) = [v for k, v in found.items() if k[0 if end == "entry" else 1] and not all(k)][:1]
+    sides = [
+        made(x, stored_by=Available(first + timedelta(seconds=x + 0.1), Basis.BOUNDED, "r",
+                                    first + timedelta(seconds=x)))
+        for x in (clear, hit)
+    ]  # fmt: skip
+    quick = made(clear, seen_at=first + timedelta(seconds=0.5))
+    for side, cases in zip(sides, (1, 0), strict=True):
+        told = cohorts.compare([side], [quick], lambda _: market.evidence, now, live={TOKEN: 1})
+        assert told["groups"]["G7"]["signals"] == cases
+        assert sum(r["priced_in_hindsight"]["cases"] for r in told["returns"]) == cases
 
 
 def test_the_gain_is_a_span_where_the_storing_is_one() -> None:
@@ -807,6 +852,11 @@ def test_the_document_says_what_its_data_says() -> None:
                        ("fewer markets", "fewer_markets")):  # fmt: skip
         got = [data["simulation"]["stress"]["rows"][f"{k}~{case}"] for k in ("S0", "S13")]
         assert worse[name] == [f"{100 * r['time_share']:.0f} %" for r in got]
+    # Reached on the worst day is one thing, in the mean another: both are said.
+    (most,) = [x for x in data["simulation"]["targets"] if x["share"] == 0.6]
+    assert most["by_the_mean_only"] == ["S4"] and "S4" not in most["by"]
+    mean = own["S4"]["time_share"]["mean"] / 1.05
+    assert "on the worst of" in text and f"S4 reaches 60 % too ({100 * mean:.1f} %)" in text
     # The data ends where the plan of the holdout begins.
     assert data["at"] == holdout.SEEN_UNTIL.isoformat()
     assert data["holdout"]["digest"] == holdout.DIGEST

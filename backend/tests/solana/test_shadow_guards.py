@@ -140,6 +140,28 @@ async def test_a_clock_set_far_back_ends_the_run_and_the_next_one_looks_from_now
     assert f"{detect.READING}|{key}" in {e.event for e in await rows(rig, q.events)}
 
 
+async def test_what_came_between_the_two_clocks_is_read(rig: Rig) -> None:  # noqa: F811
+    """Between a clock set back and the next start nobody looked: its rows lie before the last
+    mark, which is of the clock that ran ahead."""
+    steady = Steady()
+    run = rig.run(tick=steady)
+    await run.start()
+    lives(rig, steady, 3_000)
+    await reading(rig, rig.now)  # the mark moves up to what was read
+    await work(run)
+    rig.now -= timedelta(minutes=10)
+    lives(rig, steady, 1)
+    assert await work(run) == "GUARD:CLOCK_SET_BACK"
+    await run.finish("ENDED_BY_GUARD", "GUARD:CLOCK_SET_BACK")
+    lives(rig, steady, 120)
+    key = await reading(rig, rig.now)
+    lives(rig, steady, 540)  # the old clock's lease is over by now
+    second = rig.run(tick=steady)
+    await second.start()
+    await work(second)
+    assert f"{detect.READING}|{key}" in {e.event for e in await rows(rig, q.events)}
+
+
 async def test_nothing_is_confirmed_before_it_was_stored(
     rig: Rig,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -166,7 +188,7 @@ async def test_nothing_is_confirmed_before_it_was_stored(
     await work(run)
     (found,) = await rows(rig, q.signals)
     assert utc(found.confirmed_at) > utc(found.valid_until) > rig.now > utc(found.stored_at)
-    assert not shadow._timely(found, found) and found.state == str(State.EXPIRED)
+    assert not shadow._timely(found, found.confirmed_at) and found.state == str(State.EXPIRED)
 
 
 # --------------------------------------------------------------------------- the guards

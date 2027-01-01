@@ -26,6 +26,7 @@ from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequenc
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, Final
 from uuid import uuid4
 
@@ -595,15 +596,20 @@ class Run:
                 .where(r.state == "RUNNING")
                 .values(state="BROKEN_OFF", reason="NO_END")
             )
-            # One that lies ahead is of a clock that was set back since.
-            mark = now if before is None else min(now, utc(before.safe_mark))
+            # One that lies ahead is of a clock that was set back since. What its run noticed
+            # of that is taken off: between the two clocks lies time nobody looked at.
+            back = timedelta(
+                seconds=0 if before is None
+                else float(before.status.get("clock_set_back_seconds") or 0)
+            )  # fmt: skip
+            mark = now if before is None else min(now, utc(before.safe_mark) - back)
             if before is not None and mark < now - LOOK_BACK:
                 # To catch up with days would end this run before it is at the present. The
                 # mark also stands still while nothing is written: only what came after the
                 # last look was left out.
                 looked, until = before.status.get("looked_until"), now - LOOK_BACK
                 left = mark if looked is None else max(
-                    mark, datetime.fromisoformat(looked) - detect.OVERLAP
+                    mark, datetime.fromisoformat(looked) - back - detect.OVERLAP
                 )  # fmt: skip
                 self.skipped, mark = (left, until) if left < until else None, until
             await session.execute(
@@ -779,9 +785,10 @@ class Run:
 
     async def finish(self, state: str, reason: str | None) -> None:
         """What this status says was looked at is written down with it: the last beats may
-        have failed."""
+        have failed. Only by the one that holds the lease: another one has ended this run."""
         async with self.store.begin() as session:
             now = self.clock()
+            await _hold(session, self.run_id, now)
             await self._events(session, self.tracker.handled)
             await session.execute(
                 update(q.runs)
@@ -844,10 +851,14 @@ class Run:
             if not stored:
                 # A store that hangs keeps nobody either: the next run finds this one without
                 # an end, and goes on where its last beat was.
-                for part in (self.beat(), self.finish(state, reason)):
+                finish = partial(self.finish, state, reason)
+                for part in (self.beat, finish):
                     try:
-                        await within(part, self.beat_limit)
+                        await within(part(), self.beat_limit)
                         stored = True
+                    except LeaseLost:
+                        state, reason, stored = "FAILED", "LEASE_LOST", True
+                        break
                     except Exception as error:  # noqa: BLE001 - named in what is returned
                         detector.counts[f"end_failed:{type(error).__name__}"] += 1
                         stored = False
@@ -892,10 +903,13 @@ def watched(status: Mapping[str, Any], begun: datetime, until: datetime) -> dict
     spans = [(datetime.fromisoformat(a), datetime.fromisoformat(b)) for a, b in gaps["times"]]
     spans.append((datetime.fromisoformat(last), until))  # after the last look: nobody
     missing = sum(max(0.0, (min(b, until) - max(a, begun)).total_seconds()) for a, b in spans)
+    # They are kept in their order: those without times came after the last one that has them.
+    more = gaps["more"] if not gaps["times"] or spans[-2][1] < until else 0
     whole = (until - begun).total_seconds()
     return {
-        "share": None if gaps["more"] else round(max(0.0, 1 - missing / whole), 6),
-        "missing_seconds": round(missing, 1), "gaps": len(gaps["times"]) + gaps["more"],
+        "share": None if more else round(max(0.0, 1 - missing / whole), 6),
+        "missing_seconds": round(missing, 1),
+        "gaps": sum(1 for a, b in spans[:-1] if a < until and b > begun) + more,
     }  # fmt: skip
 
 
@@ -943,6 +957,13 @@ async def evaluate(
                 )
             )
         ).all()
+        dated = {
+            str(x.key): str(x.at)
+            for x in await session.execute(
+                select(g.key, g.candidate["available_at"].as_string().label("at"))
+                .where(g.run_id == run_id)
+            )
+        }  # fmt: skip
         judged: dict[str, Any] = {}  # by signal: its last decision that was no end
         ended: dict[str, str] = {}  # and where this run left it
         unseen: set[str] = set()
@@ -964,6 +985,12 @@ async def evaluate(
         begun if looked is None else min(until, datetime.fromisoformat(looked) - detect.OVERLAP)
     )
     names = {(x.mint, x.event) for x in noted}
+    # What only a later run saw to be stored, this one did not.
+    stored_at = {
+        str(x.key): None if x.confirmed_at is None or utc(x.confirmed_at) > last
+        else utc(x.confirmed_at)
+        for x in found
+    }  # fmt: skip
     async with source() as session:
         rows = await session.execute(
             select(tr.mint, tr.signature, tr.event_index, tr.imported_at, tr.event_time).where(
@@ -1027,12 +1054,12 @@ async def evaluate(
                 [(utc(x.detected_at) - utc(x.seen_at)).total_seconds() for x in found]
             ),
             "detected_to_confirmed": _percent(
-                [(utc(x.confirmed_at) - utc(x.detected_at)).total_seconds()
-                 for x in found if x.confirmed_at is not None]
+                [(at - utc(x.detected_at)).total_seconds()
+                 for x in found if (at := stored_at[str(x.key)]) is not None]
             ),
             "receipt_to_confirmed": _percent(
-                [(utc(x.confirmed_at) - utc(x.received_at)).total_seconds()
-                 for x in found if x.confirmed_at is not None]
+                [(at - utc(x.received_at)).total_seconds()
+                 for x in found if (at := stored_at[str(x.key)]) is not None]
             ),
             # Up to the one that decided, not to the first one that said to wait.
             "receipt_to_last_decision": _percent(
@@ -1043,14 +1070,14 @@ async def evaluate(
         "evidence_basis": str(timing.Basis.PROVEN),
         "signals": {
             "found": len(found),
-            "found_in_time": sum(1 for x in found if _timely(x, x)),
+            "found_in_time": sum(1 for x in found if _timely(x, stored_at[str(x.key)])),
             "decided": len(own_judged),
-            "decided_in_time": sum(1 for x, y in own_judged if _timely(x, y)),
+            "decided_in_time": sum(1 for x, y in own_judged if _timely(x, y.confirmed_at)),
             "never_decided": len(found) - len(own_judged),
             "paper_signals": len(papers),
-            "paper_signals_in_time": sum(1 for x, y in papers if _timely(x, y)),
+            "paper_signals_in_time": sum(1 for x, y in papers if _timely(x, y.confirmed_at)),
             "unconfirmed": sum(
-                1 for x in found if x.confirmed_at is None or str(x.key) in unseen
+                1 for x in found if stored_at[str(x.key)] is None or str(x.key) in unseen
             ),
             "by_strategy": dict(Counter(str(x.strategy) for x in found)),
             "by_state": dict(Counter(ended.get(str(x.key), "NOT_DECIDED") for x in found)),
@@ -1073,7 +1100,11 @@ async def evaluate(
             str(x.key) for x in stored if utc(x.available_at) - utc(x.signal_at) >= detect.RECENT
         }
         late = {str(x.key) for x in stored if utc(x.available_at) > judged_until} - old
-        own = {str(x.key) for x in found}
+        # The operation dates a signal by the last trade it used, the run by its trigger. Here
+        # both by the first: at the edge of the window the same signal is in both or in none.
+        own = {
+            key for key, at in dated.items() if begun <= datetime.fromisoformat(at) < until
+        }  # fmt: skip
         keys = {str(x.key) for x in stored} - old - late
         out["reference"] = {
             "signals": len(keys), "in_both": len(keys & own), "only_reference": len(keys - own),
@@ -1085,9 +1116,8 @@ async def evaluate(
     return out
 
 
-def _timely(signal: Any, stored: Any) -> bool:
-    """`stored`: the signal's own row for its finding, or the row of one decision."""
-    return stored.confirmed_at is not None and utc(stored.confirmed_at) <= utc(signal.valid_until)
+def _timely(signal: Any, stored_at: datetime | None) -> bool:
+    return stored_at is not None and utc(stored_at) <= utc(signal.valid_until)
 
 
 async def totals(store: Sessions) -> dict[str, int]:

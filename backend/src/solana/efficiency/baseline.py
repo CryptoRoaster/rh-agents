@@ -138,26 +138,27 @@ def limit_of(seen: Observed, at: datetime, cost: int = dc.SESSION_RESERVED) -> s
     """Which cap refused a connection at `at`, from the reservations of that UTC day. The
     ledger does not record refusals: this is the rule applied to what it did record. A
     counter only grows, so one with room for a connection at its last reading cannot have
-    been the reason earlier."""
+    been the reason earlier. One without room is the reason only if it was so at `at`: if it
+    changed since, nobody knows how much was left then."""
     if not seen.counters:
         return "UNKNOWN"
     day = at.strftime("%Y-%m-%d")
     used = sum(c["reserved"] for c in seen.connections if c["start"] < at
                and c["start"].strftime("%Y-%m-%d") == day)  # fmt: skip
-    counted = seen.counters.get(("CONSUMER_DAY", f"{day}:DISCOVERY"), (None, 0))[1]
-    if used > counted:
+    counter = seen.counters.get(("CONSUMER_DAY", f"{day}:DISCOVERY"))
+    if used > (0 if counter is None else counter[1]):
         return "UNKNOWN"  # more reservations than the ledger counts: contradicting
     for name, kind, key in (
         ("BILLING", "BILLING", None), ("MONTH", "MONTH", at.strftime("%Y-%m")),
         ("LEDGER_DAY", "DAY", day),
     ):  # fmt: skip
-        for (own, label), (limit, spent) in seen.counters.items():
+        for (own, label), (limit, spent, changed) in seen.counters.items():
             if own != kind or limit is None or (key is not None and label != key):
                 continue
             if key is None and not label[:10] <= day < label[-10:]:
                 continue
             if limit - spent < cost:
-                return name
+                return name if changed <= at else "UNKNOWN"
     if DAY_CREDITS - used < cost:
         return "SERIES_DISCOVERY_DAY" if used >= DAY_CREDITS else "REST_BELOW_ONE_CONNECTION"
     if dc.paced_allowance(DAY_CREDITS, at) - used < cost:

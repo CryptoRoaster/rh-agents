@@ -336,12 +336,14 @@ def test_a_reading_cannot_help_a_signal_refused_on_its_merits() -> None:
 # ------------------------------------------------------------------- budget: what binds
 
 
-def ledger(day: int = 0, **kw: tuple[int, int]) -> dict[tuple[str, str], tuple[int | None, int]]:
+def ledger(
+    day: int = 0, changed: datetime = DAY, **kw: tuple[int, int]
+) -> dict[tuple[str, str], tuple[int | None, int, datetime]]:
     """The ledger's counters as read at the end; `day`: what it counts for the discovery."""
     names = {"DAY": "2027-01-05", "MONTH": "2027-01", "BILLING": "2026-12-06:2027-01-06"}
     return {
-        ("CONSUMER_DAY", "2027-01-05:DISCOVERY"): (2_000, day),
-        **{(k, names[k]): v for k, v in kw.items()},
+        ("CONSUMER_DAY", "2027-01-05:DISCOVERY"): (2_000, day, changed),
+        **{(k, names[k]): (*v, changed) for k, v in kw.items()},
     }
 
 
@@ -364,6 +366,14 @@ def test_the_limit_of_a_pause_is_named_or_unknown(
     seen.counters = counters
     assert baseline.limit_of(seen, at(hour * 3_600)) == expected
     assert expected in baseline.LIMITS
+
+
+def test_a_counter_that_grew_later_names_no_limit() -> None:
+    """Full now is not full then: how much was left at the pause nobody wrote down."""
+    for hours, expected in ((1, "LEDGER_DAY"), (3, "UNKNOWN")):
+        seen = seen_with([link(n, n + 1) for n in range(2)])
+        seen.counters = ledger(82, at(hours * 3_600), DAY=(20_000, 19_990))
+        assert baseline.limit_of(seen, at(2 * 3_600)) == expected
 
 
 def test_candidates_are_counted_once_and_per_market() -> None:

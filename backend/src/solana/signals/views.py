@@ -205,9 +205,14 @@ def _timing(signal: Any, first: Any, stored_by: timing.Available) -> dict[str, A
                 # Five unbroken minutes before the signal; not proven is not refuted.
                 "name": "Fenster vor dem Signal",
                 "status": "PASS" if signal.document["features"].get("course_proven") else "UNKNOWN",
-                "reason": None, "at": None,
+                "reason": None if signal.document["features"].get("course_proven")
+                else "WINDOW_NOT_PROVEN",
+                "at": None,
             },
         ],
+        # Used by the decision as well, but without the moment they were written: so the
+        # moment above is no bound for them.
+        "evidence_unchecked": ["Wallet-Historie", "Beobachtungszeilen", "Wallet-Beziehungen"],
     }  # fmt: skip
 
 

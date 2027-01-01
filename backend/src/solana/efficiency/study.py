@@ -171,11 +171,17 @@ class Priced:
     # A trade in the same second as the entry: block times are whole seconds, so nobody can
     # say whether the price was the one before or after it.
     order_open: bool = False
+    exit_open: bool = False  # the same at the exit
     reason: str | None = None  # why there is no price
 
     @property
     def entered(self) -> bool:
         return self.status in (execution.PROVEN, execution.UNRESOLVED)
+
+    @property
+    def certain(self) -> bool:
+        """Both prices, and no trade in the second of either that leaves one open."""
+        return self.position is not None and not self.order_open and not self.exit_open
 
 
 def same_second(evidence: Evidence, moment: datetime) -> bool:
@@ -210,6 +216,7 @@ def price(evidence: Evidence, s: Signal, start: datetime, delay: int, now: datet
         ),
         worst.net,
         open_,
+        same_second(evidence, settled.exit_at),
     )
 
 
@@ -300,9 +307,11 @@ def steps(
     leave: bool | None = None
     if priced is not None:
         entry = None if priced.entered and priced.order_open else priced.entered
-        leave = None if priced.status == execution.PENDING else priced.status == execution.PROVEN
+        leave = priced.status == execution.PROVEN
+        if leave and priced.exit_open:
+            leave = None
         if priced.status == execution.PENDING:
-            entry = None
+            entry = leave = None
     out: dict[str, bool | None] = {
         "recognised": True, "recognised_in_time": recognised,
         "decided": s.persisted_at is not None,
@@ -385,7 +394,7 @@ def compare(
                         continue
                     if allowed and entered:
                         entered_[basis, strategy, delay][s.key] = found
-                    if found.position is not None and allowed:
+                    if found.certain and found.position is not None and allowed:
                         kept.setdefault((basis, strategy, delay), {})[s.key] = found.position
             if basis != "BLOCK":
                 classes[basis][strategy] = {str(d): dict(c) for d, c in counted.items()}

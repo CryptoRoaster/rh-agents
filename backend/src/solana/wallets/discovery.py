@@ -1200,8 +1200,11 @@ class TradeWatcher:
         self.watches.pop(watch.mint, None)
         self.status.watching = sorted(self.watches)
         await end_watch(self.sessions, watch, end, now)
+        # Where proofs are written this row is one: what was done before it took its time.
+        began = 0.0 if self.proofs is None else self.monotonic()
+        now = now if self.proofs is None else self.clock()
         try:
-            await record_watch(
+            stored = await record_watch(
                 self.sessions,
                 watch,
                 end,
@@ -1210,6 +1213,13 @@ class TradeWatcher:
                 now=now,
                 fixture=self.fixture,
             )
+            if self.proofs is not None and stored and watch.confirmed_at is not None:
+                took = timedelta(seconds=self.monotonic() - began)
+                if took > watchproof.COMMIT:
+                    key = watchproof.watch_key(
+                        watch.mint, self.source.source_key, watch.confirmed_at
+                    )
+                    await self.proofs.late(market_watches, [{"watch_key": key}], now, now + took)
         except Exception:  # noqa: BLE001 - research evidence only: the discovery goes on
             self.status.errors["WATCH_NOT_RECORDED"] += 1
 

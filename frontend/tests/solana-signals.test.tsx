@@ -556,11 +556,15 @@ describe("Signaldetail", () => {
     expect(text).toContain("nicht aufgezeichnet"); // when a page showed it
     expect(text).toMatch(/Einstieg erreichbar\s*Nein \(/);
     expect(text).toMatch(/keine, seit .* abgelaufen/);
-    expect(text).toMatch(/Fenster vor dem Signal\s*Nicht geprüft/);
+    expect(text).toMatch(/Fenster vor dem Signal\s*Geprüft, nicht belegt/);
     // The run stored it somewhere between two moments: a span, not a point.
     expect(text).toMatch(/Entscheidung gespeichert\s*zwischen .* und /);
     expect(text).toContain("durch Schranken belegt");
-    expect(text).toMatch(/Letzter Beleg lesbar, spätestens.*geschätzt/);
+    // No bound for all evidence: what has no moment here is named.
+    expect(text).toMatch(
+      /Trade, Marktbewertung und Sicherheit lesbar bis.*geschätzt.*Hier nicht geprüft: Wallet-Historie, Beobachtungszeilen, Wallet-Beziehungen/,
+    );
+    expect(text).not.toContain("Letzter Beleg");
   });
 
   it("zeigt einen zeitlich unsicheren Fall nie als bestätigt", async () => {
@@ -651,6 +655,7 @@ describe("Signaldetail", () => {
       "stored_basis",
       "evidence_at",
       "evidence_basis",
+      "evidence_unchecked",
       "basis",
       "basis_text",
       "order",

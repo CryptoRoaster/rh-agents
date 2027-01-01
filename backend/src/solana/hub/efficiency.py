@@ -29,6 +29,8 @@ MAX_BYTES: Final = 4_000_000
 CLASSES: Final[dict[str, str]] = {
     **{str(k): v for k, v in timing.CLASSES.items()},
     "ON_TIME": "vor Ablauf gespeichert, Preis hier nicht geprüft",
+    # No lateness of the service: it did not run yet.
+    "BEFORE_SERVICE": "vor dem Start des Dienstes empfangen, keine Verspätung des Dienstes",
 }  # fmt: skip
 LENGTHS: Final = ("60", "300", "600", "3600")
 SHOWN: Final = (
@@ -70,12 +72,15 @@ async def _signals(
 ) -> dict[str, Any]:
     own = await ready(store)
     found = await load.operated(own, given(source), start, now)
-    steps = baseline.latencies(found, start, now, await load.began(own))
+    begun = await load.began(own)
+    steps = baseline.latencies(found, start, now, begun)
+    served = [s for s in found if s.received_at >= start]
     classes: dict[str, Counter[str]] = {}
-    for s in found:
-        if s.received_at >= start:
-            class_ = timing.classify(study.case_of(s), delay=study.PRIMARY, price_proven=True)
-            classes.setdefault(s.strategy, Counter())[str(class_)] += 1
+    for s in served:
+        class_ = str(timing.classify(study.case_of(s), delay=study.PRIMARY, price_proven=True))
+        if begun is None or s.received_at < begun:
+            class_ = "BEFORE_SERVICE"
+        classes.setdefault(s.strategy, Counter())[class_] += 1
     return {
         "classes": CLASSES,
         "rows": [
@@ -88,7 +93,8 @@ async def _signals(
         "order": {
             str(k): n
             for k, n in Counter(
-                timing.causality(study.case_of(s)).state for s in found if s.received_at >= start
+                timing.causality(study.case_of(s)).state
+                for s in served if begun is not None and s.received_at >= begun
             ).items()
         },
     }  # fmt: skip

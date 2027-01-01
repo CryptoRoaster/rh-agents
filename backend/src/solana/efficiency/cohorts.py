@@ -74,8 +74,8 @@ def independent(signals: Sequence[study.Signal]) -> int:
 
 def valued(s: study.Signal, p: study.Priced | None) -> bool:
     """A price alone makes no case: the entry has to lie inside the validity by proof, and
-    no trade in its second may leave the price open."""
-    if p is None or p.position is None or p.order_open:
+    no trade in its second, nor in that of the exit, may leave a price open."""
+    if p is None or not p.certain:
         return False
     class_ = timing.classify(study.case_of(s), delay=study.PRIMARY, price_proven=True)
     return class_ is timing.Class.ON_TIME
@@ -102,7 +102,7 @@ def split(
             )  # fmt: skip
 
     def proven(key: str) -> bool:
-        return all((p := prices[n][key]) is not None and p.position is not None for n in prices)
+        return all((p := prices[n][key]) is not None and p.certain for n in prices)
 
     groups = {
         "G0": one | two, "G1": one, "G2": two, "G3": both, "G4": one - two, "G5": two - one,
@@ -178,7 +178,7 @@ def returns(
         own = [(sides[side][k], prices[side].get(k)) for k in keys if k in sides[side]]
         return [
             p.position for s, p in own
-            if p is not None and p.position is not None and (late or valued(s, p))
+            if p is not None and p.position is not None and p.certain and (late or valued(s, p))
         ]  # fmt: skip
 
     rows = []
@@ -327,6 +327,10 @@ def compare(
         },
         "price_order_open": {
             side: sum(1 for p in own.values() if p is not None and p.entered and p.order_open)
+            for side, own in prices.items()
+        },
+        "price_exit_open": {
+            side: sum(1 for p in own.values() if p is not None and p.exit_open)
             for side, own in prices.items()
         },
         "proven": execution.PROVEN,

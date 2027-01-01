@@ -693,6 +693,7 @@ export interface Timing {
   stored_basis: string;
   evidence_at: string | null;
   evidence_basis: string;
+  evidence_unchecked?: string[]; // an older server does not say so
   basis: string;
   basis_text: string;
   order: string;

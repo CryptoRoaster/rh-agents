@@ -6982,19 +6982,19 @@
             "high": 351
           },
           "timely": {
-            "mean": 87.2,
-            "low": 67.9,
-            "high": 98.5
+            "mean": 86.7,
+            "low": 67.6,
+            "high": 98.0
           },
           "decided": {
-            "mean": 85.1,
-            "low": 67.1,
-            "high": 98.2
+            "mean": 84.6,
+            "low": 66.8,
+            "high": 97.8
           },
           "decided_possible": {
-            "mean": 85.1,
-            "low": 67.1,
-            "high": 98.2
+            "mean": 84.6,
+            "low": 66.8,
+            "high": 97.8
           },
           "checkable": {
             "mean": 0,
@@ -7027,12 +7027,12 @@
             "high": 23
           },
           "timely_possible": {
-            "mean": 31.41,
-            "low": 21.33,
-            "high": 42.87
+            "mean": 31.29,
+            "low": 21.27,
+            "high": 42.69
           },
-          "credits_per_decided": 23.13,
-          "timely_possible_per_1000": 15.96,
+          "credits_per_decided": 23.26,
+          "timely_possible_per_1000": 15.9,
           "checks": "VERIFIED",
           "most_requests": 48,
           "whole_watch_share": 0.012,
@@ -7073,19 +7073,19 @@
             "high": 374
           },
           "timely": {
-            "mean": 93.2,
-            "low": 72.0,
-            "high": 110.3
+            "mean": 92.7,
+            "low": 71.6,
+            "high": 109.9
           },
           "decided": {
-            "mean": 91.3,
-            "low": 71.5,
-            "high": 108.1
+            "mean": 90.8,
+            "low": 71.1,
+            "high": 107.7
           },
           "decided_possible": {
-            "mean": 93.2,
-            "low": 72.0,
-            "high": 110.3
+            "mean": 92.7,
+            "low": 71.6,
+            "high": 109.9
           },
           "checkable": {
             "mean": 0,
@@ -7118,12 +7118,12 @@
             "high": 23
           },
           "timely_possible": {
-            "mean": 30.62,
-            "low": 20.74,
-            "high": 43.51
+            "mean": 30.5,
+            "low": 20.53,
+            "high": 43.38
           },
-          "credits_per_decided": 21.56,
-          "timely_possible_per_1000": 15.56,
+          "credits_per_decided": 21.68,
+          "timely_possible_per_1000": 15.5,
           "checks": "NOT_VERIFIED",
           "most_requests": 48,
           "whole_watch_share": 0.0108,
@@ -7164,19 +7164,19 @@
             "high": 373
           },
           "timely": {
-            "mean": 98.2,
-            "low": 80.8,
-            "high": 114.7
+            "mean": 97.7,
+            "low": 80.5,
+            "high": 114.0
           },
           "decided": {
-            "mean": 96.2,
-            "low": 80.4,
-            "high": 112.1
+            "mean": 95.7,
+            "low": 80.1,
+            "high": 111.4
           },
           "decided_possible": {
-            "mean": 98.2,
-            "low": 80.8,
-            "high": 114.7
+            "mean": 97.7,
+            "low": 80.5,
+            "high": 114.0
           },
           "checkable": {
             "mean": 0,
@@ -7209,12 +7209,12 @@
             "high": 15
           },
           "timely_possible": {
-            "mean": 28.35,
-            "low": 20.23,
-            "high": 40.23
+            "mean": 28.24,
+            "low": 20.11,
+            "high": 40.2
           },
-          "credits_per_decided": 20.75,
-          "timely_possible_per_1000": 14.21,
+          "credits_per_decided": 20.85,
+          "timely_possible_per_1000": 14.16,
           "checks": "NOT_VERIFIED",
           "most_requests": 95,
           "whole_watch_share": 0.0072,
@@ -7255,19 +7255,19 @@
             "high": 351
           },
           "timely": {
-            "mean": 87.2,
-            "low": 67.9,
-            "high": 98.5
+            "mean": 86.7,
+            "low": 67.6,
+            "high": 98.0
           },
           "decided": {
-            "mean": 85.1,
-            "low": 67.1,
-            "high": 98.2
+            "mean": 84.6,
+            "low": 66.8,
+            "high": 97.8
           },
           "decided_possible": {
-            "mean": 87.2,
-            "low": 67.9,
-            "high": 98.5
+            "mean": 86.7,
+            "low": 67.6,
+            "high": 98.0
           },
           "checkable": {
             "mean": 0,
@@ -7300,12 +7300,12 @@
             "high": 23
           },
           "timely_possible": {
-            "mean": 31.39,
-            "low": 21.33,
-            "high": 42.87
+            "mean": 31.27,
+            "low": 21.27,
+            "high": 42.69
           },
-          "credits_per_decided": 23.14,
-          "timely_possible_per_1000": 15.95,
+          "credits_per_decided": 23.26,
+          "timely_possible_per_1000": 15.89,
           "checks": "NOT_VERIFIED",
           "most_requests": 48,
           "whole_watch_share": 0.012,
@@ -7346,19 +7346,19 @@
             "high": 480
           },
           "timely": {
-            "mean": 113.3,
-            "low": 90.1,
-            "high": 138.5
+            "mean": 112.9,
+            "low": 89.7,
+            "high": 138.0
           },
           "decided": {
-            "mean": 113.2,
-            "low": 90.0,
-            "high": 138.2
+            "mean": 112.8,
+            "low": 89.6,
+            "high": 137.7
           },
           "decided_possible": {
-            "mean": 113.3,
-            "low": 90.1,
-            "high": 138.5
+            "mean": 112.9,
+            "low": 89.7,
+            "high": 138.0
           },
           "checkable": {
             "mean": 0,
@@ -7391,12 +7391,12 @@
             "high": 27
           },
           "timely_possible": {
-            "mean": 55.99,
-            "low": 40.52,
-            "high": 71.39
+            "mean": 55.8,
+            "low": 40.34,
+            "high": 70.99
           },
-          "credits_per_decided": 17.38,
-          "timely_possible_per_1000": 28.45,
+          "credits_per_decided": 17.44,
+          "timely_possible_per_1000": 28.35,
           "checks": "NOT_VERIFIED",
           "most_requests": 48,
           "whole_watch_share": 0.0073,
@@ -7437,19 +7437,19 @@
             "high": 170
           },
           "timely": {
-            "mean": 37.7,
-            "low": 26.3,
-            "high": 50.9
+            "mean": 37.5,
+            "low": 26.1,
+            "high": 50.7
           },
           "decided": {
-            "mean": 36.6,
-            "low": 26.0,
-            "high": 50.5
+            "mean": 36.4,
+            "low": 25.8,
+            "high": 50.3
           },
           "decided_possible": {
-            "mean": 37.7,
-            "low": 26.3,
-            "high": 50.9
+            "mean": 37.5,
+            "low": 26.1,
+            "high": 50.7
           },
           "checkable": {
             "mean": 0,
@@ -7482,12 +7482,12 @@
             "high": 12
           },
           "timely_possible": {
-            "mean": 15.1,
+            "mean": 15.04,
             "low": 6.0,
-            "high": 24.46
+            "high": 24.4
           },
-          "credits_per_decided": 53.75,
-          "timely_possible_per_1000": 7.67,
+          "credits_per_decided": 54.03,
+          "timely_possible_per_1000": 7.64,
           "checks": "NOT_VERIFIED",
           "most_requests": 48,
           "whole_watch_share": 0.015,
@@ -7528,19 +7528,19 @@
             "high": 351
           },
           "timely": {
-            "mean": 87.2,
-            "low": 67.9,
-            "high": 98.5
+            "mean": 86.7,
+            "low": 67.6,
+            "high": 98.0
           },
           "decided": {
-            "mean": 85.1,
-            "low": 67.1,
-            "high": 98.2
+            "mean": 84.6,
+            "low": 66.8,
+            "high": 97.8
           },
           "decided_possible": {
-            "mean": 87.2,
-            "low": 67.9,
-            "high": 98.5
+            "mean": 86.7,
+            "low": 67.6,
+            "high": 98.0
           },
           "checkable": {
             "mean": 0,
@@ -7573,12 +7573,12 @@
             "high": 23
           },
           "timely_possible": {
-            "mean": 31.41,
-            "low": 21.33,
-            "high": 42.87
+            "mean": 31.29,
+            "low": 21.27,
+            "high": 42.69
           },
-          "credits_per_decided": 23.13,
-          "timely_possible_per_1000": 15.96,
+          "credits_per_decided": 23.26,
+          "timely_possible_per_1000": 15.9,
           "checks": "NOT_VERIFIED",
           "most_requests": 48,
           "whole_watch_share": 0.012,
@@ -7892,19 +7892,19 @@
             "high": 351
           },
           "timely": {
-            "mean": 87.2,
-            "low": 67.9,
-            "high": 98.5
+            "mean": 86.7,
+            "low": 67.6,
+            "high": 98.0
           },
           "decided": {
-            "mean": 85.1,
-            "low": 67.1,
-            "high": 98.2
+            "mean": 84.6,
+            "low": 66.8,
+            "high": 97.8
           },
           "decided_possible": {
-            "mean": 85.1,
-            "low": 67.1,
-            "high": 98.2
+            "mean": 84.6,
+            "low": 66.8,
+            "high": 97.8
           },
           "checkable": {
             "mean": 0,
@@ -7937,12 +7937,12 @@
             "high": 23
           },
           "timely_possible": {
-            "mean": 31.41,
-            "low": 21.33,
-            "high": 42.87
+            "mean": 31.29,
+            "low": 21.27,
+            "high": 42.69
           },
-          "credits_per_decided": 23.13,
-          "timely_possible_per_1000": 15.96,
+          "credits_per_decided": 23.26,
+          "timely_possible_per_1000": 15.9,
           "checks": "VERIFIED",
           "most_requests": 48,
           "whole_watch_share": 0.012,
@@ -8591,10 +8591,10 @@
               "markets_per_1000": 0.0
             },
             "decided_in_time": {
-              "signals": 71,
-              "markets": 63,
-              "per_1000": 35.29,
-              "markets_per_1000": 31.32
+              "signals": 69,
+              "markets": 61,
+              "per_1000": 34.3,
+              "markets_per_1000": 30.32
             },
             "refused_with_every_answer": {
               "signals": 3,
@@ -8616,7 +8616,7 @@
             }
           },
           "late_share": 0.7252,
-          "open_share": 0.0415,
+          "open_share": 0.0479,
           "reconstructed_share": 0.5063
         },
         "per_credit": {
@@ -9538,8 +9538,8 @@
                 "n": 112,
                 "min": 65.5,
                 "p50": 626.7,
-                "p75": 890.4,
-                "p90": 1067.5,
+                "p75": 909.4,
+                "p90": 1838.2,
                 "p95": 3064.3,
                 "p99": 28115.9,
                 "max": 46967.9,
@@ -9680,9 +9680,9 @@
                 "n": 58,
                 "min": 77.5,
                 "p50": 575.7,
-                "p75": 885.2,
-                "p90": 1043.5,
-                "p95": 2226.0,
+                "p75": 943.4,
+                "p90": 2097.1,
+                "p95": 2255.1,
                 "p99": 3094.3,
                 "max": 3094.3,
                 "unknown_share": 0.0
@@ -9822,9 +9822,9 @@
                 "n": 24,
                 "min": 94.6,
                 "p50": 619.6,
-                "p75": 819.3,
-                "p90": 2008.0,
-                "p95": 2018.0,
+                "p75": 943.2,
+                "p90": 2018.0,
+                "p95": 2102.1,
                 "p99": 2983.3,
                 "max": 2983.3,
                 "unknown_share": 0.0
@@ -9958,18 +9958,18 @@
                 "30": 0.0,
                 "60": 0.0,
                 "120": 0.4844,
-                "validity": 1.0
+                "validity": 0.9688
               },
               "total": {
-                "n": 64,
+                "n": 62,
                 "min": 65.4,
-                "p50": 120.1,
-                "p75": 156.7,
-                "p90": 188.3,
+                "p50": 117.4,
+                "p75": 154.8,
+                "p90": 180.6,
                 "p95": 228.2,
                 "p99": 338.1,
                 "max": 338.1,
-                "unknown_share": 0.0
+                "unknown_share": 0.0312
               },
               "steps": {
                 "T0-T1": {
@@ -10005,12 +10005,12 @@
                   "unknown_share": 1.0
                 },
                 "T0-T6": {
-                  "p50": 120.1,
-                  "unknown_share": 0.0
+                  "p50": 117.4,
+                  "unknown_share": 0.0312
                 },
                 "T1-T6": {
-                  "p50": 119.0,
-                  "unknown_share": 0.0
+                  "p50": 116.2,
+                  "unknown_share": 0.0312
                 },
                 "T0-T8": {
                   "p50": null,
@@ -10444,14 +10444,14 @@
             },
             "D": {
               "NO": 221,
-              "NO_PRICE": 33,
+              "NO_PRICE": 32,
               "NO_SAFETY_PROOF": 208,
               "EXPIRED": 159,
               "HINDSIGHT_ONLY": 3,
               "ORDER_NOT_PROVEN": 4,
+              "MOMENT_MISSING": 2,
               "UNKNOWN": 1,
-              "YES": 4,
-              "PRICE_NOT_CHECKED": 1
+              "YES": 4
             }
           },
           "FAST": {
@@ -10645,9 +10645,9 @@
             "unknown": 0
           },
           "exploratory": {
-            "yes": 34,
-            "no": 986,
-            "unknown": 13
+            "yes": 30,
+            "no": 985,
+            "unknown": 18
           }
         },
         {
@@ -10664,8 +10664,8 @@
           },
           "exploratory": {
             "yes": 25,
-            "no": 921,
-            "unknown": 10
+            "no": 920,
+            "unknown": 11
           }
         },
         {
@@ -10681,9 +10681,9 @@
             "unknown": 0
           },
           "exploratory": {
-            "yes": 269,
+            "yes": 257,
             "no": 702,
-            "unknown": 17
+            "unknown": 29
           }
         },
         {
@@ -10700,8 +10700,8 @@
           },
           "exploratory": {
             "yes": 25,
-            "no": 876,
-            "unknown": 10
+            "no": 875,
+            "unknown": 11
           }
         },
         {
@@ -10717,9 +10717,9 @@
             "unknown": 0
           },
           "exploratory": {
-            "yes": 260,
+            "yes": 252,
             "no": 637,
-            "unknown": 14
+            "unknown": 22
           }
         },
         {
@@ -10753,9 +10753,9 @@
             "unknown": 0
           },
           "exploratory": {
-            "yes": 9,
+            "yes": 5,
             "no": 65,
-            "unknown": 3
+            "unknown": 7
           }
         },
         {
@@ -10798,17 +10798,17 @@
           "group": "G7",
           "name": "identisch, Einstiegs- und Ausstiegspreis in beiden belegt",
           "side": "RUNNING",
-          "signals": 75,
-          "independent": 16,
+          "signals": 70,
+          "independent": 14,
           "qualified": 0,
           "executable": {
             "yes": 0,
-            "no": 75,
+            "no": 70,
             "unknown": 0
           },
           "exploratory": {
-            "yes": 25,
-            "no": 45,
+            "yes": 22,
+            "no": 43,
             "unknown": 5
           }
         },
@@ -10816,18 +10816,18 @@
           "group": "G7",
           "name": "identisch, Einstiegs- und Ausstiegspreis in beiden belegt",
           "side": "FAST",
-          "signals": 75,
-          "independent": 16,
+          "signals": 70,
+          "independent": 14,
           "qualified": 0,
           "executable": {
             "yes": 0,
-            "no": 75,
+            "no": 70,
             "unknown": 0
           },
           "exploratory": {
-            "yes": 73,
+            "yes": 70,
             "no": 0,
-            "unknown": 2
+            "unknown": 0
           }
         }
       ],
@@ -10855,8 +10855,8 @@
           },
           {
             "strategy": "D",
-            "cases": 64,
-            "in_time_running": 64,
+            "cases": 62,
+            "in_time_running": 62,
             "in_time_fast": 64
           }
         ]
@@ -11372,14 +11372,14 @@
               "obstacle": "PRICE_OPEN",
               "name": "Preis noch offen: Zeitraum nicht vorbei oder Trade in derselben Sekunde",
               "way": "BETTER_OBSERVATION",
-              "affected": 40,
+              "affected": 49,
               "alone": 0,
-              "with_others": 40,
+              "with_others": 49,
               "by_strategy": {
-                "A": 13,
-                "B": 13,
+                "A": 19,
+                "B": 15,
                 "C": 2,
-                "D": 12
+                "D": 13
               },
               "if_removed": {
                 "fully_checkable": 0,
@@ -11460,11 +11460,11 @@
               "obstacle": "ORDER",
               "name": "Reihenfolge von Beleg und Entscheidung offen",
               "way": "FASTER_PROCESSING",
-              "affected": 4,
+              "affected": 6,
               "alone": 0,
-              "with_others": 4,
+              "with_others": 6,
               "by_strategy": {
-                "D": 4
+                "D": 6
               },
               "if_removed": {
                 "fully_checkable": 0,
@@ -11569,7 +11569,7 @@
                 "D": 219
               },
               "if_removed": {
-                "fully_checkable": 14,
+                "fully_checkable": 12,
                 "without_a_refusal": 4
               }
             },
@@ -11687,13 +11687,14 @@
               "obstacle": "PRICE_OPEN",
               "name": "Preis noch offen: Zeitraum nicht vorbei oder Trade in derselben Sekunde",
               "way": "BETTER_OBSERVATION",
-              "affected": 27,
+              "affected": 43,
               "alone": 0,
-              "with_others": 27,
+              "with_others": 43,
               "by_strategy": {
-                "A": 10,
-                "B": 8,
-                "D": 9
+                "A": 15,
+                "B": 13,
+                "C": 1,
+                "D": 14
               },
               "if_removed": {
                 "fully_checkable": 0,

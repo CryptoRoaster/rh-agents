@@ -114,9 +114,9 @@ class DiscoveryLedger:
         *, smallest: int = dc.SESSION_RESERVED,
     ) -> None:  # fmt: skip
         self.controller = controller
-        # The smallest reservation this gate is asked for. The day's approval counts its
-        # requests, too: with extensions of a few credits it needs more of them for the
-        # same credits. The running operation asks for whole connections only.
+        # The smallest reservation this gate is asked for. The day counts its requests, too:
+        # with extensions of a few credits it needs more of them for the same credits. The
+        # running operation asks for whole connections only; less is another permission.
         self.smallest = max(1, min(smallest, dc.SESSION_RESERVED))
         # None in the running operation: the hourly shares of `paced_allowance`.
         self.pacing = pacing
@@ -148,10 +148,13 @@ class DiscoveryLedger:
             key=lambda item: item[0],
         )
 
-    async def _approval(self, budget: SharedBudget, now: datetime, day_used: int) -> str | None:
+    async def _approval(
+        self, budget: SharedBudget, now: datetime, day_used: int, day_asked: int
+    ) -> str | None:
         """Today's open approval. A stop consumes it (`close_day`); the next
         start the same day continues with a new one over what is left of the
-        day's limit, so a restart neither ends the day nor adds to it. A
+        day's limits, so a restart neither ends the day nor adds to it: not to its
+        credits, and not to its requests (`day_asked` of them were made). A
         revoked approval is an operator's decision and is not continued."""
         from src.solana.wallets.enrichseries import DISCOVERY_SCOPE, ORDER
 
@@ -166,9 +169,10 @@ class DiscoveryLedger:
                 return None
         approval_id = continued_id(day_id, number)
         terms = self._terms()
-        left = int(terms["day_credit_limit"]) - day_used
+        limit = int(terms["day_credit_limit"])
+        left, requests = limit - day_used, limit // self.smallest + 1 - day_asked
         if info is None:
-            if left <= 0:
+            if left <= 0 or requests <= 0:
                 return None
             ends = next_midnight(now)
             await budget.issue(
@@ -179,7 +183,7 @@ class DiscoveryLedger:
                     methods=(dc.WS_METHOD,),
                     max_duration_seconds=max(1, int((ends - now).total_seconds())),
                     wallet_limit=0,
-                    request_limit=left // self.smallest + 1,
+                    request_limit=requests,
                     credit_limit=left,
                     starts_at=now,
                     ends_at=ends,
@@ -308,7 +312,11 @@ class DiscoveryLedger:
             if caps[self.binding] < credits:
                 self.last_refusal = f"CAP:{self.binding}"
                 return None
-            opened = await self._approval(budget, now, day_used)
+            asked = sum(
+                int(c["requests"]) for c in status["counters"]
+                if c["kind"] == "APPROVAL" and str(c["key"]) in today
+            )  # fmt: skip
+            opened = await self._approval(budget, now, day_used, asked)
             if opened is None:
                 self.last_refusal = "DAY_APPROVAL_NOT_ACTIVE"
                 return None

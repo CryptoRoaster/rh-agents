@@ -110,7 +110,9 @@ def of(
     if priced.status == "NOT_SUPPORTED":
         # Without any recorded evidence of a fitting market it is the price that is missing.
         found.add("ENTRY_PRICE" if s.supported or nameless else "VENUE")
-    elif priced.status == execution.PENDING or (priced.entered and priced.order_open):
+    elif priced.status == execution.PENDING or (
+        priced.entered and (priced.order_open or priced.exit_open)
+    ):
         found.add("PRICE_OPEN")
     elif priced.status in (execution.NO_ENTRY, execution.UNRESOLVED):
         entry = priced.status == execution.NO_ENTRY

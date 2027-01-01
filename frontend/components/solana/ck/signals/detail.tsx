@@ -306,8 +306,12 @@ function TimingCard({
       <Row label="Ereignis auf der Kette">{exact(timing.event_at)}</Row>
       <Row label="Empfangen">{exact(timing.received_at)}</Row>
       <Row label="Erkannt, frühestens">{exact(timing.detected_at)}</Row>
-      <Row label="Letzter Beleg lesbar, spätestens">
+      <Row label="Trade, Marktbewertung und Sicherheit lesbar bis">
         {exact(timing.evidence_at)} ({BASIS[timing.evidence_basis] ?? "offen"})
+        <small>
+          Hier nicht geprüft:{" "}
+          {(timing.evidence_unchecked ?? ["andere Belege"]).join(", ")}
+        </small>
       </Row>
       <Row label="Entscheidung gespeichert">
         {timing.stored_by && timing.stored_by !== timing.stored_at
@@ -334,7 +338,11 @@ function TimingCard({
         <Row key={proof.name} label={proof.name}>
           <StatusBadge
             status={proof.status}
-            text={SECURITY[proof.status] ?? proof.status}
+            text={
+              proof.reason === "WINDOW_NOT_PROVEN"
+                ? "Geprüft, nicht belegt"
+                : (SECURITY[proof.status] ?? proof.status)
+            }
           />
         </Row>
       ))}

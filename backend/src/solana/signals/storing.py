@@ -51,8 +51,11 @@ def bounded(
     return Available(None, Basis.UNKNOWN, SOURCE, stamp)
 
 
-async def ends(session: AsyncSession, stamps: Collection[datetime]) -> dict[datetime, Available]:
-    """For the stamps of decisions: the latest moment each was stored by."""
+async def ends(
+    session: AsyncSession, stamps: Collection[datetime], until: datetime | None = None
+) -> dict[datetime, Available]:
+    """For the stamps of decisions: the latest moment each was stored by. `until`: as it could
+    be told then. What was written later proves nothing for a look at an earlier state."""
     if not stamps:
         return {}
     r, first = s.runs.c, min(stamps)
@@ -61,8 +64,10 @@ async def ends(session: AsyncSession, stamps: Collection[datetime]) -> dict[date
     later: set[datetime] = set()
     for row in await session.execute(select(r.started_at, r.finished_at)):
         began = utc(row.started_at)
+        if until is not None and began > until:
+            continue
         later.add(began)
-        if row.finished_at is not None:
+        if row.finished_at is not None and (until is None or utc(row.finished_at) <= until):
             finished[began] = utc(row.finished_at)
             took = finished[began] - began
             longest = took if longest is None else max(longest, took)
@@ -71,11 +76,12 @@ async def ends(session: AsyncSession, stamps: Collection[datetime]) -> dict[date
     elif len(stamps) == 1:
         for column in STAMPS:
             at = await session.scalar(select(func.min(column)).where(column > first))
-            if at is not None:
+            if at is not None and (until is None or utc(at) <= until):
                 later.add(utc(at))
     else:
         for column in STAMPS:
-            rows = await session.execute(select(column).where(column > first).distinct())
+            wanted = [column > first, *([] if until is None else [column <= until])]
+            rows = await session.execute(select(column).where(*wanted).distinct())
             later |= {utc(at) for at in rows.scalars()}
     order = sorted(later)
     out = {}

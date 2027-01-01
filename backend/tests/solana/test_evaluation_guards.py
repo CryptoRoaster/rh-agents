@@ -15,7 +15,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event, select, update
+from sqlalchemy import delete, event, insert, select, update
 
 from src.solana.efficiency import (
     cohorts,
@@ -31,7 +31,8 @@ from src.solana.efficiency import (
 )
 from src.solana.efficiency.knowledge import Checks
 from src.solana.hub import efficiency as hub
-from src.solana.signals import runner
+from src.solana.markets import sql as mi
+from src.solana.signals import runner, timing
 from src.solana.signals.timing import Available, Basis
 from src.solana.wallets import discovery as dc
 from src.solana.wallets import sql as t
@@ -278,6 +279,94 @@ async def test_a_later_decision_and_a_later_hint_are_not_read(pair: Pair) -> Non
     ends = (WHEN - timedelta(seconds=1), WHEN)
     hints = [(await replay.record(pair.source, start, end, fixture=True)).hints for end in ends]
     assert len(hints[1]) == len(hints[0]) + 1
+
+
+@pytest.mark.parametrize("finished", [None, 80])
+async def test_a_run_after_the_end_proves_no_storing(pair: Pair, finished: int | None) -> None:  # noqa: F811
+    """Neither by its beginning nor by its length: at the end of the recording nobody knew."""
+    await fill(pair, 2)
+    await runner.run(pair.store, pair.source, now=WHEN)
+    later = WHEN + timedelta(seconds=75)
+    async with pair.store.begin() as session:
+        await session.execute(
+            update(runner.s.signals).values(
+                is_fixture=False, signal_at=WHEN - timedelta(seconds=10),
+                available_at=WHEN - timedelta(seconds=9),
+            )
+        )  # fmt: skip
+        await session.execute(delete(runner.s.runs))
+        await session.execute(
+            insert(runner.s.runs).values(
+                started_at=later, state="OK", report={}, rules_version="x",
+                finished_at=None if finished is None else WHEN + timedelta(seconds=finished),
+            )
+        )  # fmt: skip
+    start = NOW - timedelta(days=30)
+    early = await load.operated(pair.store, pair.source, start, WHEN + timedelta(seconds=30))
+    after = await load.operated(pair.store, pair.source, start, WHEN + timedelta(seconds=90))
+    assert early and len(early) == len(after)
+    for s in early:
+        assert timing.stored_in_time(study.case_of(s)) is None
+    assert all(s.stored_by is not None and s.stored_by.at == later for s in after)
+
+
+async def test_a_market_run_that_ended_after_the_end_bounds_nothing(
+    pair: Pair,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One began before the end and was still going on then: what it read, nobody knew yet."""
+    await fill(pair, 1)
+    await runner.run(pair.store, pair.source, now=WHEN)
+    asked: list[Any] = []
+    own = load._operated
+
+    def note(rows: Any, judged: Any, runs: Any, *more: Any) -> Any:
+        asked.append(runs)
+        return own(rows, judged, runs, *more)
+
+    monkeypatch.setattr(load, "_operated", note)
+    monkeypatch.setattr(load, "_has_markets", yes)
+    minute = timedelta(minutes=1)
+    spans = [(WHEN - 9 * minute, WHEN - 8 * minute), (WHEN - minute, WHEN + minute)]
+    async with pair.source_engine.begin() as connection:
+        await connection.run_sync(mi.metadata.create_all, tables=[mi.runs])
+        for began, ended in spans:
+            await connection.execute(insert(mi.runs).values(
+                run_id=uuid4(), started_at=began, finished_at=ended, state="COMPLETED",
+                trigger="TEST", registered=1, evaluated=1, failed=0, remaining=0, notes={},
+            ))  # fmt: skip
+    await load.operated(pair.store, pair.source, NOW - timedelta(days=30), WHEN)
+    assert asked == [spans[:1]]
+
+
+async def test_what_came_before_the_service_is_no_lateness_of_it(pair: Pair) -> None:  # noqa: F811
+    await fill(pair, 2)
+    await runner.run(pair.store, pair.source, now=WHEN)
+    g, d = runner.s.signals, runner.s.decisions
+    async with pair.store.begin() as session:
+        keys = sorted((await session.execute(select(g.c.key))).scalars())
+        before, later = WHEN - timedelta(hours=2), WHEN + timedelta(seconds=10)
+        await session.execute(
+            update(g).values(is_fixture=False, strategy="D", signal_at=before, available_at=before)
+        )
+        await session.execute(
+            update(g).where(g.c.key == keys[0])
+            .values(signal_at=later, available_at=later, recorded_at=later)
+        )  # fmt: skip
+        await session.execute(
+            update(d).where(d.c.key == keys[0]).values(decided_at=later, recorded_at=later)
+        )
+    told = await hub._signals(
+        pair.store, pair.source, WHEN - timedelta(days=1), WHEN + timedelta(hours=1)
+    )
+    (row,) = told["rows"]
+    assert row["by_class"]["BEFORE_SERVICE"] == len(keys) - 1 > 0
+    assert sum(row["by_class"].values()) == len(keys) and row["live"] == 1
+    assert sum(told["order"].values()) == 1 and "BEFORE_SERVICE" in told["classes"]
+
+
+async def yes(_session: Any) -> bool:
+    return True
 
 
 async def test_a_safety_proof_counts_from_its_writing(pair: Pair) -> None:  # noqa: F811
