@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Final
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.efficiency import knowledge, observation, replay, scenarios, study, windows
@@ -56,8 +56,14 @@ class Observed:
     # A watch is recorded when it ends. One that is running counts from the last change of
     # its market, which can only be too late; its messages are not known yet.
     running: list[Watch] = field(default_factory=list)
-    registered: int | None = None  # markets the discovery knew at the end
+    registered: int | None = None  # markets the discovery knew at the end; None: not asked
     counters: Mapping[tuple[str, str], tuple[int | None, int]] = field(default_factory=dict)
+
+    @property
+    def at_work(self) -> list[dict[str, Any]]:
+        """The connections since anything was watched. The ledger reaches further back, and
+        what an earlier one cost bought nothing that is recorded here."""
+        return [c for c in self.connections if self.since is not None and c["end"] > self.since]
 
     @property
     def spans(self) -> list[observation.Watched]:
@@ -89,7 +95,12 @@ async def observed(
                     dm.first_seen_at, dm.source, t.launches.c.launched_at,
                 )
                 .join(t.discovery_markets, dm.mint == w.mint, isouter=True)
-                .join(t.launches, t.launches.c.mint == w.mint, isouter=True)
+                # As in the replay: a record that was not there yet tells no launch.
+                .join(
+                    t.launches,
+                    and_(t.launches.c.mint == w.mint, t.launches.c.first_known_at <= end),
+                    isouter=True,
+                )
                 .where(
                     w.recorded_at >= start, w.recorded_at <= end, w.subscribed_at < end,
                     w.source_key.like(LIVE),
@@ -107,15 +118,14 @@ async def observed(
                 )
             ).scalars()
         )
-        known_markets = [
+        known_markets = [] if not drawn else [
             (r.mint, utc(r.first_seen_at))
             for r in await session.execute(
                 select(dm.mint, dm.first_seen_at)
                 .where(dm.first_seen_at < end, dm.is_fixture.is_(False))
                 .order_by(dm.first_seen_at)
             )
-        ]
-        registered = len(known_markets)
+        ]  # fmt: skip
         watches = [
             Watch(
                 observation.Watched(
@@ -178,7 +188,8 @@ async def observed(
         found += await _open_connections(budget, end)
     return Observed(
         None if first is None else utc(first), watches, known,
-        [_by(c, end) for c in found if c["start"] < end], running, registered,
+        [_by(c, end) for c in found if c["start"] < end], running,
+        len(known_markets) if drawn else None,
         {} if budget is None else await _counters(budget),
     )  # fmt: skip
 
@@ -265,7 +276,7 @@ def byte_prices(seen: Observed, session_bytes: int) -> scenarios.Prices | None:
     if they are too few or too alike to tell the two prices apart."""
     rows = []
     for c in seen.connections:
-        if c["outcome"] != "SESSION_BYTES":
+        if not measure.full_bytes(c):
             continue
         own = [w for w in seen.watches if c["start"] <= w.watched.start <= c["end"]]
         messages, trades = sum(w.messages for w in own), sum(w.watched.trades for w in own)

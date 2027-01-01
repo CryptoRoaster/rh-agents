@@ -132,15 +132,20 @@ def counted(start: datetime, end: datetime, outages: Sequence[tuple[datetime, da
     return days
 
 
+SIDES: Final = ("running", "fast")  # of the comparison; the plan asks for its cases on each
+
+
 def state(
     first: datetime | None, last: datetime, cases: Mapping[str, int], chosen: str | None = None,
     *, outages: Sequence[tuple[datetime, datetime]] | None = None, recorded: bool = False,
+    taken: bool = False,
 ) -> dict[str, Any]:  # fmt: skip
     """What the unseen part allows today. Too little of it is no result, in either way.
     READY says that the one look may be taken, with the rule written in the plan. `chosen` is
     the rule a report came to by itself; on new data it is another one and no part of it.
 
     `outages`: when the recording was away; not knowing it is no proof that it was there.
+    `cases`: by side, `SIDES`; one that is not named has none. `taken`: there is one look.
     `recorded`: the unseen part was recorded under the rule of the plan itself. Replaying the
     running rule's recording cannot stand in: the rule would have known other wallets and
     watches, so all its checks that rest on them stay open and no case of it is complete."""
@@ -155,7 +160,9 @@ def state(
         reason = "OUTAGES_UNKNOWN"
     elif not recorded:
         reason = "RULE_NEEDS_ITS_OWN_RECORDING"
-    elif min(cases.values(), default=0) < PLAN["least_cases"]:
+    elif taken:
+        reason = "LOOK_ALREADY_TAKEN"
+    elif min(cases.get(side, 0) for side in SIDES) < PLAN["least_cases"]:
         reason = "TOO_FEW_CASES"
     return {
         "plan": PLAN, "digest": DIGEST, "unseen_days": round(days, 2), "unseen_cases": dict(cases),
@@ -170,5 +177,5 @@ def state(
 
 __all__ = [
     "DIGEST", "LOOKED_UNTIL", "NUMBER", "PLAN", "ROW", "SEEN_UNTIL", "counted", "guard",
-    "reproducible", "setup",    "state",
+    "SIDES", "reproducible", "setup", "state",
 ]  # fmt: skip

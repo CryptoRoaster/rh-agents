@@ -300,6 +300,7 @@ def _short(found: dict[str, Any]) -> dict[str, Any]:
                                           "checkable_possible")
         },
         "usable_trades_per_1000": found["per_1000_credits"]["usable_trades"],
+        "most_requests": found["most_requests"],
     }  # fmt: skip
 
 
@@ -329,8 +330,8 @@ def bias(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
 
 def disconnects(seen: load.Observed) -> float:
     """Breaks per connected hour, as recorded."""
-    hours = sum((c["end"] - c["start"]).total_seconds() for c in seen.connections) / 3_600
-    broken = sum(1 for c in seen.connections if str(c["outcome"]).startswith("DISCONNECTED"))
+    hours = sum((c["end"] - c["start"]).total_seconds() for c in seen.at_work) / 3_600
+    broken = sum(1 for c in seen.at_work if str(c["outcome"]).startswith("DISCONNECTED"))
     return broken / hours if hours else 0.0
 
 
@@ -542,6 +543,12 @@ def window_table(
     }, markets  # fmt: skip
 
 
+def hour_price(seen: load.Observed, start: datetime, end: datetime) -> float | None:
+    """Credits for one market watched for an hour, both counted in the same stretch."""
+    found = baseline.efficiency(seen, [], start, end)["credits_per"]["market_hour"]
+    return None if found["value"] is None else float(found["value"])
+
+
 async def everything(
     source: Sessions, store: Sessions, budget: Sessions | None, *, now: datetime,
     hours: int = 168, days: int = 40, workers: int = 4, say: Callable[[str], None] = print,
@@ -595,7 +602,7 @@ async def everything(
     out["decisions"] = study.decided(signals)
     out["cohorts"] = cohorts.compare(
         signals, fast, evidence, now, live=rec.live, reference=sorted(found.reference),
-        causes=found.differences,
+        causes=found.differences, begun=begun,
     )  # fmt: skip
     out["timing"]["operated_signals"] = {
         # The comparison needs both sides: a stored signal the replay did not find is left out.
@@ -606,7 +613,9 @@ async def everything(
         "fast": study.causes(fast),
     }
     known = [s for s in signals if s.mint in rec.live]
-    out["obstacles"] = obstacles.resolve({"OPERATED": known, "FAST": fast}, evidence, now)
+    out["obstacles"] = obstacles.resolve(
+        {"OPERATED": known, "FAST": fast}, evidence, now, begun=begun
+    )
     out["stages"] = stages.table(signals, simulated=False, begun=begun)
     span = (now - max(start, seen.since or start)).total_seconds() / 86_400
     out["security"] = {
@@ -627,13 +636,10 @@ async def everything(
     step("delayed information")
     out["slower"] = slower(rec, found, workers)
     step("slower steps")
-    hours = observation.coverage(
-        seen.spans, max(start, seen.since or start), now, slots=dc.WATCH_SLOTS
-    )["market_hours"]
-    spent = sum(c["reserved"] for c in seen.connections)
     out["feasibility"] = feasible.strategies(
-        fast, span, spent / hours if hours else None, out["dollar_reference"]
-    )
+        fast, span, hour_price(seen, max(start, seen.since or start), now),
+        out["dollar_reference"],
+    )  # fmt: skip
     out["states"] = observation.STATES
     out["holdout"] = holdout.state(None, now, {})
     try:
@@ -664,7 +670,7 @@ async def everything(
         "signal_service_since": iso(begun),
         **simulated,
     }
-    full = [(c["start"], c["end"]) for c in seen.connections if c["outcome"] == "SESSION_BYTES"]
+    full = [(c["start"], c["end"]) for c in seen.at_work if measure.full_bytes(c)]
     async with source() as session:
         pools = await measure.measured(session, full, now)
     out["established"] = {

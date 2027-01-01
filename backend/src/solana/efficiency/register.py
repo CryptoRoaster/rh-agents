@@ -180,10 +180,12 @@ AXES: Final = (
 
 
 def figures(found: Mapping[str, Any]) -> dict[str, float]:
+    """`primary` is what is certain. Where checks stay open more may be true: `primary_most`."""
     per = found["per_1000_credits"]
     return {
         "coverage": found["time_share"]["mean"], "quality": found["whole_watch_share"] or 0.0,
         "usable_trades": per["usable_trades"] or 0.0, "primary": per[PRIMARY] or 0.0,
+        "primary_most": max(per[PRIMARY] or 0.0, per["checkable_possible"] or 0.0),
         "credits": found["credits"]["mean"], "requests": found["requests"]["mean"],
     }  # fmt: skip
 
@@ -196,7 +198,9 @@ def secondary(found: Mapping[str, Any]) -> dict[str, Any]:
         "windows_300_per_1000": per["windows_300_with_trades"],
         "new_wallets_per_1000": per["new_wallets"], "time_share": found["time_share"]["mean"],
         "market_hours_with_trades": found["market_hours_with_trades"]["mean"],
-        "whole_watch_share": found["whole_watch_share"], "safety_in_time": found["safety"]["mean"],
+        "whole_watch_share": found["whole_watch_share"],
+        # Proven in time, and with what nobody could tell for this rule.
+        "safety_in_time": [found["safety"]["mean"], found["safety_possible"]["mean"]],
         "without_price_share": found["without_price_share"],
         # Late, or stored at a moment that leaves it open: the two are not told apart here.
         "not_shown_in_time_share": None if not found["signals"]["mean"]
@@ -209,7 +213,9 @@ def pareto(results: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     own = {k: figures(v) for k, v in results.items()}
 
     def beats(a: Mapping[str, float], b: Mapping[str, float]) -> bool:
-        pairs = [(a[k], b[k]) if up else (b[k], a[k]) for k, _, up in AXES]
+        # What is open for the other may be as much as it can be: only more than that beats it.
+        other = {**b, "primary": b["primary_most"]}
+        pairs = [(a[k], other[k]) if up else (other[k], a[k]) for k, _, up in AXES]
         return all(x >= y for x, y in pairs) and any(x > y for x, y in pairs)
 
     rows = {

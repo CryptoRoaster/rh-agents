@@ -96,9 +96,15 @@ class Market:
 
     def _gap(self, start: datetime, end: datetime) -> bool:
         """A trade inside the stretch whose predecessor is missing though it was watched.
-        The first one inside has its predecessor before the stretch: that is no gap."""
+        The first one inside has its predecessor before the stretch: that is a gap only if
+        one watch saw both, for then it should have seen what is missing between them."""
         lo, hi = bisect_right(self._times, start), bisect_right(self._times, end)
-        return any(not x.chained and not x.first for x in self.links[lo + 1 : hi])
+        if any(not x.chained and not x.first for x in self.links[lo + 1 : hi]):
+            return True
+        if not 0 < lo < hi or self.links[lo].chained or self.links[lo].first:
+            return False
+        before, at = self._times[lo - 1], self._times[lo]
+        return any(p.start <= before and p.until >= at for p in self.proofs)
 
     def watch(self, start: datetime, end: datetime) -> datetime | None:
         """When the observation of the whole stretch could be read. None: never."""

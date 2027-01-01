@@ -493,7 +493,14 @@ def test_the_table_has_every_scenario_with_its_class(simulated: dict[str, Any]) 
     rows = list(csv.DictReader(StringIO(text)))
     main = {r["key"]: r for r in rows if r["group"] == "results"}
     assert {"S0", "S1", "S13"} <= set(main) and all(r["class"] == "SIMULATED" for r in rows)
-    assert all(float(r["credits_high"]) <= 2_000 for r in rows)
+    assert all(float(r["credits_high"] or r["credits_mean"]) <= 2_000 for r in rows)
+    under_stress = [r for r in rows if r["group"] == "stress"]
+    assert {r["key"] for r in under_stress} == set(simulated["stress"]["rows"]) != set()
+    for r in rows:  # whoever needs more than is approved says so, in every group
+        if float(r["most_requests"]) > scenarios.APPROVED_REQUESTS:
+            assert r["approval"] == "HIGHER_REQUEST_LIMIT"
+        else:
+            assert r["approval"]
     assert export.table({}) == ""
 
 

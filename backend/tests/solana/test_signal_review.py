@@ -591,6 +591,48 @@ async def test_a_signal_shows_its_way_and_whether_an_entry_was_possible(pair: Pa
     assert pair.writes == []
 
 
+async def test_the_timing_is_that_of_the_first_decision_and_of_its_own_proofs(pair):  # noqa: F811
+    """A later decision closes the first one; its moment and its answers are not the first's."""
+    await fill(pair)
+    await go(pair)
+    async with pair.store() as session:
+        rows = (await session.execute(select(s.decisions).order_by(s.decisions.c.seq))).all()
+        proven = dict(
+            (await session.execute(select(s.signals.c.key, s.signals.c.document))).tuples().all()
+        )
+    first = {row.key: row for row in reversed(rows)}
+    key = next(k for k, row in first.items() if {"security"} & {
+        g["key"] for g in row.document["gates"]})  # fmt: skip
+    later = dict(first[key]._mapping)
+    last = max(row.seq for row in rows if row.key == key)
+    moved = WHEN + timedelta(hours=5)
+    gates = [
+        {**g, "status": "REJECTED", "reason": "LATER"} if g["key"] == "security" else g
+        for g in later["document"]["gates"]
+    ]
+    later |= {"seq": last + 1, "recorded_at": moved, "decided_at": moved,
+              "document": {**later["document"], "gates": gates}}  # fmt: skip
+    async with pair.store.begin() as session:
+        await session.execute(insert(s.decisions), [later])
+    for known in (True, False):
+        document = proven[key]
+        features = {**document["features"], "course_proven": known}
+        async with pair.store.begin() as session:
+            await session.execute(
+                update(s.signals)
+                .where(s.signals.c.key == key)
+                .values(document={**document, "features": features})
+            )
+        found = await views.Views(pair.store).detail(key)
+        told = found["timing"]
+        assert told["stored_at"] < moved.isoformat()
+        safety, window = told["proofs"]
+        status = next(g for g in first[key].document["gates"] if g["key"] == "security")["status"]
+        assert (safety["name"], safety["status"]) == ("Sicherheitsnachweis", status)
+        assert status != "REJECTED" and safety["reason"] != "LATER"
+        assert window["status"] == ("PASS" if known else "UNKNOWN")
+
+
 # --- what the second review found ----------------------------------------------------------
 
 

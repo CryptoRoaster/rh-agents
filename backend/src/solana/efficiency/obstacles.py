@@ -25,7 +25,9 @@ WATCHING: Final = "BETTER_OBSERVATION"
 SOURCE: Final = "NEW_SOURCE"
 MERITS: Final = "MERITS"
 LOST: Final = "NOT_REMOVABLE"
+SERVICE: Final = "RUNNING_SERVICE"
 WAYS: Final[dict[str, str]] = {
+    SERVICE: "laufender Signaldienst, seit dessen Start gegeben",
     FASTER: "schnellere Verarbeitung",
     EXISTING: "vorhandene Daten und Abfragen, andere Reihenfolge",
     WATCHING: "bessere Marktbeobachtung, möglicherweise",
@@ -55,6 +57,7 @@ OBSTACLES: Final[dict[str, tuple[str, str]]] = {
     "UNCHECKED": ("keine einzige Prüfung gespeichert", FASTER),
     "HISTORY": ("Vorgeschichte der Wallets nicht bekannt", EXISTING),
     "VALIDITY": ("schon beim Empfang zu spät", LOST),
+    "BEFORE_SERVICE": ("vor dem Start des Signaldienstes empfangen", SERVICE),
     "PROCESSING": ("rechtzeitig empfangen, zu spät verarbeitet", FASTER),
     "STORING_OPEN": (
         "rechtzeitig empfangen, Speicherung nur als Spanne oder Annahme bekannt",
@@ -74,8 +77,11 @@ _OPEN: Final[dict[str, str]] = {
 }  # fmt: skip
 
 
-def of(s: study.Signal, priced: study.Priced | None, delay: int) -> frozenset[str]:
-    """Everything that stands between this candidate and a case judged and priced in full."""
+def of(
+    s: study.Signal, priced: study.Priced | None, delay: int, begun: datetime | None = None
+) -> frozenset[str]:
+    """Everything that stands between this candidate and a case judged and priced in full.
+    `begun`: what was received before the service ran did not wait for a faster one."""
     found = {_OPEN[k] for k in s.open} if s.checks else {"UNCHECKED"}
     # The check refuses both a market of another kind and one whose kind nobody could tell.
     # Only the first is unfit; the price of the second is missing like any other.
@@ -90,6 +96,8 @@ def of(s: study.Signal, priced: study.Priced | None, delay: int) -> frozenset[st
     if class_ is not timing.Class.ON_TIME:
         if s.received_at + wait > s.valid_until:
             found.add("VALIDITY")
+        elif begun is not None and s.received_at < begun:
+            found.add("BEFORE_SERVICE")
         elif class_ in (timing.Class.ORDER_NOT_PROVEN, timing.Class.DECIDED_TOO_SOON,
                         timing.Class.INSUFFICIENT, timing.Class.CONTRADICTORY):  # fmt: skip
             found.add("ORDER")
@@ -176,8 +184,11 @@ def table(found: Mapping[str, tuple[str, frozenset[str]]]) -> dict[str, Any]:
         "without_any": numbers[0],
         "if_improved": {
             **{w: freed(mine[w]) for w in ways},
-            "FASTER_AND_EXISTING": freed(mine[FASTER] | mine[EXISTING]),
-            "WITHOUT_A_NEW_SOURCE": freed(mine[FASTER] | mine[EXISTING] | mine[WATCHING]),
+            # What came before the service has to be processed at all to be processed faster.
+            "FASTER_AND_EXISTING": freed(mine[SERVICE] | mine[FASTER] | mine[EXISTING]),
+            "WITHOUT_A_NEW_SOURCE": freed(
+                mine[SERVICE] | mine[FASTER] | mine[EXISTING] | mine[WATCHING]
+            ),
             "EVERYTHING": freed(set().union(*mine.values())),
         },
         "most_common_sets": [
@@ -191,8 +202,9 @@ def table(found: Mapping[str, tuple[str, frozenset[str]]]) -> dict[str, Any]:
 
 def resolve(
     sides: Mapping[str, Sequence[study.Signal]], evidence: Callable[[str], Evidence | None],
-    now: datetime, delay: int = study.PRIMARY,
+    now: datetime, delay: int = study.PRIMARY, *, begun: datetime | None = None,
 ) -> dict[str, Any]:  # fmt: skip
+    """`begun` is the start of the running service, so it is asked of its side alone."""
     out: dict[str, Any] = {}
     for side, own in sides.items():
         priced = {
@@ -200,7 +212,9 @@ def resolve(
             for s in own
         }  # fmt: skip
         out[side] = {
-            **table({s.key: (s.strategy, of(s, priced[s.key], delay)) for s in own}),
+            **table({s.key: (s.strategy, of(
+                s, priced[s.key], delay, begun if side == "OPERATED" else None
+            )) for s in own}),
             # Apart from everything else: is there a price 30 s after the earliest moment?
             "entry_price": dict(
                 Counter("NONE" if p is None else p.status for p in priced.values())

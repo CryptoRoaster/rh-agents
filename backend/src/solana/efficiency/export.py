@@ -7,11 +7,13 @@ from collections.abc import Mapping
 from io import StringIO
 from typing import Any, Final
 
+from src.solana.efficiency.scenarios import APPROVED_REQUESTS
+
 RANGES: Final = (
     "credits", "connections", "extensions", "time_share", "market_hours",
     "market_hours_with_trades", "markets", "usable_trades", "new_wallets", "signals", "timely",
     "decided", "decided_possible", "checkable", "checkable_possible", "readable", "positions",
-    "timely_possible", "pause_hours", "requests",
+    "timely_possible", "pause_hours", "requests", "safety", "safety_possible",
 )  # fmt: skip
 PLAIN: Final = ("checks", "most_requests", "worst_case_credits", "whole_watch_share",
                 "recorded_watches", "drawn_per_recorded")  # fmt: skip
@@ -23,6 +25,7 @@ def rows(simulation: Mapping[str, Any]) -> list[dict[str, Any]]:
     limits = simulation.get("limits_by_scenario") or {}
     groups = {k: simulation.get(k) or {} for k in ("results", "approved", "variants",
                                                    "sensitivity")}  # fmt: skip
+    groups["stress"] = (simulation.get("stress") or {}).get("rows") or {}
     for group, own in groups.items():
         for key, found in own.items():
             row: dict[str, Any] = {
@@ -31,12 +34,14 @@ def rows(simulation: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "class": found.get("state"), "days": found.get("days"),
             }  # fmt: skip
             row["status"] = simulation.get("status")  # EXPLORATORY: chosen on what it shows
-            row["approval"] = (limits.get(key) or {}).get("approval")
+            row["approval"] = (limits.get(key) or {}).get("approval") or _approval(found)
             for name in PLAIN:
                 row[name] = found.get(name)
             for name in RANGES:
+                value = found.get(name)  # of a stress case only the mean is kept
+                own_ = value if isinstance(value, Mapping) else {"mean": value}
                 for part in ("mean", "low", "high"):
-                    row[f"{name}_{part}"] = (found.get(name) or {}).get(part)
+                    row[f"{name}_{part}"] = own_.get(part)
             for name in ("full_windows", "signal_windows", "provable_windows"):
                 for length in ("300", "600", "3600"):
                     row[f"{name}_{length}"] = ((found.get(name) or {}).get(length) or {}).get(
@@ -48,6 +53,13 @@ def rows(simulation: Mapping[str, Any]) -> list[dict[str, Any]]:
                 row[f"share_{name}"] = value
             out.append(row)
     return out
+
+
+def _approval(found: Mapping[str, Any]) -> str | None:
+    most = found.get("most_requests")
+    if most is None:
+        return None
+    return "NONE" if most <= APPROVED_REQUESTS else "HIGHER_REQUEST_LIMIT"
 
 
 def table(simulation: Mapping[str, Any]) -> str:

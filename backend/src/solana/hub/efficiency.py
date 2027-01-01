@@ -250,6 +250,17 @@ def _groups(cohorts: Mapping[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _since(found: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The same cases on both sides, only those received while the signal service ran."""
+    if found is None:
+        return None
+    names = ("strategy", "cases", "in_time_running", "in_time_fast")
+    return {
+        "from": found["from"], "before": found["before"],
+        "rows": [{k: row[k] for k in names} for row in found["rows"]],
+    }  # fmt: skip
+
+
 def _method(environ: Mapping[str, str]) -> dict[str, Any]:
     """How far the figures carry: comparison groups, evidence from later, what is missing."""
     whole = _file(environ)
@@ -260,6 +271,8 @@ def _method(environ: Mapping[str, str]) -> dict[str, Any]:
         return {
             "at": whole["at"],
             "groups": _groups(whole["cohorts"]),
+            # A report of before had only the whole time: nothing is shown in its place.
+            "since_service": _since(whole["cohorts"].get("latency_since_service")),
             "decisions": whole["decisions"],
             "lookahead": {
                 "state": look["state"], "kinds": look["kinds"], "sources": look["sources"],

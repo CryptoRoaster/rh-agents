@@ -263,9 +263,12 @@ def compare(
     stored: Sequence[study.Signal], fast: Sequence[study.Signal],
     evidence: Callable[[str], Evidence | None], now: datetime, *,
     live: Mapping[str, Any], reference: Sequence[str] = (),
-    causes: Sequence[Mapping[str, str]] = (),
+    causes: Sequence[Mapping[str, str]] = (), begun: datetime | None = None,
 ) -> dict[str, Any]:  # fmt: skip
-    """`stored`: every signal the operation stored. Compared are those of markets the replay
+    """`begun`: the start of the signal service. What was received before it waited for the
+    service, not for a faster one, so the gain is told for the rest, too.
+
+    `stored`: every signal the operation stored. Compared are those of markets the replay
     could see, with a trade that arrived live: the fast way could not have found another."""
     running = [
         s for s in stored
@@ -311,6 +314,11 @@ def compare(
         "not_comparable_but_found_fast": len(apart & set(everything)),
         "groups": rows, "keys_unique": len(either) == len(groups["G0"]),
         "latency": paired(groups["G3"], one, two),
+        "latency_since_service": None if begun is None else {
+            "from": iso(begun),
+            "before": sum(1 for k in groups["G3"] if one[k].received_at < begun),
+            "rows": paired([k for k in groups["G3"] if one[k].received_at >= begun], one, two),
+        },
         "returns": returns(groups, prices, strategy_of, {"G1": one, "G2": two}),
         "bridge": bridge(stored, everything, reference, live, causes),
         "prices": {

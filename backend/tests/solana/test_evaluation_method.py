@@ -217,6 +217,23 @@ def test_nobody_is_ranked_and_only_the_beaten_are_named() -> None:
     assert told["front"] == ["a", "c", "d"] and told["rows"]["b"]["beaten_by"] == ["a", "d"]
 
 
+def test_what_is_open_is_not_beaten_by_what_is_certain() -> None:
+    def open_(most: float) -> dict[str, Any]:
+        per = {"usable_trades": 900.0, "checkable": None, "checkable_possible": most}
+        return result(time_share={"mean": 0.3}, checks="NOT_VERIFIED", per_1000_credits=per)
+
+    told = register.pareto({"a": result(), "b": open_(95.0), "c": open_(1.0)})["rows"]
+    assert (told["b"]["primary"], told["b"]["primary_most"]) == (0.0, 95.0)
+    assert told["b"]["beaten_by"] == [] and told["c"]["beaten_by"] == ["a"]
+    both = {**result(), "market_hours_with_trades": {"mean": 1.0}, "without_price_share": 0.0,
+            "safety": {"mean": 0.0}, "safety_possible": {"mean": 85.9},
+            "signals": {"mean": 1.0}, "timely": {"mean": 1.0}}  # fmt: skip
+    both["per_1000_credits"] |= dict.fromkeys(
+        ("positions", "windows_300_with_trades", "new_wallets"), 1.0
+    )
+    assert register.secondary(both)["safety_in_time"] == [0.0, 85.9]
+
+
 @pytest.mark.parametrize(
     ("cases", "checks", "state"),
     [
@@ -245,6 +262,9 @@ def test_the_independent_look_waits_for_days_for_cases_and_for_its_own_recording
 
     assert told()["state"] == "READY"
     assert told(cases={**enough, "running": 29})["reason"] == "TOO_FEW_CASES"
+    assert told(cases={"fast": 30})["reason"] == "TOO_FEW_CASES"  # the plan says each side
+    assert told(cases={})["reason"] == "TOO_FEW_CASES"
+    assert told(taken=True)["reason"] == "LOOK_ALREADY_TAKEN"  # one, and no second
     assert told(last=late - timedelta(hours=1))["reason"] == "UNSEEN_DATA_TOO_SHORT"
     assert told(first=None)["state"] == "NOT_RUN"
     # The recording of the running rule cannot tell what the other one would have known.
@@ -317,13 +337,21 @@ def test_a_row_written_after_the_limit_is_not_in_the_recording() -> None:
     base = SimpleNamespace(
         trades={"m": list(rows)}, wallets={"w": list(rows)}, security={"m": reading},
         watches={"m": [(at(0), at(4))]},
+        markets={k: SimpleNamespace(first_seen_at=at(x)) for k, x in (("m", 1), ("n", 11))},
     )  # fmt: skip
+    pools = {k: SimpleNamespace(updated_at=at(x)) for k, x in (("m", 10), ("n", 11))}
+    launches = {
+        k: SimpleNamespace(first_known_at=at(a), updated_at=at(b), creator_address="c")
+        for k, a, b in (("m", 1, 10), ("touched", 1, 11), ("later", 11, 11))
+    }
     batch = SimpleNamespace(
+        pools=pools,
         base=base, watches={"m": watches}, intervals={"m": list(watches)},
         states={"m": [SimpleNamespace(known_at=at(x)) for x in (1, 9)]},
     )  # fmt: skip
     rec = replay.Recording(
-        batch, {}, (), {("a", 0): at(5), ("b", 0): at(11), ("c", 0): at(10)},  # type: ignore[arg-type]
+        batch, launches, (),  # type: ignore[arg-type]
+        {("a", 0): at(5), ("b", 0): at(11), ("c", 0): at(10)},
         {("m", at(1)): at(5), ("m", at(2)): at(11)}, {"m": [at(5)]}, set(),
         {("watch", "m", at(0)): at(11), ("interval", "m", at(0)): at(10)},
     )  # fmt: skip
@@ -337,6 +365,9 @@ def test_a_row_written_after_the_limit_is_not_in_the_recording() -> None:
     assert base.watches["m"] == [] == batch.watches["m"]  # over by then, but written later
     assert len(batch.intervals["m"]) == 1 and len(batch.states["m"]) == 2
     assert set(rec.imported) == {("a", 0), ("c", 0)}
+    assert set(base.markets) == {"m"} == set(batch.pools)
+    # A record changed later stays, without the creator nobody can prove for then.
+    assert {k: v.creator_address for k, v in rec.launches.items()} == {"m": "c", "touched": None}
 
 
 def test_a_signal_without_one_check_is_neither_complete_nor_qualified() -> None:
@@ -761,8 +792,21 @@ def test_the_document_says_what_its_data_says() -> None:
             assert stands[name][place] == f"{counted[obstacle]:,}"
     for row in data["cohorts"]["latency"]:
         if row["cases"]:
-            cells = _table(text, "| | Running, at most |")[row["strategy"]]
+            cells = _table(text, "| Whole time | Running, at most |")[row["strategy"]]
             assert cells[2] == f"{row['in_time_running']} to {row['in_time_fast']}"
+    since = {r["strategy"]: r for r in data["cohorts"]["latency_since_service"]["rows"]}
+    shown = _table(text, "| Since the service runs |")
+    assert set(shown) == {k for k, r in since.items() if r["cases"]}
+    for key, (cases, _, _, in_time) in shown.items():
+        row = since[key]
+        assert cases == str(row["cases"])
+        assert in_time == f"{row['in_time_running']} to {row['in_time_fast']}"
+    worse = _table(text, "| Time coverage | S0 |")
+    for name, case in (("twice the bytes without trades", "plain_x2"),
+                       ("longer silence before a market ends", "longer_quiet"),
+                       ("fewer markets", "fewer_markets")):  # fmt: skip
+        got = [data["simulation"]["stress"]["rows"][f"{k}~{case}"] for k in ("S0", "S13")]
+        assert worse[name] == [f"{100 * r['time_share']:.0f} %" for r in got]
     # The data ends where the plan of the holdout begins.
     assert data["at"] == holdout.SEEN_UNTIL.isoformat()
     assert data["holdout"]["digest"] == holdout.DIGEST

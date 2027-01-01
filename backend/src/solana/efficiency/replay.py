@@ -157,6 +157,9 @@ async def record(
 def bound(rec: Recording, until: datetime) -> None:
     """Takes out every row that was written after `until`."""
     base = rec.batch.base
+    rec.launches = {k: r for k, v in rec.launches.items() if (r := launch_at(v, until)) is not None}
+    base.markets = {k: v for k, v in base.markets.items() if utc(v.first_seen_at) <= until}
+    rec.batch.pools = {k: v for k, v in rec.batch.pools.items() if utc(v.updated_at) <= until}
 
     def there(name: str, mint: str, start: datetime, end: datetime) -> bool:
         return rec.written.get((name, mint, start), end) <= until
@@ -181,6 +184,15 @@ def bound(rec: Recording, until: datetime) -> None:
     rec.imported = {k: at for k, at in rec.imported.items() if at <= until}
     rec.recorded = {k: at for k, at in rec.recorded.items() if at <= until}
     rec.written = {k: at for k, at in rec.written.items() if at <= until}
+
+
+def launch_at(found: Any, last: datetime) -> Any:
+    if found is None or utc(found.first_known_at) > last:
+        return None
+    if utc(found.updated_at) <= last:
+        return found
+    known_ = found._mapping if hasattr(found, "_mapping") else vars(found)
+    return SimpleNamespace(**{**known_, "creator_address": None})
 
 
 def _row(rec: Recording, row: Mapping[Any, Any]) -> datetime:
@@ -239,12 +251,12 @@ class View:
     def _launch(self, last: datetime) -> Any:
         """The launch record, if it was there. Its creator has no moment of its own: before
         the record's last change nothing proves that it was known."""
-        found = self.rec.launches.get(self.mint)
-        if found is None or utc(found.first_known_at) > last:
-            return None
-        if utc(found.updated_at) <= last:
-            return found
-        return SimpleNamespace(**{**found._mapping, "creator_address": None})
+        return launch_at(self.rec.launches.get(self.mint), last)
+
+    def _pool(self, last: datetime) -> dict[str, Any]:
+        """As with the launch: before its last change nothing proves what the record said."""
+        found = self.rec.batch.pools.get(self.mint)
+        return {} if found is None or utc(found.updated_at) > last else {self.mint: found}
 
     def at(
         self, moment: datetime | None, lag: timedelta = timedelta(0),
@@ -289,7 +301,7 @@ class View:
                     if there("interval", i.start, i.end)]},
             {mint: [s for s in rec.batch.states.get(mint, [])
                     if there("state", s.known_at, s.known_at)]},
-            rec.batch.pools,
+            self._pool(last),
         )  # fmt: skip
         hints = [h for h in rec.hints if h.seen_at <= last]
         loaded = sources.Loaded({}, {}, {}, Book("UNAVAILABLE"), {}, set())

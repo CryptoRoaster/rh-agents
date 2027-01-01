@@ -1,0 +1,467 @@
+"""The rules of the evaluation nobody had planted a fault in: its limits in time, its two
+halves, what the simulation may count, and what the page makes of a whole report.
+
+SYNTHETIC FIXTURES only, apart from the stored report of the documentation.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import event, select, update
+
+from src.solana.efficiency import (
+    cohorts,
+    holdout,
+    load,
+    observation,
+    obstacles,
+    replay,
+    report,
+    scenarios,
+    study,
+    windows,
+)
+from src.solana.efficiency.knowledge import Checks
+from src.solana.hub import efficiency as hub
+from src.solana.signals import runner
+from src.solana.signals.timing import Available, Basis
+from src.solana.wallets import discovery as dc
+from src.solana.wallets import sql as t
+from src.solana.wallets.research.history import utc
+from tests.solana.signal_support import consensus_market
+from tests.solana.test_efficiency import (
+    LAST,
+    PRICES,
+    add_watches,
+    arrive,
+    at,
+    link,
+    seen_with,
+    traces,
+)
+from tests.solana.test_efficiency_evidence import chain, market, proof
+from tests.solana.test_evaluation_method import fast, running
+from tests.solana.test_intelligence_hub import put
+from tests.solana.test_market_review import source_row
+from tests.solana.test_signal_store import WHEN, Pair, fill, pair  # noqa: F401
+from tests.solana.test_strategy_research import NOW
+
+DATA = Path(__file__).parents[3] / "docs" / "data" / "intelligence-efficiency.json"
+
+
+# ------------------------------------------------------------- what a market hour costs
+
+
+def test_what_was_spent_before_anything_was_watched_is_no_price_of_it() -> None:
+    watched = observation.Watched("a", at(0), at(3_600), "QUIET", 1)
+    inside = [link(0, 1_800), link(1_800, 3_600, "DISCONNECTED")]
+    before = [link(-9_000, -8_000), link(-7_000, -6_000), link(-5_000, -4_000, "DISCONNECTED")]
+    plain, more = seen_with(inside, watched), seen_with([*before, *inside], watched)
+    assert report.hour_price(plain, at(0), at(3_600)) == 82.0
+    assert report.hour_price(more, at(0), at(3_600)) == 82.0
+    assert report.disconnects(more) == report.disconnects(plain) == 1.0
+    assert [c["start"] for c in more.at_work] == [at(0), at(1_800)]
+    assert load.Observed(None, [], {}, inside).at_work == []
+    assert report.hour_price(seen_with([]), at(0), at(3_600)) is None
+
+
+async def test_a_whole_report_keeps_its_halves_and_its_end_apart(
+    pair: Pair,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Everything that could only be wrong in how the parts are put together."""
+    now = holdout.SEEN_UNTIL
+    began = now - timedelta(hours=2)
+    await add_watches(pair.source, began)
+    ends = [(began, began + timedelta(minutes=30)), (now - timedelta(hours=1), now)]
+    early = (began - timedelta(hours=5), began - timedelta(hours=4))
+
+    def made(span: tuple[datetime, datetime]) -> dict[str, Any]:
+        return {"start": span[0], "end": span[1], "outcome": "SESSION_BYTES", "reserved": 41}
+
+    real = load.observed
+
+    async def observed(*args: Any, **kw: Any) -> load.Observed:
+        return replace(await real(*args, **kw), connections=[made(x) for x in (early, *ends)])
+
+    asked: dict[str, Any] = {}
+    one = traces(1)[0]
+
+    def byte_prices(seen: load.Observed, _: int) -> scenarios.Prices:
+        asked["prices"] = [c["end"] for c in seen.connections]
+        return PRICES
+
+    async def measured(_s: Any, full: Any, until: datetime) -> Any:
+        asked["full"], asked["until"] = full, until
+        return SimpleNamespace(pool_bytes_per_hour=None, pool_markets=0)
+
+    def simulation(*_a: Any, **kw: Any) -> dict[str, Any]:
+        asked["simulation"] = kw["until"]
+        return {"state": "SIMULATED", "register": {"approved": {}}}
+
+    monkeypatch.setattr(load, "observed", observed)
+    monkeypatch.setattr(load, "traces", lambda *_: [(began, one), (now, one)])
+    monkeypatch.setattr(load, "byte_prices", byte_prices)
+    monkeypatch.setattr(report.measure, "measured", measured)
+    monkeypatch.setattr(report, "simulation", simulation)
+    monkeypatch.setattr(report, "established", lambda *_: {})
+    monkeypatch.setattr(report, "explored", lambda *_: None)
+    found = await report.everything(
+        pair.source, pair.store, None, now=now, hours=24, days=2, workers=1, say=lambda _: None
+    )
+    assert found["simulation"]["state"] == "SIMULATED"
+    assert asked["prices"] == [early[1], ends[0][1]]  # over in the earlier half
+    assert asked["full"] == ends and asked["until"] == now == asked["simulation"]
+    rows = {r["strategy"]: r for r in found["feasibility"]["rows"]}
+    hour = found["baseline"]["24"]["efficiency"]["credits_per"]["market_hour"]["value"]
+    assert rows["D"]["credits_of_one_window"] == pytest.approx(24 * hour, abs=1)
+
+
+def test_the_rule_is_chosen_from_the_earlier_half_with_its_own_breaks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pool = [(at(n * 60), x) for n, x in enumerate(sorted(traces(60), key=lambda x: x.mint[-1]))]
+    first, border, _ = report.halves(pool)
+    last = pool[-1][0]
+    seen = replace(
+        seen_with([link(0, 600, "DISCONNECTED"), link(7_200, 10_000)]), watches=[], since=first
+    )
+    real, asked = report.choose, dict[str, Any]()
+    setups: dict[str, Any] = {}
+    run = scenarios.run
+
+    def choose(own: Any, prices: Any, days: int, breaks: float, apply: Any) -> Any:
+        asked["traces"], asked["breaks"] = {x.mint for v in own.values() for x in v}, breaks
+        return real(own, prices, days, breaks, apply)
+
+    def simulate(job: Any) -> Any:
+        setups[job[0]] = job[2]
+        return job[0], run(job[1], job[2], job[3], days=job[4])
+
+    ratios = iter((1.3, 0.9))
+    monkeypatch.setattr(report, "choose", choose)
+    monkeypatch.setattr(report, "_simulate", simulate)
+    monkeypatch.setattr(report, "check", lambda *_: {"time_share": {"ratio": next(ratios)}})
+    found = report.simulation(pool, PRICES, days=2, workers=1, seen=seen, until=last)
+    assert asked["traces"] == {x.mint for moment, x in pool if moment < border}
+    assert asked["breaks"] == 6.0  # one in ten minutes; the later connection never broke
+    assert setups[holdout.ROW].disconnects == 6.0
+    assert found["optimism"] == 1.3  # the worse of both halves, never below one
+    allowed = scenarios.APPROVED_REQUESTS
+    wide = {k for k in found["results"] if found["results"][k]["most_requests"] > allowed}
+    beside = {**found["results"], **found["approved"]}
+    assert wide and all(
+        beside[k]["most_requests"] <= allowed for k in found["pareto"]["rows"]
+    )  # fmt: skip
+
+
+# ------------------------------------------------------------ what the simulation counts
+
+
+def test_a_day_opens_no_more_connections_than_it_has_requests() -> None:
+    pool = scenarios.grouped(traces())
+    free = scenarios.simulate_day(pool, scenarios.Setup(), PRICES, 1)
+    bound = scenarios.simulate_day(pool, scenarios.Setup(requests=7), PRICES, 1)
+    assert free.requests > 7 == bound.requests and bound.credits == 7 * 41
+    more = scenarios.Setup(requests=7, session_bytes=500_000, extend_bytes=500_000)
+    assert scenarios.simulate_day(pool, more, PRICES, 1).requests <= 7
+
+
+def test_after_the_end_of_the_recording_nothing_is_counted() -> None:
+    def raised(offset: float) -> scenarios.Raised:
+        return scenarios.Raised(offset, "A", Checks(), Checks(), 1.0, True)
+
+    trace = replace(
+        traces()[0], usable=(10.0, 200.0, 400.0), new_wallets=(10.0, 400.0),
+        signals=(raised(20.0), raised(400.0)),
+    )  # fmt: skip
+    day = scenarios.Day()
+    scenarios._close(day, scenarios._Slot(trace, 900.0, age=900.0), scenarios.Setup())
+    assert trace.seconds == 300 and day.assumed_seconds == 600
+    assert (day.usable, day.new_wallets, day.signals["A"], day.timely["A"]) == (2, 1, 1, 1)
+
+
+def test_silence_before_an_end_is_no_time_watched() -> None:
+    mute = scenarios.grouped(
+        [
+            scenarios.Trace(kind, 300.0, 0, (), (), (), mint=f"{kind}{n}")
+            for kind in scenarios.CLASSES
+            for n in range(20)
+        ]
+    )
+    found = scenarios.run(mute, scenarios.Setup(), PRICES, days=2)
+    assert found["connected_share"]["mean"] > 0
+    lost = found["connected_share"]["mean"] - found["time_share"]["mean"]
+    assert lost > 0.5 * found["connected_share"]["mean"]
+
+
+# --------------------------------------------------------------- nothing from afterwards
+
+
+async def test_trades_imported_after_the_end_belong_to_no_watch(pair: Pair) -> None:  # noqa: F811
+    await arrive(pair.source, LAST + timedelta(seconds=1))
+    mint = consensus_market()[0]["mint"]
+    await put(pair.source, t.sources, source_row("stream:x"))
+    async with pair.source.begin() as session:
+        await session.execute(
+            update(t.trades).values(
+                source_key="stream:x", is_fixture=False, known_at=LAST, imported_at=LAST
+            )
+        )
+        late = (await session.execute(select(t.trades.c.signature).limit(1))).scalar_one()
+        await session.execute(
+            update(t.trades)
+            .where(t.trades.c.signature == late)
+            .values(imported_at=LAST + timedelta(hours=1))
+        )
+    await put(pair.source, t.market_watches, {
+        "watch_key": "w", "chain": "solana", "mint": mint, "source_key": "stream:x",
+        "subscribed_at": LAST - timedelta(seconds=60), "ended_at": LAST + timedelta(seconds=5),
+        "end_reason": "QUIET", "messages": 9, "trades": 9, "is_fixture": False,
+        "recorded_at": LAST + timedelta(seconds=6),
+    })  # fmt: skip
+    start = LAST - timedelta(days=1)
+    counts = [
+        len((await load.observed(pair.source, None, start, end)).watches[0].trades)
+        for end in (LAST + timedelta(minutes=1), LAST + timedelta(hours=2))
+    ]
+    assert counts[1] == counts[0] + 1 > 1
+
+
+async def test_a_launch_written_after_the_end_is_not_known(pair: Pair) -> None:  # noqa: F811
+    mint = consensus_market()[0]["mint"]
+    await put(pair.source, t.launches, {
+        "id": uuid4(), "chain": "solana", "mint": mint, "launched_at": LAST,
+        "first_known_at": NOW, "launch_mode": "STANDARD", "mode_basis": "x",
+        "price_quality": "x", "liquidity_quality": "x", "creator_status": "UNKNOWN",
+        "authority_status": "NOT_READ", "updated_at": NOW, "is_fixture": False,
+    })  # fmt: skip
+    await put(pair.source, t.market_watches, {
+        "watch_key": "w", "chain": "solana", "mint": mint, "source_key": "stream:x",
+        "subscribed_at": NOW - timedelta(seconds=90), "ended_at": NOW - timedelta(seconds=60),
+        "end_reason": "QUIET", "messages": 9, "trades": 9, "is_fixture": False,
+        "recorded_at": NOW - timedelta(seconds=60),
+    })  # fmt: skip
+    told = [
+        (await load.observed(pair.source, None, NOW - timedelta(days=1), end)).watches[0]
+        for end in (NOW - timedelta(seconds=1), NOW)
+    ]
+    assert [w.launched_at for w in told] == [None, LAST]
+
+
+async def test_a_later_decision_and_a_later_hint_are_not_read(pair: Pair) -> None:  # noqa: F811
+    await fill(pair, 2)
+    await runner.run(pair.store, pair.source, now=WHEN)
+    async with pair.store.begin() as session:
+        await session.execute(update(runner.s.signals).values(is_fixture=False))
+        await session.execute(
+            update(runner.s.signals).values(recorded_at=WHEN - timedelta(minutes=5))
+        )
+    start = NOW - timedelta(days=30)
+    assert await load.operated(pair.store, pair.source, start, WHEN)
+    early = await load.operated(pair.store, pair.source, start, WHEN - timedelta(seconds=1))
+    assert early == []  # found by then, but not decided
+    await put(pair.source, t.relation_hints, {
+        "hint_key": "h", "kind": "SAME_SLOT_BUYS", "category": "STATISTICAL",
+        "members": ["a", "b"], "member_count": 2, "strength": 80, "evidence": {},
+        "counter": "x", "first_seen_at": WHEN, "last_seen_at": WHEN, "current": True,
+        "rules_version": "x", "is_fixture": False,
+    })  # fmt: skip
+    ends = (WHEN - timedelta(seconds=1), WHEN)
+    hints = [(await replay.record(pair.source, start, end, fixture=True)).hints for end in ends]
+    assert len(hints[1]) == len(hints[0]) + 1
+
+
+async def test_a_safety_proof_counts_from_its_writing(pair: Pair) -> None:  # noqa: F811
+    await fill(pair, 1)
+    await runner.run(pair.store, pair.source, now=WHEN)
+    async with pair.store.begin() as session:
+        await session.execute(update(runner.s.signals).values(is_fixture=False))
+    later = WHEN + timedelta(hours=3)
+    async with pair.source.begin() as session:
+        await session.execute(update(t.market_security).values(recorded_at=later))
+    found = await load.operated(pair.store, pair.source, NOW - timedelta(days=30), WHEN)
+    stamps = {s.safety_at for s in found if s.safety_at is not None}
+    assert stamps == {later}
+
+
+async def test_a_dollar_price_knows_no_later_trade(
+    pair: Pair,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await arrive(pair.source, LAST + timedelta(seconds=1))
+    dollar = next(iter(report.reference.DOLLARS))
+    async with pair.source.begin() as session:
+        names = list((await session.execute(select(t.trades.c.signature))).scalars())
+        await session.execute(update(t.trades).values(imported_at=LAST, quote_mint=dollar))
+        await session.execute(
+            update(t.trades)
+            .where(t.trades.c.signature == names[0])
+            .values(imported_at=LAST + timedelta(hours=1))
+        )
+    counts: list[int] = []
+    monkeypatch.setattr(
+        report.reference, "derive", lambda quotes, _: counts.append(len(quotes)) or {}
+    )
+    for end in (LAST - timedelta(seconds=1), LAST, LAST + timedelta(hours=1)):
+        await report.dollar(pair.source, end)
+    assert counts[0] == 0 and counts[2] == counts[1] + 1 > 1
+
+
+async def test_a_pool_is_known_from_its_last_change_on(pair: Pair) -> None:  # noqa: F811
+    now = LAST + timedelta(seconds=1)
+    await arrive(pair.source, now)
+    rec = await replay.record(pair.source, LAST - timedelta(days=1), now, fixture=True)
+    (mint,) = rec.mints
+    pool = SimpleNamespace(updated_at=now, facts={"supply": "1000"})
+    view = replay.View(replace(rec, batch=replace(rec.batch, pools={mint: pool})), mint)
+    assert view._pool(now) == {mint: pool} == view._pool(now + timedelta(days=1))
+    assert view._pool(now - timedelta(seconds=1)) == {}
+    seen: list[Any] = []
+    real = replay.sources._subject
+
+    def subject(mint_: str, batch: Any, *rest: Any) -> Any:
+        seen.append(batch.pools)
+        return real(mint_, batch, *rest)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(replay.sources, "_subject", subject)
+        view.stamps = [x - timedelta(seconds=5) for x in view.stamps]
+        view.at(now - timedelta(seconds=2))
+        view.at(now)
+    assert seen == [{}, {mint: pool}]
+
+
+async def test_the_page_does_not_list_every_registered_market(pair: Pair) -> None:  # noqa: F811
+    await add_watches(pair.source, NOW - timedelta(hours=2))
+    asked: list[str] = []
+
+    def note(_c: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        asked.append(" ".join(statement.split()))
+
+    def listed() -> int:
+        return sum("discovery_markets.first_seen_at <" in x for x in asked)
+
+    engine = pair.source_engine.sync_engine
+    event.listen(engine, "before_cursor_execute", note)
+    try:
+        plain = await load.observed(pair.source, None, NOW - timedelta(days=1), NOW)
+        assert listed() == 0 and plain.registered is None
+        whole = await load.observed(pair.source, None, NOW - timedelta(days=1), NOW, drawn=True)
+        assert listed() == 1 and whole.registered == 0
+    finally:
+        event.remove(engine, "before_cursor_execute", note)
+
+
+# ------------------------------------------------------------------ gaps and the service
+
+
+def test_a_trade_missed_by_the_watch_that_saw_both_sides_is_a_gap() -> None:
+    links = chain(50, 200, 350, holes=(200.0,))
+    one = market(links=links, proofs=[proof(0, 400)])
+    assert one.watch(at(100), at(400)) is None  # 50 and 200 were seen, what lies between not
+    later = market(links=links, proofs=[proof(60, 400)])
+    assert later.watch(at(100), at(400)) is not None  # missing from before it began
+    whole = market(links=chain(50, 200, 350), proofs=[proof(0, 400)])
+    assert whole.watch(at(100), at(400)) is not None
+    assert windows.provable(one, at(100), at(400), at(500)) is False
+
+
+def test_what_came_before_the_service_did_not_wait_for_a_faster_one() -> None:
+    price = study.Priced("PROVEN")
+    slow = running("a", 600)
+    assert obstacles.of(slow, price, 30) == {"PROCESSING"}
+    assert obstacles.of(slow, price, 30, slow.received_at) == {"PROCESSING"}
+    begun = slow.received_at + timedelta(seconds=1)
+    assert obstacles.of(slow, price, 30, begun) == {"BEFORE_SERVICE"}
+    assert obstacles.of(running("b", 5), price, 30, begun) == frozenset()  # and yet in time
+    wide = replace(slow, stored_by=Available(at(1), Basis.BOUNDED, "x", at(0)))
+    assert "BEFORE_SERVICE" in obstacles.of(wide, price, 30, begun)
+
+    told = obstacles.resolve(
+        {"OPERATED": [slow], "FAST": [replace(slow, key="f")]}, lambda _: None, at(7_200),
+        begun=begun,
+    )  # fmt: skip
+    names = {side: {r["obstacle"] for r in told[side]["rows"]} for side in told}
+    assert "BEFORE_SERVICE" in names["OPERATED"] and "PROCESSING" not in names["OPERATED"]
+    assert "PROCESSING" in names["FAST"]  # it was simulated for the same hours
+    only = obstacles.table({"x": ("A", frozenset({"BEFORE_SERVICE"}))})["if_improved"]
+    assert only["FASTER_PROCESSING"]["fully_checkable"] == 0
+    assert only["RUNNING_SERVICE"]["fully_checkable"] == 1
+    assert only["FASTER_AND_EXISTING"]["fully_checkable"] == 1
+
+
+def test_the_gain_is_told_for_the_time_the_service_ran() -> None:
+    late = {"received_at": at(50), "imported_at": at(50), "signal_at": at(49)}
+    stored = [running("a", 600), running("b", 60, **late)]
+    found = [fast("a"), fast("b", 52, **late)]
+    told = cohorts.compare(
+        stored, found, lambda _: None, at(7_200), live={s.mint: 1 for s in stored}, begun=at(40)
+    )
+    (whole,), since = told["latency"], told["latency_since_service"]
+    (row,) = since["rows"]
+    assert (whole["cases"], whole["in_time_running"], whole["in_time_fast"]) == (2, 1, 2)
+    assert (row["cases"], row["in_time_running"], row["in_time_fast"]) == (1, 1, 1)
+    assert since["before"] == 1 and since["from"] == at(40).isoformat()
+    bare = cohorts.compare(stored, found, lambda _: None, at(7_200), live={})
+    assert bare["latency_since_service"] is None
+
+
+# ------------------------------------------------------------- the page and a real report
+
+
+@pytest.fixture
+def environ(tmp_path: Path) -> dict[str, str]:
+    return {hub.REPORT_ENV: str(DATA)}
+
+
+def test_the_page_passes_on_what_the_stored_report_says(environ: dict[str, str]) -> None:
+    whole = json.loads(DATA.read_text())
+    shown, told = hub._read(environ), whole["simulation"]
+    rows = {r["key"]: r for r in shown["rows"]}
+    assert set(told["results"]) | set(hub.SHOWN_APPROVED) == set(rows)
+    for key, row in rows.items():
+        own = (told["approved"] if key in hub.SHOWN_APPROVED else told["results"])[key]
+        assert (row["checks"], row["most_requests"]) == (own["checks"], own["most_requests"])
+        over = own["most_requests"] > scenarios.APPROVED_REQUESTS
+        assert row["approval"] == ("HIGHER_REQUEST_LIMIT" if over else "NONE")
+    assert {r["approval"] for r in rows.values()} == {"NONE", "HIGHER_REQUEST_LIMIT"}
+    evidence = hub._evidence(environ)
+    assert evidence["stages"]["operated"]["state"] == "MEASURED"
+    assert evidence["stages"]["fast"]["state"] == "SIMULATED"
+
+
+def test_the_method_counts_every_signal_at_one_moment(environ: dict[str, str]) -> None:
+    whole = json.loads(DATA.read_text())
+    shown = hub._method(environ)
+    again = [r for r in whole["lookahead"]["again"] if r["moment"] == "STATED"]
+    other = [r for r in whole["lookahead"]["again"] if r["moment"] != "STATED"]
+    for name in ("checks_changed", "trigger_gone", "trigger_gone_at_both", "verdict_changed"):
+        assert shown["lookahead"][name] == sum(r[name] for r in again)
+    assert other and sum(r["trigger_gone"] for r in other) > 0  # a sum of both would show
+    sides = {(g["group"], g["side"]) for g in shown["groups"]}
+    assert {("G0", "MIXED"), ("G1", "RUNNING"), ("G2", "FAST"), ("G3", "RUNNING"),
+            ("G3", "FAST")} <= sides  # fmt: skip
+
+
+async def test_an_hour_half_recorded_is_not_called_whole(
+    pair: Pair,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await add_watches(pair.source, NOW - timedelta(hours=2))
+    short = await hub._observed(pair.source, NOW - timedelta(hours=1), NOW)
+    long = await hub._observed(pair.source, NOW - timedelta(hours=6), NOW)
+    assert (short["complete"], long["complete"]) == (True, False)
+    assert utc(datetime.fromisoformat(long["from"])) == NOW - timedelta(hours=2)
+
+
+def test_the_approved_requests_are_those_of_the_plan() -> None:
+    assert scenarios.APPROVED_REQUESTS == 49 and dc.SESSION_RESERVED == 41
