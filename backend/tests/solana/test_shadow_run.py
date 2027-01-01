@@ -131,6 +131,15 @@ async def work(run: shadow.Run) -> str | None:
     return await run.beat()
 
 
+async def watch(rig: Rig, run: shadow.Run, until: datetime) -> None:
+    """Time passes while it looks: a clock that is only put forward is no time watched."""
+    assert run.detector is not None
+    while rig.now < until:
+        rig.now = min(until, rig.now + timedelta(seconds=25))
+        await run.detector.expire()
+        await work(run)
+
+
 async def test_a_run_stores_once_with_every_moment_and_writes_nowhere_else(rig: Rig) -> None:
     run = rig.run()
     await run.start()
@@ -234,12 +243,11 @@ async def test_a_lost_event_is_found_and_a_short_run_has_no_result(rig: Rig) -> 
     await work(run)
     short = await shadow.evaluate(rig.store, rig.source, None, run.run_id, 1)
     assert (short["state"], short["reason"]) == ("NOT_RUN", "RUN_SHORTER_THAN_WINDOW")
-    rig.now += timedelta(hours=1)
-    await work(run)  # it looks until its end
+    await watch(rig, run, rig.now + timedelta(hours=1))  # it looks until its end
     await run.finish("FINISHED", None)
     told = await shadow.evaluate(rig.store, rig.source, None, run.run_id, 1)
     events = told["events"]
-    assert events["complete"] and events["lost"] == 0 and events["in_the_source"] > 0
+    assert events["complete"] is True and events["lost"] == 0 and events["in_the_source"] > 0
     assert events["noted"] == events["handled"] >= events["in_the_source"]
     assert events["imported_history"] > 0  # named, and no gap
     assert told["seconds"]["receipt_to_confirmed"]["n"] == told["signals"]["found"] > 0
@@ -625,6 +633,8 @@ async def test_what_was_read_and_not_gone_through_at_the_end_is_not_lost(rig: Ri
     await run.start()
     await rig.arrive(rig.now)
     assert run.detector is not None and run.began is not None
+    await watch(rig, run, run.began + timedelta(minutes=59, seconds=50))
+    await reading(rig, rig.now)
     await run.detector.poll()  # and then its time is over
     rig.now = run.began + timedelta(hours=1)
     await run.beat()
@@ -651,10 +661,19 @@ async def test_only_faults_in_a_row_end_a_run(rig: Rig) -> None:
         run.detector.queue[f"m{n}"] = detect._Item(detect.Change(f"m{n}", frozenset()), rig.now, n)
         assert await run.beat() is None
         await run.detector.step()
-    assert await run.beat() == "GUARD:FAULTS"
+    assert await run.beat() is None  # so many at once are one moment
+    rig.now += timedelta(seconds=299)
+    run.detector.failed.clear()
+    await run.detector.poll()
+    assert await run.beat() is None  # and nothing has failed since
+    rig.now += timedelta(seconds=2)
+    run.detector.queue["m3"] = detect._Item(detect.Change("m3", frozenset()), rig.now, 3)
+    await run.detector.step()
+    assert await run.beat() == "GUARD:FAULTS"  # it goes on
     run.feed.load = good  # type: ignore[method-assign]
-    rig.now += timedelta(seconds=1)
-    assert await work(run) is None
+    run.detector.failed.clear()
+    await reading(rig, rig.now)
+    assert await work(run) is None and not run.detector.failing
 
 
 async def test_a_read_that_never_returns_keeps_nobody(
@@ -704,6 +723,7 @@ async def test_a_signal_counts_from_its_own_storing_and_not_from_the_first(
     (first, *_) = await rows(rig, q.signals)
     assert first.confirmed_at is not None and first.state == str(State.WAITING_FOR_EVIDENCE)
     assert run.detector is not None
+    assert run.began is not None
     paper, rig.now = True, utc(first.valid_until) - timedelta(seconds=5)
     confirm = run.sink._confirmed
 
@@ -733,12 +753,16 @@ async def test_a_signal_counts_from_its_own_storing_and_not_from_the_first(
         await session.execute(
             update(q.runs)
             .where(q.runs.c.run_id == run.run_id)
-            .values(heartbeat_at=q.runs.c.ends_at)
-        )
+            .values(heartbeat_at=q.runs.c.ends_at, status={
+                **run.status(), "last_look": (run.began + timedelta(hours=1)).isoformat(),
+            })
+        )  # fmt: skip
     told = await shadow.evaluate(rig.store, rig.source, None, run.run_id, 1)
     signals = told["signals"]
     assert signals["found_in_time"] > 0  # the finding was, ...
-    assert (signals["paper_signals"], signals["paper_signals_in_time"]) == (1, 0)  # ... this not
+    # ... this not: only a later run saw that it was stored.
+    assert (signals["paper_signals"], signals["paper_signals_in_time"]) == (0, 0)
+    assert signals["unconfirmed"] == 1
 
 
 async def test_an_open_signal_ends_though_its_trigger_is_never_found_again(
@@ -778,8 +802,8 @@ async def test_a_security_reading_that_came_late_is_found_missing(rig: Rig) -> N
     run.detector.mark = rig.now
     lost = await reading(rig, stamp)
     await work(run)
-    rig.now += timedelta(hours=1)
-    await work(run)
+    run.gaps.clear()  # the five minutes were put forward by this test
+    await watch(rig, run, rig.now + timedelta(hours=1))
     await run.finish("FINISHED", None)
     noted = {e.event for e in await rows(rig, q.events)}
     assert f"{detect.READING}|{seen}" in noted and f"{detect.READING}|{lost}" not in noted
@@ -793,7 +817,7 @@ async def test_what_came_after_the_last_look_is_open_and_stays_so(rig: Rig) -> N
     await rig.arrive(rig.now)
     await work(run)
     assert run.began is not None
-    rig.now = run.began + timedelta(hours=1)
+    await watch(rig, run, run.began + timedelta(hours=1))
     await reading(rig, rig.now - timedelta(milliseconds=300))
     await run.beat()
     await run.finish("FINISHED", None)
@@ -849,3 +873,299 @@ def test_nothing_of_the_operation_knows_the_shadow_run() -> None:
     assert not shadow.configured()
     tables = {x.name for x in q.TABLES}
     assert all(name.startswith("sh_") for name in tables)  # none of another store
+
+
+# ------------------------------------------ what the review of 1 January 2027 found
+
+
+async def closed(rig: Rig, run: shadow.Run) -> dict[str, Any]:
+    assert run.began is not None
+    await watch(rig, run, run.began + timedelta(hours=1, seconds=5))
+    await run.finish("FINISHED", None)
+    return await shadow.evaluate(rig.store, rig.source, None, run.run_id, 1)
+
+
+async def test_waiting_for_evidence_is_no_decision(rig: Rig) -> None:
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    await work(run)
+    told = await closed(rig, run)
+    states = {(d.seq, d.state) for d in await rows(rig, q.decisions)}
+    assert states == {(1, str(State.WAITING_FOR_EVIDENCE)), (2, str(State.EXPIRED))}
+    signals = told["signals"]
+    assert signals["found_in_time"] == signals["never_decided"] == signals["found"] == 1
+    assert (signals["decided"], signals["decided_in_time"]) == (0, 0)
+    assert told["seconds"]["receipt_to_last_decision"]["n"] == 0
+    assert signals["by_state"] == {str(State.EXPIRED): 1}
+
+
+async def test_what_was_given_up_or_never_came_is_not_complete(rig: Rig) -> None:
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+
+    async def bad(_: str) -> Any:
+        raise RuntimeError("never")
+
+    run.feed.load = bad  # type: ignore[method-assign]
+    told = (await closed(rig, run))["events"]
+    assert told["given_up"] > 0 and told["lost"] == 0 and told["complete"] is False
+    second = rig.run()
+    await second.start()
+    nothing = (await closed(rig, second))["events"]
+    assert nothing["in_the_source"] == 0 and nothing["complete"] is None
+
+
+def beating(run: shadow.Run) -> asyncio.Event:
+    """Set with the first beat of a run that goes by itself."""
+    real, first = run.beat, asyncio.Event()
+
+    async def beat() -> str | None:
+        first.set()
+        return await real()
+
+    run.beat = beat  # type: ignore[method-assign]
+    return first
+
+
+async def test_a_clock_put_forward_is_no_time_watched(rig: Rig) -> None:
+    run = rig.run(hours=168.0)
+    first = beating(run)
+    task = asyncio.create_task(run.go(asyncio.Event(), beat_seconds=0.02))
+    await asyncio.wait_for(first.wait(), 10)
+    rig.now += timedelta(hours=169)
+    assert await asyncio.wait_for(task, 20) == "FINISHED"
+    told = await shadow.evaluate(rig.store, rig.source, None, run.run_id, 168)
+    assert (told["state"], told["reason"]) == ("NOT_RUN", "WINDOW_NOT_WATCHED")
+    assert told["watched"]["share"] < 0.01 and "events" not in told
+
+
+async def test_a_pause_is_named_and_a_short_one_leaves_the_window(rig: Rig) -> None:
+    for pause, state in ((29, "MEASURED"), (35, "MEASURED"), (600, "NOT_RUN")):
+        run = rig.run()
+        await run.start()
+        await work(run)
+        rig.now += timedelta(seconds=pause)
+        await work(run)
+        told = await closed(rig, run)
+        assert told["state"] == state
+        assert told["watched"]["gaps"] == (pause > 30)
+    (_, _, last) = sorted(await rows(rig, q.runs), key=lambda r: r.started_at)
+    assert last.status["gaps"]["seconds"] == pytest.approx(600, abs=1)
+    assert shadow.watched({}, LAST, rig.now)["share"] is None  # not noted is not watched
+
+
+async def test_a_look_that_hangs_ends_the_run_though_nothing_waits(rig: Rig) -> None:
+    run = rig.run()
+    await run.start()
+    assert await work(run) is None
+    rig.now += timedelta(seconds=299)
+    assert await run.beat() is None
+    rig.now += timedelta(seconds=2)
+    assert await run.beat() == "GUARD:NOT_LOOKING"
+
+
+async def test_every_read_ends_and_is_measured_also_one_that_fails(rig: Rig) -> None:
+    run = rig.run()
+    await run.start()
+    assert run.detector is not None
+    run.feed.limit = 0.02
+    good = run.feed.source
+
+    class Hangs:
+        async def __aenter__(self) -> Any:
+            await asyncio.Event().wait()
+
+        async def __aexit__(self, *_: Any) -> bool:
+            return False
+
+    for n in range(2 * shadow.FAILING[0]):
+        run.feed.source = Hangs if n % 2 else good  # type: ignore[assignment]
+        if n % 2:
+            with pytest.raises(TimeoutError):
+                await run.detector.poll()
+        else:
+            await run.detector.poll()
+    run.feed.source = good
+    polls = run.status()["milliseconds"]["poll"]
+    assert (polls["count"], polls["failed"]) == (40, 20) and polls["p95"] >= 20
+    assert await run.beat() == "GUARD:READS_FAIL"  # though none failed twice in a row
+    run.feed.recent.clear()
+    assert await run.beat() is None
+
+
+async def test_a_source_that_is_away_is_asked_ever_more_rarely(rig: Rig) -> None:
+    run, asked = rig.run(), 0
+    detector = await run.start()
+
+    async def away(_: datetime) -> Any:
+        nonlocal asked
+        asked += 1
+        raise ConnectionRefusedError("restart")
+
+    good, run.feed.rows = run.feed.rows, away  # type: ignore[method-assign]
+    halt = asyncio.Event()
+    task = asyncio.create_task(detector.run(halt, poll_seconds=0.01))
+    await asyncio.sleep(1.0)
+    assert asked == 1  # the next one after two seconds, then four
+    rig.now += timedelta(seconds=60)  # as long as a restart takes
+    assert await run.beat() is None
+    run.feed.rows = good  # type: ignore[method-assign]
+    await asyncio.sleep(1.5)
+    assert detector.polled_at is not None and detector.streak["poll"] == 0
+    assert "poll" not in detector.failing
+    halt.set()
+    await task
+
+
+async def test_after_a_long_pause_it_begins_at_the_present_and_says_what_it_left(rig: Rig) -> None:
+    first = rig.run()
+    await first.start()
+    await work(first)
+    await first.finish("STOPPED", "ASKED")
+    left = first.detector.mark if first.detector else None
+    rig.now += timedelta(days=21)
+    second = rig.run()
+    detector = await second.start()
+    assert detector.mark == second.began - shadow.LOOK_BACK  # type: ignore[operator]
+    assert shadow.LOOK_BACK >= timedelta(minutes=15) + detect.OVERLAP
+    skipped = second.status()["skipped"]
+    assert [datetime.fromisoformat(x) for x in skipped] == [left, detector.mark]
+    await work(second)
+    await second.finish("STOPPED", "ASKED")
+    third = rig.run()
+    await third.start()
+    assert third.status()["skipped"] is None  # a moment later nothing is left out
+
+
+async def test_much_work_after_a_long_calm_is_noticed(rig: Rig) -> None:
+    used = [CALM]
+    run = rig.run(hours=168.0, measure=lambda: used[-1])
+    await run.start()
+    assert await work(run) is None
+    for step in (*[3_600] * 20, *[60] * 15):  # a day passes, calmly
+        rig.now += timedelta(seconds=step)
+        await work(run)
+    for minute in range(1, 12):
+        rig.now += timedelta(minutes=1)
+        used.append(replace(CALM, processor_seconds=57.0 * minute))
+        ended = await work(run)
+        if ended is not None:
+            break
+    assert ended == "GUARD:PROCESSOR" and minute <= 6
+    assert run.status()["resources"]["processor_share_whole"] < 0.02
+
+
+async def test_a_run_that_is_cancelled_did_not_finish(rig: Rig) -> None:
+    run = rig.run(hours=168.0)
+    first = beating(run)
+    task = asyncio.create_task(run.go(asyncio.Event(), beat_seconds=0.02))
+    await asyncio.wait_for(first.wait(), 10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    (row,) = await rows(rig, q.runs)
+    assert (row.state, row.reason) == ("FAILED", "INTERRUPTED")
+
+
+async def test_a_later_run_changes_nothing_of_an_earlier_one(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, paper = detect.judge, False
+
+    def judge(candidate: Any, loaded: Any, now: datetime) -> Any:
+        found = real(candidate, loaded, now)
+        if paper:
+            found = [*found[:-1], replace(found[-1], state=State.PAPER_SIGNAL, reason="ALL")]
+        return found
+
+    monkeypatch.setattr(detect, "judge", judge)
+    run = rig.run()
+    await run.start()
+    assert run.began is not None
+    await watch(rig, run, run.began + timedelta(minutes=59, seconds=30))
+    await rig.arrive(rig.now)
+    async with rig.source.begin() as session:  # the same market, an hour later
+        late = rig.now - LAST - timedelta(seconds=1)
+        for row in (await session.execute(select(t.trades))).all():
+            await session.execute(
+                update(t.trades)
+                .where(t.trades.c.signature == row.signature,
+                       t.trades.c.event_index == row.event_index)
+                .values(event_time=utc(row.event_time) + late)
+            )  # fmt: skip
+    await watch(rig, run, run.began + timedelta(hours=1))
+    await run.finish("FINISHED", None)
+    before = await shadow.evaluate(rig.store, rig.source, None, run.run_id, 1)
+    assert before["signals"]["found"] > 0 and before["signals"]["paper_signals"] == 0
+    paper = True
+    second = rig.run()
+    await second.start()
+    await work(second)
+    assert str(State.PAPER_SIGNAL) in {d.state for d in await rows(rig, q.decisions)}
+    after = await shadow.evaluate(rig.store, rig.source, None, run.run_id, 1)
+    assert after == before
+
+
+async def test_the_comparison_names_what_is_no_difference(rig: Rig, tmp_path: Path) -> None:
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    await work(run)
+    (own,) = await rows(rig, q.signals)
+    await closed(rig, run)
+    o = shadow.operation.signals
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'reference.db'}",
+        execution_options={"schema_translate_map": {o.schema: None}},
+    )
+    async with engine.begin() as connection:
+        await connection.run_sync(lambda c: o.create(c))
+        last = utc(run.looked or LAST)
+        assert run.began is not None
+        for key, at, known in (
+            (own.key, utc(own.signal_at), utc(own.received_at)),
+            ("missed", utc(own.signal_at), utc(own.received_at)),
+            ("imported", run.began - timedelta(days=3), utc(own.received_at)),
+            ("open", last, last - timedelta(seconds=90)),
+        ):
+            await connection.execute(
+                insert(o).values(
+                    key=key, strategy="D", variant="x", rules_version="x", mint=own.mint,
+                    venue="x", signal_at=at, available_at=known, episode="x", trigger="x",
+                    document={}, recorded_at=known, is_fixture=False,
+                )
+            )  # fmt: skip
+    reference = async_sessionmaker(engine, expire_on_commit=False)
+    for wait, settled in ((29, False), (31, True)):
+        told = await shadow.evaluate(
+            rig.store, rig.source, reference, run.run_id, 1,
+            now=run.began + timedelta(hours=1, minutes=wait),
+        )  # fmt: skip
+        assert told["reference"] == {
+            "signals": 2, "in_both": 1, "only_reference": 1, "only_shadow": 0,
+            "imported_history": 1, "after_the_last_look": 1, "settled": settled,
+        }  # fmt: skip
+    await engine.dispose()
+
+
+async def test_every_refusal_has_its_name(rig: Rig, tmp_path: Path) -> None:
+    extra = room.Room((*places().places, room.Place("index", None, None, "MISSING")))
+    assert extra.short(0) == "ROOM_UNKNOWN:index"
+    (tmp_path / "settings.json").write_text('{"reserve_bytes": Infinity, "reserve_percent": NaN}')
+    assert not places(10.0**6, 10.0**6).short(0)
+    strict = replace(places(10.0**6, 10.0**6), reserve=room.reserve(tmp_path))
+    assert strict.short(0) == "FREE_DISK:source"
+    run = rig.run()
+    rig.now += timedelta(hours=6)
+    await run.start()
+    rig.now -= timedelta(hours=5)  # the clock was wrong and is right again
+    with pytest.raises(shadow.ShadowRefused, match="CLOCK_BEHIND_LEASE"):
+        await rig.run().start()
+    async with rig.store.begin() as session:
+        await session.execute(update(q.schema_versions).values(version=q.VERSION + 1))
+        with pytest.raises(shadow.ShadowRefused, match="SCHEMA_VERSION"):
+            await shadow.create(await session.connection(), now=rig.now, check=_no_check)
+    with pytest.raises(shadow.ShadowRefused, match="SCHEMA_VERSION"):
+        await rig.run().start()

@@ -15,6 +15,7 @@ import json
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from math import isnan
 from pathlib import Path
 from typing import Any, Final
 
@@ -27,6 +28,7 @@ REQUIRED: Final = ("source", "store", "backup", "state", "logs", "temporary")
 CLUSTERS: Final = ("source", "store")
 # Beside the store itself: write-ahead log, indexes being built, the run's own log.
 BESIDE_BYTES: Final = 1 * GIB
+NEVER: Final = 2**62  # more than any place has
 
 
 @dataclass(frozen=True)
@@ -57,10 +59,11 @@ class Place:
 
 
 def _more(own: float, value: object) -> float:
-    """The stricter one. A value that is no number changes nothing."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    """The stricter one. A value that is no number changes nothing; without end, none is
+    enough."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or isnan(value):
         return own
-    return max(own, value)
+    return max(own, min(value, NEVER))
 
 
 def reserve(backup: Path | None) -> Reserve:
@@ -104,7 +107,7 @@ class Room:
         """Why there is not enough: a place that is unknown, one below its reserve, or one
         that would be if the run still grew by `growth` bytes."""
         by_name = {p.name: p for p in self.places}
-        for name in REQUIRED:
+        for name in dict.fromkeys((*REQUIRED, *by_name)):
             place = by_name.get(name)
             if place is None or place.free is None or place.total is None:
                 return f"ROOM_UNKNOWN:{name}"

@@ -311,6 +311,8 @@ class Detector:
     gave_up: Callable[[str, datetime], None] | None = None
     give_up: timedelta = GIVE_UP
     streak: Counter[str] = field(default_factory=Counter)  # faults in a row, by part
+    # The first and the last of each row: one that nobody adds to is no fault that goes on.
+    failing: dict[str, tuple[datetime, datetime]] = field(default_factory=dict)
     trying: tuple[_Item, datetime] | None = None  # the market being read, since when
     polled_at: datetime | None = None  # the last look that took up all it found
     _order: int = 0
@@ -374,6 +376,15 @@ class Detector:
         self.counts["polls"] += 1
         return added
 
+    def _fault(self, part: str) -> None:
+        self.streak[part] += 1
+        now = self.clock()
+        self.failing[part] = self.failing.get(part, (now, now))[0], now
+
+    def _sound(self, part: str) -> None:
+        self.streak[part] = 0
+        self.failing.pop(part, None)
+
     def _next(self) -> _Item | None:
         """A market with an undecided signal first, then the more urgent, then the older."""
         if not self.queue:
@@ -413,12 +424,12 @@ class Detector:
                 await self._again(detection, loaded)
         except Exception as error:  # noqa: BLE001 - named, and tried again with the next poll
             self.counts[f"failed:{type(error).__name__}"] += 1
-            self.streak["step"] += 1
+            self._fault("step")
             self.failed[mint] = later(item, started, self.clock())
             return 0
         finally:
             self.trying = None
-        self.streak["step"] = 0
+        self._sound("step")
         self.seconds.append(time.monotonic() - began)
         del self.seconds[:-10_000]
         self.counts["markets"] += 1
@@ -513,9 +524,9 @@ class Detector:
                     )
                 except Exception as error:  # noqa: BLE001 - tried again; the others end now
                     self.counts[f"expire_failed:{type(error).__name__}"] += 1
-                    self.streak["end"] += 1
+                    self._fault("end")
                     continue
-                self.streak["end"] = 0
+                self._sound("end")
                 del self.waiting[key]
                 self.counts["expired_waiting"] += 1
                 ended += 1
@@ -524,16 +535,20 @@ class Detector:
     async def run(self, stop: asyncio.Event, *, poll_seconds: float = POLL_SECONDS) -> None:
         """Until stopped. A source that is away costs time, never the capture."""
         await self.resume()
+        asked = 0.0  # no look at the source before
         while not stop.is_set():
             began = time.monotonic()
-            for part in (self.expire, self.poll):
+            for part in (self.expire, self.poll) if began >= asked else (self.expire,):
                 try:
                     await part()
                 except Exception as error:  # noqa: BLE001 - one part never stops the other
                     self.counts[f"{part.__name__}_failed:{type(error).__name__}"] += 1
-                    self.streak[part.__name__] += 1
+                    self._fault(part.__name__)
+                    if part == self.poll:  # a source that is away is asked ever more rarely
+                        wait = min(RETRY_MOST.total_seconds(), 2.0 ** min(self.streak["poll"], 10))
+                        asked = time.monotonic() + wait - poll_seconds
                 else:
-                    self.streak[part.__name__] = 0
+                    self._sound(part.__name__)
             # The poll does not count: however slow it is, at least one market has its turn.
             working = time.monotonic()
             while self.queue and not stop.is_set():
