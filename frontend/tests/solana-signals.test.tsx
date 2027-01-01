@@ -548,9 +548,9 @@ describe("Signaldetail", () => {
 
   it("sagt, wann das Signal vorlag und ob ein Einstieg erreichbar war", async () => {
     open();
-    const card = (await screen.findByText("Zeitlicher Ablauf")).closest(
-      ".sr-box",
-    )! as HTMLElement;
+    const card = (
+      await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
+    ).closest(".sr-box")! as HTMLElement;
     const text = card.textContent ?? "";
     expect(text).toContain("verspätet erkannt");
     expect(text).toContain("nicht aufgezeichnet"); // when a page showed it
@@ -573,13 +573,38 @@ describe("Signaldetail", () => {
     };
     answers.detail = { ...DATA.detail, timing };
     open();
-    const card = (await screen.findByText("Zeitlicher Ablauf")).closest(
-      ".sr-box",
-    )! as HTMLElement;
+    const card = (
+      await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
+    ).closest(".sr-box")! as HTMLElement;
     const label = within(card).getByText("zeitlich nicht belegt");
     expect(label.getAttribute("data-kind")).toBe("open");
     expect(card.textContent).toMatch(/Einstieg erreichbar\s*Unbekannt/);
     expect(card.textContent).toMatch(/vor der Entscheidung\s*nicht belegt/);
+  });
+
+  it("gilt für die erste Entscheidung und nennt die spätere, die qualifizierte", async () => {
+    const first = (DATA.detail as { decisions: object[] }).decisions[0];
+    const of = (seq: number, state: string) => ({
+      ...first,
+      seq,
+      state,
+      recorded_at: `2026-12-30T10:0${seq}:00+00:00`,
+    });
+    answers.detail = {
+      ...DATA.detail,
+      // In no order the page could rely on.
+      decisions: [of(2, "PAPER_SIGNAL"), of(1, "WAITING_FOR_EVIDENCE")],
+    };
+    open();
+    const card = (
+      await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
+    ).closest(".sr-box")!;
+    expect(card.textContent).toContain(
+      "Alle Angaben hier gelten für die erste",
+    );
+    expect(card.textContent).toMatch(
+      /Qualifiziert hat erst Nummer 2.*11:02:00/,
+    );
   });
 
   it("nennt eine nur geschätzte Reihenfolge nicht belegt", async () => {
@@ -591,9 +616,9 @@ describe("Signaldetail", () => {
     };
     answers.detail = { ...DATA.detail, timing };
     open();
-    const card = (await screen.findByText("Zeitlicher Ablauf")).closest(
-      ".sr-box",
-    )!;
+    const card = (
+      await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
+    ).closest(".sr-box")!;
     expect(card.textContent).toMatch(
       /vor der Entscheidung\s*nicht belegt, geschätzt: nur unter einer Annahme/,
     );
@@ -618,9 +643,9 @@ describe("Signaldetail", () => {
       delete timing[key];
     answers.detail = { ...DATA.detail, timing };
     open();
-    const card = (await screen.findByText("Zeitlicher Ablauf")).closest(
-      ".sr-box",
-    )!;
+    const card = (
+      await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
+    ).closest(".sr-box")!;
     expect(card.textContent).not.toMatch(/Invalid|undefined|NaN/);
     expect(card.textContent).toMatch(/Einordnung\s*nicht angegeben/);
     expect(card.textContent).toMatch(/vor der Entscheidung\s*nicht bestimmbar/);
@@ -630,7 +655,7 @@ describe("Signaldetail", () => {
     answers.detail = { ...DATA.detail, timing: null };
     open();
     await screen.findByText("Entscheidung");
-    expect(screen.queryByText("Zeitlicher Ablauf")).toBeNull();
+    expect(screen.queryByText(/Zeitlicher Ablauf/)).toBeNull();
   });
 
   it("hat vier Reiter mit Pfeiltasten", async () => {

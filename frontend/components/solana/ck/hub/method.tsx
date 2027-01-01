@@ -59,15 +59,41 @@ export function Method({ data }: { data: MethodReport }) {
           }))}
         />
       </Block>
-      <p>
-        Unabhängige Prüfung der gewählten Regeln:{" "}
-        {data.holdout.state === "READY"
-          ? "genug ungesehene Daten, noch nicht ausgewertet."
-          : data.holdout.reason === "RULE_NOT_REPRODUCIBLE"
-            ? "nicht durchführbar, die festgelegte Regel ist mit diesem Stand nicht mehr nachstellbar."
-            : `nicht durchgeführt, zu wenig ungesehene Daten. Frühestens ${dayTime(data.holdout.earliest)} Uhr.`}
-      </p>
+      <Holdout data={data.holdout} />
     </>
+  );
+}
+
+const WAITS: Record<string, string> = {
+  RULE_NOT_REPRODUCIBLE:
+    "nicht durchführbar, die festgelegte Regel ist mit diesem Stand nicht mehr nachstellbar.",
+  OUTAGES_UNKNOWN:
+    "nicht durchgeführt, Ausfälle der Aufzeichnung sind nicht geprüft.",
+  RULE_NEEDS_ITS_OWN_RECORDING:
+    "nicht durchführbar, die Regel braucht eine eigene Aufzeichnung.",
+  TOO_FEW_CASES: "nicht durchgeführt, zu wenige vollständig prüfbare Fälle.",
+};
+
+function Holdout({ data }: { data: MethodReport["holdout"] }) {
+  const { explored } = data;
+  const change = explored?.usable_trades_per_1000_s0
+    ? explored.usable_trades_per_1000 / explored.usable_trades_per_1000_s0 - 1
+    : null;
+  return (
+    <p>
+      Unabhängige Prüfung der gewählten Regeln:{" "}
+      {data.state === "READY"
+        ? "genug ungesehene Daten, noch nicht ausgewertet."
+        : ((data.reason && WAITS[data.reason]) ??
+          `nicht durchgeführt, zu wenig ungesehene Daten. Frühestens ${dayTime(data.earliest)} Uhr.`)}
+      {data.needs_its_own_recording &&
+      data.reason !== "RULE_NEEDS_ITS_OWN_RECORDING"
+        ? " Die Regel müsste dafür selbst aufzeichnen: aus der Aufzeichnung des Betriebs lässt sie sich nicht beurteilen."
+        : ""}
+      {change !== null && change < -0.1
+        ? ` Schon auf den bekannten Daten verfehlt sie ein Kriterium: ${Math.round(-change * 100)} % weniger auswertbare Trades je Credit als der Betrieb, erlaubt sind 10 %.`
+        : ""}
+    </p>
   );
 }
 
@@ -121,7 +147,11 @@ function Lookahead({ data }: { data: MethodReport["lookahead"] }) {
         {num(data.checks_changed)} einzelne Prüfungen
         {data.trigger_gone === undefined
           ? ""
-          : `; bei ${num(data.trigger_gone)} Signalen fehlt dann der Auslöser`}
+          : `; bei ${num(data.trigger_gone)} Signalen fehlt dann der Auslöser${
+              data.trigger_gone_at_both
+                ? ` (bei ${num(data.trigger_gone_at_both)} davon auch zum Zeitpunkt des Laufs, also unabhängig von späteren Belegen)`
+                : ""
+            }`}
         .
         {data.verdict_not_comparable
           ? ` ${num(data.verdict_not_comparable)} Urteile sind nicht vergleichbar, weil eine ihrer Quellen nicht nachgespielt wird.`

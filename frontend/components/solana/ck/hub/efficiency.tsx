@@ -14,7 +14,7 @@ import {
 } from "@/lib/intelligence";
 import { Segments } from "../strategy/parts";
 import { StrategyMark, useLive } from "../signals/parts";
-import { Evidence } from "./evidence";
+import { Evidence, Table } from "./evidence";
 import { Method } from "./method";
 import { Section } from "./operations";
 import { Meter, Shown, Source } from "./parts";
@@ -322,6 +322,50 @@ const assumption = (row: Procedure) =>
     .filter(Boolean)
     .join("; ") || "innerhalb der bestehenden Grenzen";
 
+const MODEL: Record<string, string> = {
+  time_share: "Zeitabdeckung",
+  connected_share: "Zeit mit Verbindung",
+  connections: "Verbindungen je Tag",
+  idle_share: "Anteil, der durch Stille endet",
+  market_hours: "Marktstunden je Tag",
+  watches: "Beobachtungen je Tag",
+  usable_trades: "Auswertbare Trades je Tag",
+};
+const ratio = (value: number | null | undefined) =>
+  value === null || value === undefined
+    ? "–"
+    : value.toLocaleString("de-DE", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+
+// The model of today's rule against the same hours as they were: every figure, also those it
+// misses by more than the coverage.
+function Model({
+  validation,
+}: {
+  validation: Ready<"simulation">["validation"];
+}) {
+  if (!validation) return null;
+  const halves = [validation.tuning, validation.evaluation];
+  return (
+    <details>
+      <summary>Wie gut das Modell den Bestand trifft</summary>
+      <p>
+        Simuliert geteilt durch gemessen, 1,00 wäre genau getroffen. Die Zeilen
+        oben sind um keine dieser Abweichungen berichtigt.
+      </p>
+      <Table
+        head={["Größe", "frühere Hälfte", "spätere Hälfte"]}
+        rows={Object.entries(MODEL).map(([key, name]) => ({
+          key,
+          cells: [name, ...halves.map((half) => ratio(half?.[key]?.ratio))],
+        }))}
+      />
+    </details>
+  );
+}
+
 function Procedures({ data }: { data: Ready<"simulation"> }) {
   // A report of an older kind says nothing of limits and open checks. Its figures alone
   // would look better than they are, so none of them is shown.
@@ -439,11 +483,11 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
                   {one(row.at_least_300.mean)}
                 </td>
                 <td data-label="Zeitlich noch möglich" className="ck-num">
-                  {num(Math.round(row.executable.mean))}
+                  {num(Math.round(row.timely_possible.mean))}
                   <small>
-                    {row.executable_per_1000 === null
+                    {row.timely_possible_per_1000 === null
                       ? "je 1.000 Credits nicht bestimmbar"
-                      : `${one(row.executable_per_1000)} je 1.000 Credits`}
+                      : `${one(row.timely_possible_per_1000)} je 1.000 Credits`}
                   </small>
                 </td>
                 <td data-label="Credits" className="ck-num">
@@ -455,7 +499,7 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
         </table>
       </div>
       <p className="sr-muted">
-        Die Simulation überschätzt den Bestand um den Faktor{" "}
+        Die Simulation überschätzt die Zeitabdeckung des Bestands um den Faktor{" "}
         {data.optimism.toLocaleString("de-DE", { maximumFractionDigits: 2 })}.
         Danach gekürzte Zielstufen der Zeitabdeckung (Ziele, keine Messwerte):{" "}
         {data.targets
@@ -470,6 +514,7 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
           .join(" · ")}
         .
       </p>
+      <Model validation={data.validation} />
       <details>
         <summary>Grenzen der Simulation</summary>
         <ul>

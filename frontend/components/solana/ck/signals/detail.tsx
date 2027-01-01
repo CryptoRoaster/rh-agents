@@ -262,10 +262,30 @@ const ORDER: Record<string, string> = {
 };
 
 // The way of the signal up to its first decision, and whether an entry was possible.
-function TimingCard({ timing }: { timing: Timing }) {
+function TimingCard({
+  timing,
+  decisions,
+}: {
+  timing: Timing;
+  decisions: Detail["decisions"];
+}) {
+  // The stored order is not relied on: the lowest number is the first decision.
+  const later = [...decisions].sort((a, b) => a.seq - b.seq).slice(1);
+  const qualified = later.find((one) => one.state === "PAPER_SIGNAL");
   const left = timing.left_when_stored;
   return (
-    <Card title="Zeitlicher Ablauf">
+    <Card title="Zeitlicher Ablauf bis zur ersten Entscheidung">
+      {later.length ? (
+        <p className="sr-muted">
+          {later.length === 1
+            ? "Eine weitere Entscheidung folgte. "
+            : `${later.length} weitere Entscheidungen folgten. `}
+          Alle Angaben hier gelten für die erste.
+          {qualified
+            ? ` Qualifiziert hat erst Nummer ${qualified.seq}, gespeichert frühestens ${exact(qualified.recorded_at)}.`
+            : ""}
+        </p>
+      ) : null}
       <p>
         {timing.labels.map((label) => (
           <span
@@ -413,7 +433,9 @@ function OverviewTab({ detail, nav }: { detail: Detail; nav: Nav }) {
           Alle Signale der Strategie {signal.strategy}
         </button>
       </Card>
-      {detail.timing ? <TimingCard timing={detail.timing} /> : null}
+      {detail.timing ? (
+        <TimingCard timing={detail.timing} decisions={detail.decisions} />
+      ) : null}
       <Card title="Kurs vor und nach dem Signal">
         <Course
           before={detail.price_before}

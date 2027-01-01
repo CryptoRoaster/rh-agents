@@ -477,8 +477,8 @@ export interface Procedure {
   credits: Range;
   credits_per_decided: number | null;
   at_least_300: Range;
-  executable: Range;
-  executable_per_1000: number | null;
+  timely_possible: Range;
+  timely_possible_per_1000: number | null;
   decided_possible: Range;
   checkable: Range;
   checkable_possible: Range;
@@ -522,6 +522,8 @@ export interface MethodReport {
     // An older API does not tell these two.
     verdict_not_comparable?: number;
     trigger_gone?: number;
+    // Of these, missing in the recording whatever was known when.
+    trigger_gone_at_both?: number;
     checks_changed: number;
   };
   obstacles: Record<
@@ -560,6 +562,12 @@ export interface MethodReport {
     reason: string | null;
     unseen_days: number;
     earliest: string;
+    looked_until?: string;
+    needs_its_own_recording?: boolean;
+    explored?: {
+      usable_trades_per_1000: number;
+      usable_trades_per_1000_s0: number;
+    } | null;
   };
 }
 export interface WindowSet {
@@ -676,6 +684,14 @@ export interface Efficiency {
     optimism: number;
     targets: { share: number; state: string; by: string[] }[];
     limits: string[];
+    // Per half of the recording: the model of today's rule against what was measured.
+    validation?: Record<
+      string,
+      Record<
+        string,
+        { measured: number; simulated: number; ratio: number | null }
+      >
+    > | null;
     status: string;
     primary: {
       name: string;

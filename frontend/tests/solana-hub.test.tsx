@@ -600,7 +600,7 @@ describe("Effizienz", () => {
     ).toContain("Betrieb, gemessen");
     expect(cells[3]).toBe("0"); // qualified
     expect(cells[4]).toMatch(/^0/); // somebody could have acted on it
-    expect(cells[5]).toMatch(/^271.*19 unsicher/); // only has a price
+    expect(cells[5]).toMatch(/^269.*17 unsicher/); // only has a price
     expect(box.textContent).toContain("Das ist kein Signal, dem jemand hätte");
   });
 
@@ -649,11 +649,37 @@ describe("Effizienz", () => {
     const box = await open();
     await within(box).findByText("Vergleichsgruppe");
     expect(box.textContent).toContain(
-      "bei 72 Signalen fehlt dann der Auslöser.",
+      "bei 71 Signalen fehlt dann der Auslöser (bei 7 davon auch",
     );
     expect(box.textContent).toContain("3 Urteile sind nicht vergleichbar");
     expect(box.textContent).toContain("nicht mehr nachstellbar");
     expect(box.textContent).not.toContain("zu wenig ungesehene Daten");
+  });
+
+  it("zeigt, wo das Modell danebenliegt, und was der Prüfung noch fehlt", async () => {
+    const own = data.efficiency as unknown as {
+      method: { lookahead: Json; holdout: Json };
+      simulation: Json;
+    };
+    const half = (ratio: number) => ({
+      usable_trades: { measured: 100, simulated: 100 * ratio, ratio },
+    });
+    own.simulation.validation = { tuning: half(0.81), evaluation: half(0.77) };
+    own.method.lookahead.trigger_gone_at_both = 25;
+    own.method.holdout.needs_its_own_recording = true;
+    own.method.holdout.explored = {
+      usable_trades_per_1000: 75,
+      usable_trades_per_1000_s0: 100,
+    };
+    const box = await open();
+    const model = (
+      await within(box).findByText("Wie gut das Modell den Bestand trifft")
+    ).closest("details")!;
+    expect(model.textContent).toMatch(/Auswertbare Trades je Tag0,810,77/);
+    expect(model.textContent).toMatch(/Marktstunden je Tag––/);
+    expect(box.textContent).toContain("bei 25 davon auch zum Zeitpunkt");
+    expect(box.textContent).toContain("Die Regel müsste dafür selbst");
+    expect(box.textContent).toContain("25 % weniger auswertbare Trades");
   });
 
   it("verträgt eine ältere Schnittstelle, ohne etwas zu versprechen", async () => {
