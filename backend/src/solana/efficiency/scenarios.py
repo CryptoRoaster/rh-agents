@@ -467,12 +467,13 @@ def simulate_day(
     day, clock, position, start = Day(), 0.0, 0, datetime(2027, 1, 1, tzinfo=UTC)
     pacing = setup.pacing or dayplan.PLANS["HOURLY"]
     last: datetime | None = None
+    further: datetime | None = None  # the last extension
     began: tuple[datetime, int] | None = None  # the step, and what was reserved by then
     idle_from: float | None = None
-    running = False
+    running, ended = False, 0.0
     rotation = (setup.policy and setup.policy.rotation) or setup.rotation
 
-    def allowed(at: float, cost: int, runs: bool, place: int) -> bool:
+    def allowed(at: float, cost: int, runs: bool, place: int, after: datetime | None) -> bool:
         nonlocal began
         now = start + timedelta(seconds=at)
         wanted = dayplan.purposes(rotation[place % len(rotation)], runs)
@@ -480,7 +481,7 @@ def simulate_day(
         if began is None or began[0] != step:
             began = step, day.credits
         most = dayplan.allowance(
-            pacing, day_credits, now, used=day.credits, cost=cost, last_start=last,
+            pacing, day_credits, now, used=day.credits, cost=cost, last_start=after,
             wanted=wanted, before=began[1],
         )  # fmt: skip
         if setup.requests is not None and day.requests >= setup.requests:
@@ -492,16 +493,21 @@ def simulate_day(
         day.by_hour[int(at // 3_600)] += cost
 
     def extended(into: float, runs: bool, place: int, opened: float) -> bool:
+        nonlocal further
         at = opened + into
-        if at >= DAY or not allowed(at, setup.more, runs, place):
+        after = last if further is None or last is None else max(last, further)
+        if at >= DAY or not allowed(at, setup.more, runs, place, after):
             return False
+        further = start + timedelta(seconds=at)
         spend(at, setup.more)
         day.extensions += 1
         return True
 
     while clock < DAY - STEP:
         now = start + timedelta(seconds=clock)
-        if not allowed(clock, setup.cost, running, position):
+        # Between two connections nobody watches: after a while nobody knows if it still runs.
+        runs = running and clock - ended <= dc.TRADING_SECONDS
+        if not allowed(clock, setup.cost, runs, position, last):
             idle_from = clock if idle_from is None else idle_from
             following = (dayplan.next_release(pacing, now) - start).total_seconds()
             clock = min(float(DAY), following)
@@ -517,6 +523,7 @@ def simulate_day(
             partial(extended, opened=clock),
         )  # fmt: skip
         clock += took
+        ended = clock
         if setup.disconnects:
             clock += dc.BACKOFF_SECONDS[0]
     if idle_from is not None:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Final
 
@@ -149,6 +149,12 @@ async def connections(
         return [c for c in found if c["start"] >= since]
 
 
+def full_bytes(connection: Mapping[str, Any]) -> bool:
+    """It used up the bytes every connection is given. An extended one used more, and how
+    many more nobody recorded with it."""
+    return connection["outcome"] == "SESSION_BYTES" and not connection.get("extensions")
+
+
 def actual(items: Sequence[dict[str, Any]], market_seconds: float) -> dict[str, Any]:
     """The recorded operation as it ran: the measured counterpart of variant A."""
     if not items:
@@ -224,7 +230,7 @@ async def report(
     runs: int = 60,
 ) -> dict[str, Any]:
     found = [] if budget is None else await connections(budget, now - timedelta(days=30))
-    full = [(i["start"], i["end"]) for i in found if i["outcome"] == "SESSION_BYTES"]
+    full = [(i["start"], i["end"]) for i in found if full_bytes(i)]
     async with wallet() as session:
         inputs = await measured(session, full)
         mw = t.market_watches

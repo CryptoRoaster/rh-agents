@@ -59,12 +59,12 @@ def test_nothing_is_proven_before_the_subscription_or_by_the_clock() -> None:
     # trade of this market may still have been on its way when it came.
     assert wp.reached(watch(confirmed_at=at(10)), at(70)) == at(67)
     assert wp.reached(watch(confirmed_at=at(10)), at(13)) is None
-    assert wp.reached(watch(confirmed_at=at(0), blind_at=at(69)), at(70)) == at(67)
+    assert wp.reached(watch(confirmed_at=at(0), blind_at=at(69)), at(70)) == at(66)
 
 
 def test_a_trade_that_could_not_be_decoded_ends_the_proof_for_good() -> None:
     blind = watch(confirmed_at=at(0), blind_at=at(120))
-    assert wp.reached(blind, at(400)) == at(120)
+    assert wp.reached(blind, at(400)) == at(117)  # it happened before it was received
 
 
 @pytest.mark.parametrize(("until", "whole"), [(299.999, False), (300, True), (301, True)])
@@ -293,16 +293,17 @@ async def test_a_fault_with_one_reservation_leaves_no_other_open(db) -> None:  #
     assert run.status.errors["EXTENSION_NOT_SETTLED"] == 1
 
 
-async def test_a_refused_request_forgets_no_running_market(db) -> None:  # noqa: F811
+async def test_a_refused_request_forgets_no_running_market_for_a_while(db) -> None:  # noqa: F811
     await candidate(db, TOKEN)
-    gate = FakeLedger(allow=0)
+    gate, clock = FakeLedger(allow=0), [0.0]
     gate.wanted = ()  # type: ignore[attr-defined]
     run = watcher(db, FakePort([]), gate, asyncio.Event())
-    run.running, told = True, []
-    for _ in range(2):
+    run.clock, run.running_at, told = (lambda: at(clock[0])), at(0), []
+    for moment in (1, dc.TRADING_SECONDS, dc.TRADING_SECONDS + 1, 7_200):
+        clock[0] = moment
         assert await run.session() == "BUDGET"
-        told.append(gate.wanted)  # type: ignore[attr-defined]
-    assert told[0] == told[1] and "RUNNING" in told[0] and run.running
+        told.append("RUNNING" in gate.wanted)  # type: ignore[attr-defined]
+    assert told == [True, True, False, False]  # nobody has watched it since
 
 
 async def test_a_proof_is_stamped_after_the_trades_it_speaks_of(db) -> None:  # noqa: F811

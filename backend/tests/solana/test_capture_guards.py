@@ -1,0 +1,368 @@
+"""What the capture may claim and spend once its new parts are switched on: proofs over
+time that was lost, credits taken at once, and what a restart remembers.
+
+SYNTHETIC FIXTURES, no provider. By default all of these parts are off.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import replace
+from datetime import timedelta
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+
+from src.solana.efficiency import load, observation, scenarios
+from src.solana.markets import measure
+from src.solana.wallets import discovery as dc
+from src.solana.wallets import operation as op
+from src.solana.wallets import sql as t
+from src.solana.wallets import watchpolicy
+from src.solana.wallets import watchproof as wp
+from src.solana.wallets.dayplan import PLANS, Pacing, step_of
+from src.solana.wallets.trades import decode_notification
+from tests.solana.test_efficiency import PRICES, link, traces
+from tests.solana.test_market_intelligence import (
+    TOKEN,
+    FakeLedger,
+    FakePort,
+    QuietConnection,
+    candidate,
+    db,  # noqa: F401
+    watcher,
+)
+from tests.solana.test_strategy_research import NOW
+from tests.solana.test_wallet_discovery import ev, notification
+from tests.solana.test_wallet_operation import controller, operation_rig
+from tests.solana.test_watch_proofs import (
+    Beating,
+    Extending,
+    Loud,
+    at,
+    prepare,
+    proof,
+    rows_of,
+    utc,
+    watch,
+)
+
+LOST = 60  # seconds into the connection; a quiet market is given up at 150
+
+
+class Losing(Beating):
+    """Confirms, answers every 30 s, and sends one frame nobody can use at `LOST`."""
+
+    def __init__(self, clock: list[float], frame: Any) -> None:
+        super().__init__(clock, 8)
+        self.frame = frame
+
+    async def recv(self) -> str:
+        if self.clock[0] == LOST - 30 and not self.inbox:
+            await asyncio.sleep(0)
+            self.clock[0] = LOST
+            self.beats -= 1
+            return self.frame if isinstance(self.frame, str) else json.dumps(self.frame)
+        return await super().recv()
+
+
+def cut() -> dict[str, Any]:
+    """A notification of the watched market whose log the node cut off."""
+    found = notification(1, "cut", 600, [])
+    found["params"]["result"]["value"]["logs"].append("Log truncated")
+    return found
+
+
+FRAMES: dict[str, Any] = {
+    "log_cut": cut,
+    "no_json": lambda: "{broken",
+    "no_params": lambda: {"jsonrpc": "2.0", "method": "logsNotification", "params": None},
+    "no_result": lambda: {"method": "logsNotification", "params": {"subscription": 1}},
+    "no_kind": lambda: {"jsonrpc": "2.0"},
+}
+
+
+async def observed(db: Any, frame: Any, *, proofs: bool = True) -> Any:  # noqa: F811
+    await prepare(db)
+    await candidate(db, TOKEN)
+    clock, connection = [0.0], None
+    connection = Losing(clock, frame)
+    run = watcher(db, FakePort([connection]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic, run.clock = (lambda: clock[0]), (lambda: at(clock[0]))
+    run.proofs = wp.ProofStore(db, tick=lambda: 0.0) if proofs else None
+    run.request_id = 0  # its subscription is number 1
+    await run.session()
+    return run
+
+
+@pytest.mark.parametrize("name", FRAMES)
+async def test_a_message_that_was_lost_ends_what_is_proven(db, name: str) -> None:  # noqa: F811
+    await observed(db, FRAMES[name]())
+    async with db() as session:
+        proofs = [*await wp.running(session, [TOKEN]), *await wp.finals(session, [TOKEN])]
+    assert proofs and any(p.final for p in proofs)
+    assert max(p.until for p in proofs) <= at(LOST) - wp.ARRIVAL
+
+
+async def test_what_was_certainly_not_ours_loses_nothing(db) -> None:  # noqa: F811
+    frame = {"method": "logsNotification", "params": {"subscription": 77, "result": {}}}
+    run = await observed(db, frame)
+    assert run.status.errors["FOREIGN_SUBSCRIPTION"] == 1
+    assert max(utc(r.confirmed_until) for r in await rows_of(db)) > at(LOST + 60)
+
+
+@pytest.mark.parametrize("name", FRAMES)
+async def test_without_proofs_the_recorded_watch_is_what_it_was(db, name: str) -> None:  # noqa: F811
+    await observed(db, FRAMES[name](), proofs=False)
+    async with db() as session:
+        (row,) = (await session.execute(select(t.market_watches))).all()
+    assert utc(row.ended_at) == at(150)  # to the last frame, whatever was in between
+
+
+def test_a_trade_received_late_lies_before_what_is_proven() -> None:
+    """Its block came 1.8 s before the frame nobody could decode."""
+    blind = watch(confirmed_at=at(0), blind_at=at(99.8))
+    until = wp.reached(blind, at(130))
+    assert until is not None and until < at(98)
+    assert not wp.covers([(at(0), until)], at(50), at(99))
+
+
+def test_a_cut_log_is_told_apart_from_a_whole_one() -> None:
+    whole = notification(1, "whole", 600, [ev("w", TOKEN, buy=True, sol=10**9, tokens=9)])
+    assert decode_notification(whole["params"]["result"], NOW).incomplete is False
+    assert decode_notification(cut()["params"]["result"], NOW).incomplete is True
+
+
+def test_of_two_final_rows_the_less_counts() -> None:
+    rows = [proof(0, 290, 300, final=True), proof(0, 200, 300, final=True)]
+    for order in (rows, rows[::-1]):
+        assert wp.known(order, at(400))[0].until == at(200)
+
+
+# ------------------------------------------------------------------------------- clocks
+
+
+@pytest.mark.parametrize("leap", [60, -60])
+async def test_a_clock_that_leaps_proves_nothing_more(db, leap: int) -> None:  # noqa: F811
+    await prepare(db)
+    await candidate(db, TOKEN)
+    clock = [0.0]
+    run = watcher(db, FakePort([Beating(clock, 8)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic = lambda: clock[0]
+    run.clock = lambda: at(clock[0] + (leap if clock[0] >= LOST else 0))
+    run.proofs = wp.ProofStore(db, tick=lambda: 0.0)
+    await run.session()
+    found = await rows_of(db)
+    assert found and run.status.errors["CLOCK_LEAPT"] == 1
+    assert max(utc(r.confirmed_until) for r in found) < at(LOST)
+    async with db() as session:
+        finals = await wp.finals(session, [TOKEN])
+    assert all(p.until < at(LOST) for p in finals)
+    # A market subscribed after the leap has a start nobody can trust either.
+    run.watches[TOKEN], run.pending[9] = watch(), ("subscribe", TOKEN)
+    run._on_answer({"id": 9, "result": 5})
+    assert run.watches[TOKEN].blind_at == run.watches[TOKEN].confirmed_at
+    run.clock_leapt, run.pending[9] = False, ("subscribe", TOKEN)
+    run.watches[TOKEN] = watch()
+    run._on_answer({"id": 9, "result": 5})
+    assert run.watches[TOKEN].blind_at is None
+
+
+async def test_a_clock_that_is_only_trimmed_goes_on_proving(db) -> None:  # noqa: F811
+    await prepare(db)
+    await candidate(db, TOKEN)
+    clock = [0.0]
+    run = watcher(db, FakePort([Beating(clock, 8)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic, run.clock = (lambda: clock[0]), (lambda: at(clock[0] * 1.02))
+    run.proofs = wp.ProofStore(db, tick=lambda: 0.0)
+    await run.session()
+    assert "CLOCK_LEAPT" not in run.status.errors
+    assert max(utc(r.confirmed_until) for r in await rows_of(db)) > at(LOST + 60)
+
+
+async def test_a_proof_counts_only_from_its_commit_on(db) -> None:  # noqa: F811
+    await prepare(db)
+    ticks = [0.0, 8.0, 8.0, 8.5]  # the first commit takes eight seconds, the second none
+    store = wp.ProofStore(db, tick=lambda: ticks.pop(0))
+    one = [watch(confirmed_at=at(0))]
+    kw: dict[str, Any] = {"source_key": "s", "traded": False, "fixture": True}
+    assert await store.note(one, last_frame_at=at(20), now=at(21), **kw) == 1
+    assert await store.note(one, last_frame_at=at(50), now=at(51), **kw) == 1
+    assert [utc(r.recorded_at) for r in await rows_of(db)] == [at(29), at(51)]
+    async with db() as session:
+        proofs = await wp.running(session, [TOKEN])
+    assert wp.known(proofs, at(25)) == []
+    assert wp.known(proofs, at(31))[0].until == at(17)
+
+
+# ------------------------------------------------------------------- credits and plans
+
+
+async def taken(gate: op.DiscoveryLedger, rig: Any, credits: int, most: int = 300) -> int:
+    """What is granted at once when it is asked for again and again."""
+    total = 0
+    for _ in range(most):
+        if await gate.extend_session(credits) is None:
+            break
+        total += credits
+    return total
+
+
+async def paced(tmp_path: Any, sessions: Any, ledger: Any, plan: Pacing) -> tuple[Any, Any, Any]:
+    rig = await operation_rig(
+        tmp_path, sessions, ledger, discovery_day_credits=900, discovery_month_credits=900 * 31
+    )
+    run = controller(rig)
+    rig.clock.move(seconds=(step_of(PLANS["HOURLY"], rig.clock()) - rig.clock()).total_seconds())
+    rig.clock.move(hours=1)
+    return rig, run, op.DiscoveryLedger(run, plan)
+
+
+async def test_extensions_keep_the_distance_of_an_even_day(
+    tmp_path,
+    wallet_sessions,
+    ledger_db,
+) -> None:
+    rig, _, gate = await paced(tmp_path, wallet_sessions, ledger_db, PLANS["SPREAD"])
+    assert await gate.reserve_session(dc.SESSION_RESERVED) is not None, gate.last_refusal
+    began = gate._last_start
+    rig.clock.move(hours=2)
+    assert await taken(gate, rig, 11) == 11  # one, and the next one waits from it
+    assert gate.binding == "PACED" and gate._last_start == began
+    rig.clock.move(hours=1)
+    assert await taken(gate, rig, 11) == 11
+    to_midnight = 86_400 - (rig.clock() - step_of(PLANS["SPREAD"], rig.clock())).total_seconds()
+    now = rig.clock()
+    midnight = (now + timedelta(days=1)).replace(hour=0, minute=1, second=0, microsecond=0)
+    assert to_midnight > 0
+    rig.clock.move(seconds=(midnight - now).total_seconds())
+    assert await taken(gate, rig, 11) == 11  # the new day is not taken at once either
+
+
+def test_the_simulated_day_keeps_it_too() -> None:
+    """A market that turns loud after half an hour: without the distance between extensions
+    its first connection took 1,559 of 2,000 credits within the hour."""
+    offsets = (*map(float, range(0, 1_800, 20)), *(1_800 + n / 20 for n in range(20 * 1_700)))
+    loud = [
+        replace(x, messages=len(offsets), seconds=3_600.0, trades=offsets, usable=())
+        for x in traces(20)
+    ]
+    setup = scenarios.Setup(pacing=PLANS["SPREAD"], extend_bytes=500_000)
+    day = scenarios.simulate_day(scenarios.grouped(loud), setup, PRICES, 1)
+    assert day.extensions > 10 and day.credits > 1_900
+    assert max(day.by_hour) <= 3 * (dc.SESSION_RESERVED + dc.estimated_credits(500_000))
+
+
+async def test_a_restart_begins_no_new_step(
+    tmp_path,
+    wallet_sessions,
+    ledger_db,
+) -> None:
+    plan = Pacing("T", "T", carry=0)
+    rig, run, gate = await paced(tmp_path, wallet_sessions, ledger_db, plan)
+    granted = 0
+    for _ in range(4):  # the discovery builds a new ledger after every fault
+        gate = op.DiscoveryLedger(run, plan)
+        while await gate.reserve_session(19) is not None:
+            granted += 19
+    assert granted == 38  # 900 / 24 is 37.5: one step's share, whoever asks
+    rig.clock.move(hours=1)
+    assert await op.DiscoveryLedger(run, plan).reserve_session(19) is not None
+
+    spread = op.DiscoveryLedger(run, PLANS["SPREAD"])
+    assert await spread.reserve_session(19) is None and spread.binding == "PACED"
+    assert spread._last_start is not None  # also what an earlier one started is waited from
+
+
+@pytest.mark.parametrize("traded", [True, False])
+async def test_a_market_is_remembered_as_running_only_if_it_traded(db, traded: bool) -> None:  # noqa: F811
+    await candidate(db, TOKEN)
+    clock = [0.0]
+    run = watcher(db, FakePort([Loud(clock)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic, run.clock = (lambda: clock[0]), (lambda: at(clock[0]))
+    run._trading = lambda _: traded  # type: ignore[method-assign]
+    run.running_at = at(0)
+    assert await run.session() == "SESSION_BYTES"
+    assert run.running_at == (at(clock[0]) if traded else None)
+
+
+async def test_a_connection_that_ends_in_silence_leaves_no_running_market(db) -> None:  # noqa: F811
+    await candidate(db, TOKEN)
+    clock = [0.0]
+    run = watcher(db, FakePort([QuietConnection(clock)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic, run.running_at = (lambda: clock[0]), at(0)
+    assert await run.session() == "IDLE" and run.running_at is None
+
+
+async def test_an_extension_is_asked_for_early_and_only_for_a_market(db) -> None:  # noqa: F811
+    await candidate(db, TOKEN)
+    clock, gate, asked_at = [0.0], Extending(1), list[int]()
+    run = watcher(db, FakePort([Loud(clock)]), gate, asyncio.Event())
+    run.monotonic, run.extend_bytes = (lambda: clock[0]), 500_000
+    more = gate.extend_session
+
+    async def noted(credits: int) -> Any | None:
+        asked_at.append(run.byte_limit)
+        return await more(credits)
+
+    gate.extend_session = noted  # type: ignore[method-assign]
+    assert await run.session() == "SESSION_BYTES"
+    assert asked_at[0] == run.session_bytes - dc.EXTEND_MARGIN_BYTES
+    run.watches.clear()
+    asked = len(gate.asked)
+    assert await run._more_credits() is None and len(gate.asked) == asked
+
+
+async def test_no_policy_lifts_a_limit(db) -> None:  # noqa: F811
+    run = watcher(db, FakePort([]), FakeLedger(allow=0), asyncio.Event())
+    policy = watchpolicy.WatchPolicy("H", "H", hold_seconds=9_999, hold_trades=0)
+    one = watch(confirmed_at=at(0), started_at=at(0), last_trade_at=at(9))
+    assert watchpolicy.holds(policy, one, at(10))
+    for limit in dc.LIMITS:
+        assert run._by_policy(policy, one, limit, at(10)) == limit
+    assert run._by_policy(policy, one, "QUIET", at(10)) is None
+
+
+async def test_a_refused_gate_is_asked_again_when_its_plan_says(db) -> None:  # noqa: F811
+    gate = FakeLedger(allow=0)
+    gate.recheck_seconds = 7.0  # type: ignore[attr-defined]
+    stop, waited = asyncio.Event(), list[float]()
+    run = watcher(db, FakePort([]), gate, stop)
+
+    async def wait(seconds: float) -> None:
+        waited.append(seconds)
+        gate.recheck_seconds = 10**9  # type: ignore[attr-defined]
+        if len(waited) == 2:
+            stop.set()
+
+    run._wait = wait  # type: ignore[method-assign]
+    await run.run()
+    assert waited == [7.0, dc.BUDGET_RECHECK_SECONDS]
+
+
+# ------------------------------------------------------------- what extended ones tell
+
+
+def test_an_extended_connection_tells_no_price_of_a_byte() -> None:
+    def seen(extended: bool) -> load.Observed:
+        links, watched = [], []
+        for n, (plain, trades) in enumerate([(3_000, 100), (1_000, 430), (2_000, 265)] * 5):
+            more = extended and n >= 12
+            links.append(link(n * 1_000, n * 1_000 + 900) | ({"extensions": 4} if more else {}))
+            span = observation.Watched(f"m{n}", links[n]["start"], links[n]["end"], "X", trades)
+            factor = 2 if more else 1
+            watched.append(load.Watch(span, (plain + trades) * factor, None))
+        return load.Observed(links[0]["start"], watched, {}, links)
+
+    plain = load.byte_prices(replace_links(seen(True), 12), 2_000_000)
+    assert plain is not None and load.byte_prices(seen(True), 2_000_000) == plain
+    assert measure.full_bytes(link(0, 1)) and not measure.full_bytes(
+        {**link(0, 1), "extensions": 1}
+    )
+    assert not measure.full_bytes(link(0, 1, "IDLE"))
+
+
+def replace_links(found: load.Observed, count: int) -> load.Observed:
+    return load.Observed(found.since, found.watches[:count], {}, found.connections[:count])

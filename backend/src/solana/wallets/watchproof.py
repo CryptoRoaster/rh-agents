@@ -3,12 +3,13 @@
 `wi_market_watches` gets its row when a watch ends. Until then nothing in the store says
 that the market is observed, however long it already is. A proof here is written while the
 watch runs: from the confirmed subscription up to shortly before the connection's last
-received frame, or to the first trade that could not be decoded, never up to the clock.
+received frame, or before the first trade that was lost or not decoded, never up to the clock.
 
 How shortly: a trade takes a moment to arrive, and a frame of another market says nothing of
 one that is still on its way. `ARRIVAL` is kept free for it. What it does not cover is a
 provider that is slower than it ever was in the recording, or a reader with frames waiting
 in its queue for longer: a proof is evidence of a connection that worked, not of silence.
+A host clock that was wrong all along is not noticed either; one that leaps is (`discovery`).
 
 Rows are only added. Each says how far the observation had reached (`confirmed_until`, the
 event side) and when that was written down (`recorded_at`, the side of what could be
@@ -22,12 +23,24 @@ running process creates, reads or writes it.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Sequence
+import time
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Protocol
 
-from sqlalchemy import Boolean, Column, DateTime, Index, Integer, MetaData, String, Table, select
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    select,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.wallets import sql as t
@@ -37,7 +50,7 @@ CHAIN: Final = "solana"
 EVERY: Final = timedelta(seconds=15)  # without a new trade, at most this often
 # From the block to the receipt: at most 1.8 s in all 269 live signals of the recording.
 ARRIVAL: Final = timedelta(seconds=3)
-COMMIT: Final = timedelta(seconds=1)  # assumed until another process can read a row
+COMMIT: Final = timedelta(seconds=1)  # until another process can read a row; see `note`
 
 metadata = MetaData(schema=t.SCHEMA)
 watch_proofs = Table(
@@ -80,9 +93,9 @@ def reached(watch: Watching, last_frame_at: datetime | None) -> datetime | None:
     """How far a watch is proven. None: not subscribed yet, or nothing received since."""
     if watch.confirmed_at is None or last_frame_at is None:
         return None
-    until = last_frame_at - ARRIVAL
-    if watch.blind_at is not None:
-        until = min(until, watch.blind_at)
+    # What was lost was received at `blind_at`; its trade happened before that, like any other.
+    last = last_frame_at if watch.blind_at is None else min(last_frame_at, watch.blind_at)
+    until = last - ARRIVAL
     return until if until > watch.confirmed_at else None
 
 
@@ -142,12 +155,17 @@ class Recorder(Protocol):
 
 class ProofStore:
     """Writes running proofs. A watch gets a new one only after new frames: with a trade
-    at once, otherwise every `EVERY`."""
+    at once, otherwise every `EVERY`.
+
+    A row is stamped before its commit, and a reader adds `COMMIT`. One whose commit took
+    longer gets the later stamp afterwards: until then it says more than a reader could have
+    had. A process that dies in between leaves it so."""
 
     def __init__(
-        self, sessions: async_sessionmaker[AsyncSession], every: timedelta = EVERY
-    ) -> None:
-        self.sessions, self.every = sessions, every
+        self, sessions: async_sessionmaker[AsyncSession], every: timedelta = EVERY,
+        tick: Callable[[], float] = time.monotonic,
+    ) -> None:  # fmt: skip
+        self.sessions, self.every, self.tick = sessions, every, tick
         # key: (reached, written, its own trades by then)
         self._last: dict[str, tuple[datetime, datetime, int]] = {}
 
@@ -181,16 +199,34 @@ class ProofStore:
                 )
             )  # fmt: skip
         if rows:
+            began = self.tick()
             async with self.sessions.begin() as session:
                 for _, row in rows:
                     await insert_ignore(
                         session, watch_proofs, row, ["watch_key", "confirmed_until"]
                     )
+            took = timedelta(seconds=self.tick() - began)
+            if took > COMMIT:
+                await self._restamp([row for _, row in rows], now + took)
         # Only after the commit: a write that failed is tried again with the next frame.
         self._last = kept | {
             key: (row["confirmed_until"], now, int(row["trades"])) for key, row in rows
         }
         return len(rows)
+
+    async def _restamp(self, rows: Sequence[dict[str, Any]], readable: datetime) -> None:
+        p = watch_proofs.c
+        async with self.sessions.begin() as session:
+            for row in rows:
+                await session.execute(
+                    update(watch_proofs)
+                    .where(
+                        p.watch_key == row["watch_key"],
+                        p.confirmed_until == row["confirmed_until"],
+                        p.recorded_at == row["recorded_at"],
+                    )
+                    .values(recorded_at=readable)
+                )
 
 
 def _utc(value: datetime) -> datetime:
@@ -213,6 +249,8 @@ async def running(session: AsyncSession, mints: Sequence[str]) -> list[Proof]:
 
 
 async def finals(session: AsyncSession, mints: Sequence[str]) -> list[Proof]:
+    """The rows of watches that ended. They reach to the last frame itself, so what may still
+    have been on its way is taken off here as well."""
     w = t.market_watches.c
     rows = await session.execute(
         select(w.watch_key, w.mint, w.subscribed_at, w.ended_at, w.recorded_at)
@@ -220,14 +258,14 @@ async def finals(session: AsyncSession, mints: Sequence[str]) -> list[Proof]:
     )  # fmt: skip
     return [
         Proof(
-            r.watch_key, r.mint, _utc(r.subscribed_at), _utc(r.ended_at), _utc(r.recorded_at),
-            final=True,
+            r.watch_key, r.mint, _utc(r.subscribed_at), _utc(r.ended_at) - ARRIVAL,
+            _utc(r.recorded_at), final=True,
         )
         for r in rows
     ]  # fmt: skip
 
 
 __all__ = [
-    "COMMIT", "EVERY", "Proof", "ProofStore", "Recorder", "covers", "finals", "known", "metadata",
-    "reached", "running", "spans", "watch_key", "watch_proofs",
+    "ARRIVAL", "COMMIT", "EVERY", "Proof", "ProofStore", "Recorder", "covers", "finals", "known",
+    "metadata", "reached", "running", "spans", "watch_key", "watch_proofs",
 ]  # fmt: skip

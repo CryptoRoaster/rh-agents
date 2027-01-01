@@ -14,12 +14,15 @@ PumpPortal feed and the Helius log stream, each failing alone.
 
 import asyncio
 import contextlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
+from sqlalchemy import select
+
+from src.solana.providerbudget import sql as ledger_sql
 from src.solana.providerbudget.ledger import (
     HELIUS_FREE,
     ApprovalSpec,
@@ -30,6 +33,7 @@ from src.solana.providerbudget.ledger import (
 )
 from src.solana.wallets import discovery as dc
 from src.solana.wallets.dayplan import Pacing, allowance, next_release, step_of
+from src.solana.wallets.research.history import utc
 
 if TYPE_CHECKING:
     from src.solana.wallets.enrichseries import Controller
@@ -118,6 +122,7 @@ class DiscoveryLedger:
         self.pacing = pacing
         self.wanted: frozenset[str] = frozenset()  # what the next connection would serve
         self._last_start: datetime | None = None
+        self._last_extension: datetime | None = None
         self._step: tuple[datetime, int] | None = None  # and what was reserved as it began
         self.last_refusal: str | None = None
         self.binding: str | None = None
@@ -196,7 +201,30 @@ class DiscoveryLedger:
             return None
         return approval_id
 
-    def _released(self, used: int, credits: int, now: datetime) -> int | None:
+    async def _recall(
+        self, budget: SharedBudget, days: Sequence[str], used: int, now: datetime
+    ) -> None:
+        """What an earlier ledger reserved in this step and when it last did: a restart
+        begins no step and lets no connection wait less."""
+        if self.pacing is None or self._step is not None:
+            return
+        rv, step = ledger_sql.reservations.c, step_of(self.pacing, now)
+        async with budget.sessions() as session:
+            rows = (
+                await session.execute(
+                    select(rv.created_at, rv.reserved)
+                    .where(rv.approval_id.in_(days))
+                    .order_by(rv.created_at)
+                )
+            ).all()
+        made = [(utc(row.created_at), int(row.reserved)) for row in rows]
+        self._step = step, max(0, used - sum(r for at, r in made if at >= step))
+        if made and self._last_start is None:  # which of them began a connection is not told
+            self._last_start = made[-1][0]
+
+    def _released(
+        self, used: int, credits: int, now: datetime, after: datetime | None
+    ) -> int | None:
         if self.pacing is None:
             return None
         limit = int(self._terms()["day_credit_limit"])
@@ -204,7 +232,7 @@ class DiscoveryLedger:
         if self._step is None or self._step[0] != step:  # nothing is reserved unasked
             self._step = step, used
         return allowance(
-            self.pacing, limit, now, used=used, cost=credits, last_start=self._last_start,
+            self.pacing, limit, now, used=used, cost=credits, last_start=after,
             wanted=self.wanted, before=self._step[1],
         )  # fmt: skip
 
@@ -217,6 +245,9 @@ class DiscoveryLedger:
         return max(1.0, (next_release(self.pacing, now) - now).total_seconds())
 
     async def reserve_session(self, credits: int) -> Any | None:
+        return await self._reserve(credits)
+
+    async def _reserve(self, credits: int, *, extends: bool = False) -> Any | None:
         from src.solana.wallets.enrichseries import (
             DISCOVERY_DAY_PATTERN,
             SeriesRefused,
@@ -258,13 +289,20 @@ class DiscoveryLedger:
                 for r in days
                 if str(r["approval_id"]).startswith(day_id)
             )
+            today = [
+                str(r["approval_id"]) for r in days if str(r["approval_id"]).startswith(day_id)
+            ]
+            await self._recall(budget, today, day_used, now)
+            after = self._last_start
+            if extends and self._last_extension is not None:  # each waits from the one before
+                after = max(after or self._last_extension, self._last_extension)
             caps = discovery_caps(
                 status,
                 self._terms(),
                 approval_used=day_used,
                 series_used=sum(used.get(("APPROVAL", str(r["approval_id"])), 0) for r in days),
                 now=now,
-                paced=self._released(day_used, credits, now),
+                paced=self._released(day_used, credits, now, after),
             )
             self.binding = min(caps, key=lambda key: caps[key])
             if caps[self.binding] < credits:
@@ -284,8 +322,11 @@ class DiscoveryLedger:
         except BudgetRefused as refused:
             self.last_refusal = refused.code
             return None
-        self.last_refusal, self._last_start = None, now
-        self._opened_at[str(reservation.id)] = now
+        self.last_refusal = None
+        if extends:
+            self._last_extension = now
+        else:
+            self._last_start, self._opened_at[str(reservation.id)] = now, now
         # Counted when reserved, not when the connection ends: the day's
         # reserved credits on the dashboard include the running session.
         with contextlib.suppress(Exception):
@@ -303,12 +344,8 @@ class DiscoveryLedger:
     async def extend_session(self, credits: int) -> Any | None:
         """More credits for the connection that is open, under every cap of a new one. Its
         seconds are counted with the first reservation, not again with this one."""
-        started = self._last_start
-        handle = await self.reserve_session(credits)
-        if handle is not None:
-            self._opened_at.pop(str(handle[1].id), None)
-            self._last_start = started  # no connection began: the next one waits from there
-        return handle
+        # No connection begins: the next one waits from the last that did.
+        return await self._reserve(credits, extends=True)
 
     async def settle_session(
         self, handle: Any, *, received_bytes: int, outcome: str, messages: int = 0
