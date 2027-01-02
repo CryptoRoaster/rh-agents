@@ -511,6 +511,7 @@ export interface MethodReport {
     executable: Answers;
     exploratory: Answers;
   }[];
+  not_comparable?: number | null; // stored, but in none of the groups
   // Missing from an older report: the gain of its whole time is no stand-in.
   since_service?: {
     from: string;

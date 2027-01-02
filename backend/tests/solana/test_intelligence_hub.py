@@ -15,6 +15,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -30,7 +31,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from src.solana.api import create_app
-from src.solana.hub import flow, forward, links, operations, overview, quality
+from src.solana.hub import efficiency, flow, forward, links, operations, overview, parts, quality
 from src.solana.hub.api import BASE
 from src.solana.hub.parts import spread
 from src.solana.markets import persistence as market_store
@@ -794,9 +795,21 @@ def test_the_hub_package_neither_writes_nor_calls_out():
     assert not re.search(r"\.begin\(|\.commit\(|\bpost\(|write_text", source)
 
 
-async def test_each_span_of_the_efficiency_has_an_answer_of_its_own(pair: Pair) -> None:  # noqa: F811
+async def test_each_span_of_the_efficiency_has_an_answer_of_its_own(
+    pair: Pair,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """They are kept for two minutes: the one asked for first must not answer the other."""
     await ready(pair)
+    passed, built, real = 0.0, [], efficiency.efficiency
+
+    async def counted(*args: Any, hours: int, **kw: Any) -> dict[str, Any]:
+        built.append(hours)
+        return await real(*args, hours=hours, **kw)
+
+    monkeypatch.setattr(efficiency, "efficiency", counted)
+    monkeypatch.setattr(parts, "time", SimpleNamespace(monotonic=lambda: passed))
     async with client(pair) as http:
-        for hours in (24, 168, 24):
+        for passed, hours in ((0.0, 24), (1.0, 168), (119.0, 24), (121.0, 24)):  # noqa: B007
             assert (await get(http, f"/efficiency?hours={hours}"))["hours"] == hours
+    assert built == [24, 168, 24]

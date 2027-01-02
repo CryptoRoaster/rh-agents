@@ -111,6 +111,13 @@ function Groups({ data }: { data: MethodReport }) {
         haben einen Kurs. Ob Prüfungen offen oder abgelehnt sind, zählt dabei
         nicht: Das ist kein Signal, dem jemand hätte folgen können.
       </p>
+      {data.not_comparable ? (
+        <p>
+          In keiner Gruppe: {num(data.not_comparable)} gespeicherte Signale, die
+          einen nachträglich eingelesenen Trade nutzten, ihren eigenen oder
+          einen älteren.
+        </p>
+      ) : null}
       <Table
         head={[
           "Vergleichsgruppe",

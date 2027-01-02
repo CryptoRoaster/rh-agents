@@ -785,6 +785,16 @@ describe("Effizienz", () => {
     expect(cells[4]).toMatch(/^0/); // somebody could have acted on it
     expect(cells[5]).toMatch(/^256.*29 unsicher/); // only has a price
     expect(box.textContent).toContain("Das ist kein Signal, dem jemand hätte");
+    expect(box.textContent).toMatch(
+      /In keiner Gruppe: 579 gespeicherte Signale/,
+    );
+  });
+
+  it("nennt ohne Angabe keine Zahl der Signale außerhalb der Gruppen", async () => {
+    (data.efficiency.method as Json).not_comparable = null;
+    const box = await open();
+    await within(box).findByText("Vergleichsgruppe");
+    expect(box.textContent).not.toContain("In keiner Gruppe");
   });
 
   it("nennt bei jeder Variante Anfragen, Freigabe und offene Prüfungen", async () => {

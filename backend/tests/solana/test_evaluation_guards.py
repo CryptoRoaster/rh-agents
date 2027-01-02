@@ -651,6 +651,17 @@ def test_the_page_passes_on_what_the_stored_report_says(environ: dict[str, str])
     assert evidence["stages"]["fast"]["state"] == "SIMULATED"
 
 
+def test_the_page_says_how_many_signals_are_in_no_group(tmp_path: Path) -> None:
+    whole, place = json.loads(DATA.read_text()), tmp_path / "report.json"
+    apart = whole["cohorts"]["not_comparable"]
+    stored = whole["timing"]["operated_signals"]["all"]
+    assert apart > 0 and whole["cohorts"]["groups"]["G1"]["signals"] + apart == stored
+    assert hub._method({hub.REPORT_ENV: str(DATA)})["not_comparable"] == apart
+    del whole["cohorts"]["not_comparable"]  # an older report: unknown, not none
+    place.write_text(json.dumps(whole))
+    assert hub._method({hub.REPORT_ENV: str(place)})["not_comparable"] is None
+
+
 def test_the_method_counts_every_signal_at_one_moment(environ: dict[str, str]) -> None:
     whole = json.loads(DATA.read_text())
     shown = hub._method(environ)

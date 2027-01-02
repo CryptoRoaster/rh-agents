@@ -5,7 +5,9 @@ SYNTHETIC FIXTURES only.
 
 from __future__ import annotations
 
+import csv
 import json
+import random
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -956,6 +958,21 @@ def _table(text: str, head: str) -> dict[str, list[str]]:
     return {c[0]: c[1:] for c in cells}
 
 
+def test_the_silence_at_the_end_is_said_to_be_assumed() -> None:
+    """What the page says of the messages is what the simulation does with them."""
+    rng = random.Random(1)
+    silent = Trace("fresh", 210.0, 600, (), (), (), silent=150.0)
+    slot = scenarios._Slot(silent, 210.0)
+    sent = [slot.sent(rng, 30.0)[0]]
+    for _ in range(6):
+        slot.age += 30.0
+        sent.append(slot.sent(rng, 30.0)[0])
+    assert min(sent[:2]) > 200 and not any(sent[2:])
+    (said,) = [x for x in report.limits(1.0) if "Nachrichten ohne Trade" in x]
+    assert "gleichmäßig verteilt" in said and "ist angenommen" in said and "150 Sekunden" in said
+    assert len(report.limits(1.06)) == len(report.limits(1.0)) + 1  # it lies above only then
+
+
 def test_the_document_says_what_its_data_says() -> None:
     text = (DOCS / "intelligence-efficiency.md").read_text()
     data = json.loads((DOCS / "data" / "intelligence-efficiency.json").read_text())
@@ -1004,6 +1021,12 @@ def test_the_document_says_what_its_data_says() -> None:
         for key, r in alone.items()
     }  # fmt: skip
     groups = _table(text, "| | Group | Signals |")
+    # The stored report says of itself what the code says now.
+    assert {k: g["name"] for k, g in data["cohorts"]["groups"].items()} == {
+        k: name for k, (name, _) in cohorts.GROUPS.items()
+    }
+    assert data["simulation"]["limits"] == report.limits(data["simulation"]["optimism"])
+    assert f"Left out of all groups: {data['cohorts']['not_comparable']} stored signals" in text
     assert {k: v[1] for k, v in groups.items()} == {
         k: f"{g['signals']:,}" for k, g in data["cohorts"]["groups"].items()
     }
@@ -1043,6 +1066,19 @@ def test_the_document_says_what_its_data_says() -> None:
                        ("fewer markets", "fewer_markets")):  # fmt: skip
         got = [data["simulation"]["stress"]["rows"][f"{k}~{case}"] for k in ("S0", "S13")]
         assert worse[name] == [f"{100 * r['time_share']:.0f} %" for r in got]
+    # Which rows stand side by side is said as the data has it.
+    front = data["simulation"]["pareto"]["front"]
+    within = [k for k in front if k.endswith("@49")]
+    assert f"S1, S3 to S7, S12 and {len(within)} cases within 49 requests" in text
+    assert {k for k in front if k not in within} == {"S1", "S3", "S4", "S5", "S6", "S7", "S12"}
+    releases = [k for k in within if k.startswith("pacing_best:")]
+    assert f"under the chosen rule are {len(releases)} of the {len(within)} cases" in text
+    assert not [k for k in front if k.split(":")[0] in ("size", "size_refill", "pacing", "slots")]
+    with (DOCS / "data" / "intelligence-efficiency-scenarios.csv").open() as file:
+        long = {r["key"].removesuffix("@49") for r in csv.DictReader(file) if r["days"] == "40"}
+    picks = {f"S13:{k}" for k in ("Y75_5_S3", "Y150_5_S3", "Y150_10_S3")}
+    scenes = {f"S{n}" for n in range(14)} - {"S8"}
+    assert long == {"PLAN", "S0:tuning", "S13:tuning", *picks, *scenes}
     # Reached on the worst day is one thing, in the mean another: both are said.
     (most,) = [x for x in data["simulation"]["targets"] if x["share"] == 0.6]
     assert most["by_the_mean_only"] == ["S4"] and "S4" not in most["by"]

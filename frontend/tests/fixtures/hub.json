@@ -6859,7 +6859,7 @@
       "limits": [
         "Der simulierte Bestand liegt über der gemessenen Zeitabdeckung. Nur die Zielstufen sind um diesen Faktor gekürzt, die Zeilen der Tabelle nicht.",
         "Gezogen werden aufgezeichnete Beobachtungen, auch mehrfach: ob der Markt so viele gleichwertige weitere hergibt, ist nicht belegt.",
-        "Nachrichten verteilen sich gleichmäßig über eine Beobachtung; Schübe darin sind nicht aufgezeichnet.",
+        "Wann Nachrichten ohne Trade kamen, ist nicht aufgezeichnet: Sie werden gleichmäßig verteilt. Endete eine Beobachtung in Stille, ist angenommen, dass in ihren letzten 150 Sekunden keine kam.",
         "Simulierte Tage sind Ziehungen aus denselben Beobachtungen, keine Handelstage: ihre Spannen sagen nichts über andere Tage.",
         "Zeit über das Aufgezeichnete hinaus zählt ohne Trades.",
         "Zeitabdeckung heißt: eine Verbindung mit mindestens einem Markt. Ein ruhiger Markt zählt mit, in den Marktstunden mit Trades dagegen nicht.",
@@ -10641,7 +10641,7 @@
       "groups": [
         {
           "group": "G0",
-          "name": "alle aufgezeichneten oder gefundenen Kandidaten",
+          "name": "alle live empfangenen Kandidaten, gespeichert oder gefunden",
           "side": "MIXED",
           "signals": 1032,
           "independent": 75,
@@ -10838,6 +10838,7 @@
           }
         }
       ],
+      "not_comparable": 579,
       "since_service": {
         "from": "2026-12-29T15:00:28.547952+00:00",
         "before": 656,

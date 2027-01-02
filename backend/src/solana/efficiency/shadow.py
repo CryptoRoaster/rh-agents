@@ -676,8 +676,10 @@ class Run:
                 held = (await session.execute(select(q.lease.c.until, q.lease.c.run_id))).one()
                 # Nobody holds it for longer than that, and one that was given back is held by
                 # nobody: the clock went back since. Told by the time it is now: the other run
-                # may have ended while this one was starting.
-                most = timedelta(0) if held.run_id is None else 2 * LEASE
+                # may have ended while this one was starting. One that lives may have been set
+                # back by as much as it bears: up to that the two cannot be told apart.
+                most = LEASE + timedelta(seconds=SET_BACK_SECONDS)
+                most = timedelta(0) if held.run_id is None else most
                 ahead = utc(held.until) > self.clock() + most
                 raise ShadowRefused("CLOCK_BEHIND_LEASE" if ahead else "ANOTHER_RUN_WRITES")
             before = (
@@ -1051,8 +1053,18 @@ async def evaluate(
         last = utc(run.finished_at or run.heartbeat_at)
         # Once the clock was set back after this run, a row stamped inside it may have been
         # written later: what this run did not note is open then, and never lost.
-        later = await session.execute(select(r.status).where(r.started_at >= run.started_at))
-        behind = any(CLOCK_BEHIND in status for status in later.scalars())
+        later = (
+            await session.execute(
+                select(r.run_id, r.started_at, r.status).where(r.started_at >= run.started_at)
+            )
+        ).all()
+        behind = any(CLOCK_BEHIND in x.status for x in later)
+        # A later run that saw the clock set back says by how much: no stamp written since lies
+        # further back than that before its start.
+        reach = min((
+            utc(x.started_at) - timedelta(seconds=float(x.status["clock_set_back_seconds"]))
+            for x in later if x.run_id != run_id and x.status.get("clock_set_back_seconds")
+        ), default=None)  # fmt: skip
         out: dict[str, Any] = {
             "run_id": run_id, "label": run.label, "hours": hours, "from": begun.isoformat(),
             "until": until.isoformat(), "code_sha": run.code_sha,
@@ -1115,6 +1127,8 @@ async def evaluate(
     )  # fmt: skip
     if behind:
         judged_until = begun
+    elif reach is not None and reach < judged_until:
+        behind, judged_until = True, max(begun, reach)
     names = {(x.mint, x.event) for x in noted}
     # A look goes through the whole market, so also through what was imported long after it
     # happened. No signal of that could be in time, and its latency says nothing.

@@ -1434,6 +1434,72 @@ async def test_what_was_written_after_a_run_under_a_clock_set_back_is_not_lost(r
     assert (told["lost"], told["complete"], told["clock_set_back_later"]) == (1, False, False)
 
 
+@pytest.mark.parametrize(
+    ("back", "ended", "open_"),
+    [(0, None, 0), (25, None, 1), (1200, "GUARD:CLOCK_SET_BACK", 1)],
+)
+async def test_a_clock_set_back_in_a_later_run_takes_nothing_from_an_earlier_one(
+    rig: Rig,  # noqa: F811
+    back: int,
+    ended: str | None,
+    open_: int,
+) -> None:
+    steady = Steady()
+    run = rig.run(tick=steady)
+    await run.start()
+    assert run.began is not None
+    await rig.arrive(rig.now)
+    await work(run)
+    end = run.began + timedelta(hours=1)
+
+    async def until(one: Any, moment: datetime) -> str | None:
+        while rig.now < moment:
+            lives(rig, steady, min(20.0, (moment - rig.now).total_seconds()))
+            if (said := await work(one)) is not None:
+                return str(said)
+        return None
+
+    assert await until(run, end) is None
+    await run.finish("FINISHED", None)
+
+    async def events() -> Any:
+        found = await shadow.evaluate(rig.store, rig.source, None, run.run_id, 1)
+        return found["events"]
+
+    told = await events()
+    assert (told["lost"], told["clock_set_back_later"]) == (0, False)
+    later = rig.run(tick=steady, hours=6.0)
+    await later.start()
+    assert await until(later, rig.now + timedelta(seconds=10)) is None
+    rig.now -= timedelta(seconds=back)
+    assert await until(later, rig.now + timedelta(seconds=5)) == ended
+    await reading(rig, rig.now)  # its stamp lies in the hour of the first run, if set back
+    assert (rig.now < end) is (back > 0)
+    # Long before both: lost, whatever the clock did later.
+    await reading(rig, run.began + timedelta(minutes=5))
+    told = await events()
+    assert (told["lost"], told["open_at_the_end"]) == (1, open_)
+    # What a small one reaches is open anyhow: the last look of a run does not speak for it.
+    assert told["clock_set_back_later"] is (ended is not None) and told["complete"] is False
+
+
+@pytest.mark.parametrize(("ahead", "why"), [(89, "ANOTHER_RUN_WRITES"), (95, "CLOCK_BEHIND_LEASE")])
+async def test_a_lease_further_ahead_than_a_living_run_has_it_is_a_clock_set_back(
+    rig: Rig,  # noqa: F811
+    ahead: int,
+    why: str,
+) -> None:
+    run = rig.run()
+    await run.start()
+    await work(run)  # killed here
+    (held,) = await rows(rig, q.lease)
+    rig.now = utc(held.until) - timedelta(seconds=ahead)
+    with pytest.raises(shadow.ShadowRefused, match=why):
+        await rig.run().start()
+    (first,) = await rows(rig, q.runs)
+    assert (shadow.CLOCK_BEHIND in first.status) is (why == "CLOCK_BEHIND_LEASE")
+
+
 async def test_a_start_that_is_tried_again_later_is_not_ended_for_the_time_between(
     rig: Rig,  # noqa: F811
 ) -> None:

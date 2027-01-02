@@ -261,22 +261,31 @@ def simulation(
         "disconnects_per_hour": round(breaks, 3),
         "validation": validation,
         "optimism": round(optimism, 3),
-        "limits": [
-            "Der simulierte Bestand liegt über der gemessenen Zeitabdeckung. Nur die Zielstufen "
-            "sind um diesen Faktor gekürzt, die Zeilen der Tabelle nicht.",
-            "Gezogen werden aufgezeichnete Beobachtungen, auch mehrfach: ob der Markt so viele "
-            "gleichwertige weitere hergibt, ist nicht belegt.",
-            "Nachrichten verteilen sich gleichmäßig über eine Beobachtung; Schübe darin sind "
-            "nicht aufgezeichnet.",
-            "Simulierte Tage sind Ziehungen aus denselben Beobachtungen, keine Handelstage: ihre "
-            "Spannen sagen nichts über andere Tage.",
-            "Zeit über das Aufgezeichnete hinaus zählt ohne Trades.",
-            "Zeitabdeckung heißt: eine Verbindung mit mindestens einem Markt. Ein ruhiger Markt "
-            "zählt mit, in den Marktstunden mit Trades dagegen nicht.",
-            "Ein Signal behält seinen Abstand zum Beginn seiner Beobachtung: längeres Halten "
-            "kann hier keine neuen Signale mit vollem Fenster erzeugen, nur mehr volle Fenster.",
-        ],
+        "limits": limits(optimism),
     }  # fmt: skip
+
+
+def limits(optimism: float) -> list[str]:
+    """What the simulation takes for granted, as the page shows it."""
+    over = (
+        "Der simulierte Bestand liegt über der gemessenen Zeitabdeckung. Nur die Zielstufen "
+        "sind um diesen Faktor gekürzt, die Zeilen der Tabelle nicht."
+    )
+    return [
+        *([over] if optimism > 1 else []),
+        "Gezogen werden aufgezeichnete Beobachtungen, auch mehrfach: ob der Markt so viele "
+        "gleichwertige weitere hergibt, ist nicht belegt.",
+        "Wann Nachrichten ohne Trade kamen, ist nicht aufgezeichnet: Sie werden gleichmäßig "
+        "verteilt. Endete eine Beobachtung in Stille, ist angenommen, dass in ihren letzten "
+        f"{dc.QUIET_SECONDS} Sekunden keine kam.",
+        "Simulierte Tage sind Ziehungen aus denselben Beobachtungen, keine Handelstage: ihre "
+        "Spannen sagen nichts über andere Tage.",
+        "Zeit über das Aufgezeichnete hinaus zählt ohne Trades.",
+        "Zeitabdeckung heißt: eine Verbindung mit mindestens einem Markt. Ein ruhiger Markt "
+        "zählt mit, in den Marktstunden mit Trades dagegen nicht.",
+        "Ein Signal behält seinen Abstand zum Beginn seiner Beobachtung: längeres Halten "
+        "kann hier keine neuen Signale mit vollem Fenster erzeugen, nur mehr volle Fenster.",
+    ]
 
 
 def complete(pool: Any) -> dict[str, int]:

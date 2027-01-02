@@ -148,8 +148,9 @@ between two frames ends them too; one that was wrong all along is not noticed. T
 after the trades it speaks of were written. A decision may use it only strictly after stamp plus
 one second, and a row whose commit took longer gets the later stamp; so does one whose write was
 reported as failed and that stands all the same. What is still owed when the capture stops, in
-order or not, is never written. A message that by itself takes a second or longer to arrive
-can hide that something waits; whether the provider ever sends one was not measured. Its table exists only in test
+order or not, is never written. A second in which the process itself was blocked for more than a
+tenth of it does not count as one without a frame. A message that takes about a second or longer to
+arrive can still hide that something waits; whether the provider ever sends one was not measured. Its table exists only in test
 databases: **no migration of an operative store is part of this.**
 
 ## Time model
@@ -399,8 +400,9 @@ remains are 16.7 market hours a day against 33.9, 4.8 with trades against 10.0, 
 against 1,893.
 
 **No procedure beats the others in everything.** Only rows within 49 requests were compared, without
-the variants of the size of a connection, of the release and of the number of markets. Not outdone by
-another of them on coverage, quality of the windows, usable trades, complete candidates, credits and
+the variants of the size of a connection, of the number of markets and of the release under today's
+rules; the releases under the chosen rule are 8 of the 25 cases below. Rows of 20 days stand beside
+rows of 40. Not outdone by another of them on coverage, quality of the windows, usable trades, complete candidates, credits and
 requests: S1, S3 to S7, S12 and 25 cases within 49 requests, some of which are the same day by another
 name: under that limit S9 and S13 do not differ. **The comparison separates almost nothing**: of all 98
 rows, with those left out and those that need more requests, only S0 and S11 are outdone, by S7 and
@@ -422,6 +424,10 @@ well, so that rule came too late or not at all. With that and the other fault fo
 row moved from 23 to 24 % of the time and from 384 to 381 usable trades. The plan keeps its rule: a new
 choice would be a new plan.
 
+When the messages of a watch came is not recorded. Those without a trade are spread evenly, and of a
+watch that ended in silence it is **assumed** that none came in its last 150 s: how soon the rule for
+low yield ends a market (S4, S9, S10, S13, the plan) rests on that.
+
 How well the model meets what the same hours really were, S0 per day, simulated divided by measured:
 
 | | Later half | Earlier half |
@@ -442,8 +448,9 @@ other three 70 %.
 
 ### Worse conditions
 
-20 days each, like every variant that is not in the table above, except the three of S13 with
-another choice of markets: those have 40.
+20 days each, like every variant. The scenarios S0 to S13, the plan and the three of S13 with another
+choice of markets have 40, within 49 requests as well, and so have the two checks on the earlier
+half.
 
 | Time coverage | S0 | S13 (up to 181 requests) |
 | --- | --- | --- |
@@ -578,7 +585,9 @@ created outside tests.**
   is noticed by the next start, which is refused and writes it down. To when it was set back nobody
   knows, and a row written since may carry any stamp. So the next run names all time before the 17
   minutes it reads again as not looked at, without a beginning, and a row an earlier run did not note
-  is open, not lost. If nobody starts until the clock has caught up, nobody can know.
+  is open, not lost. If nobody starts until the clock is within 90 s of the last lease, nobody can
+  know: a run that lives may look the same. A set-back during a later run leaves open what it reaches
+  of an earlier one, by as much as that run saw.
 - **Slow source.** One slow read ends nothing. Twenty reads whose slowest twentieth is over the
   limit, or a minute spent in such reads, within ten minutes end the run. A poll that took long
   rests as long as it worked. A fault with fewer than three markets is theirs, not the run's.
@@ -858,6 +867,19 @@ The review of the whole state at `e84802d` found these:
 | After another period was chosen, the page showed the figures of the old one under the new button until the answer came, and for good when none came. Delays, data quality and inflow did so before this work, too | an answer stands only under the period it names |
 | The page of a signal called a safety check that was read and refused a missing proof | called refused |
 | A test did not notice when the storing of a later decision was taken for that of the first one | it does |
+
+The review of the whole state at `067af20` found these:
+
+| What was wrong | Now |
+| --- | --- |
+| The list of procedures nobody outdoes still said it left out the variants of the release, and had eight of them under the chosen rule in it | said as it is, and held to the data by a test |
+| A clock set back during a later shadow run made rows written since count as lost by an earlier one that had ended whole | open |
+| After a run was killed and the clock set back, a start in the last two minutes of the old lease took it for a living run and wrote nothing down | told down to 90 s, as far as a living run can have it |
+| The page said the simulation spreads the messages of a watch evenly. It assumes that none came in the last 150 s of one that ended in silence | said on the page and above, as an assumption |
+| The page called a group all candidates recorded or found, and did not say that 579 stored signals are in no group | named by what it holds; the number stands above the table |
+| A second leap of the clock in one connection was ignored: after one forward and one back, proofs could name silence that lay ahead | every leap ends them at its own moment |
+| A second in which the process itself was blocked counted as one without a frame, so a large message on its way could hide a trade behind it | it does not count |
+| A connection still open was shown from its last extension and with the credits of that alone | from its first reservation, with all of them |
 
 **Known and left as it is.** These faults are in the capture that runs today and were there before
 this work. Changing it needs an approval of its own:

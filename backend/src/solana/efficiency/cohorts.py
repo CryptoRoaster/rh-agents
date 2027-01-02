@@ -32,7 +32,7 @@ from src.solana.wallets.exits.evidence import Evidence
 from src.solana.wallets.research import stats
 
 GROUPS: Final[dict[str, tuple[str, str]]] = {
-    "G0": ("alle aufgezeichneten oder gefundenen Kandidaten", "MIXED"),
+    "G0": ("alle live empfangenen Kandidaten, gespeichert oder gefunden", "MIXED"),
     "G1": ("bisherige Erkennung", "MEASURED"),
     "G2": ("schnelle Erkennung", "SIMULATED"),
     "G3": ("identisch in beiden", "MIXED"),

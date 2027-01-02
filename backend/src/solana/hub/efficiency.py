@@ -281,6 +281,7 @@ def _method(environ: Mapping[str, str]) -> dict[str, Any]:
         return {
             "at": whole["at"],
             "groups": _groups(whole["cohorts"]),
+            "not_comparable": whole["cohorts"].get("not_comparable"),
             # A report of before had only the whole time: nothing is shown in its place.
             "since_service": _since(whole["cohorts"].get("latency_since_service")),
             "decisions": whole["decisions"],

@@ -192,7 +192,8 @@ async def observed(
         watch.watched = replace(watch.watched, trades=len(watch.trades))
     found = [] if budget is None else await measure.connections(budget, start - BEFORE)
     if budget is not None and running:
-        found += await _open_connections(budget, end)
+        spans = [(w.watched.start, w.watched.end) for w in (*watches, *running)]
+        found += await _open_connections(budget, end, spans)
     return Observed(
         None if first is None else utc(first), watches, known,
         [_by(c, end) for c in found if c["start"] < end], running,
@@ -248,8 +249,12 @@ async def _counters(budget: Sessions) -> dict[tuple[str, str], tuple[int | None,
         }
 
 
-async def _open_connections(budget: Sessions, end: datetime) -> list[dict[str, Any]]:
-    """The connection that is not settled yet; asked only while a market is watched."""
+async def _open_connections(
+    budget: Sessions, end: datetime, spans: Sequence[tuple[datetime, datetime]] = ()
+) -> list[dict[str, Any]]:
+    """The connection that is not settled yet; asked only while a market is watched. More
+    credits are reserved for one that is open and watches, a new one begins while nothing is
+    watched: so `spans`, when a market was, tell an extension from a connection."""
     from src.solana.providerbudget.sql import reservations
 
     rv = reservations.c
@@ -258,18 +263,22 @@ async def _open_connections(budget: Sessions, end: datetime) -> list[dict[str, A
             select(rv.created_at, rv.reserved)
             .where(
                 rv.consumer == "DISCOVERY", rv.method == "websocket", rv.settled_at.is_(None),
-                rv.created_at >= end - timedelta(hours=2), rv.created_at < end,
+                rv.created_at >= end - measure.LONGEST, rv.created_at < end,
             )
-            .order_by(rv.created_at.desc())
-            .limit(1)
+            .order_by(rv.created_at)
         )  # fmt: skip
-        return [
-            {
-                "start": utc(r.created_at), "end": end, "outcome": "RUNNING",
-                "reserved": int(r.reserved),
-            }
-            for r in rows
-        ]  # fmt: skip
+        found: dict[str, Any] | None = None
+        newest = None
+        for r in rows:
+            at, newest = utc(r.created_at), utc(r.created_at)
+            if not any(a < at < b for a, b in spans):
+                # An older one that is still open was left behind by a process that died.
+                found = {"start": at, "end": end, "outcome": "RUNNING", "reserved": int(r.reserved)}
+            elif found is not None:
+                found["reserved"] += int(r.reserved)
+                found["extensions"] = found.get("extensions", 0) + 1
+        recent = newest is not None and newest >= end - timedelta(hours=2)
+        return [found] if found is not None and recent else []
 
 
 async def began(store: Sessions) -> datetime | None:

@@ -121,8 +121,9 @@ SOL/USD: aus eigenen Daten nicht ableitbar ({evidence.dollar.dollar_markets} Dol
 Belastbarkeit der Zahlen
 Aus dem gespeicherten Bericht, Datenstand 30.12., 09:22 Uhr.
 Ausführbar heißt: jede Pflichtprüfung bestanden, rechtzeitig gespeichert, Belege vorher da, Einstieg belegt. Explorativ bepreisbar heißt: rechtzeitig gespeichert, Belege vorher da, Ein- und Ausstieg haben einen Kurs. Ob Prüfungen offen oder abgelehnt sind, zählt dabei nicht: Das ist kein Signal, dem jemand hätte folgen können.
+In keiner Gruppe: {method.not_comparable} gespeicherte Signale, die einen nachträglich eingelesenen Trade nutzten, ihren eigenen oder einen älteren.
 Vergleichsgruppe | Signale | davon unabhängig, höchstens | qualifiziert | ausführbar | explorativ bepreisbar
-G0 alle aufgezeichneten oder gefundenen Kandidaten (beide zusammen, teils gemessen, teils simuliert) | {method.groups[0].signals} | {method.groups[0].independent} | {method.groups[0].qualified} | {method.groups[0].executable.yes} ({method.groups[0].executable.unknown} unsicher) | {method.groups[0].exploratory.yes} ({method.groups[0].exploratory.unknown} unsicher)
+G0 alle live empfangenen Kandidaten, gespeichert oder gefunden (beide zusammen, teils gemessen, teils simuliert) | {method.groups[0].signals} | {method.groups[0].independent} | {method.groups[0].qualified} | {method.groups[0].executable.yes} ({method.groups[0].executable.unknown} unsicher) | {method.groups[0].exploratory.yes} ({method.groups[0].exploratory.unknown} unsicher)
 G1 bisherige Erkennung (Betrieb, gemessen) | {method.groups[1].signals} | {method.groups[1].independent} | {method.groups[1].qualified} | {method.groups[1].executable.yes} ({method.groups[1].executable.unknown} unsicher) | {method.groups[1].exploratory.yes} ({method.groups[1].exploratory.unknown} unsicher)
 G2 schnelle Erkennung (schnelle Erkennung, simuliert) | {method.groups[2].signals} | {method.groups[2].independent} | {method.groups[2].qualified} | {method.groups[2].executable.yes} ({method.groups[2].executable.unknown} unsicher) | {method.groups[2].exploratory.yes} ({method.groups[2].exploratory.unknown} unsicher)
 G3 identisch in beiden (Betrieb, gemessen) | {method.groups[3].signals} | {method.groups[3].independent} | {method.groups[3].qualified} | {method.groups[3].executable.yes} ({method.groups[3].executable.unknown} unsicher) | {method.groups[3].exploratory.yes} ({method.groups[3].exploratory.unknown} unsicher)
@@ -252,7 +253,7 @@ Auswertbare Trades je Tag | {simulation.validation.tuning.usable_trades.ratio} |
 Grenzen der Simulation
 Der simulierte Bestand liegt über der gemessenen Zeitabdeckung. Nur die Zielstufen sind um diesen Faktor gekürzt, die Zeilen der Tabelle nicht.
 Gezogen werden aufgezeichnete Beobachtungen, auch mehrfach: ob der Markt so viele gleichwertige weitere hergibt, ist nicht belegt.
-Nachrichten verteilen sich gleichmäßig über eine Beobachtung; Schübe darin sind nicht aufgezeichnet.
+Wann Nachrichten ohne Trade kamen, ist nicht aufgezeichnet: Sie werden gleichmäßig verteilt. Endete eine Beobachtung in Stille, ist angenommen, dass in ihren letzten 150 Sekunden keine kam.
 Simulierte Tage sind Ziehungen aus denselben Beobachtungen, keine Handelstage: ihre Spannen sagen nichts über andere Tage.
 Zeit über das Aufgezeichnete hinaus zählt ohne Trades.
 Zeitabdeckung heißt: eine Verbindung mit mindestens einem Markt. Ein ruhiger Markt zählt mit, in den Marktstunden mit Trades dagegen nicht.

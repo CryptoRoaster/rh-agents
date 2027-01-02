@@ -139,6 +139,10 @@ ROUNDS: Final = 8
 # together are no longer than `ARRIVAL`.
 BETWEEN_SECONDS: Final = 0.2
 PROMPT_SECONDS: Final = 1.0
+# A wait in vain is made of pieces this long, and says nothing if they ended late by more than
+# that in all: then the loop was blocked, and what came in may not have been read.
+SLICE_SECONDS: Final = 0.05
+BLOCKED_SECONDS: Final = 0.1
 EXTEND_MARGIN_BYTES: Final = 16_000  # room for one more usual frame while credits are asked for
 BUDGET_RECHECK_SECONDS: Final = 300.0  # the ledger refused a connection: look again
 IDLE_RECHECK_SECONDS: Final = 60.0  # no market ready to watch
@@ -1056,7 +1060,8 @@ class TradeWatcher:
     async def _receive(self, connection: Any) -> tuple[Any | None, bool]:
         """The next frame, or None after a while; and whether nothing was there to be read when
         it was asked for. How long the wait took does not say so: another task may have
-        blocked the loop, with frames in the socket nobody had looked at yet."""
+        blocked the loop, with frames in the socket nobody had looked at yet. So a wait in
+        vain counts only if the loop was free all along, told by many short waits."""
         if self.proofs is None:
             try:
                 return await asyncio.wait_for(connection.recv(), TICK_SECONDS), False
@@ -1069,9 +1074,16 @@ class TradeWatcher:
             await asyncio.sleep(0)
         empty = not reading.done()
         if empty:
-            await asyncio.wait({reading}, timeout=TICK_SECONDS)
+            loop, late = asyncio.get_running_loop(), 0.0
+            asked = loop.time()
+            until = asked + TICK_SECONDS
+            while not reading.done() and (left := until - asked) > 0:
+                await asyncio.wait({reading}, timeout=min(SLICE_SECONDS, left))
+                woken = loop.time()
+                late += max(0.0, woken - asked - min(SLICE_SECONDS, left))
+                asked = woken
             if not reading.done():
-                return None, True
+                return None, late <= BLOCKED_SECONDS
         self._reading = None
         try:
             return reading.result(), empty
@@ -1112,7 +1124,7 @@ class TradeWatcher:
         if self.proofs is None:
             return
         tick = self.monotonic()
-        if self._pace is not None and not self.clock_leapt:
+        if self._pace is not None:  # each leap anew: what the first one left may lie ahead now
             before, then = self._pace
             if abs((now - before).total_seconds() - (tick - then)) > CLOCK_LEAP_SECONDS:
                 self.clock_leapt = True

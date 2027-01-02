@@ -10,6 +10,7 @@ import asyncio
 import base64
 import contextlib
 import json
+import time
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
@@ -18,7 +19,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.solana.efficiency import load, observation, scenarios
+from src.solana.efficiency import baseline, load, observation, scenarios
 from src.solana.markets import measure
 from src.solana.wallets import discovery as dc
 from src.solana.wallets import operation as op
@@ -936,3 +937,93 @@ async def test_a_log_that_breaks_off_without_saying_so_is_a_loss(db, lines: Any)
     async with db() as session:
         (final,) = await wp.finals(session, [TOKEN])
     assert final.until < at(LOST)
+
+
+@pytest.mark.parametrize("steps", [[(40, -30)], [(38, 2), (40, -32)]])
+async def test_every_leap_of_the_clock_ends_what_lies_ahead_of_it(
+    db,  # noqa: F811
+    steps: list[tuple[int, int]],
+) -> None:
+    """The clock is 30 s ahead and is put right at second 40, once after another leap. The
+    connection breaks at 44: nothing later may be called silent."""
+    await prepare(db)
+    await candidate(db, TOKEN)
+    tick = [0.0]
+
+    class Breaks(Queued):
+        async def recv(self) -> str:
+            if not self.frames and not self.inbox:
+                raise RuntimeError("the connection breaks")
+            return await super().recv()
+
+    frames = [(float(n), BEAT) for n in range(2, 46, 2)]
+    run = watcher(db, FakePort([Breaks(tick, frames)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic = lambda: tick[0]
+    run.clock = lambda: at(tick[0] + 30 + sum(x for s, x in steps if tick[0] >= s))
+    run.proofs = wp.ProofStore(db, tick=lambda: tick[0])
+    await run.session()
+    assert run.status.errors["CLOCK_LEAPT"] == len(steps)
+    async with db() as session:
+        (final,) = await wp.finals(session, [TOKEN])
+    assert final.until <= at(40) and final.until <= final.recorded_at
+
+
+@pytest.mark.parametrize(("blocks", "counts"), [((), True), ((0.3,), False), ((0.1, 0.1), False)])
+async def test_a_second_in_which_the_loop_was_blocked_is_not_silent(
+    db,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    blocks: tuple[float, ...],
+    counts: bool,
+) -> None:
+    """Another task holds the loop, for a time within the wait: its end comes on time."""
+    monkeypatch.setattr(dc, "TICK_SECONDS", 0.6)
+    monkeypatch.setattr(dc, "BLOCKED_SECONDS", 0.1 if blocks else 0.5)  # a slow machine is free
+
+    class Silent:
+        async def recv(self) -> str:
+            await asyncio.Event().wait()
+            return ""
+
+    async def holds() -> None:
+        for seconds in blocks:
+            await asyncio.sleep(0.02)
+            time.sleep(seconds)  # noqa: ASYNC251 - this is the fault
+
+    run = watcher(db, FakePort([]), FakeLedger(allow=1), asyncio.Event())
+    run.proofs = wp.ProofStore(db)
+    other = asyncio.create_task(holds())
+    assert await run._receive(Silent()) == (None, counts)
+    await other
+    await run._read_no_more()
+
+
+async def test_a_running_connection_is_told_with_all_its_credits(
+    tmp_path: Any,
+    wallet_sessions: Any,
+    ledger_db: Any,
+) -> None:
+    """From its first reservation, not from its last extension; and a reservation a dead
+    process left open is neither of the two."""
+    rig = await operation_rig(
+        tmp_path, wallet_sessions, ledger_db,
+        discovery_day_credits=900, discovery_month_credits=900 * 31,
+    )  # fmt: skip
+    gate = op.DiscoveryLedger(controller(rig), smallest=11)
+    assert await gate.reserve_session(41) is not None  # its process died
+    died = rig.clock()
+    rig.clock.move(minutes=10)
+    gate = op.DiscoveryLedger(controller(rig), smallest=11)
+    assert await gate.reserve_session(41) is not None
+    began = rig.clock()
+    rig.clock.move(minutes=20)
+    assert await gate.extend_session(11) is not None
+    rig.clock.move(minutes=10)
+    now, second = rig.clock(), timedelta(seconds=1)
+    earlier = (died + second, began - second)
+    for spans in ([(began + second, now)], [earlier, (began + second, now)]):
+        (own,) = await load._open_connections(rig.budget.sessions, now, spans)
+        assert (own["start"], own["reserved"], own["extensions"]) == (began, 52, 1)
+    seen = load.Observed(began, [], {}, [own], [], None, {})
+    assert baseline.pauses(seen, began, now)["seconds"] == {}
+    # Hours after the last reservation nobody knows whether it still runs.
+    assert not await load._open_connections(rig.budget.sessions, now + timedelta(hours=3), spans)
