@@ -35,11 +35,13 @@ from src.solana.efficiency import (
 )
 from src.solana.efficiency.knowledge import Checks
 from src.solana.hub import efficiency as hub
-from src.solana.signals import timing
+from src.solana.signals import gates, measure, rules, timing
 from src.solana.wallets import dayplan, watchpolicy
 from src.solana.wallets import discovery as dc
 from src.solana.wallets.research.tape import Security
 from src.solana.wallets.watchproof import Proof
+from tests.solana.signal_support import consensus_market, reading, subject
+from tests.solana.signal_support import found as candidate
 from tests.solana.test_efficiency import PRICES, at, link, seen_with, traces
 
 DAY = datetime(2027, 1, 5, tzinfo=UTC)
@@ -391,6 +393,30 @@ def test_candidates_are_counted_once_and_per_market() -> None:
 # ------------------------------------------------------------------- feasibility, pools
 
 
+@pytest.mark.parametrize("strategy", sorted(feasible.NEEDS))
+def test_what_a_strategy_needs_is_what_its_own_checks_ask_for(strategy: str) -> None:
+    s = subject(consensus_market())
+    made = measure.confirmed_consensus(s)[0]
+    c = replace(candidate(s, made, [reading(1)]), strategy=strategy)
+    asked = {g["key"] for g in gates.own(c)}
+    needs = set(feasible.NEEDS[strategy]["sources"])
+    assert ("Wallet-Historie" in needs) == bool(asked & {"history", "positive"})
+    assert ("SOL/USD" in needs) == ("liquidity_usd" in asked)
+    if strategy in rules.WALLET_FREE:
+        assert not any("Wallet" in x for x in needs)
+
+
+def test_a_signal_still_waiting_when_the_last_watch_ends_is_read_all_the_same() -> None:
+    """Whether another market is watched afterwards makes no difference to these three."""
+    own = [
+        signal(m, signal_at=at(3_000), received_at=at(3_001), detected_at=at(3_002)) for m in "abc"
+    ]
+    for more in ([], [("z", 3_010, 3_400)]):
+        seen = observed(*((m, 0, 3_003) for m in "abc"), *more)
+        rows = {r["order"]: r for r in safety.compare(seen, own)["rows"]}
+        assert (rows["ON_DEMAND"]["readings"], rows["ON_DEMAND"]["in_time"]) == (3, 3)
+
+
 def test_what_a_strategy_lacks_is_said_and_none_is_made_up() -> None:
     own = [signal("a", checks={"security": "UNKNOWN", "limits": "UNKNOWN"}),
            signal("b", checks={"security": "PASS", "concentration": "REJECTED"})]  # fmt: skip
@@ -505,6 +531,11 @@ def test_a_new_utc_day_starts_from_nothing_and_never_from_yesterday(key: str) ->
 def simulated() -> dict[str, Any]:
     own = [(at(n * 60), x) for n, x in enumerate(sorted(traces(60), key=lambda x: x.mint[-1]))]
     return report.simulation(own, PRICES, days=2, workers=1)
+
+
+def test_parameters_come_from_the_earlier_half_only(simulated: dict[str, Any]) -> None:
+    assert simulated["tuning"]["until"] == simulated["evaluation"]["from"]
+    assert simulated["chosen"]["active"] is False and simulated["validation"] is None
 
 
 def test_the_table_has_every_scenario_with_its_class(simulated: dict[str, Any]) -> None:

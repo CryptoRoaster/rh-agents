@@ -132,11 +132,12 @@ CLOCK_LEAP_SECONDS: Final = 1.0  # more than this between two frames is no adjus
 # for the largest frame allowed. A frame read within `PROMPT` of that is as good as new:
 # `watchproof.ARRIVAL` covers it.
 ROUNDS: Final = 8
-# Who read nothing for longer than this may have filled every buffer on the way: the rest then
-# waits at the sender, and comes only after the socket was found empty. It ends with a whole
-# `TICK` without a frame. What a shorter pause leaves behind is younger than `ARRIVAL`: the
-# pause and the time a trade needs until it is here (at most 1.8 s so far) together stay below it.
-STALLED_SECONDS: Final = 1.0
+# An empty socket alone does not say that all was read: after a pause, however short, the rest
+# may still wait at the sender. Only a whole `TICK` without a frame says so, if the next wait
+# follows at once: after other work in between, half a large frame may lie there and look like
+# nothing. `BETWEEN`, `PROMPT` and the time a trade needs until it is here (at most 1.8 s so far)
+# together are no longer than `ARRIVAL`.
+BETWEEN_SECONDS: Final = 0.2
 PROMPT_SECONDS: Final = 1.0
 EXTEND_MARGIN_BYTES: Final = 16_000  # room for one more usual frame while credits are asked for
 BUDGET_RECHECK_SECONDS: Final = 300.0  # the ledger refused a connection: look again
@@ -957,7 +958,8 @@ class TradeWatcher:
         # `monotonic`, and how far the frames read since then may speak.
         self._drained: tuple[datetime, float] | None = None
         self._reading: asyncio.Task[Any] | None = None  # only with proofs
-        self._silent = False  # the last wait found nothing there and brought nothing
+        # When the last wait began, if it found nothing there and brought nothing.
+        self._silent: float | None = None
         self.proven_at: datetime | None = None
         self._came: datetime | None = None  # the frame being read came after this, for proofs
         self.byte_limit = session_bytes
@@ -1088,11 +1090,11 @@ class TradeWatcher:
         """A frame is stamped when it is read. One that was there at once may have waited in
         the queue while this loop did something else, and others may wait behind it: all that
         is known is that it came after nothing was last found to be there. That was when the
-        wait began, not when it ended. After a long pause that takes a wait in vain before."""
+        wait began, not when it ended, and it takes a whole wait in vain before."""
         tick, silent = self.monotonic(), self._silent
-        self._silent = empty and not frame
+        self._silent = asked if empty and not frame else None
         if self._drained is None or (
-            empty and (silent or asked - self._drained[1] <= STALLED_SECONDS)
+            empty and silent is not None and asked - silent <= TICK_SECONDS + BETWEEN_SECONDS
         ):
             self._drained = (now - timedelta(seconds=tick - asked), asked)
         if frame:
@@ -1337,7 +1339,7 @@ class TradeWatcher:
         further: list[Any] = []
         self.messages = 0
         self.last_frame_at = self.proven_at = self._came = self._drained = None
-        self._silent = False
+        self._silent = None
         outcome = "ENDED"
         connection: WsConnectionLike | None = None
         try:

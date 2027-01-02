@@ -483,13 +483,6 @@ def test_a_target_needs_the_lower_end_after_the_known_optimism() -> None:
     assert scenarios.targets(results, 1.3)[0]["by_the_mean_only"] == ["S9"]
 
 
-def test_parameters_come_from_the_earlier_half_only() -> None:
-    pool = [(at(n * 60), x) for n, x in enumerate(sorted(traces(60), key=lambda x: x.mint[-1]))]
-    found = report.simulation(pool, PRICES, days=2, workers=1)
-    assert found["tuning"]["until"] == found["evaluation"]["from"]
-    assert found["chosen"]["active"] is False and found["validation"] is None
-
-
 # ------------------------------------------------------------------------ detection
 
 

@@ -1305,3 +1305,55 @@ async def test_a_clock_set_back_while_no_run_lived_leaves_a_named_time(
         stamp = datetime.fromtimestamp(float(key.removeprefix("reading-")), UTC)
         assert key in noted or left <= stamp < until
     assert utc(own.from_mark) == until and len(await rows(rig, q.runs)) == 2
+
+
+async def test_a_row_committed_after_the_last_look_lies_in_the_time_left_out(rig: Rig) -> None:  # noqa: F811
+    """A newer row was there before it and moved the mark past its stamp."""
+    first = rig.run()
+    await first.start()
+    rig.now += timedelta(minutes=5)
+    stamp = rig.now
+    rig.now += timedelta(milliseconds=500)
+    await reading(rig, rig.now)
+    await work(first)
+    await first.finish("STOPPED", "ASKED")
+    late = await reading(rig, stamp)
+    rig.now += timedelta(minutes=30)
+    second = rig.run()
+    await second.start()
+    await work(second)
+    assert not [x for x in await rows(rig, q.events) if late in str(x.event)]
+    own = next(r for r in await rows(rig, q.runs) if r.run_id == second.run_id)
+    left, until = (datetime.fromisoformat(x) for x in own.status["skipped"])
+    assert left <= stamp < until
+
+
+@pytest.mark.parametrize(("back", "ended"), [(0, None), (25, None), (600, "CLOCK_SET_BACK")])
+async def test_what_came_after_the_last_look_is_open_by_the_clock_of_the_source(
+    rig: Rig,  # noqa: F811
+    back: int,
+    ended: str | None,
+) -> None:
+    """The clock was set back in the run. A row written after its end is stamped by that one."""
+    steady = Steady()
+    run = rig.run(tick=steady, hours=1.0 if ended is None else 6.0)
+    await run.start()
+    await rig.arrive(rig.now)
+    await work(run)
+
+    async def on(seconds: int) -> str | None:
+        for _ in range(0, seconds, 20):
+            lives(rig, steady, 20)
+            assert run.detector is not None
+            await run.detector.expire()
+            if (said := await work(run)) is not None:
+                return said
+        return None
+
+    assert await on(1_800 if ended is None else 3_800) is None
+    rig.now -= timedelta(seconds=back)
+    assert await on(1_800) == (None if ended is None else f"GUARD:{ended}")
+    await run.finish("FINISHED" if ended is None else "ENDED_BY_GUARD", ended)
+    await reading(rig, rig.now - timedelta(seconds=100) if ended is None else rig.now)
+    told = (await shadow.evaluate(rig.store, rig.source, None, run.run_id, 1))["events"]
+    assert (told["lost"], told["open_at_the_end"], told["complete"]) == (0, 1, None)

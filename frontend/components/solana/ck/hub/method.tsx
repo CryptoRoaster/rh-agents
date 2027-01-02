@@ -186,7 +186,7 @@ function SinceService({ data }: { data: MethodReport["since_service"] }) {
 function Lookahead({ data }: { data: MethodReport["lookahead"] }) {
   const kinds = Object.keys(data.kinds);
   return (
-    <Block title="Belege, die erst nach der Entscheidung entstanden">
+    <Block title="Belege, die erst nach dem angegebenen Zeitpunkt entstanden">
       <p>
         <EvidenceClass state={data.state} /> {num(data.signals)} Signale
         geprüft. Nachgespielt ohne die späteren Belege ändern sich{" "}

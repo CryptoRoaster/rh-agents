@@ -52,6 +52,7 @@ from tests.solana.test_efficiency import (
     traces,
 )
 from tests.solana.test_efficiency_evidence import chain, market, proof
+from tests.solana.test_efficiency_evidence import observed as seen_of
 from tests.solana.test_evaluation_method import fast, running
 from tests.solana.test_intelligence_hub import put
 from tests.solana.test_market_review import source_row
@@ -738,6 +739,44 @@ def test_every_figure_of_a_procedure_is_the_one_it_is_named_after(tmp_path: Path
     for side, own in whole["obstacles"].items():
         assert method["obstacles"][side]["rows"] == own["rows"]
     assert method["holdout"]["explored"] == whole["holdout"]["explored"] is not None
+
+
+def test_what_a_report_says_is_passed_on_and_what_it_lacks_is_unknown(tmp_path: Path) -> None:
+    whole, place = json.loads(DATA.read_text()), tmp_path / "report.json"
+    whole["baseline"]["24"]["parallel"] = {"here": 1}
+    since = whole["cohorts"]["latency_since_service"]["rows"]
+    since[0].pop("in_time_running_open")
+    since[1]["in_time_running_open"] = 7_001
+    whole["detection"]["stages"].pop("before_the_service", None)
+    place.write_text(json.dumps(whole))
+    environ = {hub.REPORT_ENV: str(place)}
+    for name in ("optimism", "validation", "limits", "status"):
+        assert hub._read(environ)[name] == whole["simulation"][name] is not None
+    shown = hub._evidence(environ)
+    assert shown["day"]["parallel"] == {"here": 1}
+    assert shown["reach"]["operated"] == whole["timing"]["operated_signals"]
+    assert shown["dollar"] == whole["dollar_reference"]
+    assert (
+        shown["stages"]["operated"]["before_the_service"] == (whole["stages"]["before_the_service"])
+    )
+    assert shown["stages"]["fast"]["before_the_service"] is None
+    rows = hub._method(environ)["since_service"]["rows"]
+    assert [r["in_time_running_open"] for r in rows[:2]] == [None, 7_001]
+
+
+async def test_what_is_observed_is_of_the_window_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = seen_of(("a", 0, 100), ("b", 50, 300), ("c", 250, 500), ("d", 700, 900))
+
+    async def given_(*_: Any) -> Any:
+        return seen
+
+    monkeypatch.setattr(hub.load, "observed", given_)
+    monkeypatch.setattr(hub, "given", lambda x: x)
+    told = await hub._observed(None, at(200), at(600))
+    assert sum(x["watches"] for x in told["ends"].values()) == 2
+    assert told["parallel"] == observation.parallel(seen.spans, at(200), at(600)) != {}
+    with pytest.raises(hub.NotAvailable, match="NO_RECORDING"):
+        await hub._observed(None, at(-500), seen.since)
 
 
 def test_a_report_of_any_size_is_not_read(tmp_path: Path) -> None:

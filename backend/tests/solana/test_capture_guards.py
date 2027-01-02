@@ -600,10 +600,15 @@ async def test_a_wait_in_a_blocked_loop_shows_no_empty_queue(db) -> None:  # noq
     assert found and max(p.until for p in found) <= at(21) - wp.ARRIVAL
 
 
-@pytest.mark.parametrize("busy", [0.0, 6.0])
-async def test_a_frame_still_in_the_socket_is_no_empty_queue(db, busy: float) -> None:  # noqa: F811
+@pytest.mark.parametrize(("busy", "rounds"), [(0.0, 2), (6.0, 2), (0.05, dc.ROUNDS + 2)])
+async def test_a_frame_still_in_the_socket_is_no_empty_queue(
+    db,  # noqa: F811
+    busy: float,
+    rounds: int,
+) -> None:
     """The reader comes back from other work at 26. A frame of 20.5 and a trade of 21 were not
-    looked at yet, and the loop is blocked once more before they are: the wait says nothing."""
+    looked at yet, and the loop is blocked once more before they are: the wait says nothing.
+    Nor does it if half the frame is still at the sender, whatever was silent before the work."""
     await prepare(db)
     await candidate(db, TOKEN)
     clock = [0.0]
@@ -616,7 +621,7 @@ async def test_a_frame_still_in_the_socket_is_no_empty_queue(db, busy: float) ->
                 if self.clock[0] < 26:
                     self.clock[0] = 26.0  # other work, before this wait began
                     raise TimeoutError
-                for _ in range(2):
+                for _ in range(rounds):
                     await asyncio.sleep(0)
                 self.clock[0] += busy
                 return json.dumps(self.frames.pop(0)[1])
@@ -750,6 +755,43 @@ async def test_a_short_stall_and_a_slow_trade_together_prove_no_silence(
         found = [*await wp.running(session, [TOKEN]), *await wp.finals(session, [TOKEN])]
         assert not (await session.execute(select(t.trades))).all()
     assert found and max(p.until for p in found) < at(18.5)
+
+
+@pytest.mark.parametrize("trickle", [False, True])
+@pytest.mark.parametrize("stall", [0.3, 0.5, 0.95])
+async def test_pauses_that_follow_each_other_prove_no_silence_either(
+    db,  # noqa: F811
+    stall: float,
+    trickle: bool,
+) -> None:
+    """A short pause fills the buffers. What the sender held back follows after a second one, or
+    frame by frame with an empty socket each time. The trade behind it was made at 18.3."""
+    await prepare(db)
+    await candidate(db, TOKEN)
+    clock, end = [0.0], 20 + stall
+    large = {"jsonrpc": "2.0", "id": 9_999, "result": "x" * 60_000}
+    frames = [*((float(n), BEAT) for n in range(2, 21, 2)), (20.05, BEAT), (20.1, BEAT)]
+    late = [end + n / 10 for n in range(1, 31)] if trickle else [end + 0.05]
+    frames += [(x, BEAT) for x in late]
+    frames += [(late[-1] + 0.01, large), (late[-1] + 0.02, traded(1))]
+    run = watcher(db, FakePort([Queued(clock, frames)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic, run.clock = (lambda: clock[0]), (lambda: at(clock[0]))
+    run.proofs, run.session_bytes = wp.ProofStore(db, tick=lambda: clock[0]), 50_000
+    real, pauses = run._on_answer, [] if trickle else [0.9]
+
+    def busy(message: Any) -> None:
+        real(message)
+        if 20 < clock[0] < end:
+            clock[0] = end
+        elif clock[0] > end and pauses:
+            clock[0] += pauses.pop()
+
+    run._on_answer = busy  # type: ignore[method-assign]
+    assert await run.session() == "SESSION_BYTES"
+    async with db() as session:
+        found = [*await wp.running(session, [TOKEN]), *await wp.finals(session, [TOKEN])]
+        assert not (await session.execute(select(t.trades))).all()
+    assert found and max(p.until for p in found) < at(18.3)
 
 
 def unusable(kind: str) -> Any:

@@ -52,19 +52,19 @@ qualifiziert | {evidence.day.candidates.rows.qualified.signals} | {evidence.day.
 Fünf Minuten vor dem Signal
 {evidence.windows.markets.300} von {evidence.windows.markets_seen} beobachteten Märkten hatten irgendwann ein volles Fenster. Für ein Signal zählt nur das Fenster direkt davor, und nur, wenn es bei der Entscheidung schon belegt war.
 Betrieb gemessen
-Strategie | Signale | Fenster voll | davon rechtzeitig belegt | häufigste Ursache sonst
+Strategie | Signale | Fenster voll | davon zur Entscheidung belegt | häufigste Ursache sonst
 A Wallet-Nachahmung | {evidence.windows.operated.strategies.A.signals} | {evidence.windows.operated.strategies.A.lengths.300.before_the_signal} | {evidence.windows.operated.strategies.A.lengths.300.PROVABLE_AT_DECISION} | Vollständigkeit unbekannt ({evidence.windows.operated.strategies.A.lengths.300.UNKNOWN})
 B Wallet-Konsens | {evidence.windows.operated.strategies.B.signals} | {evidence.windows.operated.strategies.B.lengths.300.before_the_signal} | {evidence.windows.operated.strategies.B.lengths.300.PROVABLE_AT_DECISION} | Vollständigkeit unbekannt ({evidence.windows.operated.strategies.B.lengths.300.UNKNOWN})
 C Marktmuster | {evidence.windows.operated.strategies.C.signals} | {evidence.windows.operated.strategies.C.lengths.300.before_the_signal} | {evidence.windows.operated.strategies.C.lengths.300.PROVABLE_AT_DECISION} | Vollständigkeit unbekannt ({evidence.windows.operated.strategies.C.lengths.300.UNKNOWN})
 D Bestätigter Konsens | {evidence.windows.operated.strategies.D.signals} | {evidence.windows.operated.strategies.D.lengths.300.before_the_signal} | {evidence.windows.operated.strategies.D.lengths.300.PROVABLE_AT_DECISION} | Vollständigkeit unbekannt ({evidence.windows.operated.strategies.D.lengths.300.UNKNOWN})
 Schnelle Erkennung nachgespielt
-Strategie | Signale | Fenster voll | davon rechtzeitig belegt | häufigste Ursache sonst
+Strategie | Signale | Fenster voll | davon zur Entscheidung belegt | häufigste Ursache sonst
 A Wallet-Nachahmung | {evidence.windows.fast.strategies.A.signals} | {evidence.windows.fast.strategies.A.lengths.300.before_the_signal} | {evidence.windows.fast.strategies.A.lengths.300.PROVABLE_AT_DECISION} | Vollständigkeit unbekannt ({evidence.windows.fast.strategies.A.lengths.300.UNKNOWN})
 B Wallet-Konsens | {evidence.windows.fast.strategies.B.signals} | {evidence.windows.fast.strategies.B.lengths.300.before_the_signal} | {evidence.windows.fast.strategies.B.lengths.300.PROVABLE_AT_DECISION} | Vollständigkeit unbekannt ({evidence.windows.fast.strategies.B.lengths.300.UNKNOWN})
 C Marktmuster | {evidence.windows.fast.strategies.C.signals} | {evidence.windows.fast.strategies.C.lengths.300.before_the_signal} | {evidence.windows.fast.strategies.C.lengths.300.PROVABLE_AT_DECISION} | Vollständigkeit unbekannt ({evidence.windows.fast.strategies.C.lengths.300.UNKNOWN})
 D Bestätigter Konsens | {evidence.windows.fast.strategies.D.signals} | {evidence.windows.fast.strategies.D.lengths.300.before_the_signal} | {evidence.windows.fast.strategies.D.lengths.300.PROVABLE_AT_DECISION} | Vollständigkeit unbekannt ({evidence.windows.fast.strategies.D.lengths.300.UNKNOWN})
 dazu laufende Nachweise simuliert
-Strategie | Signale | Fenster voll | davon rechtzeitig belegt | häufigste Ursache sonst
+Strategie | Signale | Fenster voll | davon zur Entscheidung belegt | häufigste Ursache sonst
 A Wallet-Nachahmung | {evidence.windows.fast_with_running_proofs.strategies.A.signals} | {evidence.windows.fast_with_running_proofs.strategies.A.lengths.300.before_the_signal} | {evidence.windows.fast_with_running_proofs.strategies.A.lengths.300.PROVABLE_AT_DECISION} | Vollständigkeit unbekannt ({evidence.windows.fast_with_running_proofs.strategies.A.lengths.300.UNKNOWN})
 B Wallet-Konsens | {evidence.windows.fast_with_running_proofs.strategies.B.signals} | {evidence.windows.fast_with_running_proofs.strategies.B.lengths.300.before_the_signal} | {evidence.windows.fast_with_running_proofs.strategies.B.lengths.300.PROVABLE_AT_DECISION} | Vollständigkeit unbekannt ({evidence.windows.fast_with_running_proofs.strategies.B.lengths.300.UNKNOWN})
 C Marktmuster | {evidence.windows.fast_with_running_proofs.strategies.C.signals} | {evidence.windows.fast_with_running_proofs.strategies.C.lengths.300.before_the_signal} | {evidence.windows.fast_with_running_proofs.strategies.C.lengths.300.PROVABLE_AT_DECISION} | Vollständigkeit unbekannt ({evidence.windows.fast_with_running_proofs.strategies.C.lengths.300.UNKNOWN})
@@ -140,7 +140,7 @@ A Wallet-Nachahmung | {method.since_service.rows[A].signals} | {method.since_ser
 B Wallet-Konsens | {method.since_service.rows[B].signals} | {method.since_service.rows[B].in_time_running}, {method.since_service.rows[B].in_time_running_open} unsicher | {method.since_service.rows[B].in_time_fast}
 C Marktmuster | {method.since_service.rows[C].signals} | {method.since_service.rows[C].in_time_running}, {method.since_service.rows[C].in_time_running_open} unsicher | {method.since_service.rows[C].in_time_fast}
 D Bestätigter Konsens | {method.since_service.rows[D].signals} | {method.since_service.rows[D].in_time_running}, {method.since_service.rows[D].in_time_running_open} unsicher | {method.since_service.rows[D].in_time_fast}
-Belege, die erst nach der Entscheidung entstanden
+Belege, die erst nach dem angegebenen Zeitpunkt entstanden
 gemessen {method.lookahead.signals} Signale geprüft. Nachgespielt ohne die späteren Belege ändern sich {method.lookahead.verdict_changed} Urteile und bei {method.lookahead.checks_changed} Signalen einzelne Prüfungen; bei {method.lookahead.trigger_gone} Signalen fehlt dann der Auslöser (bei {method.lookahead.trigger_gone_at_both} davon auch zu Beginn des Laufs). {method.lookahead.verdict_not_comparable} Urteile sind nicht vergleichbar, weil eine ihrer Quellen nicht nachgespielt wird.
 Einordnung des stärksten Befunds | Signale
 der Beleg entstand nachweislich nach dem angegebenen Zeitpunkt | {method.lookahead.strongest.CONFIRMED}

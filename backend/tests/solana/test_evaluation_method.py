@@ -722,6 +722,8 @@ def test_a_trade_in_the_second_of_a_price_leaves_the_pair_out(end: str) -> None:
         whole = study.compare({"OPERATED": [side], "FAST": []}, lambda _: market.evidence, now)
         full = [x for x in whole["full_samples"] if (x["basis"], x["delay"]) == ("OPERATED", 30)]
         assert sum(x["signals"] for x in full) == cases
+        # Who entered is counted all the same: an open exit is not silently gone.
+        assert sum(x["exit_order_open"] for x in full) == int(end == "exit" and not cases)
         look = sensitivity.Look("x", "D", 0, True)
         (own,) = sensitivity.summary(
             [look, replace(look, waited=True)], [], {"x": replace(side, key="x")},
@@ -995,7 +997,8 @@ def test_the_document_says_what_its_data_says() -> None:
     exits = _table(text, "| Entry in time at a proven price |")
     assert exits == {
         key: [
-            str(r["signals"]), str(r["unresolved"]),
+            str(r["signals"] + r["exit_order_open"]), str(r["exit_order_open"]),
+            str(r["unresolved"]),
             f"{100 * r['mean']:.1f} %", f"{100 * r['mean_unresolved_lost']:.1f} %",
         ]
         for key, r in alone.items()

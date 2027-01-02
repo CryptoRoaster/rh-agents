@@ -1026,7 +1026,7 @@ describe("Effizienz", () => {
     const box = await open();
     const look = (
       await within(box).findByText(
-        "Belege, die erst nach der Entscheidung entstanden",
+        "Belege, die erst nach dem angegebenen Zeitpunkt entstanden",
       )
     ).closest("details")!;
     expect(look.textContent).toContain("ändern sich 0 Urteile");

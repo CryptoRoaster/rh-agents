@@ -351,6 +351,8 @@ def compare(
     FAST); BLOCK uses the operated ones with the existing base moment."""
     kept: dict[tuple[str, str, int], dict[str, stats.Position]] = {}
     entered_: dict[tuple[str, str, int], dict[str, Priced]] = defaultdict(dict)
+    # Entered as well, and left out of every mean: a trade in the second of the exit.
+    exits_open: Counter[tuple[str, str, int]] = Counter()
     reasons: dict[str, dict[str, Counter[str]]] = defaultdict(lambda: defaultdict(Counter))
     qualities: dict[str, dict[str, Counter[str]]] = defaultdict(lambda: defaultdict(Counter))
     classes: dict[str, dict[str, Any]] = defaultdict(dict)
@@ -392,8 +394,11 @@ def compare(
                     # A trade in the second of the entry leaves the price open: no sample.
                     if found.order_open:
                         continue
-                    if allowed and entered and not found.exit_open:
-                        entered_[basis, strategy, delay][s.key] = found
+                    if allowed and entered:
+                        if found.exit_open:
+                            exits_open[basis, strategy, delay] += 1
+                        else:
+                            entered_[basis, strategy, delay][s.key] = found
                     if found.certain and found.position is not None and allowed:
                         kept.setdefault((basis, strategy, delay), {})[s.key] = found.position
             if basis != "BLOCK":
@@ -411,10 +416,11 @@ def compare(
                 "basis": b,
                 "strategy": s,
                 "delay": d,
-                "signals": len(by),
+                "signals": len(by := entered_.get((b, s, d), {})),
+                "exit_order_open": exits_open[b, s, d],
                 **whole(by, f"{b}:{s}:{d}:full"),
             }
-            for (b, s, d), by in sorted(entered_.items())
+            for b, s, d in sorted(entered_.keys() | exits_open.keys())
         ],
         "delays": _delays(kept),
         "same_cases": _same(kept),

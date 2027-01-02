@@ -690,11 +690,13 @@ class Run:
             if before is not None and mark < now - LOOK_BACK:
                 # To catch up with days would end this run before it is at the present. The
                 # mark also stands still while nothing is written: only what came after the
-                # last look was left out.
+                # last look was left out. A row may be committed after its stamp, so neither
+                # the mark nor the look speaks for the time just before it.
                 looked, until = before.status.get("looked_until"), now - LOOK_BACK
                 left = mark if looked is None or behind is not None else max(
-                    mark, datetime.fromisoformat(looked) - back - detect.OVERLAP
+                    mark, datetime.fromisoformat(looked) - back
                 )  # fmt: skip
+                left -= detect.OVERLAP
                 self.skipped, mark = (left, until) if left < until else None, until
             await session.execute(
                 insert(q.runs).values(
@@ -1085,11 +1087,13 @@ async def evaluate(
                 judged[str(x.key)] = x
     # A row may be committed after its stamp and still be found by the overlap of a later
     # look. So what is stamped so shortly before the last look is not lost but open, and no
-    # later run changes that.
+    # later run changes that. The source stamps by the clock on the wall: one that was set back
+    # lies behind the moments of the run.
     looked = run.status.get("looked_until")
-    judged_until = (
-        begun if looked is None else min(until, datetime.fromisoformat(looked) - detect.OVERLAP)
-    )
+    back = timedelta(seconds=float(run.status.get("clock_set_back_seconds") or 0))
+    judged_until = begun if looked is None else min(
+        until, datetime.fromisoformat(looked) - back - detect.OVERLAP
+    )  # fmt: skip
     names = {(x.mint, x.event) for x in noted}
     # A look goes through the whole market, so also through what was imported long after it
     # happened. No signal of that could be in time, and its latency says nothing.

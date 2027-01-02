@@ -136,9 +136,10 @@ with equal stamps have no provable order; equal counts as not yet there.
 read after a pause of our own may have waited, with others behind it: then only up to 3 s before the
 moment when nothing was last found to be there. That is the beginning of a wait for a frame after which
 the process had read its socket and still had none. How long the wait took says nothing: another task
-may have blocked the process, with frames in the socket nobody had looked at. After more than 1 s
-without such a moment the rest may still wait at the sender, and only a whole second without a frame
-counts again. On a busy connection that can take until its end; the proofs stand still until then.
+may have blocked the process, with frames in the socket nobody had looked at. And an empty socket
+alone is not enough: after any pause the rest may still wait at the sender. So that moment counts only
+right after a whole second without a frame. On a connection with a frame in every second the proofs
+stand still.
 Nothing is proven before the subscription is confirmed, by the clock alone, or over a gap. It ends
 for good, also 3 s earlier, at the first thing received that was lost: a trade that could not be
 decoded, a log the node cut off, a message that was no JSON or said nothing usable. What cannot be
@@ -310,15 +311,16 @@ are no evidence of a gain. **Speed makes signals checkable in time; it does not 
 profitable.** No delay and no threshold was chosen by these figures.
 
 **These means leave out who could not get out.** An entry in time whose exit has no proven price may be
-a stake that was lost. Each side for itself, and what the mean would be if it was:
+a stake that was lost. Each side for itself, and what the mean would be if it was. Entries with another
+trade in the second of their exit are in neither mean: which of the two came first is not known.
 
-| Entry in time at a proven price | Entries | Without a proven exit | Mean | Mean if those stakes are lost |
-| --- | --- | --- | --- | --- |
-| D running | 26 | 1 | -4.8 % | -8.5 % |
-| A fast | 87 | 7 | -8.0 % | -15.4 % |
-| B fast | 82 | 7 | -9.6 % | -17.3 % |
-| C fast | 33 | 2 | -11.4 % | -16.7 % |
-| D fast | 84 | 7 | -11.1 % | -18.5 % |
+| Entry in time at a proven price | Entries | Order at the exit open | Without a proven exit | Mean | Mean if those stakes are lost |
+| --- | --- | --- | --- | --- | --- |
+| D running | 26 | 0 | 1 | -4.8 % | -8.5 % |
+| A fast | 92 | 5 | 7 | -8.0 % | -15.4 % |
+| B fast | 87 | 5 | 7 | -9.6 % | -17.3 % |
+| C fast | 34 | 1 | 2 | -11.4 % | -16.7 % |
+| D fast | 89 | 5 | 7 | -11.1 % | -18.5 % |
 
 ## What stands in the way
 
@@ -584,7 +586,7 @@ trades over 5 markets. The recorded P50 is 5 trades a minute, the P95 66.
 
 Memory 83 to 103 MB. After a kill 0 of 500 events were lost, none was stored twice, caught up in
 1.5 s. One signal with its decision takes 6 to 6.6 KB, one event about 0.5 KB: 46 to 57 MB for
-100,000 trades. On the recorded trades one market takes 29.2 ms on average and 222.7 ms at most, on a
+100,000 trades. On the recorded trades one market takes 25.9 ms on average and 199.7 ms at most, on a
 machine that was busy. These
 are no figures of a live run.
 
@@ -788,7 +790,7 @@ The review of the whole state at `05732dc` found these:
 | --- | --- |
 | The 22 cases with a result on both sides were called those "both sides could have entered in time". Those are 64; the 22 also have a proven price for entry and exit. Entries without a proven exit were left out of the means without a word | both are said, and what the means would be if those stakes were lost |
 | A clock set back while the first markets of a connection were subscribed was not noticed, and a proof could reach past the present, only with proofs on | the clock is watched from before the first subscription |
-| A pause of up to 2 s and a slow trade together could be longer than the 3 s a proof keeps away, only with proofs on | a pause of more than 1 s counts as a stall |
+| A pause of up to 2 s and a slow trade together could be longer than the 3 s a proof keeps away, only with proofs on | only a whole second without a frame ends a pause, however short |
 | An extended connection whose extension was never settled counted as one of 2,000,000 bytes. None has run so far | its own outcome says that it was extended |
 | A shadow run kept counting an outage that was over when its last open signal was closed another way; one short fault later could end the run | over when nothing is left to end |
 | A row written while the last look of a shadow run was being answered counted as lost | open: the look counts from its beginning |
@@ -796,6 +798,19 @@ The review of the whole state at `05732dc` found these:
 | The page called the receipt of the last trade a check used the receipt of the signal | called what it is |
 | 1,171 signals were said to be missing from the table of the steps, and 1,277 are | both groups are named |
 | The median of the storing was given as a span between two different sets of signals and could run backwards | both of the same signals |
+
+The review of the whole state at `0b61e94` found these:
+
+| What was wrong | Now |
+| --- | --- |
+| 16 entries in time with another trade in the second of their exit were missing from the table of those who could not get out, without a word | counted, with a column of their own |
+| Two pauses of less than a second and a slow trade together were longer than the 3 s, only with proofs on; so was a large frame of which half had come | no length of a pause is allowed for any more: a whole second without a frame, and the next wait right after it |
+| The page called evidence stamped after the stated moment "after the decision", though all of it was there when the run began | called after the stated moment |
+| The page called a window "proven in time" when it was proven by the decision, also by one after the validity had ended | called proven by the decision |
+| A row written after the last look of a shadow run whose clock had been set back counted as lost, and a finished evaluation changed | open: what was set back is taken off the last look |
+| The time a start names as left out began at the last mark, and a row stamped just before it and committed later lay outside | it begins 2 minutes earlier |
+| The simulated orders of safety readings stopped with the last watch, and signals still waiting then were not read. No figure changed by it | they go on until the last signal is read or over |
+| The list of what each strategy needs, in the data beside this document, asked for the history of wallets for C, which never looks at it, and not for A and D, which do | as the checks ask; a test ties the two |
 
 **Known and left as it is.** These faults are in the capture that runs today and were there before
 this work. Changing it needs an approval of its own:

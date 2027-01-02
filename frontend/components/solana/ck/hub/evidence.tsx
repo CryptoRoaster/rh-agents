@@ -218,7 +218,7 @@ function Windows({ data }: { data: EvidenceReport["windows"] }) {
               "Strategie",
               "Signale",
               "Fenster voll",
-              "davon rechtzeitig belegt",
+              "davon zur Entscheidung belegt",
               "häufigste Ursache sonst",
             ]}
             rows={Object.entries(set.strategies).map(([id, own]) => {

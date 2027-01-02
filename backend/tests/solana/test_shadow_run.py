@@ -1040,14 +1040,14 @@ async def test_after_a_long_pause_it_begins_at_the_present_and_says_what_it_left
     await first.start()
     await work(first)
     await first.finish("STOPPED", "ASKED")
-    left = first.detector.mark if first.detector else None
+    left = datetime.fromisoformat(first.status()["looked_until"])
     rig.now += timedelta(days=21)
     second = rig.run()
     detector = await second.start()
     assert detector.mark == second.began - shadow.LOOK_BACK  # type: ignore[operator]
     assert shadow.LOOK_BACK >= timedelta(minutes=15) + detect.OVERLAP
     skipped = second.status()["skipped"]
-    assert [datetime.fromisoformat(x) for x in skipped] == [left, detector.mark]
+    assert [datetime.fromisoformat(x) for x in skipped] == [left - detect.OVERLAP, detector.mark]
     await work(second)
     await second.finish("STOPPED", "ASKED")
     third = rig.run()

@@ -15,13 +15,13 @@ from src.solana.signals import rules
 from src.solana.wallets import discovery as dc
 
 NEEDS: Final[dict[str, dict[str, Any]]] = {
-    "A": {"sources": ["Trades", "Reservekette", "Sicherheitslesung"], "window": 300},
+    "A": {"sources": ["Trades", "Reservekette", "Sicherheitslesung", "Wallet-Historie"],
+          "window": 300},
     "B": {"sources": ["Trades", "Reservekette", "Sicherheitslesung", "Wallet-Gruppen"],
           "window": 300},
-    "C": {"sources": ["Trades", "Reservekette", "Sicherheitslesung", "Wallet-Historie"],
-          "window": 300},
+    "C": {"sources": ["Trades", "Reservekette", "Sicherheitslesung"], "window": 300},
     "D": {"sources": ["Poolzustände", "Trades mit Wallets", "SOL/USD", "Wallet-Gruppen",
-                      "Sicherheitslesung"], "window": 86_400},
+                      "Wallet-Historie", "Sicherheitslesung"], "window": 86_400},
     "E": {"sources": ["Poolzustände", "Trades mit Wallets", "SOL/USD", "Wallet-Gruppen",
                       "Sicherheitslesung"], "window": 86_400},
 }  # fmt: skip

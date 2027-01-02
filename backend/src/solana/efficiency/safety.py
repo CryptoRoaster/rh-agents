@@ -92,7 +92,7 @@ def order(name: str, seen: Observed, signals: Sequence[Signal]) -> _Run:
     now, place, asked = watches[0].watched.start, 0, 0
     live: list[Any] = []
     open_: list[Signal] = []
-    while place < len(watches) or live or asked < len(pending):
+    while place < len(watches) or live or open_ or asked < len(pending):
         while place < len(watches) and watches[place].watched.start <= now:
             live.append(watches[place])
             place += 1
