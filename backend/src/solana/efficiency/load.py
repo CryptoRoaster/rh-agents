@@ -351,9 +351,9 @@ def with_running(
     seen: Observed, markets: Mapping[str, windows.Market]
 ) -> dict[str, windows.Market]:
     """The same markets as if every watch had recorded its running proofs: one at each
-    received trade, up to `ARRIVAL` before it and there after a flush. Other frames also
-    prove; when they came was not recorded, so this is the least it would have been.
-    SIMULATED."""
+    received trade, up to `ARRIVAL` before it and there after a flush. An assumption with an
+    error to both sides: other frames prove as well, and on a connection with a frame in
+    every second a trade proves nothing. When those came was not recorded. SIMULATED."""
     late = timedelta(seconds=dc.FLUSH_SECONDS)
     more: dict[str, list[watchproof.Proof]] = defaultdict(list)
     for watch in seen.watches:

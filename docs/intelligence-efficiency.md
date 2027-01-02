@@ -95,7 +95,7 @@ stored report; without it the hub says that there is none.
 | Complete | every check answered; `refused` is a valid answer |
 | In time | decided and stored within the validity (A to C 120 s, D 600 s, E 900 s), by proof |
 | Uncertain | the end of the validity lies within the bounds of the storing. Counted on its own, never as in time |
-| Executable | in time, evidence there before the decision, a valid safety reading, every check passed, a proven market state at the entry |
+| Executable | in time, evidence there before the decision, a valid safety reading, every check passed, a proven market state at the entry, the entry within the validity |
 | Exploratively priced | in time, evidence there before the decision, entry within the validity, entry and exit have a price. Its checks may be open or refused: nobody could have followed it |
 | Independent | signals that share a wallet, group or token are one case |
 
@@ -138,8 +138,13 @@ moment when nothing was last found to be there. That is the beginning of a wait 
 the process had read its socket and still had none. How long the wait took says nothing: another task
 may have blocked the process, with frames in the socket nobody had looked at. And an empty socket
 alone is not enough: after any pause the rest may still wait at the sender. So that moment counts only
-right after a whole second without a frame. On a connection with a frame in every second the proofs
-stand still.
+right after a whole second without a frame, and a frame that lay here before it was read is no news.
+On a connection with a frame in every second the proofs stand still. Every simulation with proofs
+here takes each received trade for a proof. On such a connection that is too many, and proofs by other
+frames are missing in it: how often either happens was not recorded, so its figures are an assumption.
+Switching proofs on takes nothing from what is recorded today. The row of a watch stays as it is, to
+its last frame, and the readers of today see no proofs. How far a watch that ended is proven is
+written beside it, also if that is nothing; only a reader that asks for it (`finals`) goes by that.
 Nothing is proven before the subscription is confirmed, by the clock alone, or over a gap. It ends
 for good, also 3 s earlier, at the first thing received that was lost: a trade that could not be
 decoded, a log the node cut off, a message that was no JSON or said nothing usable. What cannot be
@@ -159,7 +164,11 @@ databases: **no migration of an operative store is part of this.**
 The latest is, in this order: a read that returned it; the end of the run that wrote it; the
 beginning of any later run, because runs exclude each other (this rests on the lock of the
 service and on a clock that is not set back; neither is recorded); the stamp plus the longest its
-writer takes, called ESTIMATED; else UNKNOWN. An upper bound can
+writer takes, called ESTIMATED; else UNKNOWN. These bounds fade: the signal store keeps its last 500
+runs, a few hours, and later stamps in it move on with every update. The same report asked later finds
+wider ones. On 2 January one more signal of D had lost its close bound within an hour, and the P90 of D went
+from 180.6 to 188.3 s. The figures here are those of the earlier run; only the count of the stored
+safety readings is from the later one. An upper bound can
 prove that something came *before* a moment, never that it came after. An estimate never
 proves anything. Two transactions with equal stamps have no provable order.
 
@@ -521,9 +530,10 @@ Without a policy none of this is reached and the running path is as before.
 
 ## Safety readings
 
-85 readings in the recording (77 PASS, 8 FAIL), 4 repeated, 30 used by a signal. Of 1,535 stored
-signals 98 had a valid one before them, 33 got one within the validity, 6 too late, 20 had an
-expired one, 1,378 none. Simulated at 100 credits a day for the 208 signals still open:
+Readings are loaded for markets with live trades only. There: 85 readings (77 PASS, 8 FAIL), 4
+repeated, 30 used by a signal. Of the 1,185 stored signals of these markets 98 had a valid one
+before them, 33 got one within the validity, 6 too late, 20 had an expired one, 1,028 none. For the
+350 signals of other markets nothing was looked up: open. Simulated at 100 credits a day for the 208 signals still open:
 
 | Order | Credits | Before the signal | In the validity |
 | --- | --- | --- | --- |
@@ -641,7 +651,7 @@ controllers must never run at once: both would reserve and write.
 | 2 | Reservation size, extensions | trial phase, **approval of up to 181 requests** | with 4 | none, day limit | controller | old checkout |
 | 3 | Other release | nothing gained | shorter pauses | none | controller | old checkout |
 | 4 | Market selection | trial phase, comparison kept, with 2 | time doubled, usable trades -22 %, simulated | none, day limit | controller | old checkout |
-| 5 | Running proofs | migration of the wallet store | few windows, simulated | none; rows | controller | leave table unused |
+| 5 | Running proofs | migration of the wallet store, readers that ask for them | few windows, simulated; fewer on busy connections | none; rows | controller | leave table unused |
 | 6 | Fast detection | shadow database, service, free disk | A to C in time, D only sooner; 2.7 times decided in time, simulated | none; 0.3 to 6 % of a core | none, a new process | stop it |
 | 7 | True availability (`si-rules-2`) | freeze, new sample from zero | correct moments; 0 verdicts change | none | signal service | close the protocol |
 | 8 | Realistic entry | with 7 | honest results | none | signal service | with 7 |
@@ -890,6 +900,17 @@ The review of the whole state at `5291953` found these:
 | A clock set back while a shadow run lived, which that run had told itself, was taken for an unknown one when the next start came too early: a proven loss became open, and the next run named no beginning for time that had been watched | what the run told is taken off; only more than that is unknown |
 | The pages rounded a duration that is a bound to the nearest minute: 95 s left stood there as at least 2 min, and 626.7 s as at most 10 min | rounded towards its side, with its seconds |
 | The page named the slowest stage of a signal "from there to the run", without saying from where | from the receipt of the last trade used |
+
+The review of the whole state at `fb8180f` found this:
+
+| What was wrong | Now |
+| --- | --- |
+| Of 1,535 stored signals 1,378 were said to have no safety reading. Readings are loaded for markets with live trades only, so for 350 of them nothing had been looked up | 1,028 of 1,185, the 350 named as not looked up; the same on the page |
+| With proofs on, the recorded row of a watch ended where it was proven. On a connection with a frame in every second that was after seconds, with the messages of the whole watch: its length and every rate taken from it became wrong | the row stays as it is without proofs; the proven end stands beside it |
+| With proofs on, a frame counted as new although it had lain here unread for up to a second. Behind a large message that took 0.4 s, a waiting trade could lie in time called silent | only a frame read as it came is new |
+| A simulation was said to give the least that running proofs would bring | an assumption with an error to both sides |
+| The page left out a condition of two of its figures: the entry has to lie within the validity | named |
+| A start refused for a clock that was set back could write over the last status of a run that ended in the same moment: a proven loss became open | it takes hold of the lease first, as every write of a run does |
 
 **Known and left as it is.** These faults are in the capture that runs today and were there before
 this work. Changing it needs an approval of its own:

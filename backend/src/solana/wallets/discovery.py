@@ -129,16 +129,16 @@ TRADING_SECONDS: Final = 60  # a market with a trade this recent is running
 CLOCK_LEAP_SECONDS: Final = 1.0  # more than this between two frames is no adjustment
 # Only with proofs. A frame is read from the socket by the loop, one part of it in a round: who
 # still has none after so many rounds had read all that was there when the wait began. Enough
-# for the largest frame allowed. A frame read within `PROMPT` of that is as good as new:
-# `watchproof.ARRIVAL` covers it.
+# for the largest frame allowed. A frame that came while it was waited for, within `PROMPT` of
+# that and with the loop free, is as good as new: `watchproof.ARRIVAL` covers it.
 ROUNDS: Final = 8
 # An empty socket alone does not say that all was read: after a pause, however short, the rest
 # may still wait at the sender. Only a whole `TICK` without a frame says so, if the next wait
 # follows at once: after other work in between, half a large frame may lie there and look like
-# nothing. `BETWEEN`, a block that one `SLICE` hides, `PROMPT` and the time a trade needs until it
-# is here (at most 1.8 s so far) together are no longer than `ARRIVAL`.
+# nothing. `BETWEEN`, a block that goes unnoticed (`SLICE` and `BLOCKED`), `PROMPT` and the time a
+# trade needs until it is here (at most 1.8 s so far) together are no longer than `ARRIVAL`.
 BETWEEN_SECONDS: Final = 0.15
-PROMPT_SECONDS: Final = 1.0
+PROMPT_SECONDS: Final = 0.9
 # A wait in vain is made of pieces this long, and says nothing if they ended late by more than
 # that in all: then the loop was blocked, and what came in may not have been read.
 SLICE_SECONDS: Final = 0.05
@@ -1057,24 +1057,25 @@ class TradeWatcher:
             if watch.confirmed_at is not None and mint in (None, watch.mint):
                 watch.blind_at = min(watch.blind_at or moment, moment)
 
-    async def _receive(self, connection: Any) -> tuple[Any | None, bool]:
-        """The next frame, or None after a while; and whether nothing was there to be read when
-        it was asked for. How long the wait took does not say so: another task may have
-        blocked the loop, with frames in the socket nobody had looked at yet. So a wait in
-        vain counts only if the loop was free all along, told by many short waits."""
+    async def _receive(self, connection: Any) -> tuple[Any | None, bool, bool]:
+        """The next frame, or None after a while; whether nothing was there to be read when it
+        was asked for; and whether the frame was read as it came. How long the wait took says
+        neither: another task may have blocked the loop, with frames in the socket nobody had
+        looked at yet. So a wait in vain counts only if the loop was free all along, told by
+        many short waits, and a frame is new only if it was free until it was read."""
         if self.proofs is None:
             try:
-                return await asyncio.wait_for(connection.recv(), TICK_SECONDS), False
+                return await asyncio.wait_for(connection.recv(), TICK_SECONDS), False, False
             except TimeoutError:
-                return None, False
+                return None, False, False
         if self._reading is None:
             self._reading = asyncio.create_task(connection.recv())
         reading = self._reading  # kept over the end of a wait: no frame is lost with it
         for _ in range(ROUNDS):
             await asyncio.sleep(0)
-        empty = not reading.done()
+        empty, late = not reading.done(), 0.0
         if empty:
-            loop, late = asyncio.get_running_loop(), 0.0
+            loop = asyncio.get_running_loop()
             asked = loop.time()
             until = asked + TICK_SECONDS
             while not reading.done() and (left := until - asked) > 0:
@@ -1083,12 +1084,12 @@ class TradeWatcher:
                 late += max(0.0, woken - asked - min(SLICE_SECONDS, left))
                 asked = woken
             if not reading.done():
-                return None, late <= BLOCKED_SECONDS
+                return None, late <= BLOCKED_SECONDS, False
         self._reading = None
         try:
-            return reading.result(), empty
+            return reading.result(), empty, empty and late <= BLOCKED_SECONDS
         except TimeoutError:
-            return None, True
+            return None, True, False
 
     async def _read_no_more(self) -> None:
         reading, self._reading = self._reading, None
@@ -1098,11 +1099,15 @@ class TradeWatcher:
             if not reading.cancelled():
                 reading.exception()  # asked for, so nobody misses it
 
-    def _arrived(self, now: datetime, asked: float, *, empty: bool, frame: bool) -> None:
+    def _arrived(
+        self, now: datetime, asked: float, *, empty: bool, frame: bool, fresh: bool
+    ) -> None:
         """A frame is stamped when it is read. One that was there at once may have waited in
         the queue while this loop did something else, and others may wait behind it: all that
         is known is that it came after nothing was last found to be there. That was when the
-        wait began, not when it ended, and it takes a whole wait in vain before."""
+        wait began, not when it ended, and it takes a whole wait in vain before. `fresh`: it
+        was read as it came. Otherwise the time it lay here would be missing from `ARRIVAL`,
+        which a large frame before a trade may need."""
         tick, silent = self.monotonic(), self._silent
         self._silent = asked if empty and not frame else None
         if self._drained is None or (
@@ -1111,7 +1116,7 @@ class TradeWatcher:
             self._drained = (now - timedelta(seconds=tick - asked), asked)
         if frame:
             last, then = self._drained
-            self._came = reach = now if tick - then <= PROMPT_SECONDS else last
+            self._came = reach = now if fresh and tick - then <= PROMPT_SECONDS else last
             self.proven_at = reach if self.proven_at is None else max(self.proven_at, reach)
 
     def _lost(self, read: datetime, mint: str | None = None) -> None:
@@ -1293,13 +1298,28 @@ class TradeWatcher:
         if self.proofs is not None:
             now = self.clock()
             self._check_clock(now, watch)
+        # The row stays what it is without proofs. How far the watch is proven stands beside it,
+        # and is written first: a row without it would count as proven to its end.
+        last = self.last_frame_at
+        if self.proofs is not None and watch.confirmed_at is not None:
+            try:
+                await self.proofs.close(
+                    watch,
+                    source_key=self.source.source_key,
+                    last_frame_at=self.proven_at,
+                    now=now,
+                    fixture=self.fixture,
+                )
+            except Exception:  # noqa: BLE001 - then the row itself says no more than is proven
+                self.status.errors["PROOF_NOT_RECORDED"] += 1
+                last = self.proven_at
         try:
             stored = await record_watch(
                 self.sessions,
                 watch,
                 end,
                 source_key=self.source.source_key,
-                last_frame_at=self.last_frame_at if self.proofs is None else self.proven_at,
+                last_frame_at=last,
                 now=now,
                 fixture=self.fixture,
             )
@@ -1385,7 +1405,7 @@ class TradeWatcher:
             await self._start_watches(connection, self.clock())
             while not self.stop.is_set():
                 asked = 0.0 if self.proofs is None else self.monotonic()
-                frame, empty = await self._receive(connection)
+                frame, empty, fresh = await self._receive(connection)
                 if frame is None and frame_limit:
                     # What is no message arrives, too: pings, a part of one.
                     received = max(counted, _taken(connection))
@@ -1393,7 +1413,7 @@ class TradeWatcher:
                 now = self.clock()
                 self._check_clock(now)
                 if self.proofs is not None:
-                    self._arrived(now, asked, empty=empty, frame=frame is not None)
+                    self._arrived(now, asked, empty=empty, frame=frame is not None, fresh=fresh)
                 if frame is not None:
                     last_frame = self.monotonic()
                     self.last_frame_at = now

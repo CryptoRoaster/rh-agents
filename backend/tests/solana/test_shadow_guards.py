@@ -7,6 +7,8 @@ SYNTHETIC FIXTURES only, in databases made for the test.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -1543,6 +1545,58 @@ async def test_a_clock_set_back_that_a_run_told_itself_is_no_unknown_one(
     told = await events()
     assert (told["lost"], told["open_at_the_end"]) == ((1, 0) if not more else (0, 1))
     assert told["complete"] is (None if more else False)
+
+
+@pytest.mark.skipif(not os.environ.get("TEST_DATABASE_URL"), reason="needs row locks")
+async def test_a_refused_start_writes_nothing_over_the_end_of_a_run(rig: Rig) -> None:  # noqa: F811
+    """The run notices the clock that was set back and ends, while a start that was refused for
+    the same clock looks at it. What it said at its end stays."""
+    steady = Steady()
+    run = rig.run(tick=steady, hours=6.0)
+    await run.start()
+    assert run.began is not None
+    for _ in range(185):
+        lives(rig, steady, 20)
+        assert await work(run) is None
+    await reading(rig, rig.now)
+    assert await work(run) is None
+    await reading(rig, run.began + timedelta(minutes=5))  # nobody can have seen it
+    rig.now -= timedelta(seconds=600)
+    lives(rig, steady, 1)
+    ending: list[asyncio.Task[None]] = []
+
+    async def end() -> None:
+        assert await work(run) == "GUARD:CLOCK_SET_BACK"
+        await run.finish("ENDED_BY_GUARD", "GUARD:CLOCK_SET_BACK")
+
+    class Late:
+        """The session of the refused start: after its first answer the other run ends."""
+
+        def __init__(self, inner: Any) -> None:
+            self.inner = inner
+
+        async def execute(self, *args: Any) -> Any:
+            found = await self.inner.execute(*args)
+            if not ending:
+                ending.append(asyncio.create_task(end()))
+                await asyncio.sleep(0.5)
+            return found
+
+    class Store:
+        @contextlib.asynccontextmanager
+        async def begin(self) -> Any:
+            async with rig.store.begin() as session:
+                yield Late(session)
+
+    refused = rig.run(tick=steady)
+    refused.store = Store()  # type: ignore[assignment]
+    await refused._clock_behind()
+    await ending[0]
+    (own,) = await rows(rig, q.runs)
+    assert own.state == "ENDED_BY_GUARD" and own.status["clock_set_back_seconds"] == 600.0
+    found = await shadow.evaluate(rig.store, rig.source, None, run.run_id, 1)
+    told = found["events"]
+    assert (told["lost"], told["open_at_the_end"], told["complete"]) == (1, 0, False)
 
 
 async def test_a_start_that_is_tried_again_later_is_not_ended_for_the_time_between(

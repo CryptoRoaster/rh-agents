@@ -390,9 +390,13 @@ function Safety({ data }: { data: EvidenceReport["safety"] }) {
     <Block title="Sicherheitslesungen">
       <p>
         <EvidenceClass state={operated.state} /> {num(operated.readings)}{" "}
-        Lesungen, {num(operated.used_by_a_signal)} davon lagen einem Signal
-        rechtzeitig vor. {num(operated.by_signal.never ?? 0)} von{" "}
-        {num(operated.signals)} Signalen hatten nie eine.
+        Lesungen in Märkten mit live empfangenen Trades,{" "}
+        {num(operated.used_by_a_signal)} davon lagen einem Signal rechtzeitig
+        vor. {num(operated.by_signal.never ?? 0)} von {num(operated.signals)}{" "}
+        Signalen dieser Märkte hatten nie eine.
+        {operated.not_looked_up
+          ? ` Bei ${num(operated.not_looked_up)} Signalen anderer Märkte wurde nicht nachgesehen.`
+          : ""}
       </p>
       <Table
         head={[

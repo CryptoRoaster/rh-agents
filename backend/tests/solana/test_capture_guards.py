@@ -16,7 +16,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.solana.efficiency import baseline, load, observation, scenarios
@@ -992,9 +992,96 @@ async def test_a_second_in_which_the_loop_was_blocked_is_not_silent(
     run = watcher(db, FakePort([]), FakeLedger(allow=1), asyncio.Event())
     run.proofs = wp.ProofStore(db)
     other = asyncio.create_task(holds())
-    assert await run._receive(Silent()) == (None, counts)
+    assert await run._receive(Silent()) == (None, counts, False)
     await other
     await run._read_no_more()
+
+
+@pytest.mark.parametrize(
+    ("block", "there", "fresh"), [(0.0, False, True), (0.3, False, False), (0.0, True, False)]
+)
+async def test_a_frame_that_lay_here_before_it_was_read_is_no_news(
+    db,  # noqa: F811
+    block: float,
+    there: bool,
+    fresh: bool,
+) -> None:
+    """It came at once or after 20 ms; the loop may be held from just before that on. The time
+    it lay there is missing for a trade that a large frame held up."""
+    came = asyncio.Event()
+
+    class Sends:
+        async def recv(self) -> str:
+            await came.wait()
+            return "{}"
+
+    async def sends() -> None:
+        if not there:
+            await asyncio.sleep(0.02)
+        came.set()
+        if block:
+            time.sleep(block)  # noqa: ASYNC251 - this is the fault
+
+    run = watcher(db, FakePort([]), FakeLedger(allow=1), asyncio.Event())
+    run.proofs = wp.ProofStore(db)
+    other = asyncio.create_task(sends())
+    assert await run._receive(Sends()) == ("{}", not there, fresh)
+    await other
+    # And what is not new proves only up to when nothing was last there.
+    tick, drained = 10.5, at(1_000)
+    run.monotonic, run._drained = (lambda: tick), (drained, 10.0)
+    run._arrived(at(1_000.5), 10.2, empty=True, frame=True, fresh=fresh)
+    assert run.proven_at == (at(1_000.5) if fresh else drained)
+
+
+@pytest.mark.parametrize("every", [0.5, 0.9, 2.0])
+async def test_recording_proofs_takes_nothing_from_the_recorded_watch(db, every: float) -> None:  # noqa: F811
+    """With a frame in every second nothing more is proven. The row of the watch, which the
+    readers of today take their lengths and rates from, stays what it is without proofs."""
+    told: list[tuple[Any, ...]] = []
+    for proofs in (False, True):
+        await prepare(db)
+        await candidate(db, TOKEN)
+        clock = [0.0]
+        frames = [
+            (4 + n * every, traded(n) if n % 50 == 9 else BEAT) for n in range(int(290 / every))
+        ]
+        run = watcher(db, FakePort([Queued(clock, frames)]), FakeLedger(allow=1), asyncio.Event())
+        run.monotonic, run.clock = (lambda c=clock: c[0]), (lambda c=clock: at(c[0]))
+        run.proofs = wp.ProofStore(db, tick=lambda c=clock: c[0]) if proofs else None
+        run.request_id = 0
+        await run.session()
+        async with db.begin() as session:
+            (row,) = (await session.execute(select(t.market_watches))).all()
+            (final,) = await wp.finals(session, [TOKEN])
+            told.append((row.subscribed_at, row.ended_at, row.messages, row.trades))
+            if not proofs:
+                for table in (t.market_watches, t.trades, dc.discovery_markets):
+                    await session.execute(delete(table))
+    assert told[0] == told[1] and utc(told[1][1]) > at(280)
+    assert (final.until > at(270)) is (every > 1)
+    assert every > 1 or final.until < at(10)
+
+
+async def test_without_its_proof_a_watch_is_recorded_no_further_than_proven(
+    db, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:  # fmt: skip
+    await prepare(db)
+    await candidate(db, TOKEN)
+    clock = [0.0]
+    frames = [(4 + n * 0.5, BEAT) for n in range(500)]
+    run = watcher(db, FakePort([Queued(clock, frames)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic, run.clock = (lambda: clock[0]), (lambda: at(clock[0]))
+    run.proofs = store = wp.ProofStore(db, tick=lambda: clock[0])
+
+    async def fails(*_: Any, **__: Any) -> None:
+        raise RuntimeError("the store is away")
+
+    monkeypatch.setattr(store, "close", fails)
+    await run.session()
+    assert run.status.errors["PROOF_NOT_RECORDED"] == 1
+    async with db() as session:
+        assert all(p.until < at(10) for p in await wp.finals(session, [TOKEN]))
 
 
 async def test_a_running_connection_is_told_with_all_its_credits(
@@ -1031,5 +1118,5 @@ async def test_a_running_connection_is_told_with_all_its_credits(
 
 def test_what_a_proof_leaves_out_covers_every_delay_together() -> None:
     slowest = 1.8  # seconds from the block to here, as far as it was recorded
-    hidden = dc.BETWEEN_SECONDS + dc.SLICE_SECONDS + dc.PROMPT_SECONDS
+    hidden = dc.BETWEEN_SECONDS + dc.SLICE_SECONDS + dc.BLOCKED_SECONDS + dc.PROMPT_SECONDS
     assert slowest + hidden <= wp.ARRIVAL.total_seconds() + 1e-9

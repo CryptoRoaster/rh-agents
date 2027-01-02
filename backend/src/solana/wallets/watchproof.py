@@ -17,7 +17,9 @@ A host clock that was wrong all along is not noticed either; one that leaps is (
 Rows are only added. Each says how far the observation had reached (`confirmed_until`, the
 event side) and when that was written down (`recorded_at`, the side of what could be
 known), so a reader asking for a moment gets what was provable then. The final row of the
-watch has the same key and replaces them for readers that come after it.
+watch has the same key and replaces them for readers that come after it. That row stays what
+it is without proofs, for the readers of today: to the last frame. The last proof of a watch,
+written just before it, says how far it is proven, and `finals` goes no further.
 
 The table has a metadata of its own: it belongs to no installed schema version, and no
 running process creates, reads or writes it.
@@ -41,6 +43,7 @@ from sqlalchemy import (
     MetaData,
     String,
     Table,
+    func,
     select,
     update,
 )
@@ -156,6 +159,11 @@ class Recorder(Protocol):
         now: datetime, traded: bool, fixture: bool,
     ) -> int: ...  # fmt: skip
 
+    async def close(
+        self, watch: Watching, *, source_key: str, last_frame_at: datetime | None,
+        now: datetime, fixture: bool,
+    ) -> None: ...  # fmt: skip
+
     async def late(
         self, table: Table, keys: Sequence[Mapping[str, Any]], stamp: datetime, readable: datetime
     ) -> None: ...
@@ -206,39 +214,44 @@ class ProofStore:
                 moved = traded and watch.trades != before[2]  # its own, not a neighbour's
                 if until <= before[0] or (not moved and now - before[1] < self.every):
                     continue
-            rows.append(
-                (
-                    key,
-                    {
-                        "watch_key": key, "confirmed_until": until, "chain": CHAIN,
-                        "mint": watch.mint, "source_key": source_key[:80], "subscribed_at": start,
-                        "messages": watch.messages, "trades": watch.trades,
-                        "blind": watch.blind_at is not None, "recorded_at": now,
-                        "is_fixture": fixture,
-                    },
-                )
-            )  # fmt: skip
-        names = ("watch_key", "confirmed_until")
-        if rows:
-            try:
-                async with self.sessions.begin() as session:
-                    for _, row in rows:
-                        await insert_ignore(session, watch_proofs, row, list(names))
-            except BaseException:
-                self._doubted += [
-                    (watch_proofs, {k: row[k] for k in names}, now, began) for _, row in rows
-                ]
-                raise
-        took = timedelta(seconds=self.tick() - began)
+            rows.append((key, _row(key, watch, until, start, source_key, now, fixture)))
+        await self._write([row for _, row in rows], now, began)
         # Only after the commit: a write that failed is tried again with the next frame.
         self._last = kept | {
             key: (row["confirmed_until"], now, int(row["trades"])) for key, row in rows
         }
-        if took > COMMIT:
-            await self.late(
-                watch_proofs, [{k: row[k] for k in names} for _, row in rows], now, now + took
-            )
         return len(rows)
+
+    async def close(
+        self, watch: Watching, *, source_key: str, last_frame_at: datetime | None,
+        now: datetime, fixture: bool,
+    ) -> None:  # fmt: skip
+        """How far a watch that ended is proven, also if that is nothing: then up to its own
+        beginning. `finals` takes the recorded watch no further than this."""
+        began, start = self.tick(), watch.confirmed_at
+        if start is None:
+            return
+        await self._pay()
+        key = watch_key(watch.mint, source_key, start)
+        until = reached(watch, last_frame_at) or start
+        await self._write([_row(key, watch, until, start, source_key, now, fixture)], now, began)
+        self._last.pop(key, None)
+
+    async def _write(self, rows: Sequence[Mapping[str, Any]], now: datetime, began: float) -> None:
+        if not rows:
+            return
+        names = ("watch_key", "confirmed_until")
+        keys = [{k: row[k] for k in names} for row in rows]
+        try:
+            async with self.sessions.begin() as session:
+                for row in rows:
+                    await insert_ignore(session, watch_proofs, dict(row), list(names))
+        except BaseException:
+            self._doubted += [(watch_proofs, key, now, began) for key in keys]
+            raise
+        took = timedelta(seconds=self.tick() - began)
+        if took > COMMIT:
+            await self.late(watch_proofs, keys, now, now + took)
 
     async def late(
         self, table: Table, keys: Sequence[Mapping[str, Any]], stamp: datetime, readable: datetime
@@ -279,6 +292,19 @@ class ProofStore:
         self._doubted = open_
 
 
+def _row(
+    key: str, watch: Watching, until: datetime, start: datetime, source_key: str,
+    now: datetime, fixture: bool,
+) -> dict[str, Any]:  # fmt: skip
+    return {
+        "watch_key": key, "confirmed_until": until, "chain": CHAIN,
+        "mint": watch.mint, "source_key": source_key[:80], "subscribed_at": start,
+        "messages": watch.messages, "trades": watch.trades,
+        "blind": watch.blind_at is not None, "recorded_at": now,
+        "is_fixture": fixture,
+    }  # fmt: skip
+
+
 def _utc(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
@@ -287,7 +313,8 @@ async def running(session: AsyncSession, mints: Sequence[str]) -> list[Proof]:
     p = watch_proofs.c
     rows = await session.execute(
         select(p.watch_key, p.mint, p.subscribed_at, p.confirmed_until, p.recorded_at, p.blind)
-        .where(p.chain == CHAIN, p.mint.in_(list(mints)))
+        # A watch that ended with nothing proven has a row that says so: no proof.
+        .where(p.chain == CHAIN, p.mint.in_(list(mints)), p.confirmed_until > p.subscribed_at)
     )  # fmt: skip
     return [
         Proof(
@@ -300,19 +327,31 @@ async def running(session: AsyncSession, mints: Sequence[str]) -> list[Proof]:
 
 async def finals(session: AsyncSession, mints: Sequence[str]) -> list[Proof]:
     """The rows of watches that ended. They reach to the last frame itself, so what may still
-    have been on its way is taken off here as well."""
-    w = t.market_watches.c
+    have been on its way is taken off here as well. Of a watch with proofs they say no more
+    than these do; one without any is from before they were written."""
+    w, p = t.market_watches.c, watch_proofs.c
+    furthest = (
+        select(p.watch_key, func.max(p.confirmed_until).label("until"))
+        .where(p.chain == CHAIN, p.mint.in_(list(mints)))
+        .group_by(p.watch_key)
+        .subquery()
+    )
     rows = await session.execute(
-        select(w.watch_key, w.mint, w.subscribed_at, w.ended_at, w.recorded_at)
+        select(w.watch_key, w.mint, w.subscribed_at, w.ended_at, w.recorded_at, furthest.c.until)
+        .outerjoin(furthest, furthest.c.watch_key == w.watch_key)
         .where(w.chain == CHAIN, w.mint.in_(list(mints)))
-    )  # fmt: skip
-    return [
-        Proof(
-            r.watch_key, r.mint, _utc(r.subscribed_at), _utc(r.ended_at) - ARRIVAL,
-            _utc(r.recorded_at), final=True,
+    )
+    out = []
+    for r in rows:
+        until = _utc(r.ended_at) - ARRIVAL
+        if r.until is not None:
+            until = min(until, _utc(r.until))
+        out.append(
+            Proof(
+                r.watch_key, r.mint, _utc(r.subscribed_at), until, _utc(r.recorded_at), final=True
+            )
         )
-        for r in rows
-    ]  # fmt: skip
+    return out
 
 
 __all__ = [

@@ -765,6 +765,42 @@ describe("Effizienz", () => {
     );
   });
 
+  it("nennt Signale ohne nachgesehene Lesungen nicht als solche ohne eine", async () => {
+    const own = (
+      evidence() as unknown as {
+        safety: { operated: Json & { by_signal: Json } };
+      }
+    ).safety.operated;
+    Object.assign(own, { signals: 1185, not_looked_up: 350 });
+    own.by_signal.never = 1028;
+    const box = await open();
+    const head = await within(box).findByText("Sicherheitslesungen");
+    const text = head.parentElement!.textContent!.replace(/\s+/g, " ");
+    expect(text).toContain(
+      "1.028 von 1.185 Signalen dieser Märkte hatten nie eine. Bei 350 Signalen anderer Märkte wurde nicht nachgesehen.",
+    );
+  });
+
+  it("nennt je Gruppe jede Bedingung, die ihre Zahl anlegt", async () => {
+    const box = await open();
+    const text = box.textContent!.replace(/\s+/g, " ");
+    for (const name of ["Ausführbar heißt", "Explorativ bepreisbar heißt"])
+      expect(text.split(name)[1].split(".")[0]).toMatch(
+        /Einstieg 30 Sekunden nach der Speicherung .*in der Gültigkeit/,
+      );
+  });
+
+  it("rundet von zwei Schranken jede zu ihrer Seite", async () => {
+    const { rows } = data.efficiency.signals as { rows: Json[] };
+    Object.assign(rows[0], {
+      receipt_to_stored_at_least: { n: 9, p50: 446.7 },
+      receipt_to_stored: { n: 9, p50: 622.2, p75: 700.1, p95: 800, p99: 900 },
+    });
+    const box = await open();
+    expect(box.textContent).toContain("7 min 26 s bis 10 min 23 s");
+    expect(box.textContent).toContain("P75 11 min 41 s");
+  });
+
   it("nennt im Betrieb als höchste Dauer keine kleinere", async () => {
     const own = evidence().stages.operated.rows.find(
       (x) => x.class === "LIVE" && x.strategy === "A",

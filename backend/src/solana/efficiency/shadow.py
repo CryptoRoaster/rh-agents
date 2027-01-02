@@ -642,15 +642,18 @@ class Run:
 
     async def _clock_behind(self) -> None:
         """For the next start: the last run knows nothing of a clock that was set back after
-        it. A run that lives after all writes its own status over this."""
+        it. A run that lives after all writes its own status over this. The lease is taken
+        hold of first, as every write of a run does: one that is just ending is waited for, and
+        its last word is read here and not written over."""
         now, r = self.clock(), q.runs.c
         async with self.store.begin() as session:
+            lease = select(q.lease.c.until, q.lease.c.run_id).with_for_update()
+            held = (await session.execute(lease)).one()
             last = (
                 await session.execute(
                     select(r.run_id, r.status).order_by(r.started_at.desc()).limit(1)
                 )
             ).first()
-            held = (await session.execute(select(q.lease.c.until, q.lease.c.run_id))).one()
             # A lease is counted by the moments of its run. Those lie ahead by what that run saw
             # the clock set back and has said itself: that much is nothing nobody knows of.
             seen = 0.0 if last is None else float(last.status.get("clock_set_back_seconds") or 0)

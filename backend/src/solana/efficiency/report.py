@@ -629,7 +629,12 @@ async def everything(
     span = (now - max(start, seen.since or start)).total_seconds() / 86_400
     out["security"] = {
         **security(fast, found.found, span),
-        "operated": safety.operated(signals, rec.batch.base.security),
+        # Readings are loaded for markets with live trades only. Of a signal in another market
+        # nothing was looked up, which is not the same as no reading.
+        "operated": {
+            **safety.operated(known, rec.batch.base.security),
+            "not_looked_up": len(signals) - len(known),
+        },
         "fast": {**safety.operated(fast, rec.batch.base.security), "state": "REPLAYED"},
         "orders": safety.compare(seen, fast),
     }  # fmt: skip

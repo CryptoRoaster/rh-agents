@@ -654,6 +654,7 @@ export interface EvidenceReport {
       signals: number;
       readings: number;
       used_by_a_signal: number;
+      not_looked_up?: number;
       by_signal: Record<string, number>;
     };
     orders: {

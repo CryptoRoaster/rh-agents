@@ -51,7 +51,7 @@ from tests.solana.test_efficiency import (
     seen_with,
     traces,
 )
-from tests.solana.test_efficiency_evidence import chain, market, proof
+from tests.solana.test_efficiency_evidence import chain, market, proof, signal
 from tests.solana.test_efficiency_evidence import observed as seen_of
 from tests.solana.test_evaluation_method import fast, running
 from tests.solana.test_intelligence_hub import put
@@ -112,6 +112,14 @@ async def test_a_whole_report_keeps_its_halves_and_its_end_apart(
         asked["simulation"] = kw["until"]
         return {"state": "SIMULATED", "register": {"approved": {}}}
 
+    async def operated(*_: Any) -> list[study.Signal]:
+        ago = now - timedelta(hours=1)
+        found = signal("a market nobody received a trade of")
+        names = ("signal_at", "received_at", "imported_at", "detected_at", "decided_at",
+                 "persisted_at")  # fmt: skip
+        return [replace(found, **dict.fromkeys(names, ago))]
+
+    monkeypatch.setattr(load, "operated", operated)
     monkeypatch.setattr(load, "observed", observed)
     monkeypatch.setattr(load, "traces", lambda *_: [(began, one), (now, one)])
     monkeypatch.setattr(load, "byte_prices", byte_prices)
@@ -123,6 +131,8 @@ async def test_a_whole_report_keeps_its_halves_and_its_end_apart(
         pair.source, pair.store, None, now=now, hours=24, days=2, workers=1, say=lambda _: None
     )
     assert found["simulation"]["state"] == "SIMULATED"
+    safety = found["security"]["operated"]  # its readings were not loaded: that is not "never"
+    assert (safety["signals"], safety["not_looked_up"], safety["by_signal"]) == (0, 1, {})
     assert asked["prices"] == [early[1], ends[0][1]]  # over in the earlier half
     assert asked["full"] == ends and asked["until"] == now == asked["simulation"]
     rows = {r["strategy"]: r for r in found["feasibility"]["rows"]}

@@ -106,10 +106,12 @@ function Groups({ data }: { data: MethodReport }) {
     <>
       <p>
         Ausführbar heißt: jede Pflichtprüfung bestanden, rechtzeitig
-        gespeichert, Belege vorher da, Einstieg belegt. Explorativ bepreisbar
-        heißt: rechtzeitig gespeichert, Belege vorher da, Ein- und Ausstieg
-        haben einen Kurs. Ob Prüfungen offen oder abgelehnt sind, zählt dabei
-        nicht: Das ist kein Signal, dem jemand hätte folgen können.
+        gespeichert, Belege vorher da, Einstieg 30 Sekunden nach der Speicherung
+        belegt und noch in der Gültigkeit. Explorativ bepreisbar heißt:
+        rechtzeitig gespeichert, Belege vorher da, Einstieg 30 Sekunden nach der
+        Speicherung noch in der Gültigkeit, Ein- und Ausstieg haben einen Kurs.
+        Ob Prüfungen offen oder abgelehnt sind, zählt dabei nicht: Das ist kein
+        Signal, dem jemand hätte folgen können.
       </p>
       {data.not_comparable ? (
         <p>

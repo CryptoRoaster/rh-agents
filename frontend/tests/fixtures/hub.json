@@ -10506,9 +10506,9 @@
       "safety": {
         "operated": {
           "state": "MEASURED",
-          "signals": 1535,
+          "signals": 1185,
           "by_signal": {
-            "never": 1378,
+            "never": 1028,
             "before_and_valid": 98,
             "too_late": 6,
             "after_but_in_validity": 33,
@@ -10522,7 +10522,8 @@
           "verdicts": {
             "PASS": 77,
             "FAIL": 8
-          }
+          },
+          "not_looked_up": 350
         },
         "orders": [
           {
