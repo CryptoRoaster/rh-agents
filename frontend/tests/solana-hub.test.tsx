@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { IntelligenceHub } from "@/components/solana/ck/hub/area";
@@ -49,11 +50,13 @@ const WALLET = recorded.wallet.address;
 let data = copy();
 let asked: string[] = [];
 let broken = new Set<string>();
+let held: Promise<void> | null = null; // what the next answers wait for
 
 beforeEach(() => {
   data = copy();
   asked = [];
   broken = new Set();
+  held = null;
   nav.path = "/solana/intelligence";
   nav.query = "";
   vi.stubGlobal("localStorage", {
@@ -65,7 +68,8 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (input: string) => {
       asked.push(input);
-      const [path] = input.replace("/api/solana/", "").split("?");
+      const [path, query] = input.replace("/api/solana/", "").split("?");
+      if (held) await held;
       if ([...broken].some((name) => path === name))
         return new Response("{}", { status: 503 });
       const own = path.match(/^signal-intelligence\/(\w+)(\/.+)?$/);
@@ -77,7 +81,14 @@ beforeEach(() => {
       const name = path.split("/")[1];
       // The run views of the frame are not what is tested here.
       if (!name) return new Response("{}", { status: 503 });
-      return Response.json(data[name] ?? {});
+      const answer = data[name] ?? {};
+      const hours = new URLSearchParams(query).get("hours");
+      return Response.json(
+        // The server names the period it answers for.
+        hours && "hours" in answer
+          ? { ...answer, hours: Number(hours) }
+          : answer,
+      );
     }),
   );
 });
@@ -554,6 +565,46 @@ describe("Betrieb & Budget", () => {
   });
 });
 
+describe("Zeitraum", () => {
+  it.each([
+    ["Effizienz der Beobachtung", "30 Tage", "efficiency", OperationsArea],
+    ["Verzögerungen", "1 h", "latency", OperationsArea],
+    [
+      "Datenqualität und Beobachtungslücken",
+      "7 Tage",
+      "quality",
+      OperationsArea,
+    ],
+    ["Dateneingang", "2 h", "inflow", IntelligenceHub],
+  ] as const)(
+    "zeigt in „%s“ unter „%s“ nie die Zahlen eines anderen",
+    async (title, choice, name, Area) => {
+      const { container } = render(<Area />);
+      const own = () =>
+        [...container.querySelectorAll("section")].find(
+          (x) => x.querySelector("h2, h3")?.textContent === title,
+        )!;
+      const figures = () => own().querySelector(".sr-kept");
+      const pick = (what: string) =>
+        fireEvent.click(within(own()).getByRole("button", { name: what }));
+      await waitFor(() => expect(figures()).toBeTruthy());
+      let go = () => {};
+      held = new Promise((resolve) => (go = () => resolve()));
+      pick(choice);
+      expect(figures()).toBeNull();
+      await act(async () => {});
+      expect(figures()).toBeNull();
+      go();
+      held = null;
+      await waitFor(() => expect(figures()).toBeTruthy()); // its own answer
+      broken.add(`intelligence/${name}`);
+      pick("24 h");
+      await within(own()).findByText(/konnte nicht gelesen werden/);
+      expect(figures()).toBeNull();
+    },
+  );
+});
+
 describe("Effizienz", () => {
   type Report = {
     day: {
@@ -749,8 +800,8 @@ describe("Effizienz", () => {
     expect(row("S13")).toContain("Prüfungen offen");
     expect(row("S13")).toMatch(/höchstens .*, nicht geprüft/);
     // What is decided in time is a span too, where other things would have been known.
-    expect(row("S13")).toMatch(/370höchstens 425/);
-    expect(row("S7")).not.toMatch(/226höchstens/);
+    expect(row("S13")).toMatch(/339höchstens 398/);
+    expect(row("S7")).not.toMatch(/21[67][^ ]*höchstens/);
     expect(row("S13@49")).toContain("freigegeben sind 49");
     expect(row("S0")).toContain("innerhalb der bestehenden Grenzen");
     expect(box.textContent).toContain("Explorativ:");

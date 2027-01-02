@@ -54,7 +54,11 @@ export function EfficiencyBox() {
         />
       }
     >
-      <Shown polled={polled} what="Effizienz">
+      <Shown
+        polled={polled}
+        what="Effizienz"
+        fits={(x) => String(x.hours) === hours}
+      >
         {(data) => (
           <>
             <Source part={data.observation} what="Beobachtung">

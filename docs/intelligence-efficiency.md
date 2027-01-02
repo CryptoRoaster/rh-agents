@@ -40,9 +40,9 @@ are rows of the CSV only),
   running and -12.1 % fast. A, B and C have no such case.
 - **More of the day can be watched for the same credits**, all simulated. Within the approved 49
   requests S4, where low-yield markets make room, reaches 67 % instead of 36 %, with 8 % fewer
-  usable trades. S13 reaches 80 %, but only with up to 95 requests a day. **Held to the approved
-  requests S13 watches 44 % of the time for half the credits, with 55 % fewer usable trades than
-  today**; its span and that of today overlap (37 to 48 %, 31 to 42 %). None is a recommendation.
+  usable trades. S13 reaches 77 %, but only with up to 173 requests a day. **Held to the approved
+  requests S13 watches less than today**: 24 % of the time, for 27 % of the credits, with 77 % fewer
+  usable trades. None is a recommendation.
 - **The main obstacles are not speed.** Of 1,060 fast signals 954 lack a safety reading, 858 a
   known creator, 852 are refused on their merits. Speed alone makes 1 more fully checkable, that the
   service runs now 4.
@@ -148,7 +148,7 @@ between two frames ends them too; one that was wrong all along is not noticed. T
 after the trades it speaks of were written. A decision may use it only strictly after stamp plus
 one second, and a row whose commit took longer gets the later stamp; so does one whose write was
 reported as failed and that stands all the same. What is still owed when the capture stops, in
-order or not, is never written. A message of about 1 MB that takes a second or longer to arrive
+order or not, is never written. A message that by itself takes a second or longer to arrive
 can hide that something waits; whether the provider ever sends one was not measured. Its table exists only in test
 databases: **no migration of an operative store is part of this.**
 
@@ -364,22 +364,22 @@ chooses S13 was changed after both halves had been seen, so neither half is inde
 
 | | Rules | Credits | Requests | Time | Usable trades | Decided in time, certain to at most | Complete, certain to at most |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| S0 | as it runs | 1,968 | 48 | 36 % | 1,788 | 85 | 0 |
-| S1 | refill after silence | 1,968 | 48 | 37 % | 2,072 | 91 to 93 | 0 to 10 |
-| S2 | connections of 1 MB, no extension | 1,995 | **95** | 43 % | 1,949 | 96 to 98 | 0 to 11 |
-| S3 | release spread over the day | 1,968 | 48 | 36 % | 1,788 | 85 to 87 | 0 to 10 |
-| S4 | low-yield markets make room | 1,968 | 48 | 67 % | 1,641 | 113 | 0 to 23 |
-| S5 | two markets | 1,968 | 48 | 28 % | 994 | 36 to 38 | 0 to 4 |
-| S6 | safety by urgency | 1,968 | 48 | 36 % | 1,788 | 85 to 87 | 0 to 8 |
-| S7 | fast detection | 1,968 | 48 | 36 % | 1,788 | 226 | 2.95 |
-| S9 | S1, S2, S4, S7 | 1,908 | **95** | 80 % | 1,397 | 370 to 425 | 0 to 316 |
-| S10 | S9 with a reserve | 1,680 | **86** | 70 % | 1,223 | 327 to 374 | 0 to 278 |
-| S12 | S7, proofs, true availability | 1,968 | 48 | 36 % | 1,788 | 226 | 2.95 |
-| S13 | S9, proofs, safety by urgency | 1,908 | **95** | 80 % | 1,397 | 370 to 425 | 0 to 316 |
-| **S13@49** | S13 within the approved requests | 1,029 | 49 | **44 %** | 799 | 200 to 230 | 0 to 170 |
-| PLAN@49 | the frozen rule of the holdout, as it is | 539 | 49 | 23 % | 384 | 105 to 121 | 0 to 88 |
-| goal:TRADES | the earlier rule of choice, 20 days | 1,995 | **95** | 52 % | 2,134 | 325 to 432 | 0 to 315 |
-| goal:TRADES@49 | the same within the approved requests, 20 days | 1,029 | 49 | 27 % | 1,083 | 165 to 219 | 0 to 159 |
+| S0 | as it runs | 1,968 | 48 | 36 % | 1,893 | 80 | 0 |
+| S1 | refill after silence | 1,968 | 48 | 37 % | 2,045 | 91 to 94 | 0 to 12 |
+| S2 | connections of 0.5 MB, extended by 0.5 MB at a time | 1,991 | **181** | 37 % | 1,947 | 86 to 88 | 0 to 13 |
+| S3 | release spread over the day | 1,968 | 48 | 36 % | 1,893 | 80 to 83 | 0 to 9 |
+| S4 | low-yield markets make room | 1,967 | 48 | 67 % | 1,747 | 99 | 0 to 20 |
+| S5 | two markets | 1,968 | 48 | 27 % | 807 | 35 to 36 | 0 to 5 |
+| S6 | safety by urgency | 1,968 | 48 | 36 % | 1,893 | 80 to 83 | 0 to 6 |
+| S7 | fast detection | 1,968 | 48 | 36 % | 1,893 | 217 | 3.23 |
+| S9 | S1 to S4, S7 | 1,765 | **173** | 77 % | 1,484 | 339 to 398 | 0 to 298 |
+| S10 | S9 with a reserve | 1,697 | **164** | 75 % | 1,413 | 326 to 383 | 0 to 286 |
+| S12 | S7, proofs, true availability | 1,968 | 48 | 36 % | 1,893 | 217 | 3.23 |
+| S13 | S9, proofs, safety by urgency | 1,765 | **173** | 77 % | 1,484 | 339 to 398 | 0 to 298 |
+| **S13@49** | S13 within the approved requests | 539 | 49 | **24 %** | 441 | 101 to 120 | 0 to 89 |
+| PLAN@49 | the frozen rule of the holdout, as it is | 539 | 49 | 24 % | 381 | 95 to 113 | 0 to 83 |
+| goal:TRADES | the earlier rule of choice, 20 days | 1,964 | **181** | 66 % | 1,985 | 328 to 428 | 0 to 308 |
+| goal:TRADES@49 | the same within the approved requests, 20 days | 539 | 49 | 18 % | 552 | 90 to 118 | 0 to 85 |
 
 **Certain to at most.** A procedure that watches other markets, or longer, or reads safety in
 another order, would have known other things at the decision. The recording does not say what.
@@ -390,62 +390,71 @@ history of a wallet. The check for late trades always is, because a decision wai
 before its window, too. What raised a signal is taken over from the recording in every row.
 
 **The requests.** The approval of a day is 2,000 credits *and* 49 requests. Connections of 1 MB need
-up to 95, the smaller ones among the variants up to 285. Switched on without a new approval they
+up to 95, those of 0.5 MB up to 181, the smallest among the variants 285. Switched on without a new approval they
 would stop the discovery after 1,029 credits (1 MB) or 539 (0.5 MB); merging alone switches nothing
 on. S13 is therefore shown both ways.
 
-**S13@49 is not better than today.** It is connected at more times, to fewer markets at once: 30.1
-market hours a day against 33.9, 9.3 with trades against 10.2, 799 usable trades against 1,788.
+**S13@49 is worse than today.** Small connections use up the 49 requests after 539 credits. What
+remains are 16.7 market hours a day against 33.9, 4.8 with trades against 10.0, 441 usable trades
+against 1,893.
 
 **No procedure beats the others in everything.** Only rows within 49 requests were compared, without
-the variants of the size of a connection. Not outdone by another of them on coverage, quality of
-the windows, usable trades, complete candidates, credits and requests: S1, S3 to S7, S12
-and 25 cases within 49 requests, many of which are the same day by another name: under that limit
-S9, S10 and S13 do not differ. S2, S9, S10 and S13 with their 86 to 95 requests are not outdone by any
-row either, but need another approval. No weights are given.
+the variants of the size of a connection, of the release and of the number of markets. Not outdone by
+another of them on coverage, quality of the windows, usable trades, complete candidates, credits and
+requests: S1, S3 to S7, S12 and 25 cases within 49 requests, some of which are the same day by another
+name: under that limit S9 and S13 do not differ. **The comparison separates almost nothing**: of all 98
+rows, with those left out and those that need more requests, only S0 and S11 are outdone, by S7 and
+S12. An open check counts as 0 for the one side and as all for the other. No weights are given.
 
-**The choice is not stable.** The same rule of choice gave the plan its rule when the price of a byte
-was measured on the whole recording. Measured on the earlier half alone, and with credits and hours
-of the same stretch, it chooses another one, with connections of 1 MB where the plan has 0.5. The
-rule keeps every size and release that watches at least 95 % as much as the best, here 73.50 % of the
-time, and takes of those the one with the most full windows: 16.6 a day against 12.8. One with 20
-misses that bound with 73.28 %. An earlier version of this report chose 0.5 MB and said that
-S13 watches less than today within the approval (24 %). Rules lie so close to the bound that a small
-correction decides between them. These figures come from the report's own step
-`steps.size_and_release`, which the reduced file in `data/` leaves out. The plan keeps its rule: a new choice would be a new plan.
+**The choice is not stable.** Which markets stay came out the same in the plan, in the last version
+of this report and now. The size of a connection, its release and how long a market is held did not: 0.5 MB in the plan, 1 MB
+in the last version, now 0.5 MB extended by 0.5 MB at a time, released evenly, with nearly full windows
+kept. The rule keeps every size and release that watches at least 95 % as much as the best, here
+73.46 % of the time, and takes of those the one with the most full windows. The one chosen has 15.9 a day
+at 73.89 %. Connections of 1 MB have 16.7 and miss the bound with 73.29 %. 0.5 MB without an extension
+watches most, 77.33 %, with 15.4. So a small correction decides between them, and with it whether S13
+needs 95 or 173 requests. These figures come from the report's own step `steps.size_and_release`, which
+the reduced file in `data/` leaves out.
+
+**The plan was chosen with a fault.** Its rule ends markets with many messages and few trades. Until
+the review at `e84802d` the simulation spread the messages of a watch over the silence at its end as
+well, so that rule came too late or not at all. With that and the other fault found there corrected, the same markets are chosen, and the plan's
+row moved from 23 to 24 % of the time and from 384 to 381 usable trades. The plan keeps its rule: a new
+choice would be a new plan.
 
 How well the model meets what the same hours really were, S0 per day, simulated divided by measured:
 
 | | Later half | Earlier half |
 | --- | --- | --- |
-| Time coverage | 1.04 | 1.05 |
-| Time connected | 1.00 | 1.00 |
-| Market hours | 1.18 | 1.22 |
-| Watches | 1.18 | 1.19 |
+| Time coverage | 1.04 | 1.06 |
+| Time connected | 1.00 | 1.01 |
+| Market hours | 1.18 | 1.23 |
+| Watches | 1.17 | 1.20 |
 | Connections | 1.00 | 0.89 |
-| Usable trades | **0.78** | **0.87** |
-| Share of connections that end by silence | **0.40** | **0.38** |
+| Usable trades | **0.83** | **0.80** |
+| Share of connections that end by silence | **0.42** | **0.35** |
 
 It meets the time and misses the trades and the silence. Differences between two procedures smaller
-than these errors say nothing. Time coverage divided by its larger factor of 1.05, **on the second
-worst of the 40 days**: 50 % is reached by S4 within today's approval, 60 and 70 % only by S13 and its parts
-with up to 95 requests, 80 % by none. In the mean of the days S4 reaches 60 % too (63.9 %).
+than these errors say nothing. Time coverage divided by its larger factor of 1.06, **on the second
+worst of the 40 days**: 50 % is reached by S4 within today's approval, 60 % only by S9, S10 and S13 with
+up to 173 requests, 70 and 80 % by none. In the mean of the days S4 reaches 60 % too (63.1 %), and the
+other three 70 %.
 
 ### Worse conditions
 
 20 days each, like every variant that is not in the table above, except the three of S13 with
 another choice of markets: those have 40.
 
-| Time coverage | S0 | S13 (up to 95 requests) |
+| Time coverage | S0 | S13 (up to 181 requests) |
 | --- | --- | --- |
-| 30 % fewer, 30 % more bytes per message | 50 %, 29 % | 83 %, 68 % |
-| twice the bytes without trades | 24 % | 58 % |
-| three times the breaks | 32 % | 72 % |
-| longer silence before a market ends | 13 % | 39 % |
-| fewer markets | 46 % | 80 % |
+| 30 % fewer, 30 % more bytes per message | 49 %, 29 % | 82 %, 69 % |
+| twice the bytes without trades | 23 % | 60 % |
+| three times the breaks | 33 % | 73 % |
+| longer silence before a market ends | 12 % | 36 % |
+| fewer markets | 49 % | 79 % |
 
-With the longer silence S13 has more usable trades than without it, 2,188 against 1,393, and S0
-fewer, 712 against 1,775: each against its own 20 days.
+With the longer silence both have fewer usable trades: S13 1,227 against 1,590, S0 691 against 1,863,
+each against its own 20 days.
 
 Each of these changes what would have been seen, so the checks of every row are open, those of S0
 and S7 too. Only without the proofs of the windows they are not: then no procedure has one
@@ -453,7 +462,7 @@ complete candidate.
 
 ### Reuse and choice
 
-Watches are drawn repeatedly: S13 draws each recorded watch about 110 times in 40 days, S0 47
+Watches are drawn repeatedly: S13 draws each recorded watch about 106 times in 40 days, S0 47
 times. That further markets are as good is not shown. A market is chosen by the rotation, never by a result; the
 draw by chance keeps its place. Results hold for watched markets, not for all launches.
 
@@ -471,8 +480,8 @@ complete candidates on each side. The plan is frozen and was not changed.
 - **The rule needs its own recording.** The running system records as S0. What S13 would have seen in
   those days can only be simulated, and a simulation confirms nothing. The holdout can be judged
   only after an approved trial of the rule.
-- **On the data it was chosen on it already misses a criterion.** It brings 713 usable trades per
-  1,000 credits, S0 909: 22 % fewer, where the plan allows 10 %. That is exploratory and decides
+- **On the data it was chosen on it already misses a criterion.** It brings 707 usable trades per
+  1,000 credits, S0 962: 27 % fewer, where the plan allows 10 %. That is exploratory and decides
   nothing, but a trial of this rule would most likely fail the plan.
 
 ## Budget safety
@@ -566,8 +575,10 @@ created outside tests.**
   more than 30 s end the run. Waiting and the age of a fault are measured by time that passed,
   so a machine that slept ends nothing by itself. A lease is measured by the clock: after a minute
   asleep another run may take it, and the first one then ends. A clock set back while no run lives
-  is noticed by the next start, which is refused and writes it down; the time before it counts as
-  not looked at. If nobody starts until the clock has caught up, nobody can know.
+  is noticed by the next start, which is refused and writes it down. To when it was set back nobody
+  knows, and a row written since may carry any stamp. So the next run names all time before the 17
+  minutes it reads again as not looked at, without a beginning, and a row an earlier run did not note
+  is open, not lost. If nobody starts until the clock has caught up, nobody can know.
 - **Slow source.** One slow read ends nothing. Twenty reads whose slowest twentieth is over the
   limit, or a minute spent in such reads, within ten minutes end the run. A poll that took long
   rests as long as it worked. A fault with fewer than three markets is theirs, not the run's.
@@ -595,7 +606,7 @@ trades over 5 markets. The recorded P50 is 5 trades a minute, the P95 66.
 
 Memory 83 to 103 MB. After a kill 0 of 500 events were lost, none was stored twice, caught up in
 1.5 s. One signal with its decision takes 6 to 6.6 KB, one event about 0.5 KB: 46 to 57 MB for
-100,000 trades. On the recorded trades one market takes 28.6 ms on average and 222.6 ms at most, on a
+100,000 trades. On the recorded trades one market takes 23.5 ms on average and 184.5 ms at most, on a
 machine that was busy. These
 are no figures of a live run.
 
@@ -618,7 +629,7 @@ controllers must never run at once: both would reserve and write.
 | # | Mechanism | Needs | Benefit | Cost, worst case | Switch | Way back |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | Refill after silence | trial phase | small, simulated | none, day limit | controller | old checkout |
-| 2 | Reservation size, extensions | trial phase, **approval of up to 95 requests** | with 4 | none, day limit | controller | old checkout |
+| 2 | Reservation size, extensions | trial phase, **approval of up to 181 requests** | with 4 | none, day limit | controller | old checkout |
 | 3 | Other release | nothing gained | shorter pauses | none | controller | old checkout |
 | 4 | Market selection | trial phase, comparison kept, with 2 | time doubled, usable trades -22 %, simulated | none, day limit | controller | old checkout |
 | 5 | Running proofs | migration of the wallet store | few windows, simulated | none; rows | controller | leave table unused |
@@ -834,12 +845,26 @@ The review of the whole state at `7829a99` found these:
 | A test said to cover every figure of the method left out the effect of a slower detection and the number of requests allowed | both are in it |
 | Two of "four limits checked for each scenario" were never checked | the four that are |
 
+The review of the whole state at `e84802d` found these:
+
+| What was wrong | Now |
+| --- | --- |
+| The simulation sent all messages of a watch before the silence at its end, and let the rule for low yield count the same messages spread over that silence. It ended markets too late or never; the rows of S4, S9, S10, S13 and the plan moved, in both directions. The storm limit of a held market had the same fault | one course of messages for both; every row was simulated again |
+| A watch cut off with its connection was continued like others with a similar flow over their whole time, silence included | over the same time |
+| The list of procedures nobody outdoes did not name all rows it leaves out | named |
+| When the first start after a clock set back came late, the next shadow run named a beginning for the time nobody watched that was too late | no beginning is named: nobody knows it |
+| Rows written after a shadow run under a clock set back counted as lost by it | open |
+| A start of the shadow run that was refused and tried again minutes later ended at its first beat | counted from the start that worked |
+| After another period was chosen, the page showed the figures of the old one under the new button until the answer came, and for good when none came. Delays, data quality and inflow did so before this work, too | an answer stands only under the period it names |
+| The page of a signal called a safety check that was read and refused a missing proof | called refused |
+| A test did not notice when the storing of a later decision was taken for that of the first one | it does |
+
 **Known and left as it is.** These faults are in the capture that runs today and were there before
 this work. Changing it needs an approval of its own:
 
 - When the store refuses the trades of a running watch, the capture loses them and still records
-  the watch without a gap. The same holds for a log that was cut off and for a message that cannot
-  be read, unless proofs are switched on.
+  the watch without a gap, with proofs switched on as well. The same holds for a log that was cut
+  off and for a message that cannot be read, but with proofs these are noticed.
 - When the store fails while a connection ends, the connection is not closed and its reservation
   not settled. Its credits stay counted, so no limit is exceeded.
 - A watch that ends before its subscription is confirmed is never unsubscribed. Its messages are

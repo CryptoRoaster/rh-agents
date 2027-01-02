@@ -93,7 +93,9 @@ let answer: Tree;
 beforeEach(() => {
   places.clear();
   const whole = structuredClone(recorded) as unknown as Record<string, Tree>;
-  answer = distinct(whole.efficiency, "") as Tree;
+  // The period is compared with the one asked for and not shown: it stays what it is.
+  const { hours, ...figures } = whole.efficiency;
+  answer = { ...(distinct(figures, "") as Tree), hours };
   vi.spyOn(Number.prototype, "toLocaleString").mockImplementation(function (
     this: number,
   ) {

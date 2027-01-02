@@ -6,19 +6,23 @@ import type { Polled } from "../../use-poll";
 
 // Small pieces of the hub and of its operations view.
 
-// Keeps the last answer while a repeated read is under way or fails, and says so.
+// Keeps the last answer while a repeated read is under way or fails, and says so. `fits`:
+// whether an answer is the one asked for; that of another choice never stands under this one.
 export function Shown<T>({
   polled,
   what,
+  fits,
   children,
 }: {
   polled: Polled<T>;
   what: string;
+  fits?: (data: T) => boolean;
   children: (data: T) => ReactNode;
 }) {
   const [last, setLast] = useState<T | null>(null);
   if (polled.state === "ready" && polled.data !== last) setLast(polled.data);
-  const data = polled.state === "ready" ? polled.data : last;
+  const kept = polled.state === "ready" ? polled.data : last;
+  const data = kept !== null && fits && !fits(kept) ? null : kept;
   if (data === null)
     return polled.state === "error" ? (
       <Failed what={what} message={polled.message} />

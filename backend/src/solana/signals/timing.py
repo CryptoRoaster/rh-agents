@@ -531,6 +531,7 @@ LABELS: Final[dict[str, str]] = {
     "NOT_ADMISSIBLE": "zeitlich unzulässig",
     "UNCERTAIN": "zeitlich unsicher",
     "NO_PROOF": "fehlender Nachweis",
+    "SAFETY_REFUSED": "Sicherheitsprüfung nicht bestanden",
 }
 _LABEL: Final[dict[Class, str]] = {
     Class.ON_TIME: "IN_TIME", Class.UNEXECUTABLE: "IN_TIME", Class.LATE: "NOT_EXECUTABLE",
@@ -568,7 +569,9 @@ def timeline(
     if not proven or longest is None or max(seconds.values(), default=0.0) < longest:
         seconds.clear()
     slowest = max(seconds, key=lambda k: seconds[k], default=None)
-    labels = [_LABEL[told.class_], *([] if safety == "PASS" else ["NO_PROOF"])]
+    # Read and refused is no missing proof.
+    unsafe = {"PASS": [], "REJECTED": ["SAFETY_REFUSED"]}.get(safety or "", ["NO_PROOF"])
+    labels = [_LABEL[told.class_], *unsafe]
     end = case.valid_until
 
     def left() -> float | None:

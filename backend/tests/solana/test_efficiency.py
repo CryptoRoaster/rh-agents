@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import statistics
 import threading
 from collections.abc import Sequence
 from dataclasses import replace
@@ -1216,3 +1217,75 @@ async def test_a_relation_written_later_is_the_cause_of_the_difference(
     out = replay.replay(replace(rec, hints=[hint]), replay.Model(), tick=LAST)
     causes = {(d["kind"], d["strategy"], d["cause"]) for d in out.differences}
     assert ("ONLY_LIVE", "D", "GROUP_FOUND_LATER") in causes
+
+
+@pytest.mark.parametrize(
+    ("seconds", "silent", "messages", "trades", "ends"),
+    [
+        (250.0, 150.0, 150, 15, 50.0),  # all of it was sent in the first 100 seconds
+        (250.0, 0.0, 150, 15, 125.0),
+        (150.0, 150.0, 80, 0, 75 / 80),
+        (250.0, 150.0, 150, 45, None),  # three in ten are trades
+        (250.0, 150.0, 74, 0, None),  # too few to judge
+    ],
+)
+def test_the_yield_rule_counts_the_messages_that_were_sent(
+    seconds: float, silent: float, messages: int, trades: int, ends: float | None
+) -> None:
+    """One course of messages: what the simulator sends and pays for is what the rule sees."""
+    policy = watchpolicy.WatchPolicy("T", "T", yield_messages=75, yield_share=0.10)
+    span = max(1.0, seconds - silent)
+    own = tuple((n + 1) * span / trades for n in range(trades))
+    trace = scenarios.Trace("fresh", seconds, messages, own, own, (), silent=silent)
+    found = scenarios.cut(trace, policy)
+    assert found == pytest.approx(seconds if ends is None else ends, abs=1.5)
+    # The rule itself, on what the same simulator sends.
+    when = []
+    for seed in range(200):
+        rng, slot = random.Random(seed), scenarios._Slot(trace, seconds)
+        watch = SimpleNamespace(messages=0, trades=0, started_at=NOW)
+        while slot.age < seconds:
+            plain, traded = slot.sent(rng, 1.0)
+            slot.age += 1.0
+            watch.messages, watch.trades = watch.messages + plain + traded, watch.trades + traded
+            if watchpolicy.ends_early(policy, watch, NOW):  # type: ignore[arg-type]
+                break
+        when.append(slot.age)
+    if ends is not None:
+        assert statistics.median(when) == pytest.approx(ends, abs=4.0)
+    elif trades:
+        assert statistics.median(when) == seconds
+
+
+def test_few_early_trades_do_not_hide_a_flood_and_a_trade_in_time_puts_it_off() -> None:
+    policy = watchpolicy.WatchPolicy("T", "T", yield_messages=75, yield_share=0.10)
+    # One message a second without a trade. Eight trades are enough for eighty messages.
+    early = tuple(float(n) for n in range(1, 9))
+    trace = scenarios.Trace("fresh", 300.0, 308, early, early, ())
+    assert scenarios.cut(trace, policy) == pytest.approx(73.0)  # 73 and 8 are 81
+    late = (*early, 72.0)
+    trace = scenarios.Trace("fresh", 300.0, 309, late, late, ())
+    assert scenarios.cut(trace, policy) == pytest.approx(82.0)  # 82 and 9 are 91
+
+
+def test_a_market_that_fell_silent_is_not_ended_for_a_storm() -> None:
+    policy = watchpolicy.WatchPolicy("T", "T", hold_seconds=900, hold_trades=1)
+    trace = scenarios.Trace("fresh", 200.0, 1_100, (10.0,), (10.0,), (), silent=150.0)
+    assert scenarios._held(trace, policy, 200.0) == 900.0
+    loud = scenarios.Trace("fresh", 200.0, 1_100, (10.0,), (10.0,), ())
+    assert scenarios._held(loud, policy, 200.0) == pytest.approx(200 * 1_200 / 1_100)
+
+
+def test_a_watch_cut_off_goes_on_like_those_that_were_as_busy_until_then() -> None:
+    """A market that was loud first and silent later was loud while the other one was seen."""
+    cut_off = scenarios.Trace("fresh", 60.0, 60, (), (), (), censored=True)
+    loud = scenarios.Trace("fresh", 300.0, 150, (), (), (), silent=150.0)  # one a second
+    calm = scenarios.Trace("fresh", 800.0, 40, (), (), ())
+    assert (loud.flow(60.0), loud.flow(300.0)) == (1.0, 0.5)
+    early = scenarios.Trace("fresh", 300.0, 30, tuple(float(n) for n in range(1, 31)), (), ())
+    assert (early.flow(30.0), early.flow(60.0)) == (1.0, 0.5)
+    lives = {scenarios._life(random.Random(n), [loud, calm], cut_off, None) for n in range(20)}
+    assert lives == {300.0}
+    # Over its whole time it had too few messages to be alike; over the same minute it was.
+    short = replace(loud, seconds=600.0, silent=450.0)
+    assert scenarios._life(random.Random(1), [short], cut_off, None) == 600.0

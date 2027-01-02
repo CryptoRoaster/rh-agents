@@ -1281,18 +1281,22 @@ async def test_a_row_of_during_the_last_look_is_open_and_not_lost(
     assert (told["lost"], told["open_at_the_end"], told["complete"]) == (0, 1, None)
 
 
+@pytest.mark.parametrize("waits", [1, 40])
 @pytest.mark.parametrize("later", [10, 52, 300])
 async def test_a_clock_set_back_while_no_run_lived_leaves_a_named_time(
     rig: Rig,  # noqa: F811
     later: int,
+    waits: int,
 ) -> None:
+    """Also when the first start comes long after it: what was written until then carries
+    stamps from before that refusal."""
     run = rig.run()
     await run.start()
     await rig.arrive(rig.now)
     await work(run)  # killed here: it cannot know what the clock does next
     rig.now -= timedelta(hours=1)
     unseen = [await reading(rig, rig.now + timedelta(seconds=5))]
-    rig.now += timedelta(minutes=1)
+    rig.now += timedelta(minutes=waits)
     for _ in range(2):  # asked again each minute; the first refusal counts
         with pytest.raises(shadow.ShadowRefused, match="CLOCK_BEHIND_LEASE"):
             await rig.run().start()
@@ -1303,11 +1307,12 @@ async def test_a_clock_set_back_while_no_run_lived_leaves_a_named_time(
     await second.start()
     await work(second)
     own = next(r for r in await rows(rig, q.runs) if r.run_id == second.run_id)
-    left, until = (datetime.fromisoformat(x) for x in own.status["skipped"])
+    left, until = own.status["skipped"][0], datetime.fromisoformat(own.status["skipped"][1])
+    assert left is None  # since when is not known, and no moment is made up for it
     noted = " ".join(str(x.event) for x in await rows(rig, q.events))
     for key in unseen:
         stamp = datetime.fromtimestamp(float(key.removeprefix("reading-")), UTC)
-        assert key in noted or left <= stamp < until
+        assert key in noted or stamp < until
     assert utc(own.from_mark) == until and len(await rows(rig, q.runs)) == 2
 
 
@@ -1393,3 +1398,51 @@ def test_the_tables_that_tell_another_store_are_its_tables() -> None:
     stores = (t, signal_sql, market_sql, budget_sql, discovery_sql)
     real = {f"{x.schema}.{x.name}" for store in stores for x in store.metadata.tables.values()}
     assert set(shadow.OTHERS) - real == {"public.alembic_version"}
+
+
+async def test_what_was_written_after_a_run_under_a_clock_set_back_is_not_lost(rig: Rig) -> None:  # noqa: F811
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    await watch(rig, run, rig.now + timedelta(hours=1, minutes=1))
+    await run.finish("FINISHED", None)
+
+    async def events() -> Any:
+        found = await shadow.evaluate(rig.store, rig.source, None, run.run_id, 1)
+        return found["events"]
+
+    told = await events()
+    assert (told["lost"], told["complete"], told["clock_set_back_later"]) == (0, True, False)
+    rig.now -= timedelta(minutes=50)
+    with pytest.raises(shadow.ShadowRefused, match="CLOCK_BEHIND_LEASE"):
+        await rig.run().start()
+    for _ in range(3):
+        rig.now += timedelta(seconds=5)
+        await reading(rig, rig.now)
+    told = await events()
+    assert (told["lost"], told["open_at_the_end"], told["complete"]) == (0, 3, None)
+    assert told["clock_set_back_later"] is True
+    # A run that begins after that is judged as ever.
+    rig.now += timedelta(minutes=55)
+    second = rig.run()
+    await second.start()
+    assert second.began is not None
+    await watch(rig, second, rig.now + timedelta(minutes=65))
+    await second.finish("FINISHED", None)
+    await reading(rig, second.began + timedelta(minutes=5))  # nobody can have seen it
+    told = (await shadow.evaluate(rig.store, rig.source, None, second.run_id, 1))["events"]
+    assert (told["lost"], told["complete"], told["clock_set_back_later"]) == (1, False, False)
+
+
+async def test_a_start_that_is_tried_again_later_is_not_ended_for_the_time_between(
+    rig: Rig,  # noqa: F811
+) -> None:
+    first = rig.run()
+    await first.start()
+    again = rig.run()
+    with pytest.raises(shadow.ShadowRefused, match="ANOTHER_RUN_WRITES"):
+        await again.start()
+    await first.finish("STOPPED", "ASKED")
+    rig.now += timedelta(minutes=6)
+    await again.start()
+    assert await again.beat() is None

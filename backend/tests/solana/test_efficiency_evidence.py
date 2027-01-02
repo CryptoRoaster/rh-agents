@@ -201,6 +201,7 @@ def way(event: float, received: float, found: float, stored: float, **kw: Any) -
     [
         ((0, 1, 5, 6), "PASS", ["IN_TIME"], "UNKNOWN"),
         ((0, 1, 5, 6), "UNKNOWN", ["IN_TIME", "NO_PROOF"], "NO"),
+        ((0, 1, 5, 6), "REJECTED", ["IN_TIME", "SAFETY_REFUSED"], "NO"),  # read, and refused
         ((0, 1, 95, 96), "PASS", ["NOT_EXECUTABLE"], "NO"),  # an entry after 120 s
         ((0, 1, 121, 130), "PASS", ["TOO_LATE"], "NO"),
         # A run stores somewhere between its two ends: in time or not, nobody can say.

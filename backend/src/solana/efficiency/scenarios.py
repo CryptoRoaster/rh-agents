@@ -13,6 +13,7 @@ part to judge them. Everything here is SIMULATED; nothing is reserved and nothin
 
 from __future__ import annotations
 
+import math
 import random
 from bisect import bisect_right
 from collections import Counter, defaultdict
@@ -104,6 +105,24 @@ class Trace:
     first_look: bool = False  # ended by the first-look rule
     silent: float = 0.0  # seconds without any message before its end
     mint: str = ""
+
+    @property
+    def sending(self) -> float:
+        """Until when it sent, evenly but for its trades, which have their own moments. The
+        assumed silence never swallows one of them, and a watch shorter than a second still
+        sent all it sent."""
+        latest = min(self.seconds, self.trades[-1]) if self.trades else 0.0
+        return max(1.0, self.seconds - self.silent, latest)
+
+    @property
+    def plain(self) -> int:
+        """Messages without a trade."""
+        return max(0, self.messages - len(self.trades))
+
+    def flow(self, until: float) -> float:
+        """Messages a second in its first `until` seconds."""
+        sent = self.plain * min(1.0, until / self.sending) + bisect_right(self.trades, until)
+        return sent / until
 
 
 @dataclass(frozen=True)
@@ -215,14 +234,10 @@ class _Slot:
         """Messages without and with a trade in the next `step` seconds; none in its last
         silence or after its end. Beyond the recording trades are paid for at the rate the
         market had, though none of them is counted as seen."""
-        trace = self.trace
-        # The assumed silence never swallows a recorded trade, and a watch shorter than a
-        # step still sent all it sent.
-        latest = min(trace.seconds, trace.trades[-1]) if trace.trades else 0.0
-        sending = max(1.0, trace.seconds - trace.silent, latest)
+        trace, sending = self.trace, self.trace.sending
         left = (self.until if not trace.silent else sending) - self.age
         span = max(0.0, min(step, left))
-        plain = _arrivals(rng, max(0, trace.messages - len(trace.trades)) / sending * span)
+        plain = _arrivals(rng, trace.plain / sending * span)
         end = self.age + span
         trades = bisect_right(trace.trades, end) - bisect_right(trace.trades, self.age)
         if not self.age:
@@ -234,13 +249,20 @@ class _Slot:
 
 
 def _flooded(trace: Trace, policy: watchpolicy.WatchPolicy | None) -> float | None:
-    """When the yield rule ends it: the one end that no guaranteed time puts off."""
-    if policy is None or not policy.yield_messages or trace.messages < policy.yield_messages:
+    """When the yield rule ends it: the one end that no guaranteed time puts off. By the same
+    course of messages `_Slot.sent` sends and pays for."""
+    if policy is None or not policy.yield_messages or not trace.plain:
         return None
-    rate = trace.messages / trace.seconds
-    for count in range(policy.yield_messages, trace.messages + 1, 25):
-        if bisect_right(trace.trades, count / rate) < policy.yield_share * count:
-            return count / rate
+    moments = [0.0, *trace.trades]
+    for shown, since in enumerate(moments):
+        # So many messages, with the trades shown by then, are too few trades.
+        most = math.floor(shown / policy.yield_share + 1e-9) + 1 if policy.yield_share else math.inf
+        plain = max(policy.yield_messages, most) - shown
+        if plain > trace.plain:
+            continue
+        at = max(since, plain / trace.plain * trace.sending)
+        if at < (moments[shown + 1] if shown < len(trace.trades) else math.inf):
+            return at
     return None
 
 
@@ -265,7 +287,7 @@ def _held(trace: Trace, policy: watchpolicy.WatchPolicy | None, until: float) ->
         if shown and policy.near_seconds and near:
             longer = float(length + watchpolicy.PROVEN_AFTER)
             break
-    if trace.messages:
+    if trace.messages and not trace.silent:  # one that fell silent sends no storm any more
         longer = min(longer, dc.STORM_MESSAGES * trace.seconds / trace.messages)
     return max(until, min(longer, most))
 
@@ -305,7 +327,7 @@ def _life(
     alike = [
         t for t in pool
         if t.seconds > end and not t.censored
-        and (rate + FLOOR) / NEAR <= t.messages / t.seconds + FLOOR <= (rate + FLOOR) * NEAR
+        and (rate + FLOOR) / NEAR <= t.flow(end) + FLOOR <= (rate + FLOOR) * NEAR
     ]  # fmt: skip
     longest = float(dc.MAX_WATCH_SECONDS)
     until = max(end, cut(rng.choice(alike), policy)) if alike else longest

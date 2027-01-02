@@ -617,7 +617,8 @@ class Run:
     detector: detect.Detector | None = None
     began: datetime | None = None
     first: Usage | None = None
-    skipped: tuple[datetime, datetime] | None = None  # before this run: nobody looked
+    # Before this run nobody looked; from None: since when is not known.
+    skipped: tuple[datetime | None, datetime] | None = None
     looked: datetime | None = None  # the last look, as the last beat saw it
     sized: tuple[datetime, float] | None = None  # the size of the store in MB, and when asked
     gaps: list[tuple[datetime, datetime]] = field(default_factory=list)
@@ -627,6 +628,7 @@ class Run:
     def __post_init__(self) -> None:
         self.moments = Moments(self.clock, self.tick)
         self.clock = self.moments.now
+        self.tried = self.moments.first  # when this start began, as `lasting` counts
 
     async def start(self) -> detect.Detector:
         """Takes the lease, registers the run and goes on where the last one was safe."""
@@ -656,7 +658,7 @@ class Run:
                 )
 
     async def _start(self) -> detect.Detector:
-        now, r = self.clock(), q.runs.c
+        now, r, self.tried = self.clock(), q.runs.c, self.moments.lasting()
         if not 0 < self.hours <= WINDOWS[-1]:
             raise ShadowRefused("RUN_LENGTH")
         # Before anything is written, by this run or for it.
@@ -695,18 +697,18 @@ class Run:
                 else float(before.status.get("clock_set_back_seconds") or 0)
             )  # fmt: skip
             mark = now if before is None else min(now, utc(before.safe_mark) - back)
-            behind = None if before is None else before.status.get(CLOCK_BEHIND)
-            if behind is not None:
-                # Set back after that run ended, by how much nobody knows: what lies further
-                # back than is read again from that start on counts as not looked at.
-                mark = min(mark, datetime.fromisoformat(behind) - LOOK_BACK)
-            if before is not None and mark < now - LOOK_BACK:
+            if before is not None and CLOCK_BEHIND in before.status:
+                # Set back after that run ended, to when nobody knows: a row written since may
+                # carry any stamp. So no time before what is read again counts as looked at.
+                mark = now - LOOK_BACK
+                self.skipped = None, mark
+            elif before is not None and mark < now - LOOK_BACK:
                 # To catch up with days would end this run before it is at the present. The
                 # mark also stands still while nothing is written: only what came after the
                 # last look was left out. A row may be committed after its stamp, so neither
                 # the mark nor the look speaks for the time just before it.
                 looked, until = before.status.get("looked_until"), now - LOOK_BACK
-                left = mark if looked is None or behind is not None else max(
+                left = mark if looked is None else max(
                     mark, datetime.fromisoformat(looked) - back
                 )  # fmt: skip
                 left -= detect.OVERLAP
@@ -719,7 +721,7 @@ class Run:
                     safe_mark=mark, heartbeat_at=now,
                     # With the mark it explains: a start that breaks off leaves both.
                     status={"skipped": None if self.skipped is None
-                            else [x.isoformat() for x in self.skipped]},
+                            else [None if x is None else x.isoformat() for x in self.skipped]},
                 )
             )  # fmt: skip
         self.began, self.first = now, self.measure()
@@ -745,7 +747,7 @@ class Run:
         assert run is not None and self.first is not None and self.began is not None
         self._looked()  # with the last look always the gap before it
         now = self.moments.lasting()
-        lived = max(1e-9, (now - self.moments.first).total_seconds())
+        lived = max(1e-9, (now - self.tried).total_seconds())
         since, spent = self.work[0]
         bad, share, lasted = self.feed.failing()
         waits = [run.waits_since(e[0], seen) for e, (*_, seen) in self.tracker.pending.items()]
@@ -760,14 +762,14 @@ class Run:
             "waiting_seconds": 0.0 if oldest is None else (now - oldest).total_seconds(),
             # Also when nothing waits: a look that hangs reports no row that could.
             "last_look": None if run.polled_at is None else run.polled_at.isoformat(),
-            "since_last_look": (now - (run.polled_for or self.moments.first)).total_seconds(),
+            "since_last_look": (now - (run.polled_for or self.tried)).total_seconds(),
             "source_slow": self.feed.slow(self.guards.read_ms),
             "clock_set_back_seconds": round(self.moments.most, 1),
             "failing_reads": {
                 "count": bad, "share": round(share, 4), "seconds": round(lasted, 1),
             },
             "skipped": None if self.skipped is None
-            else [x.isoformat() for x in self.skipped],
+            else [None if x is None else x.isoformat() for x in self.skipped],
             "gaps": {
                 "times": [[a.isoformat(), b.isoformat()] for a, b in self.gaps],
                 "more": self.gaps_more,
@@ -815,7 +817,7 @@ class Run:
             ("NOT_LOOKING", told["since_last_look"] > g.waiting_seconds),
             # Over the first minute the start itself would count.
             ("PROCESSOR", self.began is not None
-             and (self.moments.lasting() - self.moments.first).total_seconds() > 60
+             and (self.moments.lasting() - self.tried).total_seconds() > 60
              and res["processor_share"] > g.processor_share),
         )  # fmt: skip
         short = self.room().short(g.growth(store_mb))
@@ -1047,6 +1049,10 @@ async def evaluate(
         begun = utc(run.started_at)
         until = begun + timedelta(hours=hours)
         last = utc(run.finished_at or run.heartbeat_at)
+        # Once the clock was set back after this run, a row stamped inside it may have been
+        # written later: what this run did not note is open then, and never lost.
+        later = await session.execute(select(r.status).where(r.started_at >= run.started_at))
+        behind = any(CLOCK_BEHIND in status for status in later.scalars())
         out: dict[str, Any] = {
             "run_id": run_id, "label": run.label, "hours": hours, "from": begun.isoformat(),
             "until": until.isoformat(), "code_sha": run.code_sha,
@@ -1107,6 +1113,8 @@ async def evaluate(
     judged_until = begun if looked is None else min(
         until, datetime.fromisoformat(looked) - back - detect.OVERLAP
     )  # fmt: skip
+    if behind:
+        judged_until = begun
     names = {(x.mint, x.event) for x in noted}
     # A look goes through the whole market, so also through what was imported long after it
     # happened. No signal of that could be in time, and its latency says nothing.
@@ -1175,7 +1183,7 @@ async def evaluate(
             "handled": sum(1 for x in noted if x.state == "HANDLED"),
             "given_up": given_up,
             "lost": len(lost), "open_at_the_end": open_,
-            "judged_until": judged_until.isoformat(),
+            "judged_until": judged_until.isoformat(), "clock_set_back_later": behind,
             # Given up is named, but was not gone through; and nothing shows nothing.
             "complete": False if lost or given_up else None if open_ or not there else True,
         },

@@ -752,7 +752,8 @@ async def test_the_timing_is_that_of_the_first_decision_and_of_its_own_proofs(pa
             )
         found = await views.Views(pair.store).detail(key)
         told = found["timing"]
-        assert told["stored_at"] < moved.isoformat()
+        assert told["stored_at"] <= told["stored_by"] < moved.isoformat()
+        assert told["stored_basis"] == "BOUNDED"  # by the end of the run that wrote it
         safety, window = told["proofs"]
         status = next(g for g in first[key].document["gates"] if g["key"] == "security")["status"]
         assert (safety["name"], safety["status"]) == ("Sicherheitsnachweis", status)
