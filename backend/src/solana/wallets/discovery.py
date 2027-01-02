@@ -950,6 +950,7 @@ class TradeWatcher:
         # `monotonic`, and how far the frames read since then may speak.
         self._drained: tuple[datetime, float] | None = None
         self.proven_at: datetime | None = None
+        self._came: datetime | None = None  # the frame being read came after this, for proofs
         self.byte_limit = session_bytes
         # When the last connection ended, if a market was trading then.
         self.running_at: datetime | None = None
@@ -1051,8 +1052,12 @@ class TradeWatcher:
             self._drained = (now - timedelta(seconds=tick - asked), asked)
         if frame:
             empty, then = self._drained
-            reach = now if tick - then <= PROMPT_SECONDS else empty
+            self._came = reach = now if tick - then <= PROMPT_SECONDS else empty
             self.proven_at = reach if self.proven_at is None else max(self.proven_at, reach)
+
+    def _lost(self, read: datetime, mint: str | None = None) -> None:
+        """What this frame said is lost, and it may have waited since before it was read."""
+        self._lose(read if self._came is None else min(read, self._came), mint)
 
     def _check_clock(self, now: datetime, ending: Watch | None = None) -> None:
         """A clock that was put forward would prove time that has not been yet. `ending`: a
@@ -1105,7 +1110,7 @@ class TradeWatcher:
         params = message.get("params")
         if not isinstance(params, dict):
             self.status.errors["MALFORMED_NOTIFICATION"] += 1
-            self._lose(received)
+            self._lost(received)
             return
         subscription = params.get("subscription")
         mint = self.by_subscription.get(subscription)  # type: ignore[arg-type]
@@ -1116,7 +1121,7 @@ class TradeWatcher:
         if mint is None or not isinstance(result, dict):
             self.status.errors["FOREIGN_SUBSCRIPTION"] += 1
             if mint is not None or not isinstance(subscription, int):
-                self._lose(received, mint)
+                self._lost(received, mint)
             return
         watch = self.watches.get(mint)
         if watch is None:
@@ -1126,8 +1131,8 @@ class TradeWatcher:
         if decoded.rejects:
             self.status.errors["TRADE_DECODE_FAILED"] += len(decoded.rejects)
             watch.blind_at = watch.blind_at or received
-        if decoded.incomplete:
-            self._lose(received, mint)
+        if decoded.rejects or decoded.incomplete:
+            self._lost(received, mint)
         for trade in decoded.trades:
             if trade.mint != mint:
                 continue  # an event of another market in the same transaction
@@ -1286,7 +1291,7 @@ class TradeWatcher:
         counted = received = 0
         further: list[Any] = []
         self.messages = 0
-        self.last_frame_at = self.proven_at = self._drained = None
+        self.last_frame_at = self.proven_at = self._came = self._drained = None
         outcome = "ENDED"
         connection: WsConnectionLike | None = None
         try:
@@ -1343,13 +1348,13 @@ class TradeWatcher:
                     self.messages += 1
                     if message is None:
                         self.status.errors["FRAME_NOT_JSON"] += 1
-                        self._lose(now)
+                        self._lost(now)
                     elif message.get("method") == "logsNotification":
                         self._on_notification(message, now)
                     elif "id" in message:
                         self._on_answer(message)
                     elif not isinstance(message.get("method"), str):
-                        self._lose(now)  # neither an answer nor of a known kind
+                        self._lost(now)  # neither an answer nor of a known kind
                 elif self.monotonic() - last_frame > wait:
                     if not (refill and first_message and self.watches) or refills >= most_refills:
                         outcome = "IDLE" if first_message else "NO_FIRST_MESSAGE"

@@ -293,10 +293,12 @@ class Feed(detect.DatabaseFeed):
         self.tracker, self.clock, self.lasting = tracker, clock, lasting or clock
         self.polls, self.loads = Meter(), Meter()
         self.limit = CLIENT_LIMIT_SECONDS
-        # When each read ended, whether it failed, its seconds and its kind.
-        self.recent: deque[tuple[float, bool, float, str]] = deque()
+        # When each read ended, whether it failed, its seconds, its kind and its market.
+        self.recent: deque[tuple[float, bool, float, str, str | None]] = deque()
 
-    async def _timed[T](self, meter: Meter, work: Coroutine[Any, Any, T]) -> T:
+    async def _timed[T](
+        self, meter: Meter, work: Coroutine[Any, Any, T], mint: str | None = None
+    ) -> T:
         """One that fails costs the source as much as one that answers: it is measured, too.
         One that never returns ends here, whatever the source says."""
         began, failed = time.monotonic(), True
@@ -308,7 +310,7 @@ class Feed(detect.DatabaseFeed):
             ended = time.monotonic()
             meter.add(ended - began, failed=failed)
             kind = "poll" if meter is self.polls else "load"
-            self.recent.append((ended, failed, ended - began, kind))
+            self.recent.append((ended, failed, ended - began, kind, mint))
 
     def failing(self) -> tuple[int, float, float]:
         """Of the reads of the last minutes: how many failed, their share, and the seconds
@@ -322,10 +324,15 @@ class Feed(detect.DatabaseFeed):
 
     def slow(self, limit_ms: float) -> bool:
         """The source is slow now, not once and not over the whole run: of the reads of the
-        last minutes the 95th part, or much time spent in single ones over the limit."""
+        last minutes the 95th part, or much time spent in single ones over the limit. Markets
+        that cannot be read are no slow source while they are few: each is given up by name."""
         self.failing()  # lets go of what is older
+        broken = {mint for _, failed, _, kind, mint in self.recent if failed and kind == "load"}
         for kind in ("poll", "load"):
-            own = [1_000 * seconds for *_, seconds, k in self.recent if k == kind]
+            own = [
+                1_000 * seconds for _, failed, seconds, k, _ in self.recent
+                if k == kind and not (failed and k == "load" and len(broken) < MARKETS)
+            ]  # fmt: skip
             over = [x for x in own if x > limit_ms]
             if sum(over) > 1_000 * SLOW[1]:
                 return True
@@ -340,7 +347,7 @@ class Feed(detect.DatabaseFeed):
         return found
 
     async def load(self, mint: str) -> Any:
-        return await self._timed(self.loads, super().load(mint))
+        return await self._timed(self.loads, super().load(mint), mint)
 
 
 class Sink:
@@ -456,13 +463,16 @@ class Sink:
         own = [(str(x.state), x.reason) for x in detection.decisions]
         old = [(str(x.state), x.reason) for x in rows]
         fresh: Sequence[SignalDecision] = ()
-        if old and old[-1][0] == str(State.EXPIRED):
-            return False  # over is over: it is ended once, whoever noticed
+        # Over is over: it is ended once, whoever noticed. And decided is decided: a store that
+        # failed right after makes the market be read again, and what is known by then says
+        # nothing about this decision.
+        if old and old[-1][0] in (str(State.EXPIRED), str(State.REJECTED)):
+            return False
         ends = bool(own) and own[-1][0] == str(State.EXPIRED)
-        if ends and old and old[-1][0] == str(State.PAPER_SIGNAL):
+        if old and old[-1][0] == str(State.PAPER_SIGNAL):
             seen = rows[-1].confirmed_at
-            if seen is not None and utc(seen) <= utc(detection.valid_until):
-                return False  # it was there in time: who asks later does not end it
+            if not ends or (seen is not None and utc(seen) <= utc(detection.valid_until)):
+                return False  # only its end may follow, and none if it was there in time
         if own[: len(old)] == old:
             fresh = detection.decisions[len(old) :]
         elif own and own[-1] != old[-1]:
@@ -853,6 +863,9 @@ class Run:
                     break
                 if work.done():
                     state, reason = "FAILED", "DETECTOR_ENDED"
+                    fault = None if work.cancelled() else work.exception()
+                    if fault is not None:
+                        detector.counts[f"ended:{type(fault).__name__}"] += 1
                     break
                 try:
                     broken = await within(self.beat(), self.beat_limit)
@@ -1028,6 +1041,19 @@ async def evaluate(
     # happened. No signal of that could be in time, and its latency says nothing.
     history = {str(x.key) for x in found if utc(x.received_at) - utc(x.signal_at) >= detect.RECENT}
     found = [x for x in found if str(x.key) not in history]
+    # Nor does that of a signal that was none yet when its trade was gone through: older trades
+    # or the history of a wallet came later and made it one. It was not found slowly.
+    gone: dict[tuple[str, str], datetime] = {}
+    for x in noted:
+        if x.state == "HANDLED":
+            row = str(x.mint), str(x.event).split("|")[0]
+            gone[row] = max(utc(x.handled_at), gone.get(row, utc(x.handled_at)))
+    arisen = {
+        str(x.key) for x in found
+        if (at := gone.get((str(x.mint), str(x.candidate["trigger"])))) is not None
+        and at < utc(x.started_at)
+    }  # fmt: skip
+    found = [x for x in found if str(x.key) not in arisen]
     # What only a later run saw to be stored, this one did not.
     stored_at = {
         str(x.key): None if x.confirmed_at is None or utc(x.confirmed_at) > last
@@ -1112,7 +1138,7 @@ async def evaluate(
         },
         "evidence_basis": str(timing.Basis.PROVEN),
         "signals": {
-            "found": len(found), "imported_history": len(history),
+            "found": len(found), "imported_history": len(history), "arisen_later": len(arisen),
             "found_in_time": sum(1 for x in found if _timely(x, stored_at[str(x.key)])),
             "decided": len(own_judged),
             "decided_in_time": sum(1 for x, y in own_judged if _timely(x, y.confirmed_at)),

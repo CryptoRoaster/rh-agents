@@ -626,8 +626,16 @@ async def test_a_signal_shows_its_way_and_whether_an_entry_was_possible(pair: Pa
     await go(pair)
     async with pair.store() as session:
         keys = (await session.execute(select(s.signals.c.key))).scalars().all()
+    async with pair.store.begin() as session:
+        one = (await session.execute(select(s.signals).where(s.signals.c.key == keys[0]))).one()
+        features = {**one.document["features"], "course_proven": False}
+        await session.execute(
+            update(s.signals)
+            .where(s.signals.c.key == keys[0])
+            .values(document={**one.document, "features": features})
+        )
     pair.writes.clear()
-    assert keys
+    open_windows = 0
     for key in keys:
         found = await views.Views(pair.store).detail(key)
         assert found is not None
@@ -641,11 +649,12 @@ async def test_a_signal_shows_its_way_and_whether_an_entry_was_possible(pair: Pa
         assert window["name"] == "Fenster vor dem Signal"
         proven = found["candidate"]["features"].get("course_proven")
         assert window["reason"] == (None if proven else "WINDOW_NOT_PROVEN")
+        open_windows += not proven
         # The decision reads more than what has a moment here: it is named, not bounded.
         assert len(told["evidence_unchecked"]) == 3
         if found["decision"]["state"] != "PAPER_SIGNAL":
             assert told["reasons"]
-    assert pair.writes == []
+    assert pair.writes == [] and open_windows  # both answers were there
 
 
 async def test_the_page_says_when_the_run_ended_and_when_no_safety_was_read(pair):  # noqa: F811

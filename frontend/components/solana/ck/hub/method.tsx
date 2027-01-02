@@ -107,8 +107,9 @@ function Groups({ data }: { data: MethodReport }) {
       <p>
         Ausführbar heißt: jede Pflichtprüfung bestanden, rechtzeitig
         gespeichert, Belege vorher da, Einstieg belegt. Explorativ bepreisbar
-        heißt nur: Ein- und Ausstieg haben einen Kurs. Das ist kein Signal, dem
-        jemand hätte folgen können.
+        heißt: rechtzeitig gespeichert, Belege vorher da, Ein- und Ausstieg
+        haben einen Kurs. Ob Prüfungen offen oder abgelehnt sind, zählt dabei
+        nicht: Das ist kein Signal, dem jemand hätte folgen können.
       </p>
       <Table
         head={[
@@ -188,9 +189,9 @@ function Lookahead({ data }: { data: MethodReport["lookahead"] }) {
     <Block title="Belege, die erst nach der Entscheidung entstanden">
       <p>
         <EvidenceClass state={data.state} /> {num(data.signals)} Signale
-        geprüft. Ohne die späteren Belege ändern sich{" "}
-        <b>{num(data.verdict_changed)}</b> Urteile und{" "}
-        {num(data.checks_changed)} einzelne Prüfungen
+        geprüft. Nachgespielt ohne die späteren Belege ändern sich{" "}
+        <b>{num(data.verdict_changed)}</b> Urteile und bei{" "}
+        {num(data.checks_changed)} Signalen einzelne Prüfungen
         {data.trigger_gone === undefined
           ? ""
           : `; bei ${num(data.trigger_gone)} Signalen fehlt dann der Auslöser${
@@ -252,7 +253,7 @@ function Obstacles({ data }: { data: MethodReport["obstacles"] }) {
                 "Hindernis",
                 "betroffen",
                 "allein",
-                "dann prüfbar",
+                "dann prüfbar, hypothetisch",
                 "Abhilfe",
               ]}
               rows={own.rows.map((row) => ({
@@ -269,7 +270,8 @@ function Obstacles({ data }: { data: MethodReport["obstacles"] }) {
               }))}
             />
             <p>
-              Höchstens zusätzlich vollständig prüfbar, von {num(own.signals)}:{" "}
+              Hypothetisch höchstens zusätzlich vollständig prüfbar, von{" "}
+              {num(own.signals)}:{" "}
               {Object.entries(own.if_improved)
                 .map(
                   ([key, value]) =>

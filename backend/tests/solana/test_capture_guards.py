@@ -7,6 +7,7 @@ SYNTHETIC FIXTURES, no provider. By default all of these parts are off.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 from dataclasses import replace
@@ -15,6 +16,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.solana.efficiency import load, observation, scenarios
 from src.solana.markets import measure
@@ -265,6 +267,32 @@ async def test_a_write_reported_as_failed_is_no_evidence_before_it_was_seen(
     tick[0] += wp.DOUBT_SECONDS
     await store.note(one, now=at(700), traded=False, **kw)
     assert store._doubted == []
+
+
+async def test_a_row_in_doubt_was_not_readable_before_the_look_that_found_it(
+    db,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The look itself may have to connect anew first: its time counts as well."""
+    await prepare(db)
+    tick = [0.0]
+    store = wp.ProofStore(Lossy(db, tick, True), tick=lambda: tick[0])  # type: ignore[arg-type]
+    one = [watch(confirmed_at=at(0))]
+    kw: dict[str, Any] = {"source_key": "s", "last_frame_at": at(50), "fixture": True}
+    with pytest.raises(ConnectionError):
+        await store.note(one, now=at(51), traded=False, **kw)
+    tick[0], real, looks = 12.0, AsyncSession.execute, []
+
+    async def slow(session: AsyncSession, *args: Any, **kwargs: Any) -> Any:
+        if not looks:
+            tick[0] += 6
+        looks.append(True)
+        return await real(session, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncSession, "execute", slow)
+    await store._pay()
+    (row,) = await rows_of(db)
+    assert utc(row.recorded_at) == at(69)
 
 
 async def test_a_final_row_reported_as_failed_is_put_right(
@@ -567,6 +595,51 @@ async def test_a_wait_in_a_blocked_loop_shows_no_empty_queue(db) -> None:  # noq
     async with db() as session:
         found = [*await wp.running(session, [TOKEN]), *await wp.finals(session, [TOKEN])]
     assert found and max(p.until for p in found) <= at(21) - wp.ARRIVAL
+
+
+def unusable(kind: str) -> Any:
+    found = traded(3)
+    if kind == "JSON":
+        return "no object"
+    logs = found["params"]["result"]["value"]["logs"]
+    if kind == "CUT":
+        found["params"]["result"]["value"]["logs"] = [*logs, "Log truncated"]
+    else:
+        data = next(n for n, x in enumerate(logs) if x.startswith("Program data: "))
+        head, payload = logs[data].rsplit(" ", 1)
+        short = base64.b64encode(base64.b64decode(payload)[:40]).decode()
+        logs[data] = f"{head} {short}"
+    return found
+
+
+@pytest.mark.parametrize("kind", ["JSON", "CUT", "EVENT"])
+@pytest.mark.parametrize("pause", [0, 4, 12])
+async def test_a_loss_is_dated_by_when_its_frame_can_have_come(db, pause: int, kind: str) -> None:  # noqa: F811
+    """It arrived at 151.5 and was read after the pause: its trade lies before, not after."""
+    await prepare(db)
+    await candidate(db, TOKEN)
+    clock = [0.0]
+    times = [
+        (5.0, traded(1)), *((float(n), BEAT) for n in range(20, 151, 10)),
+        (151.5, unusable(kind)), *((float(n), BEAT) for n in range(170, 200, 2)),
+    ]  # fmt: skip
+    run = watcher(db, FakePort([Queued(clock, times)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic, run.clock = (lambda: clock[0]), (lambda: at(clock[0]))
+    run.proofs = store = wp.ProofStore(db, tick=lambda: clock[0])
+    run.request_id, paused, real = 0, [], store.note
+
+    async def note(*args: Any, **kw: Any) -> int:
+        if clock[0] >= 150 and not paused:
+            paused.append(True)
+            clock[0] += pause
+        return await real(*args, **kw)
+
+    store.note = note  # type: ignore[method-assign]
+    await run.session()
+    async with db() as session:
+        found = [*await wp.running(session, [TOKEN]), *await wp.finals(session, [TOKEN])]
+    assert paused and run.status.errors["TRADE_DECODE_FAILED"] == (kind == "EVENT")
+    assert at(140) <= max(p.until for p in found) <= at(151.5) - wp.ARRIVAL
 
 
 @pytest.mark.parametrize(("near", "full"), [(0, False), (60, True)])

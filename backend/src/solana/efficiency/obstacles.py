@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from typing import Any, Final
 
 from src.solana.efficiency import study
-from src.solana.signals import execution, timing
+from src.solana.signals import execution, rules, timing
 from src.solana.wallets.exits.evidence import Evidence
 
 FASTER: Final = "FASTER_PROCESSING"
@@ -57,6 +57,7 @@ OBSTACLES: Final[dict[str, tuple[str, str]]] = {
     "UNCHECKED": ("keine einzige Prüfung gespeichert", FASTER),
     "HISTORY": ("Vorgeschichte der Wallets nicht bekannt", EXISTING),
     "VALIDITY": ("schon beim Empfang zu spät", LOST),
+    "CONTEXT": ("älterer Trade des Zeitfensters erst später eingelesen", FASTER),
     "BEFORE_SERVICE": ("vor dem Start des Signaldienstes empfangen", SERVICE),
     "PROCESSING": ("rechtzeitig empfangen, zu spät verarbeitet", FASTER),
     "STORING_OPEN": (
@@ -83,6 +84,11 @@ def of(
     """Everything that stands between this candidate and a case judged and priced in full.
     `begun`: what was received before the service ran did not wait for a faster one."""
     found = {_OPEN[k] for k in s.open} if s.checks else {"UNCHECKED"}
+    # `received_at` is when the last trade was here that a check read, also one from before the
+    # signal. Without waiting for it the signal itself could have been judged at its receipt.
+    first = s.received_at if s.simulated else min(s.imported_at or s.received_at, s.received_at)
+    if "data" in s.open and (first - s.signal_at).total_seconds() <= rules.LIVE_SECONDS:
+        found = found - {"VALIDITY"} | {"CONTEXT"}
     # The check refuses both a market of another kind and one whose kind nobody could tell.
     # Only the first is unfit; the price of the second is missing like any other.
     nameless = s.kind == "UNKNOWN" or s.checks.get("venue") == "UNKNOWN"
@@ -94,10 +100,12 @@ def of(
     case = study.case_of(s)
     class_ = timing.classify(case, delay=delay, price_proven=True)
     if class_ is not timing.Class.ON_TIME:
-        if s.received_at + wait > s.valid_until:
+        if first + wait > s.valid_until:
             found.add("VALIDITY")
-        elif begun is not None and s.received_at < begun:
+        elif begun is not None and first < begun:
             found.add("BEFORE_SERVICE")
+        elif s.received_at + wait > s.valid_until:
+            found.add("CONTEXT")
         elif class_ in (timing.Class.ORDER_NOT_PROVEN, timing.Class.DECIDED_TOO_SOON,
                         timing.Class.INSUFFICIENT, timing.Class.CONTRADICTORY):  # fmt: skip
             found.add("ORDER")

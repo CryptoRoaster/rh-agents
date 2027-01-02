@@ -168,6 +168,22 @@ def test_late_by_its_receipt_is_not_late_by_the_processing() -> None:
     assert obstacles.of(groups, priced, 30) == {"GROUPS", "VENUE"}
 
 
+def test_an_older_trade_that_came_later_does_not_make_the_signal_late() -> None:
+    """The receipt of a stored signal is that of the last trade a check read: here one of the
+    minutes before, imported long after. The signal's own trade was here in time."""
+    priced, late = study.Priced("PROVEN"), {"data": "INCOMPLETE"}
+    own = replace(running("a", 900), received_at=at(800), imported_at=at(3), checks=late)
+    assert obstacles.of(own, priced, 30) == {"CONTEXT"}
+    assert obstacles.of(own, priced, 30, at(5)) == {"BEFORE_SERVICE", "CONTEXT"}
+    gone = replace(own, imported_at=at(800))
+    assert obstacles.of(gone, priced, 30) == {"VALIDITY"}
+    assert obstacles.OBSTACLES["CONTEXT"][1] == obstacles.FASTER
+    told = cohorts.bridge([own, replace(gone, key="b")], {}, [], {own.mint: 1}, [])
+    steps = {r["step"]: r["signals"] for r in told["steps"]}
+    assert steps["Trade live empfangen, ein älterer des Zeitfensters erst später"] == -1
+    assert steps["Trade erst nachträglich eingelesen, keine Erkennung möglich"] == -1
+
+
 def test_every_check_and_every_reason_has_its_obstacle() -> None:
     assert set(obstacles._OPEN) == set(study.REMEDY)
     assert set(obstacles._OPEN.values()) <= set(obstacles.OBSTACLES)

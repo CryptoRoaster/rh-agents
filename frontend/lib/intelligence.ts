@@ -699,7 +699,7 @@ export interface Efficiency {
     targets: {
       share: number;
       state: string;
-      by: string[]; // on the weakest of the simulated days
+      by: string[]; // on a weak simulated day: at most one in twenty is weaker
       by_the_mean_only?: string[];
     }[];
     limits: string[];

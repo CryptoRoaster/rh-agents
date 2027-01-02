@@ -258,8 +258,9 @@ class ProofStore:
                 there = select(table.c.recorded_at).where(
                     *(table.c[name] == value for name, value in key.items())
                 )
-                spent = self.tick() - taken
-                if (await session.execute(there)).first() is not None:
+                found = (await session.execute(there)).first()
+                spent = self.tick() - taken  # after the look: it may have had to connect anew
+                if found is not None:
                     seen.append((table, key, stamp, stamp + timedelta(seconds=spent)))
                 elif spent < DOUBT_SECONDS:  # its commit may still be under way
                     open_.append((table, key, stamp, taken))

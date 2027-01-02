@@ -348,7 +348,8 @@ def _close(day: Day, slot: _Slot, setup: Setup) -> None:
             continue
         day.timely[name] += timely
         checks = raised.fast if setup.fast else raised.now
-        told = knowledge.judge(checks, setup.changed)
+        before = knowledge.reaching(raised.offset, name)
+        told = knowledge.judge(checks, setup.changed, before)
         sound = timely * raised.sound_fast if setup.fast else min(timely, raised.sound_now)
         for part, open_, answer, weight in (
             (day.decided, day.decided_open, told.decided, timely),

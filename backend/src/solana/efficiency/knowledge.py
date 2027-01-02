@@ -16,6 +16,7 @@ from functools import lru_cache
 from typing import Final
 
 from src.solana.hub.quality import OPEN
+from src.solana.signals import decide, rules
 
 WATCH: Final = "WATCH"  # the drawn watch itself, up to the signal
 MARKET: Final = "MARKET"  # the market's own nature and its launch, from the launch feed
@@ -81,12 +82,26 @@ class Verdict:
 UNKNOWN: Final = Verdict(None, None, None, None)
 
 
+def reaching(offset: float, strategy: str) -> frozenset[str]:
+    """The checks that read trades from before the drawn watch, for a signal this many seconds
+    into it. Those trades came from an earlier watch of the market or from the history of a
+    wallet: other rules would have had others, or none."""
+    found = {"activity"} if offset < decide.RECENT else set()
+    window = max(decide.WINDOWS.get(strategy, 0), rules.MANIPULATION_WINDOW)
+    return frozenset(found | ({"manipulation"} if offset < window else set()))
+
+
 @lru_cache(maxsize=8_192)
-def judge(checks: Checks | None, changed: frozenset[str]) -> Verdict:
-    """The verdict of a decision made under a rule that changed these sources."""
+def judge(
+    checks: Checks | None, changed: frozenset[str], before: frozenset[str] = frozenset()
+) -> Verdict:
+    """The verdict of a decision made under a rule that changed these sources. `before`: the
+    checks that also read trades from before the watch (`reaching`)."""
     if checks is None:
         return UNKNOWN
     moved = frozenset(k for k, on in RESTS_ON.items() if on & changed)
+    if changed & {WATCHES, WALLETS}:
+        moved |= before
     if not moved:
         safe = not checks.open & {"security"}
         done = not checks.open
@@ -102,5 +117,5 @@ def judge(checks: Checks | None, changed: frozenset[str]) -> Verdict:
 
 
 __all__ = [
-    "ONE_GROUP", "RESTS_ON", "SAFETY", "SOURCES", "Checks", "Verdict", "judge", "of",
+    "ONE_GROUP", "RESTS_ON", "SAFETY", "SOURCES", "Checks", "Verdict", "judge", "of", "reaching",
 ]  # fmt: skip

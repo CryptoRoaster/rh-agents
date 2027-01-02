@@ -350,6 +350,22 @@ def test_a_check_is_answered_only_by_what_the_scenario_would_have_seen() -> None
     assert knowledge.judge(None, frozenset()).complete is None  # no decision is no pass
 
 
+def test_a_window_that_begins_before_the_watch_rests_on_more_than_the_watch() -> None:
+    """Five minutes are read, and the watch had run for less: what lies before it came from an
+    earlier watch or the history of a wallet, which other rules would not have had."""
+    buyer = knowledge.of({"manipulation": "REJECTED"}, {"manipulation": "DOMINANT_BUYER"})
+    other = scenarios.Setup(watchpolicy.POLICIES["EFFICIENT"]).changed
+    early, whole = knowledge.reaching(200.0, "A"), knowledge.reaching(300.0, "A")
+    assert early == {"activity", "manipulation"} and whole == frozenset()
+    assert knowledge.reaching(300.0, "D") == {"manipulation"}  # its window is longer
+    assert knowledge.judge(buyer, other, early).decided is None
+    assert knowledge.judge(buyer, other, whole).decided is True
+    assert knowledge.judge(buyer, frozenset(), early).decided is True  # as it was recorded
+    quiet = knowledge.of({"activity": "INCOMPLETE"})
+    assert knowledge.judge(quiet, other, early).complete is None
+    assert knowledge.judge(quiet, other, whole).complete is False
+
+
 def test_the_checks_and_their_sources_are_complete() -> None:
     assert set(knowledge.RESTS_ON) - {knowledge.ONE_GROUP} == set(NAMES)
     assert {x for on in knowledge.RESTS_ON.values() for x in on} <= set(knowledge.SOURCES)

@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,7 +23,7 @@ from src.solana.efficiency import shadowsql as q
 from src.solana.signals.contracts import State
 from src.solana.wallets import sql as t
 from src.solana.wallets.research.history import utc
-from tests.solana.signal_support import consensus_market
+from tests.solana.signal_support import consensus_market, winners
 from tests.solana.test_shadow_run import (  # noqa: F401
     LAST,
     Rig,
@@ -33,6 +34,7 @@ from tests.solana.test_shadow_run import (  # noqa: F401
     watch,
     work,
 )
+from tests.solana.test_wallet_analytics import _seed
 
 NOW = datetime(2027, 1, 5, tzinfo=UTC)
 
@@ -206,7 +208,7 @@ async def test_nothing_is_confirmed_before_it_was_stored(
 
 def reads(run: shadow.Run, *seconds: float, kind: str = "poll") -> None:
     now = time.monotonic()
-    run.feed.recent.extend((now, False, x, kind) for x in seconds)
+    run.feed.recent.extend((now, False, x, kind, None) for x in seconds)
 
 
 @pytest.mark.parametrize("kind", ["poll", "load"])
@@ -759,3 +761,138 @@ async def test_a_source_that_cannot_be_held_to_reading_is_not_read(rig: Rig) -> 
     await engine.dispose()
     async with shadow.read_only(rig.source)() as session:
         assert await session.scalar(text("SHOW transaction_read_only")) == "on"
+
+
+# ------------------------------------------------------------ what is decided, and what was late
+
+
+@pytest.mark.parametrize("first", [State.PAPER_SIGNAL, State.REJECTED])
+async def test_what_is_decided_stays_so_though_the_store_failed_right_after(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    first: State,
+) -> None:
+    """The decision is stored and the next word to the store fails: the market is read again,
+    and by then a row that came late says something else."""
+    real, state = detect.judge, [first]
+
+    def judge(candidate: Any, loaded: Any, now: datetime) -> Any:
+        found = real(candidate, loaded, now)
+        return [*found[:-1], replace(found[-1], state=state[0], reason=str(state[0]))]
+
+    monkeypatch.setattr(detect, "judge", judge)
+    run = rig.run()
+    detector = await run.start()
+    await rig.arrive(rig.now)
+    confirmed, tries = run.sink._confirmed, [0]
+
+    async def blip(keys: Any) -> None:
+        tries[0] += 1
+        # A rejection fails where its storing is seen, a signal where it is confirmed again.
+        if tries[0] == (1 if first is State.REJECTED else 2):
+            raise ConnectionError("once")
+        await confirmed(keys)
+
+    run.sink._confirmed = blip  # type: ignore[method-assign]
+    await detector.poll()
+    await detector.step()
+    assert detector.failed
+    state[0] = State.WAITING_FOR_EVIDENCE if first is State.REJECTED else State.REJECTED
+    rig.now += timedelta(seconds=2)
+    await work(run)
+    await watch(rig, run, rig.now + timedelta(minutes=20))
+    (signal,) = await rows(rig, q.signals)
+    assert [d.state for d in await rows(rig, q.decisions)] == [str(first)] == [signal.state]
+    told = (await closed(rig, run))["signals"]
+    assert (told["decided"], told["decided_in_time"], told["never_decided"]) == (1, 1, 0)
+
+
+async def test_a_signal_its_trade_only_became_later_was_not_found_slowly(
+    rig: Rig,  # noqa: F811
+) -> None:
+    run = rig.run()
+    await run.start()
+    await _seed(rig.source, [*consensus_market(), *winners(1, 2, 3, 4)])
+    mint, trades = consensus_market()[0]["mint"], t.trades.c
+    async with rig.source.begin() as session:
+        await session.execute(update(t.trades).values(imported_at=rig.now))
+        fresh = trades.event_time > LAST - timedelta(minutes=5)
+        await session.execute(update(t.trades).where(fresh).values(known_at=rig.now))
+        others = await session.execute(select(t.trades).where(trades.mint != mint))
+        history = [dict(x._mapping) for x in others]
+        await session.execute(delete(t.trades).where(trades.mint != mint))
+    await work(run)
+    found = {x.key for x in await rows(rig, q.signals)}
+    await watch(rig, run, rig.now + timedelta(minutes=10))
+    async with rig.source.begin() as session:  # what these wallets did days ago comes now
+        late = {"imported_at": rig.now, "known_at": rig.now}
+        await session.execute(insert(t.trades), [{**x, **late} for x in history])
+    await reading(rig, rig.now)
+    await work(run)
+    later = {x.key for x in await rows(rig, q.signals)} - found
+    told = await closed(rig, run)
+    assert found and later
+    assert told["signals"]["arisen_later"] == len(later)
+    assert told["signals"]["found"] == len(found) == told["signals"]["found_in_time"]
+    assert told["seconds"]["receipt_to_read"]["max"] == 0.0  # not ten minutes
+
+
+async def test_one_market_that_runs_into_the_limit_is_no_slow_source(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def at_once(part: Any, _: float) -> Any:
+        return await part
+
+    async def limit(_: Any, __: str) -> Any:
+        rig.now += timedelta(seconds=30)
+        raise TimeoutError("canceling statement due to statement timeout")
+
+    monkeypatch.setattr(shadow, "time", SimpleNamespace(monotonic=rig.tick))
+    monkeypatch.setattr(shadow, "within", at_once)
+    run = rig.run()
+    detector = await run.start()
+    await rig.arrive(rig.now)
+    monkeypatch.setattr(detect.DatabaseFeed, "load", limit)
+    for _ in range(60):
+        assert await work(run) is None
+        rig.now += timedelta(seconds=5)
+    assert detector.counts["given_up"] == 1 and run.feed.loads.failed >= 3
+    now = rig.tick()
+    run.feed.recent.extend((now, True, 30.0, "load", mint) for mint in ("one", "two", "three"))
+    assert await run.beat() == "GUARD:SOURCE_SLOW"  # then it is the source
+
+
+async def test_what_is_open_is_asked_for_once_and_a_detector_that_ends_names_why(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = rig.run()
+    known, asked = shadow.Sink.known, [0]
+
+    async def once(sink: Any) -> Any:
+        asked[0] += 1
+        if asked[0] == 2:
+            raise ConnectionError("away for a moment")
+        return await known(sink)
+
+    monkeypatch.setattr(shadow.Sink, "known", once)
+    stop = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.2, stop.set)
+    assert await run.go(stop, beat_seconds=0.02) == "STOPPED:ASKED" and asked == [1]
+    monkeypatch.setattr(shadow.Sink, "known", known)
+
+    async def broken(*_: Any, **__: Any) -> None:
+        raise ZeroDivisionError
+
+    rig.now += timedelta(seconds=5)
+    other = rig.run()
+    detector = await other.start()
+    detector.run = broken  # type: ignore[method-assign]
+
+    async def started() -> Any:
+        return detector
+
+    other.start = started  # type: ignore[method-assign]
+    assert await other.go(asyncio.Event(), beat_seconds=0.02) == "FAILED:DETECTOR_ENDED"
+    assert detector.counts["ended:ZeroDivisionError"] == 1

@@ -331,6 +331,7 @@ class Detector:
     trying: tuple[_Item, datetime] | None = None  # the market being read, since when
     polled_at: datetime | None = None  # the last look that took up all it found
     polled_for: datetime | None = None  # the same by `lasting`
+    resumed: bool = False
     _order: int = 0
 
     def _lasted(self) -> datetime:
@@ -346,6 +347,7 @@ class Detector:
             if mint not in self.queue:  # a reading may have come while nobody looked
                 self._order += 1
                 self.queue[mint] = _Item(Change(mint, frozenset()), self.clock(), self._order)
+        self.resumed = True
 
     async def poll(self) -> int:
         for mint, item in list(self.failed.items()):
@@ -585,7 +587,8 @@ class Detector:
 
     async def run(self, stop: asyncio.Event, *, poll_seconds: float = POLL_SECONDS) -> None:
         """Until stopped. A source that is away costs time, never the capture."""
-        await self.resume()
+        if not self.resumed:
+            await self.resume()
         asked = 0.0  # no look at the source before
         while not stop.is_set():
             began = time.monotonic()

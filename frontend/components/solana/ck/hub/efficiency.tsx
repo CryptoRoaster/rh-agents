@@ -514,8 +514,9 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
       <p className="sr-muted">
         Die Simulation überschätzt die Zeitabdeckung des Bestands um den Faktor{" "}
         {data.optimism.toLocaleString("de-DE", { maximumFractionDigits: 2 })}.
-        Danach gekürzte Zielstufen der Zeitabdeckung am schwächsten der
-        simulierten Tage (Ziele, keine Messwerte):{" "}
+        Danach gekürzte Zielstufen der Zeitabdeckung an einem schwachen
+        simulierten Tag (höchstens einer von zwanzig ist schwächer; Ziele, keine
+        Messwerte):{" "}
         {data.targets
           .map(
             (goal) =>

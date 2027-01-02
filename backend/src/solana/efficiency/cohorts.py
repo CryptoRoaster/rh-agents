@@ -242,10 +242,13 @@ def bridge(
     why: Counter[str] = Counter()
     for s in left:
         prompt = (s.received_at - s.signal_at).total_seconds() <= timing.LIVE_SECONDS
+        own = (min(s.imported_at or s.received_at, s.received_at) - s.signal_at).total_seconds()
         if s.mint not in live:
             why["Markt ohne live empfangenen Trade im Zeitraum"] += 1
-        elif not prompt:
+        elif own > timing.LIVE_SECONDS:
             why["Trade erst nachträglich eingelesen, keine Erkennung möglich"] += 1
+        elif not prompt:
+            why["Trade live empfangen, ein älterer des Zeitfensters erst später"] += 1
         else:
             why["im Betrieb gefunden, in der Nachspielung nicht"] += 1
     out += [{"step": k, "signals": -n} for k, n in why.most_common()]
@@ -277,7 +280,9 @@ def compare(
     service, not for a faster one, so the gain is told for the rest, too.
 
     `stored`: every signal the operation stored. Compared are those of markets the replay
-    could see, with a trade that arrived live: the fast way could not have found another."""
+    could see, of which every trade a check read arrived live. Where an older one was imported
+    later the two sides judged different things, and such a signal is left out on both, though
+    the fast way may have found it at once (`not_comparable_but_found_fast`)."""
     running = [
         s for s in stored
         if s.mint in live
@@ -316,8 +321,10 @@ def compare(
     return {
         "data_until": iso(now), "identity": IDENTITY, "units": UNITS,
         "included": "Signale der laufenden Regeln in Märkten mit live empfangenen Trades, "
-        "höchstens zehn Minuten nach dem Block empfangen",
-        "excluded": "nachträglich eingelesene Trades, Testdaten, andere Regelversionen",
+        "höchstens zehn Minuten nach dem Block empfangen, samt jedem älteren Trade, den eine "
+        "Prüfung las",
+        "excluded": "Signale mit einem nachträglich eingelesenen Trade, auch einem älteren; "
+        "Testdaten, andere Regelversionen",
         "not_comparable": len(apart),
         "not_comparable_but_found_fast": len(apart & set(everything)),
         "groups": rows, "keys_unique": len(either) == len(groups["G0"]),

@@ -644,7 +644,9 @@ describe("Effizienz", () => {
     ];
     const box = await open();
     await within(box).findByText("Warum Beobachtungen endeten");
-    expect(box.textContent).toContain("am schwächsten der simulierten Tage");
+    expect(box.textContent).toContain(
+      "höchstens einer von zwanzig ist schwächer",
+    );
     expect(box.textContent).toContain(
       "60 %: simuliert erreicht (S13), nur im Mittel: S4",
     );
@@ -724,6 +726,98 @@ describe("Effizienz", () => {
         .parentElement!.textContent;
     expect(block(/^Betrieb/)).toContain("5.111");
     expect(block(/^Schnelle Erkennung/)).toContain("5.222");
+  });
+
+  it("stellt jede Zahl unter ihren eigenen Namen", async () => {
+    // Every figure its own value: one in the place of another would show.
+    const own = data.efficiency as unknown as {
+      observation: Json & { coverage: Json };
+      evidence: {
+        windows: {
+          operated: {
+            strategies: Record<string, { lengths: Record<string, Json> }>;
+          };
+        };
+        stages: { operated: { rows: Json[] } };
+      };
+      method: {
+        groups: Json[];
+        lookahead: Json & { rows: Json[] };
+        obstacles: Record<string, { rows: Json[] }>;
+      };
+      simulation: { rows: Json[] };
+    };
+    Object.assign(own.observation, {
+      usable_trades: 6101,
+      trades: 6102,
+      new_wallets: 6103,
+      wallets: 6104,
+    });
+    Object.assign(own.observation.coverage, {
+      market_hours: 61.5,
+      market_hours_with_trades: 61.6,
+    });
+    Object.assign(own.evidence.windows.operated.strategies.A.lengths["300"], {
+      before_the_signal: 6111,
+      PROVABLE_AT_DECISION: 6112,
+    });
+    Object.assign(own.evidence.stages.operated.rows[0], {
+      class: "LIVE",
+      total: { p50: 11, p95: 22 },
+      within: { "10": 0.33, validity: 0.44 },
+    });
+    Object.assign(own.method.groups[0], {
+      signals: 6121,
+      independent: 6122,
+      qualified: 6123,
+      executable: { yes: 6124, no: 1, unknown: 6125 },
+      exploratory: { yes: 6126, no: 1, unknown: 6127 },
+    });
+    Object.assign(own.method.lookahead.rows[0], {
+      used: 6131,
+      CONFIRMED: 6132,
+      POSSIBLE: 6133,
+      NO_PROOF: 6134,
+    });
+    Object.assign(own.method.obstacles.OPERATED.rows[0], {
+      affected: 6141,
+      alone: 6142,
+      if_removed: { fully_checkable: 6143, without_a_refusal: 6144 },
+    });
+    (own.simulation.rows[0] as Json).time_share = {
+      mean: 0.511,
+      low: 0.522,
+      high: 0.533,
+    };
+    const box = await open();
+    await within(box).findByText("Vergleichsgruppe");
+    const text = box.textContent!;
+    expect(text).toMatch(/Auswertbare Tradesvon 6\.102 empfangenen6\.101/);
+    expect(text).toMatch(/Neue Walletsvon 6\.104 aktiven6\.103/);
+    expect(text).toMatch(/Marktstundendavon 61,6 mit Trades61,5/);
+    expect(text).toMatch(/51,1\s%52,2\s% bis 53,3\s%/);
+    const cells = (part: string) =>
+      [...box.querySelectorAll("tr")]
+        .find((x) => x.textContent!.includes(part))!
+        .querySelectorAll("td");
+    const read = (part: string) =>
+      [...cells(part)].map((x) => x.textContent).slice(1);
+    expect(read("6.111").slice(1, 3)).toEqual(["6.111", "6.112"]);
+    expect(read("6.121")).toEqual([
+      "6.121",
+      "6.122",
+      "6.123",
+      expect.stringMatching(/^6\.124.*6\.125 unsicher/),
+      expect.stringMatching(/^6\.126.*6\.127 unsicher/),
+    ]);
+    expect(read("6.131")).toEqual(["6.131", "6.132", "6.133", "6.134"]);
+    expect(read("6.141").slice(0, 3)).toEqual(["6.141", "6.142", "6.143"]);
+    expect(read("22 s").slice(1)).toEqual([
+      "11 s",
+      "22 s",
+      expect.stringMatching(/^33/),
+      expect.stringMatching(/^44/),
+    ]);
   });
 
   it("sagt, was später bekannte Belege änderten und was im Weg steht", async () => {

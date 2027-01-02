@@ -636,6 +636,8 @@ describe("Signaldetail", () => {
       event_at: at(1),
       received_at: at(2),
       detected_at: at(3),
+      stored_at: at(4),
+      stored_by: at(5),
       modelled_entry_at: at(7),
       earliest_entry_at: at(8),
     };
@@ -653,6 +655,9 @@ describe("Signaldetail", () => {
       expect(card.textContent).toMatch(
         new RegExp(`${name}[^:]*?11:${minute}:00`),
       );
+    expect(card.textContent).toMatch(
+      /zwischen [^:]*11:04:00.* und [^:]*11:05:00/,
+    );
   });
 
   it("nennt eine nur geschätzte Reihenfolge nicht belegt", async () => {
