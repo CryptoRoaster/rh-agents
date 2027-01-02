@@ -125,10 +125,11 @@ class Proof:
 
 def known(proofs: Iterable[Proof], moment: datetime, commit: timedelta = COMMIT) -> list[Proof]:
     """One proof per subscription, as a reader at `moment` could have had it. A stamp is
-    taken before its commit, so a row counts only strictly after stamp plus `commit`."""
+    taken before its commit, so a row counts only strictly after stamp plus `commit`. A last
+    one that says nothing is proven takes back what earlier ones said, and is none itself."""
     best: dict[str, Proof] = {}
     for proof in proofs:
-        if proof.recorded_at + commit >= moment or proof.until <= proof.start:
+        if proof.recorded_at + commit >= moment:
             continue
         old = best.get(proof.key)
         if old is None:
@@ -137,7 +138,7 @@ def known(proofs: Iterable[Proof], moment: datetime, commit: timedelta = COMMIT)
             best[proof.key] = min(old, proof, key=lambda p: p.until)  # contradicting: the less
         elif proof.final or (not old.final and proof.until > old.until):
             best[proof.key] = proof
-    return sorted(best.values(), key=lambda p: (p.start, p.key))
+    return sorted((p for p in best.values() if p.until > p.start), key=lambda p: (p.start, p.key))
 
 
 def spans(proofs: Iterable[Proof]) -> list[tuple[datetime, datetime]]:
@@ -315,16 +316,18 @@ def _utc(value: datetime) -> datetime:
 
 
 async def running(session: AsyncSession, mints: Sequence[str]) -> list[Proof]:
+    """The proofs written beside the rows, for `known`. One that ends where it starts says
+    that the watch ended with nothing proven."""
     p = watch_proofs.c
     rows = await session.execute(
-        select(p.watch_key, p.mint, p.subscribed_at, p.confirmed_until, p.recorded_at, p.blind)
-        # A watch that ended with nothing proven has a row that says so: no proof.
-        .where(p.chain == CHAIN, p.mint.in_(list(mints)), p.confirmed_until > p.subscribed_at)
+        select(p.watch_key, p.mint, p.subscribed_at, p.confirmed_until, p.recorded_at, p.blind,
+               p.ended)
+        .where(p.chain == CHAIN, p.mint.in_(list(mints)))
     )  # fmt: skip
     return [
         Proof(
             r.watch_key, r.mint, _utc(r.subscribed_at), _utc(r.confirmed_until),
-            _utc(r.recorded_at), blind=bool(r.blind),
+            _utc(r.recorded_at), final=bool(r.ended), blind=bool(r.blind),
         )
         for r in rows
     ]  # fmt: skip

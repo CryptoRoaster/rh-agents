@@ -196,7 +196,7 @@ def secondary(found: Mapping[str, Any]) -> dict[str, Any]:
     per = found["per_1000_credits"]
     return {
         "usable_trades_per_1000": per["usable_trades"], "positions_per_1000": per["positions"],
-        "windows_300_per_1000": per["windows_300_with_trades"],
+        "long_watches_300_per_1000": per["long_watches_300_with_trades"],
         "new_wallets_per_1000": per["new_wallets"], "time_share": found["time_share"]["mean"],
         "market_hours_with_trades": found["market_hours_with_trades"]["mean"],
         "whole_watch_share": found["whole_watch_share"],

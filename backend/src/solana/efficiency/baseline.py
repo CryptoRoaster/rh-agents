@@ -7,6 +7,7 @@ different figures.
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -45,16 +46,24 @@ def per(credits: float | None, count: float | None) -> dict[str, Any]:
     return {"value": round(credits / count, 2), "state": "MEASURED", "reason": None}
 
 
-def quantiles(values: Sequence[float]) -> dict[str, Any]:
-    """Nearest rank; nothing for no value."""
+def quantiles(values: Sequence[float], side: str = "NEAREST") -> dict[str, Any]:
+    """Nearest rank; nothing for no value. Values that are bounds are rounded to their own
+    `side`: what is at least so much down, what is at most so much up."""
+
+    def one(value: float) -> float:
+        tenths = round(value * 10, 6)  # without what a sum of fractions leaves behind
+        if side == "NEAREST":
+            return round(value, 1)
+        return (math.floor(tenths) if side == "AT_LEAST" else math.ceil(tenths)) / 10
+
     names = {"p50": 50, "p75": 75, "p90": 90, "p95": 95, "p99": 99}
     if not values:
         return {"n": 0, "min": None, **dict.fromkeys(names), "max": None}
     own = sorted(values)
-    out: dict[str, Any] = {"n": len(own), "min": round(own[0], 1)}
+    out: dict[str, Any] = {"n": len(own), "min": one(own[0])}
     for name, rank in names.items():
-        out[name] = round(own[max(0, -(-rank * len(own) // 100) - 1)], 1)
-    return {**out, "max": round(own[-1], 1)}
+        out[name] = one(own[max(0, -(-rank * len(own) // 100) - 1)])
+    return {**out, "max": one(own[-1])}
 
 
 def connected(seen: Observed) -> list[Span] | None:
@@ -381,17 +390,17 @@ def latencies(
                 [(s.received_at - s.signal_at).total_seconds() for s in live]
             ),
             "receipt_to_stored": quantiles(
-                [(last - s.received_at).total_seconds() for s, last in stored]
+                [(last - s.received_at).total_seconds() for s, last in stored], "AT_MOST"
             ),
             "event_to_stored": quantiles(
-                [(last - s.signal_at).total_seconds() for s, last in stored]
+                [(last - s.signal_at).total_seconds() for s, last in stored], "AT_MOST"
             ),
             # The two above are upper bounds, of those with a known end; these the lower ones.
             "receipt_to_stored_at_least": quantiles(
-                [(first - s.received_at).total_seconds() for s, first in least]
+                [(first - s.received_at).total_seconds() for s, first in least], "AT_LEAST"
             ),
             "event_to_stored_at_least": quantiles(
-                [(first - s.signal_at).total_seconds() for s, first in least]
+                [(first - s.signal_at).total_seconds() for s, first in least], "AT_LEAST"
             ),
             "in_time": waits[True], "in_time_open": waits[None],
         }  # fmt: skip

@@ -42,7 +42,7 @@ def rows(simulation: Mapping[str, Any]) -> list[dict[str, Any]]:
                 own_ = value if isinstance(value, Mapping) else {"mean": value}
                 for part in ("mean", "low", "high"):
                     row[f"{name}_{part}"] = own_.get(part)
-            for name in ("full_windows", "signal_windows", "provable_windows"):
+            for name in ("long_watches", "signal_windows", "provable_windows"):
                 for length in ("300", "600", "3600"):
                     row[f"{name}_{length}"] = ((found.get(name) or {}).get(length) or {}).get(
                         "mean"

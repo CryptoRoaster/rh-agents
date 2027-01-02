@@ -982,6 +982,40 @@ async def test_a_signal_its_trade_only_became_later_was_not_found_slowly(
     assert told["seconds"]["receipt_to_read"]["max"] == 0.0  # not ten minutes
 
 
+@pytest.mark.parametrize("seconds", [30, 330])
+async def test_a_row_of_a_clock_that_was_ahead_has_no_latency(
+    rig: Rig,  # noqa: F811
+    seconds: int,
+) -> None:
+    """Written while nobody ran, by a clock set back before the next run. That run reads it
+    before its stamp: nobody knows when it came, and nothing is in time."""
+    first = rig.run()
+    await first.start()
+    await work(first)
+    await first.finish("STOPPED", "ASKED")
+    end = rig.now
+    rig.now += timedelta(minutes=8)
+    shift = rig.now - LAST - timedelta(seconds=5)
+    await _seed(
+        rig.source, [{**r, "event_time": r["event_time"] + shift} for r in consensus_market()]
+    )
+    async with rig.source.begin() as session:
+        await session.execute(update(t.trades).values(imported_at=rig.now, known_at=rig.now))
+    rig.now += timedelta(minutes=1, seconds=30) - timedelta(minutes=11)
+    with pytest.raises(shadow.ShadowRefused, match="CLOCK_BEHIND_LEASE"):
+        await rig.run().start()
+    rig.now = end + timedelta(seconds=seconds)
+    second = rig.run()
+    await second.start()
+    await work(second)
+    told = await closed(rig, second)
+    assert told["signals"]["of_another_clock"] == 1
+    assert told["signals"]["found"] == told["signals"]["found_in_time"] == 0
+    assert told["events"]["of_another_clock"] == told["events"]["noted"] > 0
+    assert told["events"]["lost"] == 0
+    assert all(x["p50"] is None or x["p50"] >= 0 for x in told["seconds"].values())
+
+
 @pytest.mark.parametrize("written", [0.2, 1.0])
 async def test_a_trade_written_after_the_end_of_the_window_was_gone_through(
     rig: Rig,  # noqa: F811

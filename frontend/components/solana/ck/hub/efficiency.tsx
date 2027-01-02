@@ -36,6 +36,9 @@ const one = (value: number | null | undefined) =>
     ? "–"
     : value.toLocaleString("de-DE", { maximumFractionDigits: 1 });
 
+/** What is at most so much, never less than is shown. */
+const up = (value: number) => Math.ceil(value - 1e-6);
+
 export function EfficiencyBox() {
   const [hours, setHours] = useState<Hours>("24");
   const polled = useLive<Efficiency>(hubPath("efficiency", { hours }), 120_000);
@@ -480,10 +483,9 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
                 </td>
                 <td data-label="Rechtzeitig entschieden" className="ck-num">
                   {num(Math.round(row.decided.mean))}
-                  {Math.round(row.decided_possible.mean) >
-                  Math.round(row.decided.mean) ? (
+                  {row.decided_possible.mean > row.decided.mean ? (
                     <small>
-                      {`höchstens ${num(Math.round(row.decided_possible.mean))}`}
+                      {`höchstens ${num(up(row.decided_possible.mean))}`}
                     </small>
                   ) : null}
                   <small>
@@ -497,7 +499,7 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
                   <small>
                     {row.checks === "VERIFIED"
                       ? "mit dem Wissen des Verfahrens"
-                      : `höchstens ${one(row.checkable_possible.mean)}, nicht geprüft`}
+                      : `höchstens ${one(up(row.checkable_possible.mean * 10) / 10)}, nicht geprüft`}
                   </small>
                 </td>
                 <td data-label="Anfragen je Tag, höchstens" className="ck-num">

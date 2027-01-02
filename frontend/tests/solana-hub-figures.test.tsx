@@ -31,6 +31,7 @@ vi.mock("@/lib/signals", async (load) => ({
 vi.mock("@/lib/strategy", async (load) => ({
   ...(await load<object>()),
   share: raw,
+  shareAtLeast: raw,
 }));
 
 type Tree = { [key: string]: unknown };

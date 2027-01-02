@@ -6967,9 +6967,9 @@
             "high": 39.01
           },
           "market_hours_with_trades": {
-            "mean": 10.02,
-            "low": 8.38,
-            "high": 11.5
+            "mean": 9.99,
+            "low": 8.37,
+            "high": 11.49
           },
           "usable_trades": {
             "mean": 1893.4,
@@ -7058,9 +7058,9 @@
             "high": 38.75
           },
           "market_hours_with_trades": {
-            "mean": 10.84,
-            "low": 9.4,
-            "high": 12.1
+            "mean": 10.82,
+            "low": 9.39,
+            "high": 12.07
           },
           "usable_trades": {
             "mean": 2044.5,
@@ -7149,8 +7149,8 @@
             "high": 39.33
           },
           "market_hours_with_trades": {
-            "mean": 10.26,
-            "low": 8.26,
+            "mean": 10.24,
+            "low": 8.25,
             "high": 11.8
           },
           "usable_trades": {
@@ -7240,9 +7240,9 @@
             "high": 39.01
           },
           "market_hours_with_trades": {
-            "mean": 10.02,
-            "low": 8.38,
-            "high": 11.5
+            "mean": 9.99,
+            "low": 8.37,
+            "high": 11.49
           },
           "usable_trades": {
             "mean": 1893.4,
@@ -7331,9 +7331,9 @@
             "high": 68.49
           },
           "market_hours_with_trades": {
-            "mean": 16.83,
-            "low": 14.7,
-            "high": 18.61
+            "mean": 16.79,
+            "low": 14.69,
+            "high": 18.54
           },
           "usable_trades": {
             "mean": 1746.6,
@@ -7422,7 +7422,7 @@
             "high": 15.86
           },
           "market_hours_with_trades": {
-            "mean": 4.05,
+            "mean": 4.04,
             "low": 2.65,
             "high": 5.09
           },
@@ -7513,9 +7513,9 @@
             "high": 39.01
           },
           "market_hours_with_trades": {
-            "mean": 10.02,
-            "low": 8.38,
-            "high": 11.5
+            "mean": 9.99,
+            "low": 8.37,
+            "high": 11.49
           },
           "usable_trades": {
             "mean": 1893.4,
@@ -7604,9 +7604,9 @@
             "high": 39.01
           },
           "market_hours_with_trades": {
-            "mean": 10.02,
-            "low": 8.38,
-            "high": 11.5
+            "mean": 9.99,
+            "low": 8.37,
+            "high": 11.49
           },
           "usable_trades": {
             "mean": 1893.4,
@@ -7695,9 +7695,9 @@
             "high": 55.14
           },
           "market_hours_with_trades": {
-            "mean": 15.35,
-            "low": 13.51,
-            "high": 16.64
+            "mean": 15.32,
+            "low": 13.47,
+            "high": 16.59
           },
           "usable_trades": {
             "mean": 1484.1,
@@ -7786,9 +7786,9 @@
             "high": 54.25
           },
           "market_hours_with_trades": {
-            "mean": 15.12,
-            "low": 13.71,
-            "high": 16.72
+            "mean": 15.09,
+            "low": 13.69,
+            "high": 16.67
           },
           "usable_trades": {
             "mean": 1412.7,
@@ -7877,9 +7877,9 @@
             "high": 39.01
           },
           "market_hours_with_trades": {
-            "mean": 10.02,
-            "low": 8.38,
-            "high": 11.5
+            "mean": 9.99,
+            "low": 8.37,
+            "high": 11.49
           },
           "usable_trades": {
             "mean": 1893.4,
@@ -7968,9 +7968,9 @@
             "high": 39.01
           },
           "market_hours_with_trades": {
-            "mean": 10.02,
-            "low": 8.38,
-            "high": 11.5
+            "mean": 9.99,
+            "low": 8.37,
+            "high": 11.49
           },
           "usable_trades": {
             "mean": 1893.4,
@@ -8059,9 +8059,9 @@
             "high": 55.14
           },
           "market_hours_with_trades": {
-            "mean": 15.35,
-            "low": 13.51,
-            "high": 16.64
+            "mean": 15.32,
+            "low": 13.47,
+            "high": 16.59
           },
           "usable_trades": {
             "mean": 1484.1,
@@ -8151,8 +8151,8 @@
           },
           "market_hours_with_trades": {
             "mean": 4.76,
-            "low": 3.63,
-            "high": 5.56
+            "low": 3.61,
+            "high": 5.53
           },
           "usable_trades": {
             "mean": 441.3,
@@ -8241,9 +8241,9 @@
             "high": 14.62
           },
           "market_hours_with_trades": {
-            "mean": 4.02,
+            "mean": 4.01,
             "low": 2.88,
-            "high": 5.1
+            "high": 5.09
           },
           "usable_trades": {
             "mean": 551.7,
@@ -8332,9 +8332,9 @@
             "high": 18.82
           },
           "market_hours_with_trades": {
-            "mean": 4.53,
-            "low": 3.45,
-            "high": 5.54
+            "mean": 4.52,
+            "low": 3.44,
+            "high": 5.52
           },
           "usable_trades": {
             "mean": 381.1,

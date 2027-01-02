@@ -252,7 +252,7 @@ def test_what_is_open_is_not_beaten_by_what_is_certain() -> None:
             "safety": {"mean": 0.0}, "safety_possible": {"mean": 85.9},
             "signals": {"mean": 1.0}, "timely": {"mean": 1.0}}  # fmt: skip
     both["per_1000_credits"] |= dict.fromkeys(
-        ("positions", "windows_300_with_trades", "new_wallets"), 1.0
+        ("positions", "long_watches_300_with_trades", "new_wallets"), 1.0
     )
     assert register.secondary(both)["safety_in_time"] == [0.0, 85.9]
 

@@ -434,7 +434,7 @@ def traces(
     out = []
     for watch in seen.watches:
         w = watch.watched
-        long, silent = max(1.0, (w.end - w.start).total_seconds()), 0.0
+        long, silent, assumed = max(1.0, (w.end - w.start).total_seconds()), 0.0, 0.0
         cut_off = w.reason.startswith(("CONNECTION_ENDED", "RUN_ENDED"))
         if w.reason == "QUIET":
             # It ended because no trade came for this long. When its messages came is not
@@ -446,7 +446,8 @@ def traces(
         closed = next((b for a, b in idle if cut_off and a <= w.start <= b), None)
         if closed is not None:
             silent = float(dc.QUIET_SECONDS)
-            long += dc.IDLE_SECONDS + (dc.QUIET_SECONDS - dc.IDLE_SECONDS)
+            assumed = float(dc.QUIET_SECONDS - dc.IDLE_SECONDS)  # the connection was over by then
+            long += dc.IDLE_SECONDS + assumed
             cut_off = False
         kind = "comparison" if watch.by_chance else "rewatch" if watch.earlier else "fresh"
         raised = []
@@ -476,6 +477,8 @@ def traces(
                         if decided is not None else 0.0,
                         own_fast=chain(signal, own.detected_at, READ, w.start)
                         if own is not None else 0.0,
+                        unbroken=markets[w.mint].unbroken(w.start, signal.signal_at)
+                        if markets is not None and w.mint in markets else None,
                         rated=rated(signal),
                         lag=(signal.received_at - signal.signal_at).total_seconds(),
                     )
@@ -496,7 +499,7 @@ def traces(
                     tuple(new), tuple(sorted(raised, key=lambda r: r.offset)),
                     censored=cut_off,
                     first_look=w.reason == "FIRST_LOOK_DONE",
-                    silent=silent,
+                    silent=silent, assumed=assumed,
                     mint=w.mint,
                 ),
             )

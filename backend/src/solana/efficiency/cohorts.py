@@ -153,9 +153,11 @@ def paired(
                 # Those in time are counted over all of them, also where the end of the
                 # storing is unknown and no gain can be told.
                 "signals": sum(1 for k in keys if running[k].strategy == strategy),
-                "running": quantiles(before), "running_at_least": quantiles(soonest),
+                "running": quantiles(before, "AT_MOST"),
+                "running_at_least": quantiles(soonest, "AT_LEAST"),
                 "fast": quantiles(after),
-                "sooner_at_least": quantiles(least), "sooner_at_most": quantiles(gains),
+                "sooner_at_least": quantiles(least, "AT_LEAST"),
+                "sooner_at_most": quantiles(gains, "AT_MOST"),
                 "median_gain": [median(least), median(gains)] if gains else None,
                 "surely_not_later": sum(1 for g in least if g >= 0),
                 "surely_later": sum(1 for g in gains if g < 0),

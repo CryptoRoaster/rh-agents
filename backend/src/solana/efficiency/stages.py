@@ -80,8 +80,10 @@ def table(
                 for m in found
                 if (x := m[a]) is not None and (y := m[b]) is not None
             ]
+            # In the operation T6 is the latest it can have been.
+            side = "AT_MOST" if b == "T6" and not simulated else "NEAREST"
             steps[f"{a}-{b}"] = {
-                **quantiles(values), "unknown_share": share(len(own) - len(values), len(own)),
+                **quantiles(values, side), "unknown_share": share(len(own) - len(values), len(own)),
             }  # fmt: skip
         waits = [None if m["T6"] is None else (m["T6"] - s.signal_at).total_seconds()
                  for s, m in zip(own, found, strict=True)]  # fmt: skip

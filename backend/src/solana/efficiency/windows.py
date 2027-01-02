@@ -99,6 +99,13 @@ class Market:
         What had its block before it and was received after it is left out as well."""
         return replace(self, links=self.links[bisect_left(self._times, start) :])
 
+    def unbroken(self, start: datetime, moment: datetime) -> float:
+        """Seconds before the moment in which one who watched since `start` missed no trade,
+        by the rule of `_gap`: the first trade seen says nothing of what came before it."""
+        lo, hi = bisect_left(self._times, start), bisect_right(self._times, moment)
+        broken = (x.at for x in reversed(self.links[lo + 1 : hi]) if not x.chained and not x.first)
+        return (moment - next(broken, start)).total_seconds()
+
     def _gap(self, start: datetime, end: datetime) -> bool:
         """A trade inside the stretch whose predecessor is missing though it was watched.
         The first one inside has its predecessor before the stretch: that is a gap only if

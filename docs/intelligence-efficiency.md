@@ -24,6 +24,10 @@ Data: [`data/intelligence-efficiency.json`](data/intelligence-efficiency.json) (
 are rows of the CSV only),
 [`data/intelligence-efficiency-scenarios.csv`](data/intelligence-efficiency-scenarios.csv)
 (every scenario, variant, approval case and stress case). No wallet, mint or signal key is in them.
+In both, `long_watches` counts watches of a length, whatever they missed; `signal_windows` counts signals
+with an unbroken stretch of it right before them; `provable_windows` those of them in time whose stretch
+could be proven at the decision, and with running proofs (S12, S13) within the validity, which only a
+decision made again can use.
 
 ## Result in short
 
@@ -422,11 +426,12 @@ S12. An open check counts as 0 for the one side and as all for the other. No wei
 
 **The choice is not stable.** Which markets stay came out the same in the plan, in the last version
 of this report and now. The size of a connection, its release and how long a market is held did not: 0.5 MB in the plan, 1 MB
-in the last version, now 0.5 MB extended by 0.5 MB at a time, released evenly, with nearly full windows
-kept. The rule keeps every size and release that watches at least 95 % as much as the best, here
-73.46 % of the time, and takes of those the one with the most full windows. The one chosen has 15.9 a day
-at 73.89 %. Connections of 1 MB have 16.7 and miss the bound with 73.29 %. 0.5 MB without an extension
-watches most, 77.33 %, with 15.4. So a small correction decides between them, and with it whether S13
+in the last version, now 0.5 MB extended by 0.5 MB at a time, released evenly, with watches near
+their full length kept. The rule keeps every size and release that watches at least 95 % as much as the best, here
+73.46 % of the time, and takes of those the one with the most watches that saw at least 300 s and a
+trade; whether a trade is missing in them is not asked here. The one chosen has 13.3 a day
+at 73.89 %. Connections of 1 MB have 14.2 and miss the bound with 73.29 %. 0.5 MB without an extension
+watches most, 77.33 %, with 12.9. So a small correction decides between them, and with it whether S13
 needs 95 or 173 requests. These figures come from the report's own step `steps.size_and_release`, which
 the reduced file in `data/` leaves out.
 
@@ -596,12 +601,16 @@ created outside tests.**
   more than 30 s end the run. Waiting and the age of a fault are measured by time that passed,
   so a machine that slept ends nothing by itself. A lease is measured by the clock: after a minute
   asleep another run may take it, and the first one then ends. A clock set back while no run lives
-  is noticed by the next start, which is refused and writes it down. To when it was set back nobody
+  is noticed by the next start with enough room, which is refused and writes it down. One refused for
+  room writes nothing at all: if the clock has passed the last lease by the next one, nobody knows of
+  it, and what an earlier run did not note counts as lost. To when it was set back nobody
   knows, and a row written since may carry any stamp. So the next run names all time before the 17
   minutes it reads again as not looked at, without a beginning, and a row an earlier run did not note
   is open, not lost. If nobody starts until the clock is within 90 s of the last lease, nobody can
   know: a run that lives may look the same. A set-back during a later run leaves open what it reaches
-  of an earlier one, by as much as that run saw.
+  of an earlier one, by as much as that run saw. A row that by its stamp was read before it was
+  there has it from such another clock: it is named (`of_another_clock`) and is in no latency, and its
+  signal is not called in time.
 - **Slow source.** One slow read ends nothing. Twenty reads whose slowest twentieth is over the
   limit, or a minute spent in such reads, within ten minutes end the run. A poll that took long
   rests as long as it worked. A fault with fewer than three markets is theirs, not the run's.
@@ -935,6 +944,18 @@ The review of the whole state at `1d2db49` found these:
 | In the evaluation of a shadow run a signal that arose later counted as found slowly if its trade was received just before the end of the window and written after it | what the run went through after the end counts for that as well |
 | A clock put back between two readings at the confirmation of a subscription let a proof begin in the new time and go on in the old one | compared there too |
 | The text said without exception that proofs take nothing from what is recorded | if the proven end cannot be stored, the row is cut there: said |
+
+The review of the whole state at `6cd7934` found these:
+
+| What was wrong | Now |
+| --- | --- |
+| A watch that ended with nothing proven, after its clock had been put back by more than its age, left the larger proofs written before in force | its last proof takes them back |
+| A shadow run that read rows stamped before a clock was set back gave them latencies below zero and called their signals in time | told by the moments themselves and named apart |
+| The text said that the next start always notices such a clock | not one that is refused for want of room: said |
+| The page rounded shares that are at least so much to the nearest tenth: 96.875 % stood there as at least 96.9 %. So did the quantiles of bounds in seconds, before the page rounded them to their side | each to its side: 96.8 %. The bounds in the data of this report were computed before and are to the nearest tenth, and this text gives the nearest figure |
+| A simulated window before a signal counted as full by the age of its watch, also with a trade missing in it | goes by the rule of the recorded ones. In the recorded data that changed no figure |
+| When a connection ended for silence, 30 s in which nobody looked any more counted as recorded | assumed. Watches of 300 s with a trade: 13.3 instead of 15.9 a day for the size chosen, 14.2 instead of 16.7 and 12.9 instead of 15.4 for the two beside it. The choice is the same |
+| Watches of a length were called full windows, here and in the data, though nobody had asked for missing trades | called long watches: `long_watches`, `recorded_long_watches`, `long_watches_300` |
 
 **Known and left as it is.** These faults are in the capture that runs today and were there before
 this work. Changing it needs an approval of its own:

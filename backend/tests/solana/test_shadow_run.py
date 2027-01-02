@@ -1248,6 +1248,7 @@ async def test_a_signal_at_the_edge_is_dated_the_same_way_on_both_sides(
             update(q.signals).values(
                 signal_at=edge - timedelta(seconds=2),
                 received_at=edge - timedelta(seconds=1),
+                seen_at=edge,
                 candidate={
                     **own.candidate,
                     "available_at": (edge + timedelta(seconds=2)).isoformat(),

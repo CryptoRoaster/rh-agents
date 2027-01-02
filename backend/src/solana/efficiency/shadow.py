@@ -1164,6 +1164,11 @@ async def evaluate(
     # happened. No signal of that could be in time, and its latency says nothing.
     history = {str(x.key) for x in found if utc(x.received_at) - utc(x.signal_at) >= detect.RECENT}
     found = [x for x in found if str(x.key) not in history]
+    # Nothing is read before it was there. What was, by these moments, has its own of a clock
+    # that was ahead and was set back before this run: they say nothing about it.
+    alien = {str(x.key) for x in found if utc(x.seen_at) < utc(x.received_at)}
+    found = [x for x in found if str(x.key) not in alien]
+    dated_right = [x for x in noted if utc(x.first_seen_at) >= utc(x.stamp)]
     # Nor does that of a signal that was none yet when its trade was gone through: older trades
     # or the history of a wallet came later and made it one. It was not found slowly.
     gone: dict[tuple[str, str], datetime] = {}
@@ -1224,6 +1229,7 @@ async def evaluate(
         "events": {
             "in_the_source": len(there),
             "imported_history": older, "noted": len(names),
+            "of_another_clock": len(noted) - len(dated_right),
             "handled": sum(1 for x in noted if x.state == "HANDLED"),
             "given_up": given_up,
             "lost": len(lost), "open_at_the_end": open_,
@@ -1233,7 +1239,7 @@ async def evaluate(
         },
         "seconds": {
             "stamp_to_read": _percent(
-                [(utc(x.first_seen_at) - utc(x.stamp)).total_seconds() for x in noted]
+                [(utc(x.first_seen_at) - utc(x.stamp)).total_seconds() for x in dated_right]
             ),
             "read_to_handled": _percent(
                 [(utc(x.handled_at) - utc(x.first_seen_at)).total_seconds()
@@ -1262,6 +1268,7 @@ async def evaluate(
         "evidence_basis": str(timing.Basis.PROVEN),
         "signals": {
             "found": len(found), "imported_history": len(history), "arisen_later": len(arisen),
+            "of_another_clock": len(alien),
             "found_in_time": sum(1 for x in found if _timely(x, stored_at[str(x.key)])),
             "decided": len(own_judged),
             "decided_in_time": sum(1 for x, y in own_judged if _timely(x, y.confirmed_at)),

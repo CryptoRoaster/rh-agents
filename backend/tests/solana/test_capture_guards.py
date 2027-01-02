@@ -721,7 +721,7 @@ async def test_a_clock_that_leaps_during_the_first_subscription_proves_nothing(
     await run.session()
     assert run.status.errors["CLOCK_LEAPT"] == 1
     async with db() as session:
-        assert not await wp.running(session, [TOKEN])
+        assert wp.known(await wp.running(session, [TOKEN]), at(10_000)) == []
 
 
 @pytest.mark.parametrize("stall", [1.0, 1.4, 1.95])
@@ -966,6 +966,36 @@ async def test_every_leap_of_the_clock_ends_what_lies_ahead_of_it(
     async with db() as session:
         (final,) = await wp.finals(session, [TOKEN])
     assert final.until <= at(40) and final.until <= final.recorded_at
+
+
+@pytest.mark.parametrize("ahead", [30, 120])
+async def test_an_end_with_nothing_proven_takes_earlier_proofs_back(
+    db,  # noqa: F811
+    ahead: int,
+) -> None:
+    """The clock is ahead by less, and by more, than the watch is old, and is put right at
+    second 40; the connection breaks at 44. What was proven by then lies in time to come."""
+    await prepare(db)
+    await candidate(db, TOKEN)
+    tick = [0.0]
+
+    class Breaks(Queued):
+        async def recv(self) -> str:
+            if not self.frames and not self.inbox:
+                raise RuntimeError("the connection breaks")
+            return await super().recv()
+
+    frames = [(float(n), BEAT) for n in range(2, 46, 2)]
+    run = watcher(db, FakePort([Breaks(tick, frames)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic = lambda: tick[0]
+    run.clock = lambda: at(tick[0] + (ahead if tick[0] < 40 else 0))
+    run.proofs = wp.ProofStore(db, tick=lambda: tick[0])
+    await run.session()
+    async with db() as session:
+        found = [*await wp.running(session, [TOKEN]), *await wp.finals(session, [TOKEN])]
+    assert any(not p.final and p.until > at(44) for p in found)
+    for order in (found, found[::-1]):
+        assert all(p.until <= at(40) for p in wp.known(order, at(400)))
 
 
 @pytest.mark.parametrize(("blocks", "counts"), [((), True), ((0.3,), False), ((0.1, 0.1), False)])

@@ -37,7 +37,7 @@ from src.solana.efficiency import (
 from src.solana.efficiency.knowledge import Checks
 from src.solana.hub import efficiency as hub
 from src.solana.signals import gates, measure, rules, timing
-from src.solana.wallets import dayplan, watchpolicy
+from src.solana.wallets import dayplan, watchpolicy, watchproof
 from src.solana.wallets import discovery as dc
 from src.solana.wallets.research.tape import Security
 from src.solana.wallets.watchproof import Proof
@@ -669,6 +669,64 @@ def test_other_watches_have_no_chain_from_before_their_own(fast: bool, first: bo
         scenarios._close(day, scenarios._Slot(trace, trace.seconds, age=trace.seconds), setup)
         whole = slots == dc.WATCH_SLOTS or first
         assert (day.before[60], day.provable[60]) == (int(whole), int(whole))
+
+
+def test_a_bound_is_rounded_to_its_side() -> None:
+    values = [60.04, 0.1 + 0.2]
+    assert baseline.quantiles(values)["max"] == 60.0
+    assert baseline.quantiles(values, "AT_MOST")["max"] == 60.1
+    assert baseline.quantiles([60.06, *values], "AT_LEAST")["max"] == 60.0
+    for side in ("NEAREST", "AT_MOST", "AT_LEAST"):
+        assert baseline.quantiles(values, side)["min"] == 0.3
+    own = study.Signal(
+        "k", "A", "m", at(0), at(1.5), at(2), at(12.26), {}, True,
+        stored_by=timing.Available(at(40.01), timing.Basis.BOUNDED, "si_runs", at(12.26)),
+    )  # fmt: skip
+    told = baseline.latencies([own], at(-10), at(100), at(-10))["A"]
+    assert told["event_to_stored"]["p50"] == 40.1
+    assert told["event_to_stored_at_least"]["p50"] == 12.2
+    (row,) = stages.table([own], simulated=False)["rows"]
+    assert row["steps"]["T0-T6"]["p50"] == 40.1
+
+
+@pytest.mark.parametrize("fast", [False, True])
+def test_a_simulated_window_has_no_missing_trade(fast: bool) -> None:
+    """Watched from 0 to 300, and the trade before the one at 90 is missing. What came before
+    the first trade seen is no gap, as in the recording."""
+    links = [windows.Link(at(x), at(x + 0.1), chained=x in (50, 120)) for x in (10, 50, 90, 120)]
+    whole = watchproof.Proof("p", "m", at(0), at(300), at(301), final=True)
+    market = windows.Market("m", links, [whole], recorded_from=at(-999))
+    own = study.Signal(
+        "k", "A", "m", at(120), at(120.5), at(122), at(122.5), {}, True,
+        stored_by=timing.Available(at(123), timing.Basis.BOUNDED, "si_runs", at(122.5)),
+    )  # fmt: skip
+    found: Any = SimpleNamespace(
+        detected_at=at(122), persisted_at=at(123), valid_until=at(240), checks={}, notes={}
+    )
+    drawn = load.traces(
+        seen_with([], observation.Watched("m", at(0), at(300), "QUIET", 4)),
+        [own], {"k": found}, {"k": own}, at(0), {"m": market},
+    )  # fmt: skip
+    (trace,) = [x for _, x in drawn]
+    day = scenarios.Day()
+    setup = scenarios.Setup(fast=fast, proofs=True)
+    scenarios._close(day, scenarios._Slot(trace, 300.0, age=300.0), setup)
+    for length in (30, 60, 120):
+        recorded = market.watch(at(120 - length), at(120)) is not None
+        assert day.before[length] == day.provable[length] == int(recorded) == int(length == 30)
+
+
+def test_a_wait_after_the_end_of_a_connection_is_assumed() -> None:
+    """Last frame at second 160, over for silence at 280. That the market would have been
+    given up at 310 is assumed: nobody looked by then."""
+    watch = observation.Watched("m", at(0), at(160), "CONNECTION_ENDED:IDLE", 1)
+    seen = seen_with([link(0, 160 + dc.IDLE_SECONDS, "IDLE")], watch)
+    seen.watches[0].trades = [(at(5), "w", "x")]
+    ((_, trace),) = load.traces(seen, [], {}, {})
+    day = scenarios.Day()
+    scenarios._close(day, scenarios._Slot(trace, 310.0, age=310.0), scenarios.Setup())
+    assert trace.seconds == 310 and day.long_active[300] == 1
+    assert day.recorded[300] == 0 and day.assumed_seconds == 30
 
 
 @pytest.mark.parametrize(("offset", "full"), [(300.5, 0), (301.5, 1)])

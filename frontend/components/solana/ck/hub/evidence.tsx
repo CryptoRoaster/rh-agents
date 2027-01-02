@@ -1,7 +1,7 @@
 "use client";
 import { num } from "@/lib/cockpit";
 import { atMost, span, STRATEGY, type StrategyId } from "@/lib/signals";
-import { share } from "@/lib/strategy";
+import { share, shareAtLeast } from "@/lib/strategy";
 import {
   dayTime,
   type EvidenceReport,
@@ -263,7 +263,12 @@ export function Counted({ all, known }: { all: number; known: number }) {
 }
 
 function Stages({ data }: { data: EvidenceReport["stages"] }) {
-  const rows = (name: string, own: StageRow[], told = seconds) =>
+  const rows = (
+    name: string,
+    own: StageRow[],
+    told = seconds,
+    part: (value: number | null) => string = share,
+  ) =>
     own
       .filter((row) => row.class === "LIVE")
       .map((row) => ({
@@ -273,8 +278,8 @@ function Stages({ data }: { data: EvidenceReport["stages"] }) {
           <Counted key="n" all={row.signals} known={row.total.n} />,
           told(row.total.p50),
           told(row.total.p95),
-          share(row.within["10"]),
-          share(row.within.validity),
+          part(row.within["10"]),
+          part(row.within.validity),
         ],
       }));
   // The running one is stored within the bounds of its run, and the end of them counts here:
@@ -302,7 +307,7 @@ function Stages({ data }: { data: EvidenceReport["stages"] }) {
       </p>
       <Table
         head={head(true)}
-        rows={rows("operated", data.operated.rows, atMost)}
+        rows={rows("operated", data.operated.rows, atMost, shareAtLeast)}
       />
       <h4>
         Schnelle Erkennung, nicht aktiv{" "}

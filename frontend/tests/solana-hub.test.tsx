@@ -613,7 +613,7 @@ describe("Effizienz", () => {
       candidates: { rows: Record<string, Json> };
       credits: Json;
     };
-    stages: { operated: { rows: Json[] } };
+    stages: Record<"operated" | "fast", { rows: Json[] }>;
   };
   const evidence = () =>
     (data.efficiency as unknown as { evidence: Report }).evidence as Report & {
@@ -813,6 +813,24 @@ describe("Effizienz", () => {
     expect(box.textContent).toContain("P75 11 min 41 s");
   });
 
+  it("nennt keinen Anteil mindestens, der größer ist als belegt", async () => {
+    const own = evidence().stages.operated.rows.find(
+      (x) => x.class === "LIVE" && x.strategy === "A",
+    )!;
+    Object.assign(own.within as Json, { "10": 0.0625, validity: 0.9688 });
+    const fast = evidence().stages.fast.rows.find(
+      (x) => x.class === "LIVE" && x.strategy === "A",
+    )!;
+    Object.assign(fast.within as Json, { "10": 0.0625, validity: 0.29 });
+    const box = await open();
+    const head = (await within(box).findAllByText("Median, höchstens"))[0];
+    const row = head.closest("table")!.querySelector("tbody tr")!;
+    expect(row.textContent).toContain("6,2 %");
+    expect(row.textContent).toContain("96,8 %");
+    // No bound: to the nearest one.
+    expect(box.textContent).toContain("6,3 %");
+  });
+
   it("nennt im Betrieb als höchste Dauer keine kleinere", async () => {
     const own = evidence().stages.operated.rows.find(
       (x) => x.class === "LIVE" && x.strategy === "A",
@@ -870,7 +888,7 @@ describe("Effizienz", () => {
     expect(row("S13")).toContain("Prüfungen offen");
     expect(row("S13")).toMatch(/höchstens .*, nicht geprüft/);
     // What is decided in time is a span too, where other things would have been known.
-    expect(row("S13")).toMatch(/339höchstens 398/);
+    expect(row("S13")).toMatch(/339höchstens 399/);
     expect(row("S7")).not.toMatch(/21[67][^ ]*höchstens/);
     expect(row("S13@49")).toContain("freigegeben sind 49");
     expect(row("S0")).toContain("innerhalb der bestehenden Grenzen");
@@ -921,7 +939,7 @@ describe("Effizienz", () => {
             strategies: Record<string, { lengths: Record<string, Json> }>;
           };
         };
-        stages: { operated: { rows: Json[] } };
+        stages: Record<"operated" | "fast", { rows: Json[] }>;
       };
       method: {
         groups: Json[];

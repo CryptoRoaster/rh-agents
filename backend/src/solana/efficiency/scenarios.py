@@ -93,6 +93,9 @@ class Raised:
     own_chain: float = 0.0
     own_now: float = 0.0
     own_fast: float = 0.0
+    # Seconds before it without a missing trade since this watch began. None: no trades are
+    # known to tell it by, and the age of the watch stands for it.
+    unbroken: float | None = None
 
 
 @dataclass(frozen=True)
@@ -109,6 +112,7 @@ class Trace:
     censored: bool = False  # ended with its connection
     first_look: bool = False  # ended by the first-look rule
     silent: float = 0.0  # seconds without any message before its end
+    assumed: float = 0.0  # of `seconds`, those at its end in which nobody looked any more
     mint: str = ""
 
     @property
@@ -342,7 +346,7 @@ def _life(
 
 
 def _close(day: Day, slot: _Slot, setup: Setup) -> None:
-    trace, seen = slot.trace, min(slot.age, slot.trace.seconds)
+    trace, seen = slot.trace, min(slot.age, slot.trace.seconds - slot.trace.assumed)
     day.watches += 1
     day.markets.add(trace.mint)
     day.market_seconds += slot.age
@@ -371,9 +375,10 @@ def _close(day: Day, slot: _Slot, setup: Setup) -> None:
             shown = raised.own_fast if alone else raised.chain_fast
         else:
             shown = raised.own_now if alone else raised.chain_now
+        # A window ends at the block of its signal, which is before its receipt.
+        whole = raised.offset - raised.lag if raised.unbroken is None else raised.unbroken
         for length in LENGTHS:
-            # A window ends at the block of its signal, which is before its receipt.
-            watched = raised.offset - raised.lag >= length
+            watched = whole >= length
             day.before[length] += watched or reach >= length
             there = shown >= length
             # A running proof is there seconds after its frame: in the validity, but only a
@@ -618,12 +623,12 @@ def report(days: Sequence[Day]) -> dict[str, Any]:
         ),
         "markets": _range([len(d.markets) for d in days], 1),
         "watches": _range([d.watches for d in days], 1),
-        "recorded_windows": {
+        "recorded_long_watches": {
             str(n): _range([d.recorded[n] for d in days], 1) for n in LENGTHS
         },
         "at_least_300": _range([d.long[300] for d in days], 1),
-        "full_windows": {str(n): _range([d.long[n] for d in days], 1) for n in LENGTHS},
-        "full_windows_with_trades": {
+        "long_watches": {str(n): _range([d.long[n] for d in days], 1) for n in LENGTHS},
+        "long_watches_with_trades": {
             str(n): _range([d.long_active[n] for d in days], 1) for n in LENGTHS
         },
         "signal_windows": {str(n): _range([d.before[n] for d in days]) for n in LENGTHS},
@@ -644,8 +649,8 @@ def report(days: Sequence[Day]) -> dict[str, Any]:
                 ("decided_possible", possible("decided")), ("safety", total("safe")),
                 ("timely_possible", total("timely_possible")), ("positions", total("positions")),
                 ("usable_trades", lambda d: d.usable), ("new_wallets", lambda d: d.new_wallets),
-                ("windows_300", lambda d: d.long[300]),
-                ("windows_300_with_trades", lambda d: d.long_active[300]),
+                ("long_watches_300", lambda d: d.long[300]),
+                ("long_watches_300_with_trades", lambda d: d.long_active[300]),
                 ("market_minutes", lambda d: d.market_seconds / 60),
             )
         },
@@ -849,7 +854,7 @@ def rated(
         "time_share": found["time_share"]["mean"],
         "hours_with_trades": found["market_hours_with_trades"]["mean"],
         "signals": found["signals"]["mean"],
-        "windows_300": found["recorded_windows"]["300"]["mean"],
+        "long_watches_300": found["recorded_long_watches"]["300"]["mean"],
         "size": best.session_bytes, "more": best.extend_bytes, "pacing": best.pacing,
     }  # fmt: skip
 
@@ -860,7 +865,7 @@ def better(rows: Sequence[Mapping[str, Any]], least: float = 0.95) -> int:
     recording count, or holding a market would pay itself. Neither looks at a result."""
     most = max(r["time_share"] for r in rows)
     kept = [n for n, r in enumerate(rows) if r["time_share"] >= least * most]
-    return max(kept, key=lambda n: (rows[n]["windows_300"], rows[n]["time_share"], -n))
+    return max(kept, key=lambda n: (rows[n]["long_watches_300"], rows[n]["time_share"], -n))
 
 
 def chosen(rows: Sequence[Mapping[str, Any]], by: str = "") -> watchpolicy.WatchPolicy:
