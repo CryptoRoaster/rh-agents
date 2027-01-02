@@ -20,8 +20,12 @@ import pytest
 from sqlalchemy import delete, func, insert, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from src.solana.discovery import sql as discovery_sql
 from src.solana.efficiency import detect, room, shadow
 from src.solana.efficiency import shadowsql as q
+from src.solana.markets import sql as market_sql
+from src.solana.providerbudget import sql as budget_sql
+from src.solana.signals import sql as signal_sql
 from src.solana.signals.contracts import State
 from src.solana.wallets import sql as t
 from src.solana.wallets.research.history import utc
@@ -1357,3 +1361,35 @@ async def test_what_came_after_the_last_look_is_open_by_the_clock_of_the_source(
     await reading(rig, rig.now - timedelta(seconds=100) if ended is None else rig.now)
     told = (await shadow.evaluate(rig.store, rig.source, None, run.run_id, 1))["events"]
     assert (told["lost"], told["open_at_the_end"], told["complete"]) == (0, 1, None)
+
+
+@pytest.mark.parametrize(
+    ("name", "held", "refused"),
+    [
+        ("rh_agents_solana_shadow", None, None),
+        ("other_shadow", None, "is not a shadow database"),
+        ("rh_agents_solana", None, "is not a shadow database"),
+        *[("rh_agents_solana_shadow", table, table) for table in shadow.OTHERS],
+    ],
+)
+async def test_only_a_database_of_its_own_is_taken(
+    name: str, held: str | None, refused: str | None
+) -> None:
+    class Connection:
+        dialect = SimpleNamespace(name="postgresql")
+
+        async def execute(self, asked: Any, given: dict[str, str] | None = None) -> Any:
+            found = name if given is None else (held if given["t"] == held else None)
+            return SimpleNamespace(scalar_one=lambda: found)
+
+    if refused is None:
+        await shadow.assert_isolated(Connection())  # type: ignore[arg-type]
+        return
+    with pytest.raises(shadow.ShadowRefused, match=refused):
+        await shadow.assert_isolated(Connection())  # type: ignore[arg-type]
+
+
+def test_the_tables_that_tell_another_store_are_its_tables() -> None:
+    stores = (t, signal_sql, market_sql, budget_sql, discovery_sql)
+    real = {f"{x.schema}.{x.name}" for store in stores for x in store.metadata.tables.values()}
+    assert set(shadow.OTHERS) - real == {"public.alembic_version"}

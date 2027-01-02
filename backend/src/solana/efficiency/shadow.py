@@ -107,15 +107,21 @@ def database_url(environ: Mapping[str, str]) -> str:
     return value
 
 
+# One table of each store that is not this one.
+OTHERS: Final = (
+    "solana_wallet_intel.wi_trades", "solana_signal_intel.si_signals",
+    "solana_market_intel.mi_runs", "solana_provider_budget.pb_counters",
+    "solana_discovery.solana_launches", "public.alembic_version",
+)  # fmt: skip
+
+
 async def assert_isolated(connection: AsyncConnection) -> None:
     if connection.dialect.name != "postgresql":
         return  # the light suite's SQLite is private by construction
     name = (await connection.execute(text("SELECT current_database()"))).scalar_one()
-    if "shadow" not in name:
+    if "solana" not in name or "shadow" not in name:
         raise ShadowRefused(f"Database {name!r} is not a shadow database")
-    for table in ("solana_wallet_intel.wi_trades", "solana_signal_intel.si_signals",
-                  "solana_market_intel.mi_runs", "solana_provider_budget.pb_counters",
-                  "public.alembic_version"):  # fmt: skip
+    for table in OTHERS:
         found = await connection.execute(text("SELECT to_regclass(:t)"), {"t": table})
         if found.scalar_one() is not None:
             raise ShadowRefused(f"Database {name!r} holds {table}")
@@ -463,13 +469,14 @@ class Sink:
     async def _append(
         self, session: AsyncSession, detection: detect.Detection, now: datetime
     ) -> bool:
-        """What is stored stays, in its order. After a restart the same signal is judged
-        anew: only a decision that says something else than the last one is a further one.
-        False: what is stored takes no further one."""
+        """What is stored stays, in its order. After a restart the same signal is judged anew,
+        also with readings that came between two looks and were never decided on by
+        themselves: only what follows the decision stored last is a further one. False: what
+        is stored takes no further one."""
         d = q.decisions.c
         rows = (
             await session.execute(
-                select(d.seq, d.state, d.reason, d.confirmed_at)
+                select(d.seq, d.state, d.reason, d.confirmed_at, d.gates)
                 .where(d.key == detection.key)
                 .order_by(d.seq)
             )
@@ -487,10 +494,14 @@ class Sink:
             seen = rows[-1].confirmed_at
             if not ends or (seen is not None and utc(seen) <= utc(detection.valid_until)):
                 return False  # only its end may follow, and none if it was there in time
-        if own[: len(old)] == old:
-            fresh = detection.decisions[len(old) :]
-        elif own and own[-1] != old[-1]:
-            fresh = detection.decisions[-1:]
+        if not old:
+            fresh = detection.decisions
+        else:
+            same = [
+                place for place, one in enumerate(detection.decisions)
+                if own[place] == old[-1] and _plain(one.gates) == rows[-1].gates
+            ]  # fmt: skip
+            fresh = detection.decisions[same[-1] + 1 if same else -1 :]
         for place, one in enumerate(fresh, len(old) + 1):
             await session.execute(
                 insert(q.decisions).values(
@@ -662,8 +673,10 @@ class Run:
             if taken.rowcount != 1:  # type: ignore[attr-defined]
                 held = (await session.execute(select(q.lease.c.until, q.lease.c.run_id))).one()
                 # Nobody holds it for longer than that, and one that was given back is held by
-                # nobody: the clock went back since.
-                ahead = held.run_id is None or utc(held.until) > now + 2 * LEASE
+                # nobody: the clock went back since. Told by the time it is now: the other run
+                # may have ended while this one was starting.
+                most = timedelta(0) if held.run_id is None else 2 * LEASE
+                ahead = utc(held.until) > self.clock() + most
                 raise ShadowRefused("CLOCK_BEHIND_LEASE" if ahead else "ANOTHER_RUN_WRITES")
             before = (
                 await session.execute(

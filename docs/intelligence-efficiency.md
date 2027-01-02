@@ -147,7 +147,9 @@ told to belong to one market ends the proofs of all. A host clock that leaps by 
 between two frames ends them too; one that was wrong all along is not noticed. The stamp is taken
 after the trades it speaks of were written. A decision may use it only strictly after stamp plus
 one second, and a row whose commit took longer gets the later stamp; so does one whose write was
-reported as failed and that stands all the same. Its table exists only in test
+reported as failed and that stands all the same. What is still owed when the capture stops, in
+order or not, is never written. A message of about 1 MB that takes a second or longer to arrive
+can hide that something waits; whether the provider ever sends one was not measured. Its table exists only in test
 databases: **no migration of an operative store is part of this.**
 
 ## Time model
@@ -384,7 +386,8 @@ another order, would have known other things at the decision. The recording does
 Such checks are open: they count as 0 at least and as all at most, and are never answered with
 the knowledge of the running system. Only S0, S7, S11 and S12 keep that knowledge. A check whose
 window begins before the watch is open as well: what lies before came from an earlier watch or the
-history of a wallet. What raised a signal is taken over from the recording in every row.
+history of a wallet. The check for late trades always is, because a decision waits for the trade
+before its window, too. What raised a signal is taken over from the recording in every row.
 
 **The requests.** The approval of a day is 2,000 credits *and* 49 requests. Connections of 1 MB need
 up to 95, the smaller ones among the variants up to 285. Switched on without a new approval they
@@ -394,10 +397,12 @@ on. S13 is therefore shown both ways.
 **S13@49 is not better than today.** It is connected at more times, to fewer markets at once: 30.1
 market hours a day against 33.9, 9.3 with trades against 10.2, 799 usable trades against 1,788.
 
-**No procedure beats the others in everything.** Not outdone by another on coverage, quality of
+**No procedure beats the others in everything.** Only rows within 49 requests were compared, without
+the variants of the size of a connection. Not outdone by another of them on coverage, quality of
 the windows, usable trades, complete candidates, credits and requests: S1, S3 to S7, S12
 and 25 cases within 49 requests, many of which are the same day by another name: under that limit
-S9, S10 and S13 do not differ. No weights are given.
+S9, S10 and S13 do not differ. S2, S9, S10 and S13 with their 86 to 95 requests are not outdone by any
+row either, but need another approval. No weights are given.
 
 **The choice is not stable.** The same rule of choice gave the plan its rule when the price of a byte
 was measured on the whole recording. Measured on the earlier half alone, and with credits and hours
@@ -428,7 +433,8 @@ with up to 95 requests, 80 % by none. In the mean of the days S4 reaches 60 % to
 
 ### Worse conditions
 
-20 days each, like every variant that is not in the table above.
+20 days each, like every variant that is not in the table above, except the three of S13 with
+another choice of markets: those have 40.
 
 | Time coverage | S0 | S13 (up to 95 requests) |
 | --- | --- | --- |
@@ -474,13 +480,16 @@ complete candidates on each side. The plan is frozen and was not changed.
 - One reservation covers the whole byte limit of its connection. An extension is a further
   reservation asked for **before** the bytes are used up, under every cap of a new connection.
 - Four limits are checked for each scenario by itself: credits of a day, requests of a day,
-  credits of a connection, and bytes of a connection.
+  credits of a month with the other consumers, and markets at once. The bytes of a connection are
+  stated, and keeping them is NOT_PROVEN for every one.
 - **Bytes have no hard limit on our side below the read-ahead.** The program stops reading at the
   limit, but asyncio reads 256 KiB at a time and over TLS up to four such reads can be under way:
   1,048,576 bytes. With a limit for one frame this is a bound *on this side*. What the provider
   sent and bills beyond it is NOT_PROVEN. A connection of 0.5 or 1 MB with a frame limit
   therefore needs more than its own bytes; it is not started (`FRAME_LIMIT_NEEDS_MORE_BYTES`) and
-  reserves nothing.
+  reserves nothing. The bound counts two messages. By calculation a third can be under way, and
+  above a limit of about 262,000 bytes for one message that is more than the bound; it was never
+  measured, and no plan here sets such a limit.
 - **A message above the frame limit ends the connection at once.** The library alone would go on
   reading and drop the rest: of a message of 5 MB 5,050,124 bytes came in and 40,070 were
   counted. Now 239,419 come in, and what was taken from the socket is what is settled.
@@ -586,7 +595,7 @@ trades over 5 markets. The recorded P50 is 5 trades a minute, the P95 66.
 
 Memory 83 to 103 MB. After a kill 0 of 500 events were lost, none was stored twice, caught up in
 1.5 s. One signal with its decision takes 6 to 6.6 KB, one event about 0.5 KB: 46 to 57 MB for
-100,000 trades. On the recorded trades one market takes 25.9 ms on average and 199.7 ms at most, on a
+100,000 trades. On the recorded trades one market takes 28.6 ms on average and 222.6 ms at most, on a
 machine that was busy. These
 are no figures of a live run.
 
@@ -811,6 +820,19 @@ The review of the whole state at `0b61e94` found these:
 | The time a start names as left out began at the last mark, and a row stamped just before it and committed later lay outside | it begins 2 minutes earlier |
 | The simulated orders of safety readings stopped with the last watch, and signals still waiting then were not read. No figure changed by it | they go on until the last signal is read or over |
 | The list of what each strategy needs, in the data beside this document, asked for the history of wallets for C, which never looks at it, and not for A and D, which do | as the checks ask; a test ties the two |
+
+The review of the whole state at `7829a99` found these:
+
+| What was wrong | Now |
+| --- | --- |
+| The check for late trades reads trades from before the watch, and the simulation of another rule kept its recorded answer; windows were counted back from the receipt, not from the block. "Complete, at most" could be too low | open, and counted from the block. No figure changed: the check was open for 792 stored signals, and each of them had another open one |
+| The list of procedures nobody outdoes did not say that only rows within 49 requests were compared | said, with those that need more |
+| The page called "with a safety proof in time" what had been stored in time with an answer of the safety check, also a refusal | called what it is |
+| The page set the number of compared signals above two tables, and only one of them holds these | says that the other counts every replayed signal |
+| With several safety readings between two looks, a restart of the shadow run stored a decision a second time, and some made with less | only what follows the decision stored last is added |
+| A start of the shadow run while another one ended was taken for a clock set back, and the next run named minutes as not watched that had been | told by the time it is then |
+| A test said to cover every figure of the method left out the effect of a slower detection and the number of requests allowed | both are in it |
+| Two of "four limits checked for each scenario" were never checked | the four that are |
 
 **Known and left as it is.** These faults are in the capture that runs today and were there before
 this work. Changing it needs an approval of its own:

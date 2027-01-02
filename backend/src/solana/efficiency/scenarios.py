@@ -62,7 +62,7 @@ class Prices:
 class Raised:
     """A signal of a recorded watch."""
 
-    offset: float  # seconds into the watch
+    offset: float  # seconds into the watch, by its receipt
     strategy: str
     # The answers of the decision the running operation stored, and of the fast one. A
     # decision made again within the validity counts if it knew more. None: no decision.
@@ -86,6 +86,7 @@ class Raised:
     # False: from before the running service. Its shares are those of others, so it is a
     # weight in a simulated day and never a case of its own.
     rated: bool = True
+    lag: float = 0.0  # seconds from its block to its receipt: a window ends at the block
 
 
 @dataclass(frozen=True)
@@ -350,7 +351,7 @@ def _close(day: Day, slot: _Slot, setup: Setup) -> None:
             continue
         day.timely[name] += timely
         checks = raised.fast if setup.fast else raised.now
-        before = knowledge.reaching(raised.offset, name)
+        before = knowledge.reaching(raised.offset - raised.lag, name)
         told = knowledge.judge(checks, setup.changed, before)
         sound = timely * raised.sound_fast if setup.fast else min(timely, raised.sound_now)
         for part, open_, answer, weight in (

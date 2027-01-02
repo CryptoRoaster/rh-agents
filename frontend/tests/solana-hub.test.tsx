@@ -1183,12 +1183,14 @@ describe("Effizienz", () => {
     const box = await open();
     const table = (title: string) =>
       within(box).getByText(title).closest("table")!;
-    await within(box).findByText("Bindende Grenze");
+    await within(box).findByText("Bindende Grenze, abgeleitet");
     for (const row of table("Median, höchstens").querySelectorAll("tbody tr"))
       expect(
         [...row.querySelectorAll("td")].slice(2).map((x) => x.textContent),
       ).toEqual(["unbekannt", "unbekannt", "–", "–"]);
-    for (const row of table("Bindende Grenze").querySelectorAll("tbody tr"))
+    for (const row of table("Bindende Grenze, abgeleitet").querySelectorAll(
+      "tbody tr",
+    ))
       expect(row.lastElementChild!.textContent).toBe("unbekannt");
     for (const row of table("je 1.000 Credits").querySelectorAll("tbody tr"))
       expect(row.lastElementChild!.textContent).toBe("unbekannt");
@@ -1289,9 +1291,9 @@ describe("Effizienz", () => {
 
   it("nennt die bindende Grenze und zählt Kandidaten je 1.000 Credits", async () => {
     const box = await open();
-    const limits = (await within(box).findByText("Bindende Grenze")).closest(
-      "table",
-    )!;
+    const limits = (
+      await within(box).findByText("Bindende Grenze, abgeleitet")
+    ).closest("table")!;
     expect(limits.textContent).toContain("stündliche Freigabe erschöpft");
     const rows = within(box)
       .getByText("vollständig und rechtzeitig")

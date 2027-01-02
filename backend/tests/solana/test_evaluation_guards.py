@@ -678,9 +678,15 @@ def test_every_figure_of_the_method_is_the_one_it_is_named_after(tmp_path: Path)
         for row in table:
             row |= {k: next(unique) for k in ("cases", "signals", "in_time_running",
                                               "in_time_running_open", "in_time_fast")}  # fmt: skip
+    slower = ("found", "in_time", "still_in_time", "lost")
+    for own in whole["slower"].values():
+        own |= {k: next(unique) for k in slower}
     place = tmp_path / "report.json"
     place.write_text(json.dumps(whole))
     shown = hub._method({hub.REPORT_ENV: str(place)})
+    assert shown["slower"].keys() == whole["slower"].keys() != set()
+    for key, own in whole["slower"].items():
+        assert shown["slower"][key] == {k: own[k] for k in ("model", *slower)}
     for row in shown["groups"]:
         own = whole["cohorts"]["groups"][row["group"]]
         fast = row["side"] == "FAST" and "steps_fast" in own
@@ -727,6 +733,8 @@ def test_every_figure_of_a_procedure_is_the_one_it_is_named_after(tmp_path: Path
         assert {k: row[k] for k in hub.SHOWN} == {k: own[k] for k in hub.SHOWN}
         assert row["credits_per_decided"] == own["credits_per_decided"]
         assert row["timely_possible_per_1000"] == own["per_1000_credits"]["timely_possible"]
+        assert row["most_requests"] == own["most_requests"]
+        assert row["requests_allowed"] == scenarios.APPROVED_REQUESTS == 49
     assert {"decided", "decided_possible", "checkable", "checkable_possible"} <= set(hub.SHOWN)
     shown = hub._evidence({hub.REPORT_ENV: str(place)})
     assert shown["day"]["state"] == "PARTIALLY_RECORDED"

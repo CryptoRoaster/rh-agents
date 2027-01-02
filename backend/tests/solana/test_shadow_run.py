@@ -1439,3 +1439,59 @@ async def test_a_store_that_is_away_switches_no_guard_off(
     monkeypatch.setattr(run, "_events", away)
     ended = await asyncio.wait_for(run.go(asyncio.Event(), beat_seconds=0.01), 20)
     assert ended.startswith("ENDED_BY_GUARD:GUARD:FREE_DISK")
+
+
+@pytest.mark.parametrize("readings", [1, 2, 4])
+async def test_a_restart_repeats_no_decision_that_is_stored(rig: Rig, readings: int) -> None:
+    """Several readings between two looks are one decision while it runs; judged anew they are
+    several, and those in between were never this run's nor the next one's."""
+    first = rig.run()
+    await first.start()
+    await rig.arrive(rig.now)
+    await work(first)
+    for _ in range(readings):
+        rig.now += timedelta(seconds=3)
+        await reading(rig, rig.now)
+    async with rig.source.begin() as session:
+        await session.execute(update(t.market_security).values(verdict="UNKNOWN"))
+    await work(first)
+    await first.finish("STOPPED", "ASKED")
+
+    def told(found: list[Any]) -> list[tuple[Any, ...]]:
+        return sorted((d.key, d.seq, d.state, d.reason, d.run_id, str(d.gates)) for d in found)
+
+    stored = told(await rows(rig, q.decisions))
+    assert max(seq for _, seq, *_ in stored) == 2
+    for _ in range(2):
+        rig.now += timedelta(seconds=5)
+        again = rig.run()
+        await again.start()
+        await work(again)
+        await again.finish("STOPPED", "ASKED")
+        assert told(await rows(rig, q.decisions)) == stored
+    # What is news after the restart is stored, once and behind the others.
+    rig.now += timedelta(seconds=5)
+    last = rig.run()
+    await last.start()
+    await reading(rig, rig.now)
+    await work(last)
+    more = [x for x in told(await rows(rig, q.decisions)) if x not in stored]
+    assert more and {(seq, run) for _, seq, _, _, run, _ in more} == {(3, last.run_id)}
+
+
+async def test_a_run_that_ends_while_another_starts_is_no_clock_set_back(rig: Rig) -> None:
+    one = rig.run()
+    await one.start()
+    await watch(rig, one, rig.now + timedelta(minutes=30))
+
+    async def check(_: Any) -> None:
+        await one.finish("STOPPED", "ASKED")  # the other has read its clock by now
+
+    with pytest.raises(shadow.ShadowRefused, match="ANOTHER_RUN_WRITES"):
+        await rig.run(check=check).start()
+    (ended,) = await rows(rig, q.runs)
+    assert ended.state == "STOPPED" and shadow.CLOCK_BEHIND not in ended.status
+    rig.now += timedelta(seconds=5)
+    after = rig.run()
+    await after.start()
+    assert after.skipped is None  # all of it was watched

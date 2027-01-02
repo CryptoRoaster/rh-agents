@@ -111,7 +111,7 @@ export function Table({
 const CANDIDATES: [string, string][] = [
   ["all", "Live empfangene Kandidaten"],
   ["decided_in_time", "rechtzeitig entschieden"],
-  ["safety_in_time", "mit rechtzeitigem Sicherheitsnachweis"],
+  ["safety_in_time", "rechtzeitig gespeichert, Sicherheitsprüfung beantwortet"],
   ["complete", "alle Prüfungen beantwortet"],
   ["complete_in_time", "vollständig und rechtzeitig"],
   ["qualified", "qualifiziert"],
@@ -156,7 +156,7 @@ function Budget({ day }: { day: EvidenceReport["day"] }) {
           : "Ohne Budgetdaten sind Pausen nicht trennbar."}
       </p>
       <Table
-        head={["Bindende Grenze", "Pausen", "Dauer"]}
+        head={["Bindende Grenze, abgeleitet", "Pausen", "Dauer"]}
         rows={Object.entries(limits.rows).map(([key, row]) => ({
           key,
           cells: [
@@ -371,7 +371,9 @@ function Reachable({ data }: { data: EvidenceReport["reach"] }) {
       <p className="sr-muted">
         Verglichen sind {num(data.operated.compared)} von{" "}
         {num(data.operated.all)} gespeicherten Signalen: die, die auch das
-        Nachspiel fand. Ab wann eine Angabe lesbar war, ist geschätzt.
+        Nachspiel fand. Die Tabelle der schnellen Erkennung zählt alle Signale
+        des Nachspiels, also andere. Ab wann eine Angabe lesbar war, ist
+        geschätzt.
       </p>
       {block("Betrieb", "ESTIMATED", "OPERATED")}
       {block("Schnelle Erkennung, nicht aktiv", "SIMULATED", "FAST")}

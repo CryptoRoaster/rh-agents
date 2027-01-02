@@ -460,6 +460,7 @@ def traces(
                         float(in_time(signal.key) and sound(signal.key)) if rated(signal)
                         else sounds.get(signal.strategy, 0.0),
                         rated=rated(signal),
+                        lag=(signal.received_at - signal.signal_at).total_seconds(),
                     )
                 )  # fmt: skip
 

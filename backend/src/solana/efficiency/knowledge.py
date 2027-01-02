@@ -83,10 +83,13 @@ UNKNOWN: Final = Verdict(None, None, None, None)
 
 
 def reaching(offset: float, strategy: str) -> frozenset[str]:
-    """The checks that read trades from before the drawn watch, for a signal this many seconds
-    into it. Those trades came from an earlier watch of the market or from the history of a
-    wallet: other rules would have had others, or none."""
-    found = {"activity"} if offset < decide.RECENT else set()
+    """The checks that read trades from before the drawn watch, for a signal whose block lies
+    this many seconds into it. Those trades came from an earlier watch of the market or from
+    the history of a wallet: other rules would have had others, or none.
+
+    `data` waits for the last of all trades the decision uses, and one of them is always the
+    trade before its window, however long ago that was."""
+    found = {"data"} | ({"activity"} if offset < decide.RECENT else set())
     window = max(decide.WINDOWS.get(strategy, 0), rules.MANIPULATION_WINDOW)
     return frozenset(found | ({"manipulation"} if offset < window else set()))
 

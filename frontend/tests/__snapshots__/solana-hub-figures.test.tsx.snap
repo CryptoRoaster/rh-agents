@@ -38,14 +38,14 @@ Datenqualität und Nachweise
 Aus dem gespeicherten Bericht, Datenstand 30.12., 09:22 Uhr, nicht laufend aktualisiert.
 Budget und Pausen gemessen
 29.12., 09:22 bis 30.12., 09:22 Uhr: {evidence.day.credits.in_window} reservierte Credits. Technisch unterbrochen: {evidence.day.pauses.seconds.RECONNECT}. Ursache unbekannt: 0 s. Angehalten: 0 s.
-Bindende Grenze | Pausen | Dauer
+Bindende Grenze, abgeleitet | Pausen | Dauer
 stündliche Freigabe erschöpft, Tagesgrenze noch nicht | {evidence.day.limits.rows.PACED.pauses} | {evidence.day.limits.rows.PACED.seconds}
 Tagesrest kleiner als eine Verbindung | {evidence.day.limits.rows.REST_BELOW_ONE_CONNECTION.pauses} | {evidence.day.limits.rows.REST_BELOW_ONE_CONNECTION.seconds}
 Gleichzeitig beobachtet: kein Markt 0.2 · 1 0.2 · 2 0.2 · 3 0.2 · 4 0.2
 Kandidaten | Anzahl | Märkte | je 1.000 Credits
 Live empfangene Kandidaten | {evidence.day.candidates.rows.all.signals} | {evidence.day.candidates.rows.all.markets} | {evidence.day.candidates.rows.all.per_1000}
 rechtzeitig entschieden | {evidence.day.candidates.rows.decided_in_time.signals} | {evidence.day.candidates.rows.decided_in_time.markets} | {evidence.day.candidates.rows.decided_in_time.per_1000}
-mit rechtzeitigem Sicherheitsnachweis | {evidence.day.candidates.rows.safety_in_time.signals} | {evidence.day.candidates.rows.safety_in_time.markets} | {evidence.day.candidates.rows.safety_in_time.per_1000}
+rechtzeitig gespeichert, Sicherheitsprüfung beantwortet | {evidence.day.candidates.rows.safety_in_time.signals} | {evidence.day.candidates.rows.safety_in_time.markets} | {evidence.day.candidates.rows.safety_in_time.per_1000}
 alle Prüfungen beantwortet | {evidence.day.candidates.rows.complete.signals} | {evidence.day.candidates.rows.complete.markets} | {evidence.day.candidates.rows.complete.per_1000}
 vollständig und rechtzeitig | {evidence.day.candidates.rows.complete_in_time.signals} | {evidence.day.candidates.rows.complete_in_time.markets} | {evidence.day.candidates.rows.complete_in_time.per_1000}
 qualifiziert | {evidence.day.candidates.rows.qualified.signals} | {evidence.day.candidates.rows.qualified.markets} | {evidence.day.candidates.rows.qualified.per_1000}
@@ -96,7 +96,7 @@ T7: über die Schnittstelle abrufbar – unbekannt: Abrufe werden nicht aufgezei
 T8: im Dashboard sichtbar – unbekannt: Anzeige geschieht im Browser; die Seite fragt alle 30 s
 Einstieg 30 Sekunden nach der Speicherung
 Erreichbar heißt: rechtzeitig gespeichert, Kurs belegt, Sicherheit belegt. Ob ein Signal die übrigen Prüfungen besteht, sagt das nicht. Ein Signal kann mehrere Hindernisse haben.
-Verglichen sind {evidence.reach.operated.compared} von {evidence.reach.operated.all} gespeicherten Signalen: die, die auch das Nachspiel fand. Ab wann eine Angabe lesbar war, ist geschätzt.
+Verglichen sind {evidence.reach.operated.compared} von {evidence.reach.operated.all} gespeicherten Signalen: die, die auch das Nachspiel fand. Die Tabelle der schnellen Erkennung zählt alle Signale des Nachspiels, also andere. Ab wann eine Angabe lesbar war, ist geschätzt.
 Betrieb geschätzt
 Strategie | erreichbar | nicht | unbekannt | Hindernisse
 A Wallet-Nachahmung | 0 | {evidence.reach.rows.OPERATED.A.NO} | {evidence.reach.rows.OPERATED.A.UNKNOWN} | gespeichert, aber kein Einstieg mehr innerhalb der Gültigkeit ({evidence.reach.rows.OPERATED.A.ENTRY_AFTER_VALIDITY}); vor Entscheidung oder Speicherung abgelaufen ({evidence.reach.rows.OPERATED.A.EXPIRED}); nur rückblickend auswertbar ({evidence.reach.rows.OPERATED.A.HINDSIGHT_ONLY}); kein belegter Marktzustand beim Einstieg ({evidence.reach.rows.OPERATED.A.NO_PRICE}); kein gültiger Sicherheitsnachweis zur Entscheidung ({evidence.reach.rows.OPERATED.A.NO_SAFETY_PROOF}); Speicherung nur auf eine Spanne genau, gültiger Einstieg daher offen ({evidence.reach.rows.OPERATED.A.END_WITHIN_BOUNDS})

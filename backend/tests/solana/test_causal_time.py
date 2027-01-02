@@ -11,6 +11,8 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
+
 from src.solana.efficiency import knowledge, protocols, scenarios, study, windows
 from src.solana.signals import measure, storing, timing
 from src.solana.signals.contracts import SignalCandidate, SignalDecision, State
@@ -356,14 +358,40 @@ def test_a_window_that_begins_before_the_watch_rests_on_more_than_the_watch() ->
     buyer = knowledge.of({"manipulation": "REJECTED"}, {"manipulation": "DOMINANT_BUYER"})
     other = scenarios.Setup(watchpolicy.POLICIES["EFFICIENT"]).changed
     early, whole = knowledge.reaching(200.0, "A"), knowledge.reaching(300.0, "A")
-    assert early == {"activity", "manipulation"} and whole == frozenset()
-    assert knowledge.reaching(300.0, "D") == {"manipulation"}  # its window is longer
+    # The decision waits for the trade before its window, whenever that came.
+    assert early == {"activity", "manipulation", "data"} and whole == {"data"}
+    assert knowledge.reaching(300.0, "D") == {"manipulation", "data"}  # its window is longer
+    late = knowledge.of({"data": "INCOMPLETE"})
+    assert knowledge.judge(late, other, whole).complete is None
+    assert knowledge.judge(late, frozenset(), whole).complete is False  # as it was recorded
     assert knowledge.judge(buyer, other, early).decided is None
     assert knowledge.judge(buyer, other, whole).decided is True
     assert knowledge.judge(buyer, frozenset(), early).decided is True  # as it was recorded
     quiet = knowledge.of({"activity": "INCOMPLETE"})
     assert knowledge.judge(quiet, other, early).complete is None
     assert knowledge.judge(quiet, other, whole).complete is False
+
+
+@pytest.mark.parametrize(
+    ("offset", "lag", "check", "most"),
+    [
+        (400.0, 3.0, "activity", 0.0), (301.0, 3.0, "activity", 0.5),
+        (301.0, 3.0, "manipulation", 0.5), (301.0, 0.0, "manipulation", 0.0),
+        (400.0, 3.0, "data", 0.5), (400.0, 3.0, "venue", 0.0),
+    ],
+)  # fmt: skip
+def test_a_window_is_counted_back_from_the_block_and_not_from_the_receipt(
+    offset: float, lag: float, check: str, most: float
+) -> None:
+    open_ = knowledge.of({check: "INCOMPLETE"})
+    raised = scenarios.Raised(
+        offset, "A", open_, open_, 0.5, False, sound_now=0.5, rated=False, lag=lag
+    )
+    trace = scenarios.Trace("fresh", 900, 60, (1.0,), (1.0,), (), (raised,))
+    setup = scenarios.Setup(watchpolicy.POLICIES["REFILL"])
+    day, slot = scenarios.Day(), scenarios._Slot(trace, 900.0, 900.0)
+    scenarios._close(day, slot, setup)
+    assert (day.checkable["A"], day.checkable_open["A"]) == (0.0, most)
 
 
 def test_the_checks_and_their_sources_are_complete() -> None:

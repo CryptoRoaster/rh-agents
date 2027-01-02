@@ -966,3 +966,36 @@ def test_the_schedule_names_window_earliest_moment_and_what_is_missing():
     done = {name: {"24": SimpleNamespace(verdict="INSUFFICIENT_EVIDENCE", judged_at=late)}}
     taken = evaluation.schedule(start, done, late, missing=2)[0]
     assert (taken["state"], taken["judged_at"]) == ("TAKEN", late)
+
+
+@pytest.mark.parametrize("status", ["AVAILABLE", "STALE", "UNAVAILABLE"])
+def test_the_evidence_of_a_decision_is_dated_with_what_its_writers_take(
+    status: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each row with the assumed time of its own writer, and the entry with the delay in force."""
+    signal_at = NOW - timedelta(minutes=5)
+    received, read = signal_at + timedelta(seconds=2), signal_at + timedelta(seconds=3)
+    scored = signal_at + timedelta(seconds=4)
+    reading = {"status": status, "recorded_at": scored.isoformat()}
+    row = SimpleNamespace(
+        signal_at=signal_at, available_at=received, recorded_at=NOW, strategy="D",
+        document={"market": {"market_intelligence": reading}, "features": {}},
+    )  # fmt: skip
+    gate = {"key": "security", "status": "PASS", "reason": None, "at": read.isoformat()}
+    first = SimpleNamespace(decided_at=NOW, recorded_at=NOW, document={"gates": [gate]})
+    given: dict[str, Any] = {}
+    real = timing.stored_case
+
+    def kept(**kw: Any) -> Any:
+        given.update(kw)
+        return real(**kw)
+
+    monkeypatch.setattr(timing, "stored_case", kept)
+    stored = timing.available(recorded_at=NOW, bound=timing.STORED, source="si_runs")
+    told = views._timing(row, first, stored, received)
+    dated = {x.source: (x.not_before, x.at) for x in given["others"]}
+    wanted = {"wi_market_security": (read, read + timing.STORED)}
+    if status != "UNAVAILABLE":
+        wanted["mi_score_history"] = (scored, scored + timing.EVALUATED)
+    assert dated == wanted and timing.EVALUATED and timing.STORED
+    assert told["delay"] == rules.PRIMARY["delay"] == 30
