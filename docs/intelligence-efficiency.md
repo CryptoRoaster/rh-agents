@@ -144,7 +144,7 @@ here takes each received trade for a proof. On such a connection that is too man
 frames are missing in it: how often either happens was not recorded, so its figures are an assumption.
 Switching proofs on takes nothing from what is recorded today. The row of a watch stays as it is, to
 its last frame, and the readers of today see no proofs. How far a watch that ended is proven is
-written beside it, also if that is nothing; only a reader that asks for it (`finals`) goes by that.
+written beside it, also if that is nothing, and so is anything that was lost; only a reader that asks for it (`finals`) goes by that.
 Nothing is proven before the subscription is confirmed, by the clock alone, or over a gap. It ends
 for good, also 3 s earlier, at the first thing received that was lost: a trade that could not be
 decoded, a log the node cut off, a message that was no JSON or said nothing usable. What cannot be
@@ -168,7 +168,7 @@ writer takes, called ESTIMATED; else UNKNOWN. These bounds fade: the signal stor
 runs, a few hours, and later stamps in it move on with every update. The same report asked later finds
 wider ones. On 2 January one more signal of D had lost its close bound within an hour, and the P90 of D went
 from 180.6 to 188.3 s. The figures here are those of the earlier run; only the count of the stored
-safety readings is from the later one. An upper bound can
+safety readings is from a later one, and so are the rows for fewer markets, which do not hang on it. An upper bound can
 prove that something came *before* a moment, never that it came after. An estimate never
 proves anything. Two transactions with equal stamps have no provable order.
 
@@ -467,13 +467,14 @@ half.
 | twice the bytes without trades | 23 % | 60 % |
 | three times the breaks | 33 % | 73 % |
 | longer silence before a market ends | 12 % | 36 % |
-| fewer markets | 49 % | 79 % |
+| fewer markets | 47 % | 79 % |
 
 With the longer silence both have fewer usable trades: S13 1,227 against 1,590, S0 691 against 1,863,
 each against its own 20 days.
 
-Each of these changes what would have been seen, so the checks of every row are open, those of S0
-and S7 too. Only without the proofs of the windows they are not: then no procedure has one
+Each of these changes what would have been seen, so the checks that rest on it are open in every
+row, those of S0 and S7 too. With fewer markets, which are gone with all their watches, those are
+the history of the wallets and the safety reading. Only without the proofs of the windows they are not: then no procedure has one
 complete candidate.
 
 ### Reuse and choice
@@ -911,6 +912,17 @@ The review of the whole state at `fb8180f` found this:
 | A simulation was said to give the least that running proofs would bring | an assumption with an error to both sides |
 | The page left out a condition of two of its figures: the entry has to lie within the validity | named |
 | A start refused for a clock that was set back could write over the last status of a run that ended in the same moment: a proven loss became open | it takes hold of the lease first, as every write of a run does |
+
+The review of the whole state at `17f38bc` found these:
+
+| What was wrong | Now |
+| --- | --- |
+| The worse condition "fewer markets" left out every second watch, not every second market: a market could stay without its earlier watches, and the checks that rest on them kept their answer | half of the markets, with all their watches: S0 47 % instead of 49 % |
+| With proofs on, a lost message or a leap of the clock still shortened the recorded row of a watch, or removed it | noted apart; the row stays as it is without proofs |
+| The comparison of a shadow run with the operation called a signal missed that the operation stored long after: the history of a wallet, read later, had made one of an old trade. The number grew with time though it was called settled | stored more than 30 minutes after its trades were here: counted by itself (`stored_much_later`), missed by nobody |
+| A signal a shadow run held to its end without a decision was stored as ended while nobody looked | `NEVER_DECIDED` |
+| The page called a market watched for five minutes without a break one with a full window, though trades could be missing in it | says what was counted, and that it says nothing about missing trades |
+| The page defined "within reach" without two of its conditions: the evidence was there before, and the entry falls within the validity | named, as in the two other definitions |
 
 **Known and left as it is.** These faults are in the capture that runs today and were there before
 this work. Changing it needs an approval of its own:

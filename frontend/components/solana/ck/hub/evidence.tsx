@@ -204,9 +204,10 @@ function Windows({ data }: { data: EvidenceReport["windows"] }) {
     <Block title="Fünf Minuten vor dem Signal">
       <p>
         {num(data.markets["300"])} von {num(data.markets_seen)} beobachteten
-        Märkten hatten irgendwann ein volles Fenster. Für ein Signal zählt nur
-        das Fenster direkt davor, und nur, wenn es bei der Entscheidung schon
-        belegt war.
+        Märkten wurden irgendwann fünf Minuten ohne Unterbrechung beobachtet. Ob
+        dabei Trades fehlten, sagt das nicht. Für ein Signal zählt nur das
+        Fenster direkt davor, und nur, wenn es bei der Entscheidung schon belegt
+        war.
       </p>
       {sets.map(([name, set]) => (
         <div key={name}>
@@ -367,9 +368,10 @@ function Reachable({ data }: { data: EvidenceReport["reach"] }) {
   return (
     <Block title="Einstieg 30 Sekunden nach der Speicherung">
       <p className="sr-muted">
-        Erreichbar heißt: rechtzeitig gespeichert, Kurs belegt, Sicherheit
-        belegt. Ob ein Signal die übrigen Prüfungen besteht, sagt das nicht. Ein
-        Signal kann mehrere Hindernisse haben.
+        Erreichbar heißt: rechtzeitig gespeichert, Belege vorher da, Einstieg 30
+        Sekunden nach der Speicherung noch in der Gültigkeit, Kurs belegt,
+        Sicherheit belegt. Ob ein Signal die übrigen Prüfungen besteht, sagt das
+        nicht. Ein Signal kann mehrere Hindernisse haben.
       </p>
       <p className="sr-muted">
         Verglichen sind {num(data.operated.compared)} von{" "}

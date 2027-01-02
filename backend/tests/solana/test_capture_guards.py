@@ -167,11 +167,11 @@ async def test_a_clock_that_leaps_proves_nothing_more(db, leap: int) -> None:  #
     # A market subscribed after the leap has a start nobody can trust either.
     run.watches[TOKEN], run.pending[9] = watch(), ("subscribe", TOKEN)
     run._on_answer({"id": 9, "result": 5})
-    assert run.watches[TOKEN].blind_at == run.watches[TOKEN].confirmed_at
+    assert run.watches[TOKEN].lost_at == run.watches[TOKEN].confirmed_at
     run.clock_leapt, run.pending[9] = False, ("subscribe", TOKEN)
     run.watches[TOKEN] = watch()
     run._on_answer({"id": 9, "result": 5})
-    assert run.watches[TOKEN].blind_at is None
+    assert run.watches[TOKEN].lost_at is None
 
 
 async def test_a_clock_that_is_only_trimmed_goes_on_proving(db) -> None:  # noqa: F811
@@ -1061,6 +1061,43 @@ async def test_recording_proofs_takes_nothing_from_the_recorded_watch(db, every:
     assert told[0] == told[1] and utc(told[1][1]) > at(280)
     assert (final.until > at(270)) is (every > 1)
     assert every > 1 or final.until < at(10)
+
+
+@pytest.mark.parametrize(
+    ("what", "every"), [*((x, 0.5) for x in (*FRAMES, "leap")), ("log_cut", 2.0), ("leap", 2.0)]
+)
+async def test_a_loss_takes_nothing_from_the_recorded_watch_either(
+    db,  # noqa: F811
+    what: str,
+    every: float,
+) -> None:
+    """Lost at second 100, or the clock put forward there: nothing is proven past it, and the
+    row is the one without proofs."""
+    told: list[tuple[Any, ...]] = []
+    for proofs in (False, True):
+        await prepare(db)
+        await candidate(db, TOKEN)
+        clock = [0.0]
+        frames = [
+            (4 + n * every, traded(n) if n % 50 == 9 else BEAT) for n in range(int(290 / every))
+        ]
+        if what != "leap":
+            frames = sorted([*frames, (100.0, FRAMES[what]())], key=lambda x: x[0])
+        run = watcher(db, FakePort([Queued(clock, frames)]), FakeLedger(allow=1), asyncio.Event())
+        run.monotonic = lambda c=clock: c[0]
+        run.clock = lambda c=clock: at(c[0] + (1.5 if what == "leap" and c[0] >= 100 else 0))
+        run.proofs = wp.ProofStore(db, tick=lambda c=clock: c[0]) if proofs else None
+        run.request_id = 0
+        await run.session()
+        async with db.begin() as session:
+            (row,) = (await session.execute(select(t.market_watches))).all()
+            (final,) = await wp.finals(session, [TOKEN])
+            told.append((row.subscribed_at, row.ended_at, row.messages, row.trades))
+            if not proofs:
+                for table in (t.market_watches, t.trades, dc.discovery_markets):
+                    await session.execute(delete(table))
+    assert told[0] == told[1] and utc(told[1][1]) > at(280)
+    assert final.until <= at(100) - wp.ARRIVAL
 
 
 async def test_without_its_proof_a_watch_is_recorded_no_further_than_proven(

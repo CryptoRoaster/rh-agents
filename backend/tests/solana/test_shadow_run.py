@@ -1318,6 +1318,7 @@ async def test_the_comparison_names_what_is_no_difference(rig: Rig, tmp_path: Pa
         assert told["reference"] == {
             "signals": 2, "in_both": 1, "only_reference": 1, "only_shadow": 0,
             "imported_history": 1, "after_the_last_look": 1, "settled": settled,
+            "stored_much_later": 0,
             "found_by_an_earlier_run": 0,
         }  # fmt: skip
     await engine.dispose()

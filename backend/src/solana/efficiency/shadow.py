@@ -23,7 +23,7 @@ import resource
 import sys
 import time
 from collections import Counter, deque
-from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Coroutine, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -61,6 +61,7 @@ OVERDUE: Final = timedelta(seconds=60)
 START_LIMIT_SECONDS: Final = 60.0  # what was open is read then
 BEAT_LIMIT_SECONDS: Final = 15.0  # one beat; well below the lease
 AWAY: Final = "ENDED_WHILE_NOBODY_LOOKED"
+UNDECIDED: Final = "NEVER_DECIDED"  # the run held it all along and could not say anything
 CLIENT_LIMIT_SECONDS: Final = READ_LIMIT_SECONDS + 5.0  # one read, should the source say nothing
 # What is further back can hold no signal that is still valid: it is skipped, and said so.
 CLOCK_BEHIND: Final = "clock_behind_lease_at"  # the first start that was refused for it
@@ -430,15 +431,16 @@ class Sink:
             return True
         return False
 
-    async def end_overdue(self, held: Sequence[str]) -> int:
+    async def end_overdue(self, held: Sequence[str], watched: Collection[str] = ()) -> int:
         """Ends what was left open and is over by now, from what is stored: its trigger may
-        never be found again. `held`: those the detector still has, which end there."""
+        never be found again. `held`: those the detector still has, which end there.
+        `watched`: those it had until they were over, and never decided on."""
         now, g, d = self.clock(), q.signals.c, q.decisions.c
         async with self.store.begin() as session:
             await _hold(session, self.run_id, now)
             rows = (
                 await session.execute(
-                    select(g.key, g.state).where(_open(), g.valid_until < now - OVERDUE)
+                    select(g.key, g.state, g.run_id).where(_open(), g.valid_until < now - OVERDUE)
                 )
             ).all()
             rows = [r for r in rows if r.key not in set(held)]
@@ -451,11 +453,13 @@ class Sink:
                         .where(d.key == r.key).order_by(d.seq.desc()).limit(1)
                     )
                 ).first()  # fmt: skip
+                looked = r.run_id == self.run_id or r.key in watched
+                why = AWAY if not looked else UNDECIDED if last is None else "VALIDITY_ENDED"
                 await session.execute(
                     insert(q.decisions).values(
                         key=r.key, seq=1 if last is None else last.seq + 1, run_id=self.run_id,
                         state=str(State.EXPIRED), decided_at=now, stored_at=now,
-                        reason=f"{AWAY};{'' if last is None else last.reason}"[:400],
+                        reason=f"{why};{'' if last is None else last.reason}"[:400],
                         gates=[] if last is None else last.gates,
                     )
                 )  # fmt: skip
@@ -848,7 +852,7 @@ class Run:
         assert run is not None
         self.depth.add(len(run.queue))
         self._watched()  # before the store is asked: whether it answers is another matter
-        await self.sink.end_overdue(list(run.waiting))
+        await self.sink.end_overdue(list(run.waiting), run.undecided)
         # Both now, before anything is awaited: the detector goes on meanwhile, and what it
         # goes through then is neither in this batch nor below this mark.
         batch, safe = dict(self.tracker.handled), self.tracker.safe(run.mark)
@@ -1262,7 +1266,9 @@ async def evaluate(
         async with reference() as session:
             stored = (
                 await session.execute(
-                    select(o.key, o.mint, o.trigger, o.signal_at, o.available_at).where(
+                    select(
+                        o.key, o.mint, o.trigger, o.signal_at, o.available_at, o.recorded_at
+                    ).where(
                         o.available_at >= begun, o.available_at < until, o.is_fixture.is_(False),
                     )
                 )
@@ -1303,15 +1309,21 @@ async def evaluate(
             >= detect.RECENT
         }  # fmt: skip
         late = {str(x.key) for x in stored if utc(x.available_at) > judged_until} - old
+        # Stored long after all its trades were here: the history of a wallet was read later and
+        # made it a signal, as in `arisen`, or the operation stood still. Which of the two is
+        # not recorded, so it is named, and nobody is said to have missed it.
+        slow = {str(x.key) for x in stored if utc(x.recorded_at) > utc(x.available_at) + SETTLED}
+        slow -= old | late
         # By the last trade the run used, not by its trigger, as the operation dates its own.
         inside = {k for k, at in dated.items() if begun <= datetime.fromisoformat(at) < until}
         own = inside - imported
-        keys = {str(x.key) for x in stored} - old - late
+        keys = {str(x.key) for x in stored} - old - late - slow
         out["reference"] = {
             "signals": len(keys) + len(own & partners), "in_both": len(own & partners),
             "only_reference": len(keys), "only_shadow": len(own - partners),
             "imported_history": len(old) + len(inside & imported),
-            "after_the_last_look": len(late), "found_by_an_earlier_run": len(before),
+            "after_the_last_look": len(late), "stored_much_later": len(slow),
+            "found_by_an_earlier_run": len(before),
             # Before that the operation may still store what it has found by now.
             "settled": None if now is None else now >= until + SETTLED,
         }  # fmt: skip

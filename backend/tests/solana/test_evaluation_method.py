@@ -571,6 +571,16 @@ def test_worse_conditions_take_away_and_never_invent() -> None:
         assert all(s.sound_fast is False and s.chain_fast == 0 for s in x.signals)
 
 
+def test_a_market_that_is_not_on_offer_is_gone_with_every_watch() -> None:
+    """Half of the markets, not of the watches: otherwise one could stay whose earlier watches
+    are gone, with the answers of the checks that rest on them."""
+    first = [trace(n, 0 if n == 5 else 3) for n in range(6)]
+    again = [replace(x, kind="REWATCH") for x in (*first[1:], first[0], trace(9, 0))]
+    fewer = stress.fewer_markets({"FRESH": first, "REWATCH": again})
+    kept = {k: {x.mint for x in own} for k, own in fewer.items()}
+    assert kept == {"FRESH": {"m0", "m2", "m4", "m5"}, "REWATCH": {"m0", "m2", "m4", "m5", "m9"}}
+
+
 # ------------------------------------------------------------------------- the look ahead
 
 

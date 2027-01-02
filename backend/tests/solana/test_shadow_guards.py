@@ -369,7 +369,7 @@ async def test_a_store_that_is_away_is_no_gap_at_the_source(rig: Rig) -> None:  
     await work(run)
     good = run.sink.end_overdue
 
-    async def away(_: Any) -> int:
+    async def away(*_: Any) -> int:
         raise ConnectionError("store")
 
     run.sink.end_overdue = away  # type: ignore[method-assign]
@@ -583,6 +583,59 @@ async def test_what_an_earlier_run_found_is_not_missed_by_this_one(
         )
     told = (await shadow.evaluate(rig.store, rig.source, stored, second.run_id, 1))["reference"]
     assert (told["only_reference"], told["found_by_an_earlier_run"]) == (1, 0)
+
+
+@pytest.mark.parametrize(("minutes", "missed"), [(29, True), (31, False), (20 * 60, False)])
+async def test_a_signal_that_was_none_while_the_run_lived_was_not_missed(
+    rig: Rig,  # noqa: F811
+    tmp_path: Any,
+    minutes: int,
+    missed: bool,
+) -> None:
+    """The history of a wallet, read long after, made one of an old trade. The operation dates
+    it by its trades, which were all there, but stored it only then."""
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    await work(run)
+    (own,) = await rows(rig, q.signals)
+    at = utc(own.received_at)
+    stored = await reference(
+        tmp_path, key="arisen", strategy="A", mint=own.mint, signal_at=own.signal_at,
+        available_at=at, recorded_at=at + timedelta(minutes=minutes),
+    )  # fmt: skip
+    await closed(rig, run)
+    told = (await shadow.evaluate(rig.store, rig.source, stored, run.run_id, 1))["reference"]
+    assert (told["only_reference"], told["stored_much_later"]) == (int(missed), int(not missed))
+
+
+@pytest.mark.parametrize("whose", ["own", "earlier"])
+@pytest.mark.parametrize("decided", [False, True])
+async def test_an_end_says_who_looked(rig: Rig, whose: str, decided: bool) -> None:  # noqa: F811
+    """A signal the run held to its end, and one that was over before anybody came back."""
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    await work(run)
+    assert run.detector is not None and run.detector.waiting
+    (signal,) = await rows(rig, q.signals)
+    if not decided:  # its market could not be read since it was stored
+        async with rig.store.begin() as session:
+            await session.execute(delete(q.decisions))
+        for held in run.detector.waiting.values():
+            held.decisions.clear()
+    if whose == "earlier":
+        await run.finish("STOPPED", "ASKED")
+    rig.now = utc(signal.valid_until) + timedelta(minutes=5)
+    if whose == "earlier":
+        await rig.run().start()
+    else:
+        await run.detector.expire()
+        await run.beat()
+    last = (await rows(rig, q.decisions))[-1]
+    assert last.state == "EXPIRED"
+    why = shadow.AWAY if whose == "earlier" else "VALIDITY_ENDED" if decided else shadow.UNDECIDED
+    assert str(last.reason).split(";")[0] == why
 
 
 @pytest.mark.parametrize("behind", [1.0, -1.0])
@@ -840,9 +893,9 @@ async def test_a_look_during_a_beat_is_written_with_the_gap_before_it(
     assert await run.beat() is None
     rig.now += timedelta(minutes=70)
 
-    async def slow(held: Any) -> int:
+    async def slow(*args: Any) -> int:
         await detector.poll()  # the detector goes on while the beat waits for the store
-        return await real(held)
+        return await real(*args)
 
     run.sink.end_overdue = slow  # type: ignore[method-assign]
     await run.beat()  # and then the process is killed

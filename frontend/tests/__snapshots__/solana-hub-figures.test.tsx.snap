@@ -50,7 +50,7 @@ alle Prüfungen beantwortet | {evidence.day.candidates.rows.complete.signals} | 
 vollständig und rechtzeitig | {evidence.day.candidates.rows.complete_in_time.signals} | {evidence.day.candidates.rows.complete_in_time.markets} | {evidence.day.candidates.rows.complete_in_time.per_1000}
 qualifiziert | {evidence.day.candidates.rows.qualified.signals} | {evidence.day.candidates.rows.qualified.markets} | {evidence.day.candidates.rows.qualified.per_1000}
 Fünf Minuten vor dem Signal
-{evidence.windows.markets.300} von {evidence.windows.markets_seen} beobachteten Märkten hatten irgendwann ein volles Fenster. Für ein Signal zählt nur das Fenster direkt davor, und nur, wenn es bei der Entscheidung schon belegt war.
+{evidence.windows.markets.300} von {evidence.windows.markets_seen} beobachteten Märkten wurden irgendwann fünf Minuten ohne Unterbrechung beobachtet. Ob dabei Trades fehlten, sagt das nicht. Für ein Signal zählt nur das Fenster direkt davor, und nur, wenn es bei der Entscheidung schon belegt war.
 Betrieb gemessen
 Strategie | Signale | Fenster voll | davon zur Entscheidung belegt | häufigste Ursache sonst
 A Wallet-Nachahmung | {evidence.windows.operated.strategies.A.signals} | {evidence.windows.operated.strategies.A.lengths.300.before_the_signal} | {evidence.windows.operated.strategies.A.lengths.300.PROVABLE_AT_DECISION} | Vollständigkeit unbekannt ({evidence.windows.operated.strategies.A.lengths.300.UNKNOWN})
@@ -95,7 +95,7 @@ T6: Entscheidung gespeichert
 T7: über die Schnittstelle abrufbar – unbekannt: Abrufe werden nicht aufgezeichnet; die Schnittstelle hält Antworten bis 60 s
 T8: im Dashboard sichtbar – unbekannt: Anzeige geschieht im Browser; die Seite fragt alle 30 s
 Einstieg 30 Sekunden nach der Speicherung
-Erreichbar heißt: rechtzeitig gespeichert, Kurs belegt, Sicherheit belegt. Ob ein Signal die übrigen Prüfungen besteht, sagt das nicht. Ein Signal kann mehrere Hindernisse haben.
+Erreichbar heißt: rechtzeitig gespeichert, Belege vorher da, Einstieg 30 Sekunden nach der Speicherung noch in der Gültigkeit, Kurs belegt, Sicherheit belegt. Ob ein Signal die übrigen Prüfungen besteht, sagt das nicht. Ein Signal kann mehrere Hindernisse haben.
 Verglichen sind {evidence.reach.operated.compared} von {evidence.reach.operated.all} gespeicherten Signalen: die, die auch das Nachspiel fand. Die Tabelle der schnellen Erkennung zählt alle Signale des Nachspiels, also andere. Ab wann eine Angabe lesbar war, ist geschätzt.
 Betrieb geschätzt
 Strategie | erreichbar | nicht | unbekannt | Hindernisse

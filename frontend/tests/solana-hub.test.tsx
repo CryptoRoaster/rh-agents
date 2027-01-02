@@ -784,10 +784,22 @@ describe("Effizienz", () => {
   it("nennt je Gruppe jede Bedingung, die ihre Zahl anlegt", async () => {
     const box = await open();
     const text = box.textContent!.replace(/\s+/g, " ");
-    for (const name of ["Ausführbar heißt", "Explorativ bepreisbar heißt"])
+    for (const name of [
+      "Ausführbar heißt",
+      "Explorativ bepreisbar heißt",
+      "Erreichbar heißt",
+    ])
       expect(text.split(name)[1].split(".")[0]).toMatch(
-        /Einstieg 30 Sekunden nach der Speicherung .*in der Gültigkeit/,
+        /rechtzeitig gespeichert, Belege vorher da, Einstieg 30 Sekunden nach der Speicherung .*in der Gültigkeit/,
       );
+  });
+
+  it("nennt eine Beobachtung ohne Unterbrechung kein volles Fenster", async () => {
+    const box = await open();
+    const text = box.textContent!.replace(/\s+/g, " ");
+    expect(text).toContain(
+      "Märkten wurden irgendwann fünf Minuten ohne Unterbrechung beobachtet. Ob dabei Trades fehlten, sagt das nicht.",
+    );
   });
 
   it("rundet von zwei Schranken jede zu ihrer Seite", async () => {

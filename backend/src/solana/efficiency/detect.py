@@ -317,6 +317,7 @@ class Detector:
     prints: OrderedDict[str, frozenset[Any]] = field(default_factory=OrderedDict)
     seen: OrderedDict[str, None] = field(default_factory=OrderedDict)
     waiting: dict[str, Detection] = field(default_factory=dict)
+    undecided: set[str] = field(default_factory=set)  # held until they were over, never decided
     failed: dict[str, _Item] = field(default_factory=dict)  # tried again with the next poll
     counts: Counter[str] = field(default_factory=Counter)
     seconds: list[float] = field(default_factory=list)  # one market each, monotonic
@@ -571,7 +572,8 @@ class Detector:
             if now > detection.valid_until:
                 self.asked.discard(key)
                 if not detection.decisions:
-                    del self.waiting[key]  # nothing was ever decided: nothing to end
+                    del self.waiting[key]  # nothing was ever decided: ended from what is stored
+                    self.undecided.add(key)
                     self.counts["expired_undecided"] += 1
                     continue
                 last = detection.decisions[-1]

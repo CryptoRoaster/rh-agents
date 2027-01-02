@@ -39,12 +39,11 @@ def longer_quiet(pool: Pool) -> dict[str, list[Trace]]:
 
 
 def fewer_markets(pool: Pool) -> dict[str, list[Trace]]:
-    """Half of the markets that traded at all are not on offer."""
-    out: dict[str, list[Trace]] = {}
-    for kind, own in pool.items():
-        trading = [x for x in own if x.trades]
-        out[kind] = [*[x for x in own if not x.trades], *trading[::2]] if trading else list(own)
-    return out
+    """Half of the markets that traded at all are not on offer, in no class and with none of
+    their watches: of a market that stays everything stays that its checks rest on."""
+    trading = list(dict.fromkeys(x.mint for own in pool.values() for x in own if x.trades))
+    gone = set(trading[1::2])
+    return {kind: [x for x in own if x.mint not in gone] for kind, own in pool.items()}
 
 
 def without_proofs(pool: Pool) -> dict[str, list[Trace]]:

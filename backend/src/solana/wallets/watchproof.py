@@ -43,6 +43,7 @@ from sqlalchemy import (
     MetaData,
     String,
     Table,
+    and_,
     func,
     select,
     update,
@@ -65,6 +66,7 @@ watch_proofs = Table(
     metadata,
     Column("watch_key", String(64), primary_key=True),
     Column("confirmed_until", DateTime(timezone=True), primary_key=True),
+    Column("ended", Boolean, primary_key=True),  # the last one of its watch, see `close`
     Column("chain", String(20), nullable=False),
     Column("mint", t.Address, nullable=False),
     Column("source_key", String(80), nullable=False),
@@ -91,6 +93,8 @@ class Watching(Protocol):
     @property
     def blind_at(self) -> datetime | None: ...
     @property
+    def lost_at(self) -> datetime | None: ...
+    @property
     def messages(self) -> int: ...
     @property
     def trades(self) -> int: ...
@@ -100,9 +104,9 @@ def reached(watch: Watching, last_frame_at: datetime | None) -> datetime | None:
     """How far a watch is proven. None: not subscribed yet, or nothing received since."""
     if watch.confirmed_at is None or last_frame_at is None:
         return None
-    # What was lost was received at `blind_at`; its trade happened before that, like any other.
-    last = last_frame_at if watch.blind_at is None else min(last_frame_at, watch.blind_at)
-    until = last - ARRIVAL
+    # What was lost was received then; its trade happened before that, like any other.
+    lost = [x for x in (watch.blind_at, watch.lost_at) if x is not None]
+    until = min([last_frame_at, *lost]) - ARRIVAL
     return until if until > watch.confirmed_at else None
 
 
@@ -234,13 +238,14 @@ class ProofStore:
         await self._pay()
         key = watch_key(watch.mint, source_key, start)
         until = reached(watch, last_frame_at) or start
-        await self._write([_row(key, watch, until, start, source_key, now, fixture)], now, began)
+        row = _row(key, watch, until, start, source_key, now, fixture) | {"ended": True}
+        await self._write([row], now, began)
         self._last.pop(key, None)
 
     async def _write(self, rows: Sequence[Mapping[str, Any]], now: datetime, began: float) -> None:
         if not rows:
             return
-        names = ("watch_key", "confirmed_until")
+        names = ("watch_key", "confirmed_until", "ended")
         keys = [{k: row[k] for k in names} for row in rows]
         try:
             async with self.sessions.begin() as session:
@@ -297,10 +302,10 @@ def _row(
     now: datetime, fixture: bool,
 ) -> dict[str, Any]:  # fmt: skip
     return {
-        "watch_key": key, "confirmed_until": until, "chain": CHAIN,
+        "watch_key": key, "confirmed_until": until, "ended": False, "chain": CHAIN,
         "mint": watch.mint, "source_key": source_key[:80], "subscribed_at": start,
         "messages": watch.messages, "trades": watch.trades,
-        "blind": watch.blind_at is not None, "recorded_at": now,
+        "blind": watch.blind_at is not None or watch.lost_at is not None, "recorded_at": now,
         "is_fixture": fixture,
     }  # fmt: skip
 
@@ -328,19 +333,16 @@ async def running(session: AsyncSession, mints: Sequence[str]) -> list[Proof]:
 async def finals(session: AsyncSession, mints: Sequence[str]) -> list[Proof]:
     """The rows of watches that ended. They reach to the last frame itself, so what may still
     have been on its way is taken off here as well. Of a watch with proofs they say no more
-    than these do; one without any is from before they were written."""
+    than its last one does, which knows of every loss. A row without one is from before they
+    were written, or says itself no more than was proven."""
     w, p = t.market_watches.c, watch_proofs.c
-    furthest = (
-        select(p.watch_key, func.max(p.confirmed_until).label("until"))
-        .where(p.chain == CHAIN, p.mint.in_(list(mints)))
-        .group_by(p.watch_key)
-        .subquery()
-    )
     rows = await session.execute(
-        select(w.watch_key, w.mint, w.subscribed_at, w.ended_at, w.recorded_at, furthest.c.until)
-        .outerjoin(furthest, furthest.c.watch_key == w.watch_key)
+        select(w.watch_key, w.mint, w.subscribed_at, w.ended_at, w.recorded_at,
+               func.min(p.confirmed_until).label("until"))
+        .outerjoin(watch_proofs, and_(p.watch_key == w.watch_key, p.ended))
         .where(w.chain == CHAIN, w.mint.in_(list(mints)))
-    )
+        .group_by(w.watch_key, w.mint, w.subscribed_at, w.ended_at, w.recorded_at)
+    )  # fmt: skip
     out = []
     for r in rows:
         until = _utc(r.ended_at) - ARRIVAL

@@ -309,6 +309,9 @@ class Watch:
     subscription: int | None = None
     confirmed_at: datetime | None = None  # the subscription was acknowledged
     blind_at: datetime | None = None  # a trade of it could not be decoded
+    # Only with proofs: the first thing lost, and when it can have come. Nothing is proven past
+    # it. The recorded watch does not ask for it and stays what it is without proofs.
+    lost_at: datetime | None = None
 
 
 def watch_due_end(watch: Watch, now: datetime, *, watches_before: int) -> str | None:
@@ -1050,12 +1053,12 @@ class TradeWatcher:
 
     def _lose(self, moment: datetime, mint: str | None = None) -> None:
         """Something received at `moment` was lost: of one market, or of any. Only asked when
-        proofs are written; without them the recorded watches stay what they always were."""
+        proofs are written; the recorded watches stay what they always were."""
         if self.proofs is None:
             return
         for watch in self.watches.values():
             if watch.confirmed_at is not None and mint in (None, watch.mint):
-                watch.blind_at = min(watch.blind_at or moment, moment)
+                watch.lost_at = min(watch.lost_at or moment, moment)
 
     async def _receive(self, connection: Any) -> tuple[Any | None, bool, bool]:
         """The next frame, or None after a while; whether nothing was there to be read when it
@@ -1136,7 +1139,7 @@ class TradeWatcher:
                 self.status.errors["CLOCK_LEAPT"] += 1
                 self._lose(min(before, now))
                 if ending is not None:
-                    ending.blind_at = min(ending.blind_at or now, before, now)
+                    ending.lost_at = min(ending.lost_at or now, before, now)
         self._pace = (now, tick)
 
     async def _more_credits(self) -> Any | None:
@@ -1313,6 +1316,8 @@ class TradeWatcher:
             except Exception:  # noqa: BLE001 - then the row itself says no more than is proven
                 self.status.errors["PROOF_NOT_RECORDED"] += 1
                 last = self.proven_at
+                if last is not None and watch.lost_at is not None:
+                    last = min(last, watch.lost_at)
         try:
             stored = await record_watch(
                 self.sessions,
@@ -1537,7 +1542,7 @@ class TradeWatcher:
             watch.subscription = result
             watch.confirmed_at = self.clock()
             if self.clock_leapt:
-                watch.blind_at = watch.confirmed_at
+                watch.lost_at = watch.confirmed_at
             self.by_subscription[result] = mint
 
     async def run(self) -> None:
