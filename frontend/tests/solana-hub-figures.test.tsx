@@ -25,6 +25,8 @@ vi.mock("@/lib/cockpit", async (load) => ({
 vi.mock("@/lib/signals", async (load) => ({
   ...(await load<object>()),
   span: raw,
+  atLeast: raw,
+  atMost: raw,
 }));
 vi.mock("@/lib/strategy", async (load) => ({
   ...(await load<object>()),

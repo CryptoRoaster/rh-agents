@@ -360,7 +360,9 @@ def _close(day: Day, slot: _Slot, setup: Setup) -> None:
         day.signals[name] += 1
         timely = float(raised.timely_fast) if setup.fast else raised.timely_now
         for length in LENGTHS:
-            watched, chained = raised.offset >= length, raised.chain >= length
+            # A window ends at the block of its signal, which is before its receipt.
+            watched = raised.offset - raised.lag >= length
+            chained = raised.chain >= length
             day.before[length] += watched or chained
             there = (raised.chain_fast if setup.fast else raised.chain_now) >= length
             # A running proof is there seconds after its frame: in the validity, but only a

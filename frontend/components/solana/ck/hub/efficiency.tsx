@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { num } from "@/lib/cockpit";
-import { span, STRATEGY } from "@/lib/signals";
+import { atLeast, atMost, span, STRATEGY } from "@/lib/signals";
 import { share } from "@/lib/strategy";
 import {
   dayTime,
@@ -35,8 +35,6 @@ const one = (value: number | null | undefined) =>
   value === null || value === undefined
     ? "–"
     : value.toLocaleString("de-DE", { maximumFractionDigits: 1 });
-const seconds = (value: number | null) =>
-  value === null ? "–" : value < 10 ? `${one(value)} s` : span(value);
 
 export function EfficiencyBox() {
   const [hours, setHours] = useState<Hours>("24");
@@ -207,9 +205,11 @@ function Observation({ data }: { data: Ready<"observation"> }) {
   );
 }
 
+const longest = (value: number | null) =>
+  value === null ? "–" : atMost(value);
 const quantiles = (value: Quantiles) =>
   value.n
-    ? `P75 ${seconds(value.p75)}, P95 ${seconds(value.p95)}, P99 ${seconds(value.p99)}`
+    ? `P75 ${atMost(value.p75)}, P95 ${atMost(value.p95)}, P99 ${atMost(value.p99)}`
     : "kein Fall";
 
 function Signals({
@@ -285,8 +285,8 @@ function Signals({
                   className="ck-num"
                 >
                   {row.receipt_to_stored_at_least
-                    ? `${seconds(row.receipt_to_stored_at_least.p50)} bis ${seconds(row.receipt_to_stored.p50)}`
-                    : `höchstens ${seconds(row.receipt_to_stored.p50)}`}
+                    ? `${atLeast(row.receipt_to_stored_at_least.p50)} bis ${longest(row.receipt_to_stored.p50)}`
+                    : `höchstens ${longest(row.receipt_to_stored.p50)}`}
                   <small>
                     spätestens gespeichert: {quantiles(row.receipt_to_stored)}
                     {row.missing_moments

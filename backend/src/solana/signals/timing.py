@@ -543,7 +543,7 @@ _LABEL: Final[dict[Class, str]] = {
 }  # fmt: skip
 STAGES: Final[dict[str, str]] = {
     "RECEIPT": "vom Ereignis bis zum Empfang des letzten genutzten Trades",
-    "DETECTION": "von dort bis zum Lauf, der es fand",
+    "DETECTION": "vom Empfang des letzten genutzten Trades bis zum Lauf, der es fand",
 }
 
 

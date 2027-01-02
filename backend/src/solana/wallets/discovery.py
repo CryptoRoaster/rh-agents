@@ -135,9 +135,9 @@ ROUNDS: Final = 8
 # An empty socket alone does not say that all was read: after a pause, however short, the rest
 # may still wait at the sender. Only a whole `TICK` without a frame says so, if the next wait
 # follows at once: after other work in between, half a large frame may lie there and look like
-# nothing. `BETWEEN`, `PROMPT` and the time a trade needs until it is here (at most 1.8 s so far)
-# together are no longer than `ARRIVAL`.
-BETWEEN_SECONDS: Final = 0.2
+# nothing. `BETWEEN`, a block that one `SLICE` hides, `PROMPT` and the time a trade needs until it
+# is here (at most 1.8 s so far) together are no longer than `ARRIVAL`.
+BETWEEN_SECONDS: Final = 0.15
 PROMPT_SECONDS: Final = 1.0
 # A wait in vain is made of pieces this long, and says nothing if they ended late by more than
 # that in all: then the loop was blocked, and what came in may not have been read.

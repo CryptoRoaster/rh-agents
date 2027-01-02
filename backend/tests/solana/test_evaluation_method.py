@@ -1075,7 +1075,11 @@ def test_the_document_says_what_its_data_says() -> None:
     assert f"under the chosen rule are {len(releases)} of the {len(within)} cases" in text
     assert not [k for k in front if k.split(":")[0] in ("size", "size_refill", "pacing", "slots")]
     with (DOCS / "data" / "intelligence-efficiency-scenarios.csv").open() as file:
-        long = {r["key"].removesuffix("@49") for r in csv.DictReader(file) if r["days"] == "40"}
+        every = list(csv.DictReader(file))
+    long = {r["key"].removesuffix("@49") for r in every if r["days"] == "40"}
+    # All that can be compared: not the two on the earlier half, and no worse conditions.
+    later = [r for r in every if r["group"] != "stress" and not r["key"].endswith(":tuning")]
+    assert f"of all {len(later)}\nrows on the later half, with those left out" in text
     picks = {f"S13:{k}" for k in ("Y75_5_S3", "Y150_5_S3", "Y150_10_S3")}
     scenes = {f"S{n}" for n in range(14)} - {"S8"}
     assert long == {"PLAN", "S0:tuning", "S13:tuning", *picks, *scenes}

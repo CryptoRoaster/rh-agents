@@ -1500,6 +1500,51 @@ async def test_a_lease_further_ahead_than_a_living_run_has_it_is_a_clock_set_bac
     assert (shadow.CLOCK_BEHIND in first.status) is (why == "CLOCK_BEHIND_LEASE")
 
 
+@pytest.mark.parametrize("more", [0, 400])
+@pytest.mark.parametrize("ends", [True, False])
+@pytest.mark.parametrize("back", [3, 600])
+async def test_a_clock_set_back_that_a_run_told_itself_is_no_unknown_one(
+    rig: Rig,  # noqa: F811
+    back: int,
+    ends: bool,
+    more: int,
+) -> None:
+    """Its lease lies ahead by that much, so a start right after it is refused. Only what the
+    clock was set back further, after the run, is known by nobody."""
+    steady = Steady()
+    run = rig.run(tick=steady, hours=6.0)
+    await run.start()
+    assert run.began is not None
+    for _ in range(185):
+        lives(rig, steady, 20)
+        assert await work(run) is None
+    await reading(rig, rig.now)
+    assert await work(run) is None
+    await reading(rig, run.began + timedelta(minutes=5))  # nobody can have seen it
+    rig.now -= timedelta(seconds=back)
+    for _ in range(2):
+        lives(rig, steady, 1)
+        told = await work(run)
+    assert told == (None if back == 3 else "GUARD:CLOCK_SET_BACK")
+    if ends:
+        await run.finish("STOPPED", "ASKED")
+
+    async def events() -> Any:
+        found = await shadow.evaluate(rig.store, rig.source, None, run.run_id, 1)
+        return found["events"]
+
+    assert (await events())["lost"] == 1
+    lives(rig, steady, 1)
+    rig.now -= timedelta(seconds=more)
+    with pytest.raises(shadow.ShadowRefused):
+        await rig.run(tick=steady).start()
+    (own,) = await rows(rig, q.runs)
+    assert (shadow.CLOCK_BEHIND in own.status) is (more > 0)
+    told = await events()
+    assert (told["lost"], told["open_at_the_end"]) == ((1, 0) if not more else (0, 1))
+    assert told["complete"] is (None if more else False)
+
+
 async def test_a_start_that_is_tried_again_later_is_not_ended_for_the_time_between(
     rig: Rig,  # noqa: F811
 ) -> None:

@@ -1,6 +1,6 @@
 "use client";
 import { num } from "@/lib/cockpit";
-import { span, STRATEGY, type StrategyId } from "@/lib/signals";
+import { atMost, span, STRATEGY, type StrategyId } from "@/lib/signals";
 import { share } from "@/lib/strategy";
 import {
   dayTime,
@@ -262,7 +262,7 @@ export function Counted({ all, known }: { all: number; known: number }) {
 }
 
 function Stages({ data }: { data: EvidenceReport["stages"] }) {
-  const rows = (name: string, own: StageRow[]) =>
+  const rows = (name: string, own: StageRow[], told = seconds) =>
     own
       .filter((row) => row.class === "LIVE")
       .map((row) => ({
@@ -270,8 +270,8 @@ function Stages({ data }: { data: EvidenceReport["stages"] }) {
         cells: [
           <Strategy key="s" id={row.strategy} />,
           <Counted key="n" all={row.signals} known={row.total.n} />,
-          seconds(row.total.p50),
-          seconds(row.total.p95),
+          told(row.total.p50),
+          told(row.total.p95),
           share(row.within["10"]),
           share(row.within.validity),
         ],
@@ -299,7 +299,10 @@ function Stages({ data }: { data: EvidenceReport["stages"] }) {
           ? "Nur live empfangene Signale seit dem Start des Signaldienstes."
           : `Nur live empfangene Signale seit dem Start des Signaldienstes. Hier fehlen ${num(data.operated.before_the_service)} von davor und ${num(later)}, von denen ein Trade erst nachträglich eingelesen wurde.`}
       </p>
-      <Table head={head(true)} rows={rows("operated", data.operated.rows)} />
+      <Table
+        head={head(true)}
+        rows={rows("operated", data.operated.rows, atMost)}
+      />
       <h4>
         Schnelle Erkennung, nicht aktiv{" "}
         <EvidenceClass state={data.fast.state} />

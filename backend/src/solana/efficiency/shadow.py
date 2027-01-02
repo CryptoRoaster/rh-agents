@@ -650,6 +650,13 @@ class Run:
                     select(r.run_id, r.status).order_by(r.started_at.desc()).limit(1)
                 )
             ).first()
+            held = (await session.execute(select(q.lease.c.until, q.lease.c.run_id))).one()
+            # A lease is counted by the moments of its run. Those lie ahead by what that run saw
+            # the clock set back and has said itself: that much is nothing nobody knows of.
+            seen = 0.0 if last is None else float(last.status.get("clock_set_back_seconds") or 0)
+            said = timedelta(seconds=seen + 0.1) + (timedelta(0) if held.run_id is None else LEASE)
+            if utc(held.until) - said <= now:
+                return
             if last is not None and CLOCK_BEHIND not in last.status:
                 await session.execute(
                     update(q.runs)
@@ -659,6 +666,7 @@ class Run:
 
     async def _start(self) -> detect.Detector:
         now, r, self.tried = self.clock(), q.runs.c, self.moments.lasting()
+        self.skipped = None
         if not 0 < self.hours <= WINDOWS[-1]:
             raise ShadowRefused("RUN_LENGTH")
         # Before anything is written, by this run or for it.

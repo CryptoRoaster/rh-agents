@@ -5,6 +5,7 @@ import { X } from "lucide-react";
 import { short } from "@/lib/cockpit";
 import { signed, share, sol } from "@/lib/strategy";
 import {
+  atLeast,
   CLASSES,
   decimal,
   only,
@@ -333,8 +334,8 @@ function TimingCard({
         {left === null
           ? "unbekannt"
           : left < 0
-            ? `keine, seit mindestens ${span(-left)} abgelaufen`
-            : span(left)}
+            ? `keine, seit mindestens ${atLeast(-left)} abgelaufen`
+            : atLeast(left)}
       </Row>
       {timing.proofs.map((proof) => (
         <Row key={proof.name} label={proof.name}>

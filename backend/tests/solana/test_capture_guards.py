@@ -1027,3 +1027,9 @@ async def test_a_running_connection_is_told_with_all_its_credits(
     assert baseline.pauses(seen, began, now)["seconds"] == {}
     # Hours after the last reservation nobody knows whether it still runs.
     assert not await load._open_connections(rig.budget.sessions, now + timedelta(hours=3), spans)
+
+
+def test_what_a_proof_leaves_out_covers_every_delay_together() -> None:
+    slowest = 1.8  # seconds from the block to here, as far as it was recorded
+    hidden = dc.BETWEEN_SECONDS + dc.SLICE_SECONDS + dc.PROMPT_SECONDS
+    assert slowest + hidden <= wp.ARRIVAL.total_seconds() + 1e-9

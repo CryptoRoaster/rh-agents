@@ -404,8 +404,8 @@ the variants of the size of a connection, of the number of markets and of the re
 rules; the releases under the chosen rule are 8 of the 25 cases below. Rows of 20 days stand beside
 rows of 40. Not outdone by another of them on coverage, quality of the windows, usable trades, complete candidates, credits and
 requests: S1, S3 to S7, S12 and 25 cases within 49 requests, some of which are the same day by another
-name: under that limit S9 and S13 do not differ. **The comparison separates almost nothing**: of all 98
-rows, with those left out and those that need more requests, only S0 and S11 are outdone, by S7 and
+name: under that limit S9 and S13 do not differ. **The comparison separates almost nothing**: of all 101
+rows on the later half, with those left out and those that need more requests, only S0 and S11 are outdone, by S7 and
 S12. An open check counts as 0 for the one side and as all for the other. No weights are given.
 
 **The choice is not stable.** Which markets stay came out the same in the plan, in the last version
@@ -615,7 +615,7 @@ trades over 5 markets. The recorded P50 is 5 trades a minute, the P95 66.
 
 Memory 83 to 103 MB. After a kill 0 of 500 events were lost, none was stored twice, caught up in
 1.5 s. One signal with its decision takes 6 to 6.6 KB, one event about 0.5 KB: 46 to 57 MB for
-100,000 trades. On the recorded trades one market takes 23.5 ms on average and 184.5 ms at most, on a
+100,000 trades. On the recorded trades one market takes 27.2 ms on average and 198.0 ms at most, on a
 machine that was busy. These
 are no figures of a live run.
 
@@ -880,6 +880,16 @@ The review of the whole state at `067af20` found these:
 | A second leap of the clock in one connection was ignored: after one forward and one back, proofs could name silence that lay ahead | every leap ends them at its own moment |
 | A second in which the process itself was blocked counted as one without a frame, so a large message on its way could hide a trade behind it | it does not count |
 | A connection still open was shown from its last extension and with the credits of that alone | from its first reservation, with all of them |
+
+The review of the whole state at `5291953` found these:
+
+| What was wrong | Now |
+| --- | --- |
+| The window of a simulated signal was counted back from its receipt in two figures of the data, and could begin before its watch. In the data only windows of 30 to 120 s moved, and no figure of this document | counted from the block |
+| All rows that can be compared were said to be 98 | 101, held to the data by a test; the result is the same |
+| A clock set back while a shadow run lived, which that run had told itself, was taken for an unknown one when the next start came too early: a proven loss became open, and the next run named no beginning for time that had been watched | what the run told is taken off; only more than that is unknown |
+| The pages rounded a duration that is a bound to the nearest minute: 95 s left stood there as at least 2 min, and 626.7 s as at most 10 min | rounded towards its side, with its seconds |
+| The page named the slowest stage of a signal "from there to the run", without saying from where | from the receipt of the last trade used |
 
 **Known and left as it is.** These faults are in the capture that runs today and were there before
 this work. Changing it needs an approval of its own:

@@ -370,6 +370,33 @@ export function span(seconds: number | null | undefined): string {
   return `${Math.round(s / 86_400)} Tage`;
 }
 
+// A duration that is a bound is rounded so that it stays one: 95 s are not "at least 2 min".
+function bound(
+  seconds: number | null | undefined,
+  round: (value: number) => number,
+): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds))
+    return "unbekannt";
+  const s = Math.max(0, seconds);
+  // What a sum of fractions leaves behind is no further step.
+  const to = (value: number) =>
+    round(
+      Math.abs(value - Math.round(value)) < 1e-6 ? Math.round(value) : value,
+    );
+  const one = (value: number) =>
+    (to(value * 10) / 10).toLocaleString("de-DE", { maximumFractionDigits: 1 });
+  if (s < 60) return `${one(s)} s`;
+  if (s >= 5_400) return `${one(s / 3_600)} h`;
+  const whole = to(s);
+  return whole % 60
+    ? `${Math.floor(whole / 60)} min ${whole % 60} s`
+    : `${whole / 60} min`;
+}
+export const atLeast = (seconds: number | null | undefined) =>
+  bound(seconds, Math.floor);
+export const atMost = (seconds: number | null | undefined) =>
+  bound(seconds, Math.ceil);
+
 export function since(at: string | null, now: number): string {
   return at === null ? "–" : span((now - Date.parse(at)) / 1_000);
 }

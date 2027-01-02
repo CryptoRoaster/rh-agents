@@ -765,6 +765,18 @@ describe("Effizienz", () => {
     );
   });
 
+  it("nennt im Betrieb als höchste Dauer keine kleinere", async () => {
+    const own = evidence().stages.operated.rows.find(
+      (x) => x.class === "LIVE" && x.strategy === "A",
+    )!;
+    Object.assign(own.total as Json, { p50: 626.7, p95: 3_064.3 });
+    const box = await open();
+    const head = (await within(box).findAllByText("Median, höchstens"))[0];
+    const row = head.closest("table")!.querySelector("tbody tr")!;
+    expect(row.textContent).toContain("10 min 27 s");
+    expect(row.textContent).toContain("51 min 5 s");
+  });
+
   it("trennt Ausführbares, nur Bepreisbares und Unsicheres je Vergleichsgruppe", async () => {
     const box = await open();
     const table = (await within(box).findByText("Vergleichsgruppe")).closest(

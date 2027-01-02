@@ -12,6 +12,8 @@ import { measured } from "@/components/solana/ck/signals/detail";
 import { priceChange } from "@/components/solana/ck/signals/radar";
 import { berlinDay } from "@/components/solana/ck/signals/performance";
 import {
+  atLeast,
+  atMost,
   filtersOf,
   onWatchlist,
   captions,
@@ -601,6 +603,53 @@ describe("Signaldetail", () => {
     expect(card.textContent).toMatch(
       /Restgültigkeit bei Speicherung, mindestens\s*unbekannt/,
     );
+  });
+
+  it.each([
+    [95, "1 min 35 s"], // never the whole 2 min of its validity
+    [59.96, "59,9 s"],
+    [570, "9 min 30 s"],
+    [-93, "keine, seit mindestens 1 min 33 s abgelaufen"],
+    [-7_199, "keine, seit mindestens 1,9 h abgelaufen"],
+  ])(
+    "nennt bei %d s keine Restgültigkeit über dem Belegten",
+    async (left, told) => {
+      const timing = {
+        ...(DATA.detail as { timing: object }).timing,
+        left_when_stored: left,
+      };
+      answers.detail = { ...DATA.detail, timing };
+      open();
+      const label = await screen.findByText(
+        "Restgültigkeit bei Speicherung, mindestens",
+      );
+      expect(label.parentElement!.textContent).toBe(
+        `Restgültigkeit bei Speicherung, mindestens${told}`,
+      );
+    },
+  );
+
+  it("rundet eine Grenze nie über sie hinaus", () => {
+    for (const s of [
+      0, 0.3, 62.7, 89.99, 119.5, 626.7, 3_064.3, 5_399.5, 9_001,
+    ]) {
+      const value = (text: string) =>
+        [...text.matchAll(/([\d.,]+) (s|min|h)/g)].reduce(
+          (sum, [, n, unit]) =>
+            sum +
+            Number(n.replace(",", ".")) *
+              ({ s: 1, min: 60, h: 3_600 }[unit] as number),
+          0,
+        );
+      expect(value(atLeast(s))).toBeLessThanOrEqual(s + 1e-6);
+      expect(value(atMost(s))).toBeGreaterThanOrEqual(s - 1e-6);
+    }
+    expect([atLeast(120), atMost(120), atMost(62.7)]).toEqual([
+      "2 min",
+      "2 min",
+      "1 min 3 s",
+    ]);
+    expect(atMost(null)).toBe("unbekannt");
   });
 
   it("gilt für die erste Entscheidung und nennt die spätere, die qualifizierte", async () => {

@@ -226,6 +226,8 @@ def test_a_reader_sees_when_and_whether_an_entry_was_possible(
 def test_the_slowest_part_and_the_validity_left_are_said() -> None:
     found = way(0, 2, 200, 201)
     assert found["slowest"] == {"text": timing.STAGES["DETECTION"], "seconds": 198.0}
+    # The page shows one of them alone: each says by itself where it begins and ends.
+    assert all("bis zum" in x and "von dort" not in x for x in timing.STAGES.values())
     assert found["left_when_stored"] == -80.0  # at least so long over, by its earliest moment
     assert way(0, 1, 5, 6)["left_when_stored"] == 114.0
 
@@ -633,6 +635,17 @@ def test_a_proof_from_later_is_none_at_the_decision() -> None:
         day = scenarios.Day()
         scenarios._close(day, scenarios._Slot(trace, 500.0, age=500.0), setup)
         assert day.before[300] == 1 and day.provable[300] == known
+
+
+@pytest.mark.parametrize(("offset", "full"), [(300.5, 0), (301.5, 1)])
+def test_a_simulated_window_ends_at_the_block_of_its_signal(offset: float, full: int) -> None:
+    """Received a second later: a window over that second would begin before the watch."""
+    raised = scenarios.Raised(offset, "A", Checks(), Checks(), 1.0, True, lag=1.0)
+    trace = scenarios.Trace("fresh", 500.0, 10, (1.0,), (), (), signals=(raised,))
+    day = scenarios.Day()
+    slot = scenarios._Slot(trace, 500.0, age=500.0)
+    scenarios._close(day, slot, scenarios.Setup(proofs=True, fast=True))
+    assert day.before[300] == full and day.provable[300] == full
 
 
 def test_without_the_ledger_no_pause_is_made_up() -> None:
