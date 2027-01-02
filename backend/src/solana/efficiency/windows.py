@@ -16,7 +16,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Final
 
@@ -93,6 +93,11 @@ class Market:
                 return None
             index -= 1
         return max(written, self.links[index].written)
+
+    def since(self, start: datetime) -> Market:
+        """The market as one who came at `start` knows it: without any trade from before.
+        What had its block before it and was received after it is left out as well."""
+        return replace(self, links=self.links[bisect_left(self._times, start) :])
 
     def _gap(self, start: datetime, end: datetime) -> bool:
         """A trade inside the stretch whose predecessor is missing though it was watched.

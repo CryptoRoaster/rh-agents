@@ -12,6 +12,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -635,6 +636,39 @@ def test_a_proof_from_later_is_none_at_the_decision() -> None:
         day = scenarios.Day()
         scenarios._close(day, scenarios._Slot(trace, 500.0, age=500.0), setup)
         assert day.before[300] == 1 and day.provable[300] == known
+
+
+@pytest.mark.parametrize("first", [False, True])
+@pytest.mark.parametrize("fast", [False, True])
+def test_other_watches_have_no_chain_from_before_their_own(fast: bool, first: bool) -> None:
+    """Watched twice, the trades unbroken over the pause. The rule that ran had both watches;
+    another one has the second alone, which is ten seconds old. A market whose first trade
+    of all came within the watch lacks nothing."""
+    start = 0.0 if first else 110.0
+    times = [x + start for x in ((1, 30, 60, 95, 115, 120) if first else (-109, -50, 5, 10))]
+    links = [windows.Link(at(x), at(x + 0.1), chained=n > 0, first=first and n == 0)
+             for n, x in enumerate(times)]  # fmt: skip
+    watches = [observation.Watched("m", at(start), at(start + 190), "QUIET", 5)]
+    if not first:
+        watches.insert(0, observation.Watched("m", at(0), at(100), "QUIET", 5))
+    own = study.Signal(
+        "k", "A", "m", at(120), at(120.5), at(122), at(122.5), {}, True,
+        stored_by=timing.Available(at(123), timing.Basis.BOUNDED, "si_runs", at(122.5)),
+    )  # fmt: skip
+    found: Any = SimpleNamespace(
+        detected_at=at(122), persisted_at=at(123), valid_until=at(240), checks={}, notes={}
+    )
+    drawn = load.traces(
+        seen_with([], *watches), [own], {"k": found}, {"k": own}, at(0),
+        {"m": windows.Market("m", links)},
+    )  # fmt: skip
+    (trace,) = [x for _, x in drawn if x.signals]
+    for slots in (dc.WATCH_SLOTS, 2):
+        day = scenarios.Day()
+        setup = scenarios.Setup(slots=slots, fast=fast)
+        scenarios._close(day, scenarios._Slot(trace, trace.seconds, age=trace.seconds), setup)
+        whole = slots == dc.WATCH_SLOTS or first
+        assert (day.before[60], day.provable[60]) == (int(whole), int(whole))
 
 
 @pytest.mark.parametrize(("offset", "full"), [(300.5, 0), (301.5, 1)])

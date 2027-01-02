@@ -1541,6 +1541,7 @@ class TradeWatcher:
         if watch is not None:
             watch.subscription = result
             watch.confirmed_at = self.clock()
+            self._check_clock(watch.confirmed_at)  # put back just now, it lies before the proof
             if self.clock_leapt:
                 watch.lost_at = watch.confirmed_at
             self.by_subscription[result] = mint

@@ -982,6 +982,48 @@ async def test_a_signal_its_trade_only_became_later_was_not_found_slowly(
     assert told["seconds"]["receipt_to_read"]["max"] == 0.0  # not ten minutes
 
 
+@pytest.mark.parametrize("written", [0.2, 1.0])
+async def test_a_trade_written_after_the_end_of_the_window_was_gone_through(
+    rig: Rig,  # noqa: F811
+    written: float,
+) -> None:
+    """Received half a second before the end, and made a signal ten minutes later: whether its
+    row came before or after the end says nothing about that."""
+    got = LAST + timedelta(seconds=1)
+    rig.now = got + timedelta(seconds=0.5) - timedelta(hours=1)
+    async with rig.store.begin() as session:
+        await session.execute(update(q.lease).values(until=rig.now - timedelta(hours=1)))
+    run = rig.run(hours=3.0)
+    await run.start()
+    await watch(rig, run, got - timedelta(seconds=0.1))
+    await _seed(rig.source, [*consensus_market(), *winners(1, 2, 3, 4)])
+    mint, trades = consensus_market()[0]["mint"], t.trades.c
+    async with rig.source.begin() as session:
+        stamp = got + timedelta(seconds=written)
+        await session.execute(update(t.trades).values(imported_at=stamp))
+        fresh = trades.event_time > LAST - timedelta(minutes=5)
+        await session.execute(update(t.trades).where(fresh).values(known_at=got))
+        others = await session.execute(select(t.trades).where(trades.mint != mint))
+        history = [dict(x._mapping) for x in others]
+        await session.execute(delete(t.trades).where(trades.mint != mint))
+    rig.now = got + timedelta(seconds=2)
+    await work(run)
+    found = {x.key for x in await rows(rig, q.signals)}
+    await watch(rig, run, rig.now + timedelta(minutes=10))
+    async with rig.source.begin() as session:
+        late = {"imported_at": rig.now, "known_at": rig.now}
+        await session.execute(insert(t.trades), [{**x, **late} for x in history])
+    await reading(rig, rig.now)
+    await work(run)
+    later = {x.key for x in await rows(rig, q.signals)} - found
+    await watch(rig, run, rig.now + timedelta(minutes=10))
+    told = await shadow.evaluate(rig.store, rig.source, None, run.run_id, 1)
+    assert found and later
+    assert told["signals"]["found"] == len(found)
+    assert told["signals"]["arisen_later"] == len(later)
+    assert told["seconds"]["receipt_to_read"]["max"] < 5
+
+
 async def test_one_market_that_runs_into_the_limit_is_no_slow_source(
     rig: Rig,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,

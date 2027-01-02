@@ -1099,6 +1099,21 @@ async def evaluate(
                 )
             )
         ).all()
+        # A trade received just before the end is written after it. That of a signal counts as
+        # gone through all the same: signals are counted by the receipt.
+        after = (
+            await session.execute(
+                select(e.mint, e.event, e.handled_at, e.state).where(
+                    e.stamp >= until,
+                    e.run_id == run_id,
+                    e.mint.in_(
+                        select(g.mint).where(
+                            g.run_id == run_id, g.received_at >= begun, g.received_at < until
+                        )
+                    ),
+                )
+            )
+        ).all()
         found = (
             await session.execute(
                 select(q.signals).where(
@@ -1152,7 +1167,7 @@ async def evaluate(
     # Nor does that of a signal that was none yet when its trade was gone through: older trades
     # or the history of a wallet came later and made it one. It was not found slowly.
     gone: dict[tuple[str, str], datetime] = {}
-    for x in noted:
+    for x in (*noted, *after):
         if x.state == "HANDLED":
             row = str(x.mint), str(x.event).split("|")[0]
             gone[row] = max(utc(x.handled_at), gone.get(row, utc(x.handled_at)))

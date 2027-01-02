@@ -1063,6 +1063,27 @@ async def test_recording_proofs_takes_nothing_from_the_recorded_watch(db, every:
     assert every > 1 or final.until < at(10)
 
 
+async def test_a_clock_put_back_at_the_confirmation_proves_nothing(db) -> None:  # noqa: F811
+    """Between the reading of the loop and that of the confirmation, and then the next step
+    takes half a minute: nothing was read in the time the proof would claim."""
+    await prepare(db)
+    await candidate(db, TOKEN)
+    clock, off = [0.0], [0.0]
+    run = watcher(db, FakePort([Queued(clock, [])]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic = lambda: clock[0]
+    run.clock = lambda: at(clock[0] + off[0])
+    run.proofs = wp.ProofStore(db, tick=lambda: clock[0])
+    run.watches[TOKEN] = watch = dc.Watch(TOKEN, "C", "STANDARD", "NEW", at(0))
+    run.pending[9], run._pace = ("subscribe", TOKEN), (at(0), 0.0)
+    run.proven_at = at(0)
+    off[0] = -20.0
+    run._on_answer({"id": 9, "result": 9})
+    assert watch.confirmed_at == watch.lost_at == at(-20)
+    clock[0] = 30.0
+    run._check_clock(run.clock())
+    assert watch.lost_at == at(-20) and run.status.errors["CLOCK_LEAPT"] == 1
+
+
 @pytest.mark.parametrize(
     ("what", "every"), [*((x, 0.5) for x in (*FRAMES, "leap")), ("log_cut", 2.0), ("leap", 2.0)]
 )

@@ -50,7 +50,8 @@ def without_proofs(pool: Pool) -> dict[str, list[Trace]]:
     """Nobody recorded when a row could be read: no decision is shown to have known it."""
 
     def bare(x: Trace) -> Trace:
-        nothing = {"sound_now": 0.0, "sound_fast": False, "chain_now": 0.0, "chain_fast": 0.0}
+        nothing = {"sound_now": 0.0, "sound_fast": False, "chain_now": 0.0, "chain_fast": 0.0,
+                   "own_now": 0.0, "own_fast": 0.0}  # fmt: skip
         return replace(x, signals=tuple(replace(s, **nothing) for s in x.signals))  # type: ignore[arg-type]
 
     return _each(pool, bare)

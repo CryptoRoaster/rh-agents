@@ -144,7 +144,10 @@ here takes each received trade for a proof. On such a connection that is too man
 frames are missing in it: how often either happens was not recorded, so its figures are an assumption.
 Switching proofs on takes nothing from what is recorded today. The row of a watch stays as it is, to
 its last frame, and the readers of today see no proofs. How far a watch that ended is proven is
-written beside it, also if that is nothing, and so is anything that was lost; only a reader that asks for it (`finals`) goes by that.
+written beside it, also if that is nothing, and so is anything that was lost; only a reader that asks
+for it (`finals`) goes by that. One exception: if that end cannot be stored, the row ends where the
+watch was proven, or is not written, since without it `finals` would take the whole row for proven. So
+the table of the proofs has to exist before they are switched on.
 Nothing is proven before the subscription is confirmed, by the clock alone, or over a gap. It ends
 for good, also 3 s earlier, at the first thing received that was lost: a trade that could not be
 decoded, a log the node cut off, a message that was no JSON or said nothing usable. What cannot be
@@ -907,7 +910,7 @@ The review of the whole state at `fb8180f` found this:
 | What was wrong | Now |
 | --- | --- |
 | Of 1,535 stored signals 1,378 were said to have no safety reading. Readings are loaded for markets with live trades only, so for 350 of them nothing had been looked up | 1,028 of 1,185, the 350 named as not looked up; the same on the page |
-| With proofs on, the recorded row of a watch ended where it was proven. On a connection with a frame in every second that was after seconds, with the messages of the whole watch: its length and every rate taken from it became wrong | the row stays as it is without proofs; the proven end stands beside it |
+| With proofs on, the recorded row of a watch ended where it was proven. On a connection with a frame in every second that was after seconds, with the messages of the whole watch: its length and every rate taken from it became wrong | the row stays as it is without proofs; the proven end stands beside it. Only if that cannot be stored is the row cut still |
 | With proofs on, a frame counted as new although it had lain here unread for up to a second. Behind a large message that took 0.4 s, a waiting trade could lie in time called silent | only a frame read as it came is new |
 | A simulation was said to give the least that running proofs would bring | an assumption with an error to both sides |
 | The page left out a condition of two of its figures: the entry has to lie within the validity | named |
@@ -917,12 +920,21 @@ The review of the whole state at `17f38bc` found these:
 
 | What was wrong | Now |
 | --- | --- |
-| The worse condition "fewer markets" left out every second watch, not every second market: a market could stay without its earlier watches, and the checks that rest on them kept their answer | half of the markets, with all their watches: S0 47 % instead of 49 % |
+| The worse condition "fewer markets" left out every second watch, not every second market: a market could stay without its earlier watches, and the checks that rest on them kept their answer | half of the markets that traded, with all their watches: S0 47 % instead of 49 % |
 | With proofs on, a lost message or a leap of the clock still shortened the recorded row of a watch, or removed it | noted apart; the row stays as it is without proofs |
 | The comparison of a shadow run with the operation called a signal missed that the operation stored long after: the history of a wallet, read later, had made one of an old trade. The number grew with time though it was called settled | stored more than 30 minutes after its trades were here: counted by itself (`stored_much_later`), missed by nobody |
 | A signal a shadow run held to its end without a decision was stored as ended while nobody looked | `NEVER_DECIDED` |
 | The page called a market watched for five minutes without a break one with a full window, though trades could be missing in it | says what was counted, and that it says nothing about missing trades |
 | The page defined "within reach" without two of its conditions: the evidence was there before, and the entry falls within the validity | named, as in the two other definitions |
+
+The review of the whole state at `1d2db49` found these:
+
+| What was wrong | Now |
+| --- | --- |
+| A rule that watches otherwise was credited with unbroken windows that began before its own watch, from trades only an earlier watch had received (`signal_windows`, `provable_windows` at 30 seconds in the data, S10 within 49 requests 31.2 a day; no figure of this text) | its windows come from the trades since the start of the watch it drew; a market whose first trade of all came within it lacks nothing. S10 27.1 a day; from 60 seconds on nothing changed |
+| In the evaluation of a shadow run a signal that arose later counted as found slowly if its trade was received just before the end of the window and written after it | what the run went through after the end counts for that as well |
+| A clock put back between two readings at the confirmation of a subscription let a proof begin in the new time and go on in the old one | compared there too |
+| The text said without exception that proofs take nothing from what is recorded | if the proven end cannot be stored, the row is cut there: said |
 
 **Known and left as it is.** These faults are in the capture that runs today and were there before
 this work. Changing it needs an approval of its own:

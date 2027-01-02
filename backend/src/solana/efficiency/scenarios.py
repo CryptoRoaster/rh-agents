@@ -88,6 +88,11 @@ class Raised:
     # weight in a simulated day and never a case of its own.
     rated: bool = True
     lag: float = 0.0  # seconds from its block to its receipt: a window ends at the block
+    # The three chains from the trades since the start of this watch alone. What an earlier
+    # one received, a rule that watches otherwise may not have had.
+    own_chain: float = 0.0
+    own_now: float = 0.0
+    own_fast: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -359,12 +364,18 @@ def _close(day: Day, slot: _Slot, setup: Setup) -> None:
         name = raised.strategy
         day.signals[name] += 1
         timely = float(raised.timely_fast) if setup.fast else raised.timely_now
+        # As its checks do (`knowledge.reaching`): other watches, no chain from before this one.
+        alone = knowledge.WATCHES in setup.changed
+        reach = raised.own_chain if alone else raised.chain
+        if setup.fast:
+            shown = raised.own_fast if alone else raised.chain_fast
+        else:
+            shown = raised.own_now if alone else raised.chain_now
         for length in LENGTHS:
             # A window ends at the block of its signal, which is before its receipt.
             watched = raised.offset - raised.lag >= length
-            chained = raised.chain >= length
-            day.before[length] += watched or chained
-            there = (raised.chain_fast if setup.fast else raised.chain_now) >= length
+            day.before[length] += watched or reach >= length
+            there = shown >= length
             # A running proof is there seconds after its frame: in the validity, but only a
             # decision made again (see `protocols`) can use it.
             day.provable[length] += timely * (there or (setup.proofs and watched))

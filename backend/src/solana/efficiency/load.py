@@ -396,11 +396,14 @@ def traces(
         return now is not None and timing.shown_causal(study.case_of(now)) is True
 
     def chain(
-        signal: study.Signal, by: datetime | None = None, commit: timedelta = watchproof.COMMIT
-    ) -> float:
+        signal: study.Signal, by: datetime | None = None, commit: timedelta = watchproof.COMMIT,
+        since: datetime | None = None,
+    ) -> float:  # fmt: skip
         """The longest stretch before it that its trades prove; with `by` only from rows
-        that could be read strictly before that moment."""
+        that could be read strictly before that moment, with `since` only from later trades."""
         own, longest = (markets or {}).get(signal.mint), 0
+        if own is not None and since is not None:
+            own = own.since(since)
         for n in windows.LENGTHS if own is not None else ():
             assert own is not None
             at = own.chain(signal.signal_at - timedelta(seconds=n), signal.signal_at, by, commit)
@@ -468,6 +471,11 @@ def traces(
                         chain(signal, own.detected_at, READ) if own is not None else 0.0,
                         float(in_time(signal.key) and sound(signal.key)) if rated(signal)
                         else sounds.get(signal.strategy, 0.0),
+                        own_chain=chain(signal, since=w.start),
+                        own_now=chain(signal, decided, since=w.start)
+                        if decided is not None else 0.0,
+                        own_fast=chain(signal, own.detected_at, READ, w.start)
+                        if own is not None else 0.0,
                         rated=rated(signal),
                         lag=(signal.received_at - signal.signal_at).total_seconds(),
                     )
