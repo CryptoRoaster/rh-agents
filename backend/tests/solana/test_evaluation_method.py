@@ -1046,7 +1046,7 @@ def test_the_document_says_what_its_data_says() -> None:
     # Reached on the worst day is one thing, in the mean another: both are said.
     (most,) = [x for x in data["simulation"]["targets"] if x["share"] == 0.6]
     assert most["by_the_mean_only"] == ["S4"] and "S4" not in most["by"]
-    mean = own["S4"]["time_share"]["mean"] / 1.05
+    mean = own["S4"]["time_share"]["mean"] / data["simulation"]["optimism"]
     assert (
         "second\nworst of the 40 days" in text
         and f"S4 reaches 60 % too ({100 * mean:.1f} %)" in text

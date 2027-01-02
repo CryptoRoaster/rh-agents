@@ -365,11 +365,11 @@ chooses S13 was changed after both halves had been seen, so neither half is inde
 | | Rules | Credits | Requests | Time | Usable trades | Decided in time, certain to at most | Complete, certain to at most |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | S0 | as it runs | 1,968 | 48 | 36 % | 1,893 | 80 | 0 |
-| S1 | refill after silence | 1,968 | 48 | 37 % | 2,045 | 91 to 94 | 0 to 12 |
+| S1 | refill after silence | 1,968 | 48 | 37 % | 2,044 | 91 to 94 | 0 to 12 |
 | S2 | connections of 0.5 MB, extended by 0.5 MB at a time | 1,991 | **181** | 37 % | 1,947 | 86 to 88 | 0 to 13 |
 | S3 | release spread over the day | 1,968 | 48 | 36 % | 1,893 | 80 to 83 | 0 to 9 |
 | S4 | low-yield markets make room | 1,967 | 48 | 67 % | 1,747 | 99 | 0 to 20 |
-| S5 | two markets | 1,968 | 48 | 27 % | 807 | 35 to 36 | 0 to 5 |
+| S5 | two markets | 1,968 | 48 | 27 % | 806 | 35 to 36 | 0 to 5 |
 | S6 | safety by urgency | 1,968 | 48 | 36 % | 1,893 | 80 to 83 | 0 to 6 |
 | S7 | fast detection | 1,968 | 48 | 36 % | 1,893 | 217 | 3.23 |
 | S9 | S1 to S4, S7 | 1,765 | **173** | 77 % | 1,484 | 339 to 398 | 0 to 298 |
