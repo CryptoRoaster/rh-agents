@@ -11,7 +11,9 @@ possible availability does not, is only POSSIBLE. Neither moves an entry forward
 starts when the decision was stored, and the run had read its rows by then.
 
 What was used is one question, what it changed another. So every signal is judged once more
-from the rows that could be read at each of the two moments, with the strategy's own code.
+from the rows that surely could be read at each of the two moments, with the strategy's own
+code. Only the trades of its own market stay up to the row of its own trade: that one comes
+after the receipt by design, and without it there is nothing to judge.
 """
 
 from __future__ import annotations
@@ -85,10 +87,12 @@ def again(
     view: replay.View, key: str, mint: str, readable: datetime, judged: datetime,
     *, first: bool = True,
 ) -> Again:  # fmt: skip
-    """Judged anew at `judged` from the rows written by `readable`: the trigger, every value
-    and every check. Not the old verdict at another time. `first`: the decision the signal
-    would have begun with, else the one that would hold then."""
-    loaded = view.at(readable)
+    """Judged anew at `judged`: the trigger, every value and every check. The trades of this
+    market by their rows until `readable`, everything else only if it surely could be read
+    by then and by `judged`. Not the old verdict at another time. `first`: the decision the
+    signal would have begun with, else the one that would hold then."""
+    lag = max(readable - judged, timedelta(0))
+    loaded = view.at(readable, lag, bound=timing.COMMIT)
     own = detect.examine(mint, loaded, lambda k: k != key, judged)
     if not own:
         return Again(False)
@@ -273,8 +277,8 @@ def summary(found: Sequence[Checked]) -> dict[str, Any]:
                     "strategy": strategy, "moment": moment.upper(), "asked": len(asked),
                     "not_askable": len(own) - len(asked),
                     "trigger_gone": len(asked) - len(there),
-                    # Not there at the other moment either: the recording does not have it,
-                    # whatever was known when.
+                    # Not there at the other moment either: the run read a row that was
+                    # written while it ran, or the recording does not have it.
                     "trigger_gone_at_both": sum(
                         1 for x, y in asked
                         if not y.there

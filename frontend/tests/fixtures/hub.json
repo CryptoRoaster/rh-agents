@@ -6531,7 +6531,7 @@
     "signals": {
       "available": true,
       "classes": {
-        "ON_TIME": "vor Ablauf gespeichert, Preis hier nicht geprüft",
+        "ON_TIME": "gespeichert, und auch der Einstieg läge vor Ablauf; Preis hier nicht geprüft",
         "LATE": "gespeichert, aber der Einstieg läge nach Ablauf der Gültigkeit",
         "EXPIRED_BEFORE_DECISION": "Entscheidung erst nach Ablauf",
         "EXPIRED_BEFORE_PERSISTENCE": "entschieden, aber erst nach Ablauf gespeichert",
@@ -6539,7 +6539,7 @@
         "CONTRADICTORY_TIMESTAMPS": "Zeitpunkte widersprechen sich",
         "ORDER_NOT_PROVEN": "nicht belegt, dass die Belege vor der Entscheidung da waren",
         "DECIDED_BEFORE_EVIDENCE": "ein Beleg entstand nachweislich erst nach der Entscheidung",
-        "END_WITHIN_BOUNDS": "Speicherung nur auf eine Spanne genau, das Ende liegt darin",
+        "END_WITHIN_BOUNDS": "Speicherung nur auf eine Spanne genau, gültiger Einstieg daher offen",
         "IN_TIME_BY_ASSUMPTION": "rechtzeitig nur unter einer Annahme über Schreibdauer oder Commit",
         "UNEXECUTABLE": "rechtzeitig, aber ohne belegten Marktzustand beim Einstieg",
         "RECONSTRUCTED": "Belege erst nachträglich eingelesen",
@@ -10418,7 +10418,7 @@
           "MOMENT_MISSING": "ein nötiger Zeitpunkt fehlt",
           "MOMENTS_CONTRADICT": "Zeitpunkte widersprechen sich",
           "ORDER_NOT_PROVEN": "nicht belegt, dass alle Belege vor der Entscheidung lesbar waren",
-          "END_WITHIN_BOUNDS": "Speicherung nur auf eine Spanne genau, das Ende liegt darin",
+          "END_WITHIN_BOUNDS": "Speicherung nur auf eine Spanne genau, gültiger Einstieg daher offen",
           "ESTIMATE_ONLY": "nur unter einer Annahme über die Schreibdauer rechtzeitig"
         },
         "rows": {
@@ -11167,8 +11167,8 @@
         "note": "Angegeben ist der Empfang, geurteilt hat erst ein späterer Lauf. Ein unverändertes Urteil belegt keine Freiheit von Vorgriff: fast jedes Signal scheitert auch an anderen Prüfungen. Dafür steht die Gegenprobe mit einem Signal, das sonst alles besteht.",
         "verdict_changed": 0,
         "verdict_not_comparable": 0,
-        "checks_changed": 48,
-        "trigger_gone": 71,
+        "checks_changed": 50,
+        "trigger_gone": 72,
         "trigger_gone_at_both": 7
       },
       "obstacles": {

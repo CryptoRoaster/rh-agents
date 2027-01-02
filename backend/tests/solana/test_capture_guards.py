@@ -663,6 +663,31 @@ async def test_after_a_stall_an_empty_socket_is_not_yet_the_end(db, silence: boo
     assert until > at(40) if silence else until <= at(21)
 
 
+async def test_a_stall_before_the_first_read_is_no_empty_queue_either(db) -> None:  # noqa: F811
+    """The store takes 12 s after the first subscription; what the sender held back follows at
+    a frame each half second, a trade as the last one, after the connection has ended."""
+    await prepare(db)
+    await candidate(db, TOKEN)
+    clock = [0.0]
+    large = {"jsonrpc": "2.0", "id": 9_999, "result": "x" * 60_000}
+    frames = [*((12 + n / 2, BEAT) for n in range(1, 13)), (18.1, large), (18.2, traded(1))]
+    run = watcher(db, FakePort([Queued(clock, frames)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic, run.clock = (lambda: clock[0]), (lambda: at(clock[0]))
+    run.proofs, run.session_bytes = wp.ProofStore(db, tick=lambda: clock[0]), 50_000
+    real = run._send_subscribe
+
+    async def slow(connection: Any, watch: Any) -> None:
+        await real(connection, watch)
+        clock[0] += 12
+
+    run._send_subscribe = slow  # type: ignore[method-assign]
+    assert await run.session() == "SESSION_BYTES"
+    async with db() as session:
+        found = [*await wp.running(session, [TOKEN]), *await wp.finals(session, [TOKEN])]
+        assert not (await session.execute(select(t.trades))).all()
+    assert all(p.until <= at(12) for p in found)
+
+
 def unusable(kind: str) -> Any:
     found = traded(3)
     if kind == "JSON":

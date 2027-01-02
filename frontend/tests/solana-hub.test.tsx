@@ -589,10 +589,32 @@ describe("Effizienz", () => {
       await within(box).findByText("Entscheidung erst nach Ablauf")
     ).closest("table")!;
     expect(row.textContent).toContain("Belege erst nachträglich eingelesen");
-    expect(row.textContent).toContain("vor Ablauf gespeichert");
+    // For the entry after the storing, not for the storing itself: that is the table above.
+    expect(row.textContent).toContain("auch der Einstieg läge vor Ablauf");
     // Within the bounds of a run nobody can tell: a row of its own, never in time.
-    expect(row.textContent).toContain("das Ende liegt darin");
+    expect(row.textContent).toContain("gültiger Einstieg daher offen");
     expect(box.textContent).toContain("8 zeitlich unsicher");
+  });
+
+  it("nennt einen nur zum Teil aufgezeichneten Tag unvollständig", async () => {
+    (evidence().day as unknown as Json).state = "PARTIALLY_RECORDED";
+    const box = await open();
+    const head = await within(box).findByText(/^Budget und Pausen/);
+    expect(head.textContent).toBe("Budget und Pausen gemessen, unvollständig");
+  });
+
+  it("verschweigt nicht, was vor dem Start des Dienstes live kam", async () => {
+    const rows = (data.efficiency as unknown as { signals: { rows: Json[] } })
+      .signals.rows;
+    rows.forEach((row, n) => (row.before_operation = n ? 0 : 7_301));
+    const box = await open();
+    const [first, second] = (
+      await within(box).findByText("Live empfangen, seit der Dienst läuft")
+    )
+      .closest("table")!
+      .querySelectorAll("tbody tr");
+    expect(first.textContent).toContain("dazu 7.301 vor seinem Start");
+    expect(second.textContent).not.toContain("vor seinem Start");
   });
 
   it("verwechselt empfangen, rechtzeitig und unsicher nicht", async () => {
@@ -609,7 +631,7 @@ describe("Effizienz", () => {
     const cells = [
       ...head.closest("table")!.querySelector("tbody tr")!.children,
     ].map((x) => x.textContent);
-    expect(cells[1]).toBe("119");
+    expect(cells[1]).toBe("119dazu 22 vor seinem Start");
     expect(cells[2]).toBe("78 zeitlich unsicher"); // 7, and 8 below it
   });
 
@@ -896,7 +918,7 @@ describe("Effizienz", () => {
           .find((x) => x.textContent!.includes(part))!
           .querySelectorAll("td"),
       ].map((x) => x.textContent);
-    expect(cells("7.011")[1]).toBe("7.011");
+    expect(cells("7.011")[1]).toBe("7.011dazu 22 vor seinem Start");
     expect(cells("7.012")).toEqual(
       expect.arrayContaining([own.signals.classes.ON_TIME, "7.012"]),
     );
@@ -987,7 +1009,7 @@ describe("Effizienz", () => {
     const box = await open();
     await within(box).findByText("Vergleichsgruppe");
     expect(box.textContent).toContain(
-      "bei 71 Signalen fehlt dann der Auslöser (bei 7 davon auch",
+      "bei 72 Signalen fehlt dann der Auslöser (bei 7 davon auch",
     );
     expect(box.textContent).toContain("3 Urteile sind nicht vergleichbar");
     expect(box.textContent).toContain("nicht mehr nachstellbar");
@@ -1015,7 +1037,7 @@ describe("Effizienz", () => {
     ).closest("details")!;
     expect(model.textContent).toMatch(/Auswertbare Trades je Tag0,810,77/);
     expect(model.textContent).toMatch(/Marktstunden je Tag––/);
-    expect(box.textContent).toContain("bei 25 davon auch zum Zeitpunkt");
+    expect(box.textContent).toContain("bei 25 davon auch zu Beginn des Laufs");
     expect(box.textContent).toContain("Die Regel müsste dafür selbst");
     // Both sides come from the model: the running operation was never one of them.
     expect(box.textContent).toMatch(
@@ -1131,7 +1153,9 @@ describe("Effizienz", () => {
     for (const row of table("je 1.000 Credits").querySelectorAll("tbody tr"))
       expect(row.lastElementChild!.textContent).toBe("unbekannt");
     expect(box.textContent).toContain("unbekannt reservierte Credits");
-    for (const row of table("Live empfangen").querySelectorAll("tbody tr"))
+    for (const row of table(
+      "Live empfangen, seit der Dienst läuft",
+    ).querySelectorAll("tbody tr"))
       expect(row.lastElementChild!.textContent).toMatch(/ bis –.*kein Fall/);
     expect(
       within(box).getByText("Längste Pause").closest("tr")!.textContent,

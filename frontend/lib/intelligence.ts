@@ -539,7 +539,7 @@ export interface MethodReport {
     // An older API does not tell these two.
     verdict_not_comparable?: number;
     trigger_gone?: number;
-    // Of these, missing in the recording whatever was known when.
+    // Of these, missing at the beginning of the run, too.
     trigger_gone_at_both?: number;
     checks_changed: number;
   };

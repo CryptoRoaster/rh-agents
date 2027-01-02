@@ -168,7 +168,7 @@ CLASSES: Final[dict[Class, str]] = {
     Class.CONTRADICTORY: "Zeitpunkte widersprechen sich",
     Class.ORDER_NOT_PROVEN: "nicht belegt, dass die Belege vor der Entscheidung da waren",
     Class.DECIDED_TOO_SOON: "ein Beleg entstand nachweislich erst nach der Entscheidung",
-    Class.UNCERTAIN: "Speicherung nur auf eine Spanne genau, das Ende liegt darin",
+    Class.UNCERTAIN: "Speicherung nur auf eine Spanne genau, gültiger Einstieg daher offen",
     Class.ASSUMED: "rechtzeitig nur unter einer Annahme über Schreibdauer oder Commit",
     Class.UNEXECUTABLE: "rechtzeitig, aber ohne belegten Marktzustand beim Einstieg",
     Class.RECONSTRUCTED: "Belege erst nachträglich eingelesen",
@@ -465,7 +465,7 @@ REASONS: Final[dict[str, str]] = {
     "MOMENT_MISSING": "ein nötiger Zeitpunkt fehlt",
     "MOMENTS_CONTRADICT": "Zeitpunkte widersprechen sich",
     "ORDER_NOT_PROVEN": "nicht belegt, dass alle Belege vor der Entscheidung lesbar waren",
-    "END_WITHIN_BOUNDS": "Speicherung nur auf eine Spanne genau, das Ende liegt darin",
+    "END_WITHIN_BOUNDS": "Speicherung nur auf eine Spanne genau, gültiger Einstieg daher offen",
     "ESTIMATE_ONLY": "nur unter einer Annahme über die Schreibdauer rechtzeitig",
 }
 # None of these shows that the entry was impossible: alone they leave the answer open.

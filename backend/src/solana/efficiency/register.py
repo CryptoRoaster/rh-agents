@@ -12,6 +12,7 @@ from dataclasses import asdict, replace
 from typing import Any, Final
 
 from src.solana.efficiency.scenarios import APPROVED_REQUESTS, Setup
+from src.solana.efficiency.sensitivity import LAGS
 from src.solana.signals import rules
 from src.solana.wallets import dayplan, watchpolicy
 from src.solana.wallets.watchpolicy import WatchPolicy
@@ -49,7 +50,7 @@ _ROWS: Final[dict[str, tuple[str | None, str | None, str | None]]] = {
 _NOW: Final[dict[str, str]] = {
     "S11": "v3/S12 und das Zeitmodell in `timing`",
     "S12": "v3/S12 und die Verzögerungen in `timing.delays`",
-    "S13": "`sensitivity`: verspätete Belege, 0 bis 900 s",
+    "S13": f"`sensitivity`: verspätete Belege, {LAGS[0]} bis {LAGS[-1]} s",
     "S14": "`simulation.stress`: S13~breaks_x3",
     "S15": "v3/S13",
 }

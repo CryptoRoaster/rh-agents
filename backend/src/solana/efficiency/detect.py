@@ -45,7 +45,6 @@ QUEUE_LIMIT: Final = 500
 RECENT: Final = timedelta(minutes=15)  # older trades are imported history: not this path
 GIVE_UP: Final = timedelta(minutes=15)  # no signal is valid for longer
 KNOWN_LIMIT: Final = 50_000
-HINT_SECONDS: Final = 60.0
 READING: Final = "security"  # the first part of the key of a security reading
 CLOSED: Final = (State.REJECTED, State.EXPIRED, State.PAPER_SIGNAL)
 OVER: Final = "STORED_AFTER_VALIDITY"
@@ -239,8 +238,6 @@ class DatabaseFeed:
 
     def __init__(self, source: async_sessionmaker[AsyncSession]) -> None:
         self.source = source
-        self._hints: list[Hint] = []
-        self._hints_at: float | None = None
 
     async def rows(self, since: datetime) -> list[tuple[str, datetime, tuple[str, str]]]:
         """(market, stamp, the row's own key) of everything written since then."""
@@ -271,9 +268,9 @@ class DatabaseFeed:
 
     async def load(self, mint: str) -> sources.Loaded:
         async with self.source() as session:
-            if self._hints_at is None or time.monotonic() - self._hints_at >= HINT_SECONDS:
-                self._hints, self._hints_at = [*await hints(session)], time.monotonic()
-            return await sources.load(session, [mint], self._hints)
+            # Every time: one the last pass dropped would hide a signal that is there, and
+            # nothing would ask for this market again. They are few.
+            return await sources.load(session, [mint], await hints(session))
 
 
 # -------------------------------------------------------------------------- detector

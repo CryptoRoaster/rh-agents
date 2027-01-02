@@ -196,7 +196,7 @@ function Lookahead({ data }: { data: MethodReport["lookahead"] }) {
           ? ""
           : `; bei ${num(data.trigger_gone)} Signalen fehlt dann der Auslöser${
               data.trigger_gone_at_both
-                ? ` (bei ${num(data.trigger_gone_at_both)} davon auch zum Zeitpunkt des Laufs, also unabhängig von späteren Belegen)`
+                ? ` (bei ${num(data.trigger_gone_at_both)} davon auch zu Beginn des Laufs)`
                 : ""
             }`}
         .

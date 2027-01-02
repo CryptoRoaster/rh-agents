@@ -412,9 +412,12 @@ class Sink:
         return taken
 
     async def away(self) -> bool:
+        """Asked by writing: one that can only be read takes nothing either."""
         try:
-            async with self.store() as session:
-                await session.scalar(select(q.lease.c.run_id))
+            async with self.store.begin() as session:
+                await _hold(session, self.run_id, self.clock())
+        except LeaseLost:
+            return False  # it answers; that it is no longer this run's ends the run
         except Exception:  # noqa: BLE001 - whatever it is, nothing can be stored
             return True
         return False
@@ -692,6 +695,7 @@ class Run:
     def status(self) -> dict[str, Any]:
         run, used = self.detector, self.measure()
         assert run is not None and self.first is not None and self.began is not None
+        self._looked()  # with the last look always the gap before it
         now = self.moments.lasting()
         lived = max(1e-9, (now - self.moments.first).total_seconds())
         since, spent = self.work[0]
@@ -780,7 +784,7 @@ class Run:
         run, now = self.detector, self.clock()
         assert run is not None
         self.depth.add(len(run.queue))
-        self._watched(now)  # before the store is asked: whether it answers is another matter
+        self._watched()  # before the store is asked: whether it answers is another matter
         await self.sink.end_overdue(list(run.waiting))
         # Both now, before anything is awaited: the detector goes on meanwhile, and what it
         # goes through then is neither in this batch nor below this mark.
@@ -825,7 +829,7 @@ class Run:
             if rows:
                 await session.execute(insert(q.events), rows)
 
-    def _watched(self, now: datetime) -> None:
+    def _looked(self) -> None:
         """Notes when nobody looked: the machine slept, its clock jumped, or the source was
         away. Time on the clock is no time in which the run did anything."""
         assert self.detector is not None and self.looked is not None
@@ -837,6 +841,9 @@ class Run:
                 else:
                     self.gaps_more += 1
             self.looked = seen
+
+    def _watched(self) -> None:
+        self._looked()
         lived = self.moments.lasting()
         self.work.append((lived, self.measure().processor_seconds))
         while len(self.work) > 2 and lived - self.work[1][0] >= RECENT:

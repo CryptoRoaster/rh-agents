@@ -23,7 +23,15 @@ from src.solana.efficiency import shadowsql as q
 from src.solana.signals.contracts import State
 from src.solana.wallets import sql as t
 from src.solana.wallets.research.history import utc
-from tests.solana.signal_support import consensus_market, winners
+from tests.solana.signal_support import (
+    SOL,
+    consensus_market,
+    deep_start,
+    filler,
+    recorded,
+    wallet,
+    winners,
+)
 from tests.solana.test_shadow_run import (  # noqa: F401
     LAST,
     Kill,
@@ -675,11 +683,14 @@ async def test_an_end_between_two_looks_at_the_clock_ends_no_signal_in_time(
     assert run.detector is not None and not run.detector.counts["expired_while_stored"]
 
 
+@pytest.mark.parametrize("readable", [False, True])
 @pytest.mark.parametrize("seconds", [200, 290])
 async def test_a_store_that_is_away_gives_up_no_market_that_was_read(
     rig: Rig,  # noqa: F811
     seconds: int,
+    readable: bool,
 ) -> None:
+    """Also one that still answers a question but takes nothing."""
     run = rig.run()
     await run.start()
     await rig.arrive(rig.now)
@@ -691,6 +702,8 @@ async def test_a_store_that_is_away_gives_up_no_market_that_was_read(
             raise ConnectionError("store")
 
         def __call__(self) -> Any:
+            if readable:
+                return good()
             raise ConnectionError("store")
 
     run.sink.store = Away()  # type: ignore[assignment]
@@ -806,6 +819,76 @@ async def test_what_is_decided_stays_so_though_the_store_failed_right_after(
     assert [d.state for d in await rows(rig, q.decisions)] == [str(first)] == [signal.state]
     told = (await closed(rig, run))["signals"]
     assert (told["decided"], told["decided_in_time"], told["never_decided"]) == (1, 1, 0)
+
+
+async def test_a_look_during_a_beat_is_written_with_the_gap_before_it(
+    rig: Rig,  # noqa: F811
+) -> None:
+    run = rig.run()
+    await run.start()
+    detector, real = run.detector, run.sink.end_overdue
+    assert detector is not None
+    await detector.poll()
+    assert await run.beat() is None
+    rig.now += timedelta(minutes=70)
+
+    async def slow(held: Any) -> int:
+        await detector.poll()  # the detector goes on while the beat waits for the store
+        return await real(held)
+
+    run.sink.end_overdue = slow  # type: ignore[method-assign]
+    await run.beat()  # and then the process is killed
+    told = await shadow.evaluate(rig.store, rig.source, None, run.run_id, 1)
+    assert (told["state"], told["watched"]["gaps"]) == ("NOT_RUN", 1)
+
+
+async def test_an_end_writes_the_gap_before_its_last_look(rig: Rig) -> None:  # noqa: F811
+    run = rig.run()
+    await run.start()
+    assert run.detector is not None
+    await run.detector.poll()
+    rig.now += timedelta(minutes=30)
+    await run.detector.poll()
+    await run.finish("STOPPED", "ASKED")
+    (row,) = await rows(rig, q.runs)
+    assert len(row.status["gaps"]["times"]) == 1
+
+
+async def test_a_relation_the_source_dropped_hides_no_signal(rig: Rig) -> None:  # noqa: F811
+    """Dropped between two looks of the same minute, and no later trade asks again."""
+    steps = [*deep_start(-7_300), *filler(-7_000, 0),
+             *((wallet(n), "BUY", SOL, 20.0 + 10 * n) for n in (1, 2, 3))]  # fmt: skip
+    trades = [{**r, "imported_at": r["event_time"]} for r in recorded(steps)]
+    rig.now = trades[-1]["event_time"] - timedelta(seconds=40)
+    run = rig.run()
+    await run.start()
+    hints = t.relation_hints
+    async with rig.source.begin() as session:
+        await session.execute(
+            insert(hints).values(
+                hint_key="h", kind="SAME_SLOT_BUYS", category="STATISTICAL",
+                members=sorted([wallet(1), wallet(2)]), member_count=2, strength=3, evidence={},
+                counter="", first_seen_at=rig.now - timedelta(hours=5),
+                last_seen_at=rig.now - timedelta(hours=1), current=True, rules_version="x",
+                is_fixture=True,
+            )
+        )  # fmt: skip
+    await _seed(rig.source, trades)
+    stamp = update(t.trades).values(imported_at=rig.now)
+    async with rig.source.begin() as session:
+        await session.execute(stamp.where(t.trades.c.event_time <= rig.now))
+        late = t.trades.c.event_time > rig.now
+        held = [dict(x._mapping) for x in await session.execute(select(t.trades).where(late))]
+        await session.execute(delete(t.trades).where(late))
+    await work(run)
+    async with rig.source.begin() as session:
+        await session.execute(update(hints).values(current=False))
+    await watch(rig, run, trades[-1]["event_time"] + timedelta(seconds=1))
+    async with rig.source.begin() as session:
+        now = {"imported_at": rig.now, "known_at": rig.now}
+        await session.execute(insert(t.trades), [{**x, **now} for x in held])
+    await work(run)
+    assert "B" in {x.strategy for x in await rows(rig, q.signals)}
 
 
 async def test_a_signal_its_trade_only_became_later_was_not_found_slowly(

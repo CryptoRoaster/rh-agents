@@ -9,6 +9,7 @@ from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -327,6 +328,48 @@ async def test_the_measurement_reads_nothing_written_after_its_end(db):
         whole = await measure.measured(session, [])
     assert early.pool_bytes_per_hour == 1_000 and whole.pool_bytes_per_hour == 5_500
     assert (len(early.draws["all"]), len(whole.draws["all"])) == (1, 2)
+
+
+@pytest.mark.parametrize("launch", [None, "before", "after"])
+async def test_the_age_of_a_market_is_the_one_known_at_the_end(db, launch):
+    """The register fills a start in whenever it learns of one, and keeps no moment for it."""
+    start, end = NOW - timedelta(hours=3), NOW - timedelta(hours=1)
+    await ms.add(db, t.discovery_markets, ms.discovery_row(TOKEN, seen=start, source="TRADES"))
+    if launch:
+        changed = end + timedelta(minutes=5 if launch == "after" else -5)
+        await ms.add(
+            db,
+            t.launches,
+            {
+                "id": uuid4(), "chain": "solana", "mint": TOKEN, "launched_at": start,
+                "launched_at_basis": "BLOCK_TIME", "first_known_at": start,
+                "updated_at": changed, "is_fixture": False, "launch_mode": "STANDARD",
+                "mode_basis": "x", "price_quality": "x", "liquidity_quality": "x",
+                "creator_status": "UNKNOWN", "authority_status": "NOT_READ",
+            },
+        )  # fmt: skip
+    await runner.run(db, now=NOW)
+    await ms.add(
+        db, t.market_watches, ms.watch_row(TOKEN, start, start + timedelta(minutes=1), n=5)
+    )
+    async with db() as session:
+        then = await measure.measured(session, [], end)
+        now = await measure.measured(session, [])
+    assert len(then.draws["all"]) == 1
+    assert len(then.draws["fresh"]) == (launch == "before")
+    assert len(now.draws["fresh"]) == (launch is not None)
+
+
+async def test_the_word_of_the_feed_is_the_start_until_one_is_proven(db):
+    start = NOW - timedelta(hours=3)
+    await ms.add(db, t.discovery_markets, ms.discovery_row(TOKEN, seen=start))
+    await runner.run(db, now=NOW)
+    await ms.add(
+        db, t.market_watches, ms.watch_row(TOKEN, start, start + timedelta(minutes=1), n=5)
+    )
+    async with db() as session:
+        found = await measure.measured(session, [], NOW)
+    assert len(found.draws["fresh"]) == 1
 
 
 async def test_what_was_drawn_does_not_hang_on_where_the_rows_lie(db):

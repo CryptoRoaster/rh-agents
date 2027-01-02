@@ -295,15 +295,17 @@ class View:
 
     def at(
         self, moment: datetime | None, lag: timedelta = timedelta(0),
-        proofs: Sequence[Proof] | None = None,
+        proofs: Sequence[Proof] | None = None, bound: timedelta = timedelta(0),
     ) -> sources.Loaded:  # fmt: skip
         """Everything written by `moment`; with None the whole recording. A running watch
         had no row yet: only ended ones are seen, unless running `proofs` are given. With
-        `lag` everything but the trades of this market was readable that much later."""
+        `lag` everything but the trades of this market was readable that much later. `bound`:
+        how long after its stamp a row surely can be read; the end of a pass needs none."""
         rec, mint, base = self.rec, self.mint, self.rec.batch.base
         last = datetime.max.replace(tzinfo=self.stamps[0].tzinfo) if moment is None else moment
         rows = [x[2] for x in self.rows[: bisect_right(self.stamps, last)]]
-        last = last if moment is None else last - lag
+        ended_by = last if moment is None else last - lag
+        last = ended_by if moment is None else ended_by - bound
         security = [
             s
             for s in base.security.get(mint, [])
@@ -323,7 +325,7 @@ class View:
         wallets = sorted({str(r["wallet"]) for r in rows})
         histories = {
             w: h for w in wallets
-            if (h := self._delayed(w, moment, last) if moment is not None and lag
+            if (h := self._delayed(w, moment, last) if moment is not None and (lag or bound)
                 else self._history(w, last)) is not None
         }  # fmt: skip
         own = exits.Batch(
@@ -338,7 +340,11 @@ class View:
                     if there("state", s.known_at, s.known_at)]},
             self._pool(last),
         )  # fmt: skip
-        hints = [h for h in rec.hints if (getattr(h, "written_by", None) or h.seen_at) <= last]
+        hints = [
+            h for h in rec.hints
+            if (h.seen_at <= last if (by := getattr(h, "written_by", None)) is None
+                else by <= ended_by)
+        ]  # fmt: skip
         loaded = sources.Loaded({}, {}, {}, Book("UNAVAILABLE"), {}, set())
         if rows:
             launch = self._launch(last)

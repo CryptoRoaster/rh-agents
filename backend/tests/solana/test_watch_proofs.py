@@ -492,6 +492,36 @@ async def test_a_ledger_that_fails_to_extend_ends_the_connection_as_usual(db) ->
     assert run.status.errors["EXTENSION_NOT_RESERVED"] == 1 and len(gate.settled) == 1
 
 
+@pytest.mark.parametrize(
+    ("margin", "extend", "told"),
+    [
+        (0, 0, "SESSION_BYTES"),
+        (500_000, 0, "SESSION_BYTES:KEPT"),
+        (0, 500_000, "SESSION_BYTES:KEPT"),
+    ],
+)
+async def test_a_connection_that_kept_bytes_free_is_settled_as_such(
+    db,  # noqa: F811
+    margin: int,
+    extend: int,
+    told: str,
+) -> None:
+    await candidate(db, TOKEN)
+    clock, gate = [0.0], Extending(0)
+    settle, names = gate.settle_session, list[str]()
+
+    async def noted(reservation: Any, **kw: Any) -> None:
+        names.append(kw["outcome"])
+        await settle(reservation, **kw)
+
+    gate.settle_session = noted  # type: ignore[method-assign]
+    run = watcher(db, FakePort([Loud(clock)]), gate, asyncio.Event())
+    run.monotonic, run.extend_bytes = (lambda: clock[0]), extend
+    run.policy = WatchPolicy("M", "M", margin_bytes=margin) if margin else None
+    assert await run.session() == "SESSION_BYTES"
+    assert names == [told]
+
+
 @pytest.mark.parametrize(("margin", "extend", "size"), [(2_000_000, 0, 2_000_000), (0, 1, 16_000)])
 async def test_a_connection_that_could_read_nothing_is_never_paid_for(
     db,  # noqa: F811

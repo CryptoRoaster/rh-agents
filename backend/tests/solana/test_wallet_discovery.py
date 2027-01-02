@@ -921,6 +921,21 @@ async def test_an_extension_is_no_connection_of_its_own():
     assert [(c["outcome"], c["reserved"]) for c in late] == [("IDLE", 41)]
 
 
+@pytest.mark.parametrize(
+    ("outcome", "reserved", "extensions", "full"),
+    [("SESSION_BYTES", 41, 0, True), ("SESSION_BYTES", 11, 0, False),
+     ("SESSION_BYTES", 41, 1, False), ("SESSION_BYTES:KEPT", 41, 0, False),
+     ("IDLE", 41, 0, False)],
+)  # fmt: skip
+def test_only_a_connection_of_the_usual_size_tells_what_a_message_costs(
+    outcome: str, reserved: int, extensions: int, full: bool
+) -> None:
+    from src.solana.markets import measure
+
+    own = {"outcome": outcome, "reserved": reserved, "extensions": extensions}
+    assert measure.full_bytes(own) is full
+
+
 async def test_the_day_approval_counts_requests_for_the_smallest_reservation(
     tmp_path, wallet_sessions, ledger_db
 ):

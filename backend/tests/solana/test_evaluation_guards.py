@@ -439,6 +439,12 @@ async def test_what_came_before_the_service_is_no_lateness_of_it(pair: Pair) -> 
     assert row["by_class"]["BEFORE_SERVICE"] == len(keys) - 1 > 0
     assert sum(row["by_class"].values()) == len(keys) and row["live"] == 1
     assert sum(told["order"].values()) == 1 and "BEFORE_SERVICE" in told["classes"]
+    assert (row["valid_seconds"], row["before_operation"]) == (600, len(keys) - 1)
+    # Stored within the hour, but received before it: of no row of that hour.
+    short = await hub._signals(
+        pair.store, pair.source, WHEN - timedelta(hours=1), WHEN + timedelta(hours=1)
+    )
+    assert sum(short["rows"][0]["by_class"].values()) == 1 == short["rows"][0]["live"]
 
 
 async def yes(_session: Any) -> bool:

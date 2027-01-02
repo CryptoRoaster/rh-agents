@@ -226,7 +226,7 @@ function Signals({
             <tr>
               <th scope="col">Strategie</th>
               <th scope="col" className="ck-num">
-                Live empfangen
+                Live empfangen, seit der Dienst läuft
               </th>
               <th scope="col" className="ck-num">
                 Davon vor Ablauf gespeichert
@@ -248,8 +248,16 @@ function Signals({
                     </span>
                   </span>
                 </td>
-                <td data-label="Live empfangen" className="ck-num">
+                <td
+                  data-label="Live empfangen, seit der Dienst läuft"
+                  className="ck-num"
+                >
                   {num(row.live)}
+                  {row.before_operation ? (
+                    <small>
+                      dazu {num(row.before_operation)} vor seinem Start
+                    </small>
+                  ) : null}
                 </td>
                 <td
                   data-label="Davon vor Ablauf gespeichert"

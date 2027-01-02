@@ -28,7 +28,7 @@ MAX_BYTES: Final = 4_000_000
 # The price is not looked at here: this view reads no recorded course.
 CLASSES: Final[dict[str, str]] = {
     **{str(k): v for k, v in timing.CLASSES.items()},
-    "ON_TIME": "vor Ablauf gespeichert, Preis hier nicht geprüft",
+    "ON_TIME": "gespeichert, und auch der Einstieg läge vor Ablauf; Preis hier nicht geprüft",
     # No lateness of the service: it did not run yet.
     "BEFORE_SERVICE": "vor dem Start des Dienstes empfangen, keine Verspätung des Dienstes",
 }  # fmt: skip

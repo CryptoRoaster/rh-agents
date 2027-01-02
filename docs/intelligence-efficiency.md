@@ -20,7 +20,8 @@ stamp. **That was not so from the start**: reports of the first round reached to
 further, and were read. Unseen data is counted from there (see the holdout), and the hub goes on
 showing the measured figures of the running system.
 
-Data: [`data/intelligence-efficiency.json`](data/intelligence-efficiency.json) (all aggregates),
+Data: [`data/intelligence-efficiency.json`](data/intelligence-efficiency.json) (the aggregates; some variants
+are rows of the CSV only),
 [`data/intelligence-efficiency-scenarios.csv`](data/intelligence-efficiency-scenarios.csv)
 (every scenario, variant, approval case and stress case). No wallet, mint or signal key is in them.
 
@@ -197,8 +198,9 @@ made elsewhere were read by the checks without asking when they had been importe
 source of their own now.
 
 Each signal is judged again at two moments, without what was not provably there: at the moment it
-states and at the moment it was judged. At the stated moment a check of 48 signals changes and the trigger of 71
-is not there yet (A 63, B 8); at the judged one no check changes and 25 lack their trigger (A 18,
+states and at the moment it was judged. Only the trades of its own market stay up to the row of its
+own trade, without which there is nothing to judge. At the stated moment a check of 50 signals changes and the trigger of 72
+is not there yet (A 64, B 8); at the judged one no check changes and 25 lack their trigger (A 18,
 B 7). 7 lack it at both (A 2, B 5): what raised them is shown by the rows of neither moment.
 **No verdict changes**, none becomes qualified and none loses it. The order of evidence and decision
 is admissible for 1,179, not proven for 4 (D) and without an answer for 2. That order covers three sources: the
@@ -566,7 +568,7 @@ trades over 5 markets. The recorded P50 is 5 trades a minute, the P95 66.
 
 Memory 83 to 103 MB. After a kill 0 of 500 events were lost, none was stored twice, caught up in
 1.5 s. One signal with its decision takes 6 to 6.6 KB, one event about 0.5 KB: 46 to 57 MB for
-100,000 trades. On the recorded trades one market takes 28.6 ms on average and 214.2 ms at most, on a
+100,000 trades. On the recorded trades one market takes 29.5 ms on average and 213.0 ms at most, on a
 machine that was busy. These
 are no figures of a live run.
 
@@ -616,8 +618,8 @@ controllers must never run at once: both would reserve and write.
 
 The seven digests in force are unchanged (`verify`, and a test). No look was taken, moved or
 repeated, no stored verdict changed, no filter loosened. Proposed, **not frozen**, with no
-threshold changed: `wi-research-2:10276f39740f`, `wi-exit-2:ef57ae541dea` and
-`si-rules-2:d33ac085d348`. Their earlier digests are void.
+threshold changed: `wi-research-2:fc039810eafb`, `wi-exit-2:6b689878ea18` and
+`si-rules-2:bbf064121d82`. Their earlier digests are void.
 
 All three carry the same five guards: against back-dated decisions, later evidence, safety known
 only afterwards, better entries afterwards, and exploratory mixed with confirming research. Each
@@ -747,6 +749,23 @@ The review of the whole state at `b9c5282` found these:
 | The page showed the signals since the start of the service beside those of the whole recording without saying so | both say what they cover |
 | Tests said to check every figure of the page, and figures could be swapped without one failing | each has a value of its own |
 
+The review of the whole state at `4000b2a` found these:
+
+| What was wrong | Now |
+| --- | --- |
+| A signal judged again "without what was not provably there" kept what was written in one batch with its own trade, and what only possibly was there: 48 and 71 signals instead of 50 and 72 | both are left out; no verdict changes |
+| The list of scenarios named delays of 0 to 900 s, and 0 to 120 s were tried | taken from the delays themselves |
+| The age of a market in the simulation of pools could come from a record written after the limit. No figure changed by it | from the records there were by then |
+| A look that ended a long pause during a beat was written down without the pause, so a process killed just then left a window called whole | the gap is always written with the look |
+| A relation the source had dropped was used for up to a minute more and could hide a signal from a shadow run | the relations are read with every market |
+| A store that could be read but not written counted as there, and markets were given up | asked by writing |
+| A stall before the first read of a connection was taken for an empty queue, only with proofs on | counted from before the first subscription |
+| A connection of another size, or one that kept bytes free, would have counted as one of 2,000,000 bytes. None has run so far | told apart by its credits and its outcome |
+| A signal proven stored in time stood in one table as in time and in the next as "the end lies within the span", because that one judges the entry after it | the texts speak of the entry |
+| The page called only the signals since the start of the service "received live" and did not say so | it says so, with the number before it |
+| The page called a trigger missing at both moments independent of later evidence, and a row written during the run can be the reason | said without the conclusion |
+| Tests were said to check every figure of the page, and 20 of 28 swaps passed them | one test writes down for every figure the field it comes from; all 28 fail now |
+
 **Known and left as it is.** These faults are in the capture that runs today and were there before
 this work. Changing it needs an approval of its own:
 
@@ -757,6 +776,9 @@ this work. Changing it needs an approval of its own:
   not settled. Its credits stay counted, so no limit is exceeded.
 - A watch that ends before its subscription is confirmed is never unsubscribed. Its messages are
   paid for until the connection ends.
+- A program that logs the bare word "success", or "failed: " and a text, is read as the end of an
+  invocation. The trade of that message is lost, and the watch is recorded without a gap. How often
+  this happens is not known.
 - A recorded watch ends at the last frame, without the 3 s a trade may still be on its way.
 
 ## Tests for the mandatory cases

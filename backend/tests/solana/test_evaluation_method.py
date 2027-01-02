@@ -18,6 +18,7 @@ from src.solana.efficiency import (
     baseline,
     cli,
     cohorts,
+    detect,
     feasible,
     holdout,
     load,
@@ -39,7 +40,7 @@ from src.solana.signals import rules, storing, timing
 from src.solana.signals.timing import Available, Basis
 from src.solana.wallets import dayplan
 from src.solana.wallets.watchpolicy import WatchPolicy
-from tests.solana.signal_support import FILLER, consensus_market, subject
+from tests.solana.signal_support import FILLER, consensus_market, subject, winners
 from tests.solana.test_causal_time import at, signal
 from tests.solana.test_market_intelligence import OTHER, TOKEN
 from tests.solana.test_strategy_research import wallet
@@ -437,6 +438,57 @@ def test_a_position_learned_of_later_is_named_as_later_evidence() -> None:
     assert (told(2.4), told(3_000)) == ("CONFIRMED", "CONFIRMED")
     assert told(None) == "NO_PROOF"
     assert told(3_000, 2_000) is None  # the run had no such row
+
+
+@pytest.mark.parametrize(
+    ("written", "kind", "there"),
+    [(-5, "IN_TIME", True), (-0.5, "POSSIBLE", False), (1.4, "CONFIRMED", False),
+     (3.4, "CONFIRMED", False)],
+)  # fmt: skip
+def test_what_was_not_provably_there_is_left_out_when_judged_again(
+    written: float, kind: str, there: bool
+) -> None:
+    """Also a record written with the trade itself, in one batch and with one stamp."""
+    rows, prior = (
+        [{**r, "known_at": r["event_time"]} for r in found]
+        for found in (consensus_market(), winners(1, 2, 3, 4))
+    )
+    mint = str(rows[0]["mint"])
+    wallets: dict[str, list[dict[str, Any]]] = {}
+    for r in [*rows, *prior]:
+        wallets.setdefault(str(r["wallet"]), []).append(r)
+    base = SimpleNamespace(trades={mint: rows}, wallets=wallets, security={}, markets={})
+    batch: Any = SimpleNamespace(base=base, pools={}, watches={}, intervals={}, states={})
+    whole = replay.Recording(batch, {}, (), {}, {}, {mint: [rows[-1]["known_at"]]})
+    last = rows[-1]["known_at"] + timedelta(days=9)
+    first = next(
+        c for c in detect.examine(mint, replay.View(whole, mint).at(None), lambda _: False, last)
+        if c.strategy == "A"
+    )  # fmt: skip
+    got = first.available_at
+    stamps = {
+        (str(r["signature"]), int(r["event_index"])): r["known_at"]
+        + timedelta(seconds=1.4 if r["known_at"] == got else 0)
+        for r in rows
+    } | {
+        (str(r["signature"]), int(r["event_index"])): got + timedelta(seconds=written)
+        for r in prior
+    }
+    begun = got + timedelta(seconds=600)
+    s = running(
+        first.key, mint=mint, strategy="A", signal_at=first.signal_at, decided_at=got,
+        persisted_at=begun, imported_at=got + timedelta(seconds=1.4),
+        wallets=tuple(w.address for w in first.wallets),
+    )  # fmt: skip
+    (one,) = lookahead.examine((replace(whole, imported=stamps), [s]))
+    assert one.sources["history"][0] == kind
+    assert one.stated is not None and one.judged is not None
+    assert (one.stated.there, one.judged.there) == (there, True)
+
+
+def test_the_register_names_the_range_that_was_tried() -> None:
+    (row,) = [r for r in register.table({})["rows"] if r["number"] == "S13"]
+    assert row["subject_now_in"].endswith(f"{min(sensitivity.LAGS)} bis {max(sensitivity.LAGS)} s")
 
 
 def test_todays_plan_written_down_is_todays_plan() -> None:

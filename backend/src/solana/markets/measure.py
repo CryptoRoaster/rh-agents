@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Final
 
-from sqlalchemy import select
+from sqlalchemy import and_, case, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.solana.markets import simulate
@@ -19,6 +19,7 @@ from src.solana.wallets.research.history import utc
 STREAM: Final = "stream:helius-logs:"
 KEY: Final = "simulation"
 LONGEST: Final = timedelta(days=1)  # how long before an extension its connection may have begun
+FEED: Final = "PUMPPORTAL_NEW_TOKEN"  # as in `register`: a message that a token is new
 GRACE: Final = timedelta(seconds=5)  # the last trades are stored just after the end
 
 
@@ -34,6 +35,19 @@ async def measured(
     watched = [] if until is None else [mw.c.recorded_at <= until]
     traded = [] if until is None else [t.trades.c.imported_at <= until]
     followed = [] if until is None else [sw.c.recorded_at <= until]
+    created: Any = m.markets.c.token_created_at
+    known: Any = mw.join(m.markets, m.markets.c.mint == mw.c.mint)
+    if until is not None:
+        # The register fills this in later and keeps no moment for it: so as it does, a proven
+        # start before the feed's word, but each from its own record, if that was there.
+        dm, wl = t.discovery_markets, t.launches
+        known = mw.outerjoin(
+            dm, and_(dm.c.mint == mw.c.mint, dm.c.source == FEED, dm.c.first_seen_at <= until)
+        ).outerjoin(
+            wl,
+            and_(wl.c.mint == mw.c.mint, wl.c.first_known_at <= until, wl.c.updated_at <= until),
+        )
+        created = case((wl.c.launched_at.is_not(None), wl.c.launched_at), else_=dm.c.first_seen_at)
     rows = (
         await session.execute(
             select(
@@ -43,9 +57,9 @@ async def measured(
                 mw.c.end_reason,
                 mw.c.messages,
                 mw.c.trades,
-                m.markets.c.token_created_at,
+                created.label("token_created_at"),
             )
-            .join(m.markets, m.markets.c.mint == mw.c.mint)
+            .select_from(known)
             .where(mw.c.source_key.like(f"{STREAM}%"), *watched)
             .order_by(mw.c.watch_key)  # what is drawn from them must not hang on their place
         )
@@ -151,9 +165,14 @@ async def connections(
 
 
 def full_bytes(connection: Mapping[str, Any]) -> bool:
-    """It used up the bytes every connection is given. An extended one used more, and how
-    many more nobody recorded with it."""
-    return connection["outcome"] == "SESSION_BYTES" and not connection.get("extensions")
+    """It used up `dc.SESSION_BYTES`. An extended one used more, and how many more nobody
+    recorded with it; one of another size reserved other credits; one that kept some free
+    says so in its outcome."""
+    return (
+        connection["outcome"] == "SESSION_BYTES"
+        and not connection.get("extensions")
+        and connection["reserved"] == simulate.SESSION_CREDITS
+    )
 
 
 def actual(items: Sequence[dict[str, Any]], market_seconds: float) -> dict[str, Any]:

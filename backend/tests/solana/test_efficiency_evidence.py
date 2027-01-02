@@ -627,7 +627,7 @@ def test_a_whole_report_is_passed_on_with_the_class_of_each_part(tmp_path: Path)
     part = {"strategies": {"A": {"signals": 2, "lengths": lengths}}}
     step = {"p50": 1.0, "unknown_share": 0.0, "p95": 2.0}
     row = {"strategy": "A", "class": "LIVE", "signals": 2, "within": {}, "steps": {"T0-T6": step}}
-    stages = {"names": {}, "unknown": [], "rows": [row]}
+    stages = {"names": {}, "unknown": [], "rows": [row], "before_the_service": 5}
     day = dict.fromkeys(
         ("from", "until", "pauses", "limits", "markets", "parallel", "candidates", "per_credit")
     )
@@ -641,7 +641,7 @@ def test_a_whole_report_is_passed_on_with_the_class_of_each_part(tmp_path: Path)
             "fast_with_running_proofs": {"state": "SIMULATED", **part},
         },
         "stages": {"state": "MEASURED", **stages},
-        "detection": {"stages": {"state": "SIMULATED", **stages}},
+        "detection": {"stages": {"state": "SIMULATED", **stages, "before_the_service": 6}},
         "timing": {"reasons": {}, "reach": [], "operated_signals": {"all": 3, "compared": 2}},
         "security": {"operated": {}, "orders": {"rows": []}},
         "dollar_reference": {"state": "NOT_DERIVABLE"},
@@ -655,6 +655,7 @@ def test_a_whole_report_is_passed_on_with_the_class_of_each_part(tmp_path: Path)
         "MEASURED", "REPLAYED", "SIMULATED"]  # fmt: skip
     assert (found["stages"]["operated"]["state"], found["stages"]["fast"]["state"]) == (
         "MEASURED", "SIMULATED")  # fmt: skip
+    assert [found["stages"][k]["before_the_service"] for k in ("operated", "fast")] == [5, 6]
     assert found["day"]["credits"] == 1968 and found["day"]["state"] == "MEASURED"
     assert "7" not in found["windows"]["fast"]["strategies"]["A"]["lengths"]
     assert "must not leave" not in json.dumps(found)  # only the named parts

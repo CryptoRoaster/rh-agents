@@ -1364,6 +1364,8 @@ class TradeWatcher:
             if self.extend_bytes:  # asked for before the reserved bytes are used up
                 byte_limit = min(byte_limit, self.session_bytes - EXTEND_MARGIN_BYTES)
             self.byte_limit = byte_limit
+            if self.proofs is not None:  # nothing is subscribed yet, so nothing can wait
+                self._drained = (self.clock(), self.monotonic())
             await self._start_watches(connection, self.clock())
             while not self.stop.is_set():
                 asked = 0.0 if self.proofs is None else self.monotonic()
@@ -1454,9 +1456,12 @@ class TradeWatcher:
                     await connection.close()
                 if frame_limit:  # a refused message was never handed on, and did arrive
                     received = max(received, _taken(connection))
+            told = outcome
+            if outcome == "SESSION_BYTES" and not further and self.byte_limit < self.session_bytes:
+                told = "SESSION_BYTES:KEPT"  # some were kept free: it did not use them all
             try:
                 await self.ledger.settle_session(
-                    reservation, received_bytes=received, outcome=outcome, messages=self.messages
+                    reservation, received_bytes=received, outcome=told, messages=self.messages
                 )
             finally:
                 # Each on its own: a fault with one, or being cancelled in it, leaves no

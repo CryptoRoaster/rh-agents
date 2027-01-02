@@ -664,6 +664,18 @@ describe("Signaldetail", () => {
     );
   });
 
+  it("nennt den längsten Abschnitt beim Namen und mit seiner Dauer", async () => {
+    const timing = {
+      ...(DATA.detail as { timing: object }).timing,
+      slowest: { text: "Empfang bis Import", seconds: 42 },
+    };
+    answers.detail = { ...DATA.detail, timing };
+    open();
+    const row = (await screen.findByText("Längster belegter Abschnitt"))
+      .parentElement!;
+    expect(row.textContent).toMatch(/Empfang bis Import: 42\s*s/);
+  });
+
   it("nennt eine nur geschätzte Reihenfolge nicht belegt", async () => {
     const timing = {
       ...(DATA.detail as { timing: object }).timing,
