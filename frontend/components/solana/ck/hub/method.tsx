@@ -95,7 +95,7 @@ function Holdout({ data }: { data: MethodReport["holdout"] }) {
         ? " Die Regel müsste dafür selbst aufzeichnen: aus der Aufzeichnung des Betriebs lässt sie sich nicht beurteilen."
         : ""}
       {change !== null && change < -0.1
-        ? ` Schon auf den bekannten Daten verfehlt sie ein Kriterium: ${Math.round(-change * 100)} % weniger auswertbare Trades je Credit als der Betrieb, erlaubt sind 10 %.`
+        ? ` Schon auf den bekannten Daten verfehlt sie in der Simulation ein Kriterium: ${Math.round(-change * 100)} % weniger auswertbare Trades je Credit als die simulierte heutige Regel, erlaubt sind 10 %.`
         : ""}
     </p>
   );

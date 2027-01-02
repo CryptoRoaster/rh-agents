@@ -35,7 +35,7 @@ from src.solana.efficiency import (
 )
 from src.solana.efficiency.knowledge import Checks
 from src.solana.efficiency.scenarios import APPROVED_REQUESTS, Raised, Setup, Trace
-from src.solana.signals import storing, timing
+from src.solana.signals import rules, storing, timing
 from src.solana.signals.timing import Available, Basis
 from src.solana.wallets.watchpolicy import WatchPolicy
 from tests.solana.signal_support import FILLER, consensus_market, subject
@@ -757,6 +757,28 @@ def test_a_verdict_that_lacks_only_an_unreplayed_source_is_not_compared() -> Non
     assert told["without_effect_on_the_verdict"] == 0  # nor is it called harmless
 
 
+def test_an_assumed_end_leaves_no_proven_rest() -> None:
+    def told(basis: Basis, by: int) -> dict[str, Any]:
+        s = signal(imported_at=at(21), persisted_at=at(24),
+                   stored_by=Available(at(by), basis, "r", at(24)))  # fmt: skip
+        return timing.timeline(
+            study.case_of(s), received_at=at(21), detected_at=at(23), delay=30, safety="PASS"
+        )
+
+    sure, guess = told(Basis.BOUNDED, 25), told(Basis.ESTIMATED, 25)
+    assert sure["left_when_stored"] > 0 and sure["earliest_entry_at"] == at(55)
+    assert sure["slowest"]["text"] == timing.STAGES["RECEIPT"]
+    for name in ("left_when_stored", "earliest_entry_at", "slowest"):
+        assert guess[name] is None
+    # That it came too late is certain by its stamp alone.
+    s = signal(imported_at=at(1), persisted_at=at(90_000),
+               stored_by=Available(at(90_001), Basis.ESTIMATED, "r", at(90_000)))  # fmt: skip
+    late = timing.timeline(
+        study.case_of(s), received_at=at(1), detected_at=at(89_999), delay=30, safety="PASS"
+    )
+    assert late["left_when_stored"] < 0
+
+
 def test_a_wide_bound_is_no_duration() -> None:
     wide = Available(at(5_000), Basis.BOUNDED, "r", at(4))
     s = signal(imported_at=at(1), persisted_at=at(4), stored_by=wide)
@@ -825,11 +847,24 @@ def test_the_document_says_what_its_data_says() -> None:
         if key not in own:
             continue  # a variant; its row is in the table of the scenarios
         row = own[key]
+        span = [str(int(row[k]["mean"] + 0.5)) for k in ("decided", "decided_possible")]
         assert cells[1:6] == [
             f"{row['credits']['mean']:,.0f}", str(row["most_requests"]),
             f"{100 * row['time_share']['mean']:.0f} %", f"{row['usable_trades']['mean']:,.0f}",
-            f"{row['decided']['mean']:.0f}",
+            " to ".join(dict.fromkeys(span)),
         ], key  # fmt: skip
+    steps = data["detection"]
+    assert (
+        f"one market takes {steps['compute_ms_mean']} ms on average and "
+        f"{steps['compute_ms_max']} ms at most"
+    ) in text
+    # From the sums themselves: a rounded mean is not rounded again.
+    later_known = _table(text, "| | Cases | Running | Fast |")
+    for row in data["cohorts"]["returns"]:
+        cells, own_ = later_known[row["strategy"]], row["priced_in_hindsight"]
+        for side, cell in zip(("running", "fast"), cells[1:], strict=True):
+            mean_ = own_[side]["net_lamports"] / own_[side]["positions"] / rules.PRIMARY["size"]
+            assert cell.removeprefix("+") == f"{100 * mean_:.1f} %", (row["strategy"], side)
     groups = _table(text, "| | Group | Signals |")
     assert {k: v[1] for k, v in groups.items()} == {
         k: f"{g['signals']:,}" for k, g in data["cohorts"]["groups"].items()

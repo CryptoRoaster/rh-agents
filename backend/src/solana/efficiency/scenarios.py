@@ -258,8 +258,9 @@ def _held(trace: Trace, policy: watchpolicy.WatchPolicy | None, until: float) ->
     if policy.hold_seconds and shown >= policy.hold_trades:
         longer = max(longer, float(policy.hold_seconds))
     for length in watchpolicy.WINDOWS:
-        if shown and 0 < length - longer <= policy.near_seconds:
-            longer = float(length)
+        near = length - policy.near_seconds <= longer < length + watchpolicy.PROVEN_AFTER
+        if shown and policy.near_seconds and near:
+            longer = float(length + watchpolicy.PROVEN_AFTER)
             break
     if trace.messages:
         longer = min(longer, dc.STORM_MESSAGES * trace.seconds / trace.messages)

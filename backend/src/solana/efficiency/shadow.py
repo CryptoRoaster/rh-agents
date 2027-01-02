@@ -264,13 +264,16 @@ class Tracker:
 
 def read_only(source: Sessions, seconds: float = READ_LIMIT_SECONDS) -> Sessions:
     """Its transactions can write nothing and no statement lasts for ever, whatever the
-    engine that was handed in allows."""
+    engine that was handed in allows. One that cannot be held to it is not read at all."""
 
     @asynccontextmanager
     async def opened() -> AsyncIterator[AsyncSession]:
         async with source() as session:
             if session.get_bind().dialect.name == "postgresql":
                 await session.execute(text("SET TRANSACTION READ ONLY"))
+                # Without a transaction, as in autocommit, that sets nothing and says nothing.
+                if await session.scalar(text("SHOW transaction_read_only")) != "on":
+                    raise ShadowRefused("NOT_READ_ONLY")
                 await session.execute(
                     text(f"SET LOCAL statement_timeout = '{int(1_000 * seconds)}ms'")
                 )
@@ -383,13 +386,22 @@ class Sink:
                     .values(confirmed_at=now)
                 )
 
-    async def update(self, detection: detect.Detection) -> None:
+    async def update(self, detection: detect.Detection) -> bool:
         began, now = time.monotonic(), self.clock()
         async with self.store.begin() as session:
             await _hold(session, self.run_id, now)
-            await self._append(session, detection, now)
+            taken = await self._append(session, detection, now)
         self.stores.add(time.monotonic() - began)
         await self._confirmed([detection.key])
+        return taken
+
+    async def away(self) -> bool:
+        try:
+            async with self.store() as session:
+                await session.scalar(select(q.lease.c.run_id))
+        except Exception:  # noqa: BLE001 - whatever it is, nothing can be stored
+            return True
+        return False
 
     async def end_overdue(self, held: Sequence[str]) -> int:
         """Ends what was left open and is over by now, from what is stored: its trigger may
@@ -429,20 +441,28 @@ class Sink:
 
     async def _append(
         self, session: AsyncSession, detection: detect.Detection, now: datetime
-    ) -> None:
+    ) -> bool:
         """What is stored stays, in its order. After a restart the same signal is judged
-        anew: only a decision that says something else than the last one is a further one."""
+        anew: only a decision that says something else than the last one is a further one.
+        False: what is stored takes no further one."""
         d = q.decisions.c
         rows = (
             await session.execute(
-                select(d.seq, d.state, d.reason).where(d.key == detection.key).order_by(d.seq)
+                select(d.seq, d.state, d.reason, d.confirmed_at)
+                .where(d.key == detection.key)
+                .order_by(d.seq)
             )
         ).all()
         own = [(str(x.state), x.reason) for x in detection.decisions]
         old = [(str(x.state), x.reason) for x in rows]
         fresh: Sequence[SignalDecision] = ()
         if old and old[-1][0] == str(State.EXPIRED):
-            return  # over is over: it is ended once, whoever noticed
+            return False  # over is over: it is ended once, whoever noticed
+        ends = bool(own) and own[-1][0] == str(State.EXPIRED)
+        if ends and old and old[-1][0] == str(State.PAPER_SIGNAL):
+            seen = rows[-1].confirmed_at
+            if seen is not None and utc(seen) <= utc(detection.valid_until):
+                return False  # it was there in time: who asks later does not end it
         if own[: len(old)] == old:
             fresh = detection.decisions[len(old) :]
         elif own and own[-1] != old[-1]:
@@ -461,6 +481,7 @@ class Sink:
             .where(q.signals.c.key == detection.key)
             .values(state=str(detection.state))
         )
+        return True
 
     async def known(self) -> Sequence[str]:
         """Those that are over. An open one is found again with its market and goes on."""
@@ -824,7 +845,7 @@ class Run:
         # Until one of the ends below is reached, it is none of them.
         state: str
         reason: str | None
-        state, reason, missed, good = "FAILED", "INTERRUPTED", 0, time.monotonic()
+        state, reason, good = "FAILED", "INTERRUPTED", time.monotonic()
         try:
             while self.clock() < end:
                 if stop.is_set():
@@ -835,15 +856,13 @@ class Run:
                     break
                 try:
                     broken = await within(self.beat(), self.beat_limit)
-                    missed, good = 0, time.monotonic()
+                    good = time.monotonic()
                 except LeaseLost:
                     state, reason = "FAILED", "LEASE_LOST"
                     break
                 except Exception as error:  # noqa: BLE001 - its events stay; tried again
-                    missed += 1
                     detector.counts[f"beat_failed:{type(error).__name__}"] += 1
                     away = time.monotonic() - good > self.guards.waiting_seconds
-                    away = away or missed >= self.guards.faults
                     broken = "GUARD:STORE_AWAY" if away else self.guarded()
                 if broken is not None:
                     state, reason = "ENDED_BY_GUARD", broken
@@ -1126,6 +1145,15 @@ async def evaluate(
         # One both sides know is the same signal whatever moment either gives it: the one of
         # the operation moves when an older trade of the market is imported later.
         stored = [x for x in stored if str(x.key) not in dated]
+        # So is one that an earlier run stored: no run stores it again, and this one did not
+        # miss it. What only a later run found, this one did.
+        before = set[str]()
+        async with store() as session:
+            for start in range(0, len(stored), 5_000):
+                part = [str(x.key) for x in stored[start : start + 5_000]]
+                asked = select(g.key).where(g.key.in_(part), g.stored_at < begun)
+                before |= {str(k) for k in (await session.execute(asked)).scalars()}
+        stored = [x for x in stored if str(x.key) not in before]
         # Imported history is no difference, and what came after the last look is open.
         old = {
             str(x.key) for x in stored if utc(x.available_at) - utc(x.signal_at) >= detect.RECENT
@@ -1139,7 +1167,7 @@ async def evaluate(
             "signals": len(keys) + len(own & partners), "in_both": len(own & partners),
             "only_reference": len(keys), "only_shadow": len(own - partners),
             "imported_history": len(old) + len(inside & imported),
-            "after_the_last_look": len(late),
+            "after_the_last_look": len(late), "found_by_an_earlier_run": len(before),
             # Before that the operation may still store what it has found by now.
             "settled": None if now is None else now >= until + SETTLED,
         }  # fmt: skip

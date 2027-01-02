@@ -39,10 +39,12 @@ from src.solana.efficiency import (
 )
 from src.solana.efficiency.knowledge import Checks
 from src.solana.efficiency.observation import Course, Pause, Watched
+from src.solana.hub import efficiency as hub
 from src.solana.signals import runner, sources, timing
 from src.solana.signals.contracts import State
 from src.solana.signals.marketport import Book
 from src.solana.signals.timing import Basis, Case, Class
+from src.solana.signals.views import NotAvailable
 from src.solana.wallets import dayplan, watchpolicy
 from src.solana.wallets import discovery as dc
 from src.solana.wallets import sql as t
@@ -700,10 +702,10 @@ async def test_a_store_that_fails_between_two_writes_leaves_no_late_signal() -> 
             clock.now += timedelta(hours=1)
             return await super().put(detection)
 
-        async def update(self, detection: detect.Detection) -> None:
+        async def update(self, detection: detect.Detection) -> bool:
             if self.broken:
                 raise ConnectionError("away")
-            await super().update(detection)
+            return await super().update(detection)
 
     sink, feed = Breaks(), OneMarket([GOOD])
     run = detect.Detector(feed, sink, clock.now, clock)
@@ -786,10 +788,10 @@ async def test_one_end_that_cannot_be_stored_keeps_no_other_waiting() -> None:
     class Bad(detect.MemorySink):
         bad = ""
 
-        async def update(self, detection: detect.Detection) -> None:
+        async def update(self, detection: detect.Detection) -> bool:
             if detection.key == self.bad:
                 raise ValueError("refused")
-            await super().update(detection)
+            return await super().update(detection)
 
     clock, sink = Clock(END + timedelta(seconds=2)), Bad()
     run = detect.Detector(OneMarket([]), sink, clock.now, clock)
@@ -979,7 +981,12 @@ async def test_a_replay_knows_no_creator_and_no_watch_before_its_row(
     early, whole = view.at(now).subjects[mint], view.at(None).subjects[mint]
     assert early.tape.creator is None and whole.tape.creator == "late"
     assert view._launch(now - timedelta(seconds=5)) is None
-    assert early.launched_at == row.launched_at
+    # Nor its start: the record was changed after the moment, and a start is filled in later.
+    assert early.launched_at != row.launched_at and whole.launched_at == row.launched_at
+    sound = SimpleNamespace(**{**vars(row), "updated_at": now})
+    sound._mapping = {k: v for k, v in vars(sound).items() if k != "_mapping"}
+    kept = replay.launch_at(sound, now)
+    assert (kept.launched_at, kept.creator_address) == (row.launched_at, "late")
     assert len(view.at(now).subjects[mint].evidence.watches) == 1
     view.stamps = [x - timedelta(seconds=1) for x in view.stamps]  # the trades came earlier
     assert not view.at(now - timedelta(seconds=0.5)).subjects[mint].evidence.watches
@@ -1114,7 +1121,10 @@ async def test_the_hub_shows_the_measured_and_names_the_missing_simulation(
     assert pair.writes == []
 
 
-async def test_an_empty_recording_is_a_report_that_says_so(pair: Pair) -> None:  # noqa: F811
+async def test_an_empty_recording_is_a_report_that_says_so(
+    pair: Pair,  # noqa: F811
+    tmp_path: Path,
+) -> None:
     """The hub reads the holdout from every report, also from one that could not simulate."""
     found = await report.everything(
         pair.source, pair.store, None, now=holdout.SEEN_UNTIL, hours=24, days=2, workers=1,
@@ -1123,6 +1133,15 @@ async def test_an_empty_recording_is_a_report_that_says_so(pair: Pair) -> None: 
     assert found["simulation"]["state"] == "NOT_COMPUTABLE"
     assert found["holdout"]["state"] == "NOT_RUN" and found["states"]
     assert found["at"].startswith("2026-12-30T08:22:56")
+    place = tmp_path / "report.json"
+    place.write_text(json.dumps(found, default=str))
+    environ = {hub.REPORT_ENV: str(place)}
+    assert hub._method(environ)["holdout"]["explored"] is None
+    for read, reason in (
+        (hub._read, "SIMULATION_NOT_COMPUTABLE"), (hub._evidence, "REPORT_WITHOUT_RECORDING"),
+    ):  # fmt: skip
+        with pytest.raises(NotAvailable, match=reason):
+            read(environ)
 
 
 async def test_only_the_report_goes_through_every_registered_market(

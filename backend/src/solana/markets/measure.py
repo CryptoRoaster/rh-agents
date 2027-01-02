@@ -47,6 +47,7 @@ async def measured(
             )
             .join(m.markets, m.markets.c.mint == mw.c.mint)
             .where(mw.c.source_key.like(f"{STREAM}%"), *watched)
+            .order_by(mw.c.watch_key)  # what is drawn from them must not hang on their place
         )
     ).all()
     # A wallet is new in the watch in which it was first known at all.

@@ -461,6 +461,12 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
                 </td>
                 <td data-label="Rechtzeitig entschieden" className="ck-num">
                   {num(Math.round(row.decided.mean))}
+                  {Math.round(row.decided_possible.mean) >
+                  Math.round(row.decided.mean) ? (
+                    <small>
+                      {`höchstens ${num(Math.round(row.decided_possible.mean))}`}
+                    </small>
+                  ) : null}
                   <small>
                     {row.credits_per_decided === null
                       ? "Credits je Fall nicht bestimmbar"

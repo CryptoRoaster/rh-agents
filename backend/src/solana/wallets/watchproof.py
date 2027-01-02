@@ -52,6 +52,7 @@ EVERY: Final = timedelta(seconds=15)  # without a new trade, at most this often
 # From the block to the receipt: at most 1.8 s in all 269 live signals of the recording.
 ARRIVAL: Final = timedelta(seconds=3)
 COMMIT: Final = timedelta(seconds=1)  # until another process can read a row; see `note`
+DOUBT_SECONDS: Final = 600  # after this a write reported as failed is taken for that
 
 metadata = MetaData(schema=t.SCHEMA)
 watch_proofs = Table(
@@ -157,6 +158,10 @@ class Recorder(Protocol):
         self, table: Table, keys: Sequence[Mapping[str, Any]], stamp: datetime, readable: datetime
     ) -> None: ...
 
+    def doubt(
+        self, table: Table, key: Mapping[str, Any], stamp: datetime, spent: float
+    ) -> None: ...
+
 
 class ProofStore:
     """Writes running proofs. A watch gets a new one only after new frames: with a trade
@@ -164,8 +169,9 @@ class ProofStore:
 
     A row is stamped before its commit, and a reader adds `COMMIT`. One whose commit took
     longer gets the later stamp afterwards: until then it says more than a reader could have
-    had. If that fails it is owed, and nothing new is proven before it is made good. A
-    process that dies in between leaves it so."""
+    had. If that fails it is owed, and nothing new is proven before it is made good. So is one
+    whose write was reported as failed: it may stand all the same, and is then stamped with the
+    moment it was seen. A process that dies in between leaves it so."""
 
     def __init__(
         self, sessions: async_sessionmaker[AsyncSession], every: timedelta = EVERY,
@@ -176,6 +182,8 @@ class ProofStore:
         self._last: dict[str, tuple[datetime, datetime, int]] = {}
         # Rows that could be read later than their stamp says: the table, their keys, both.
         self._owed: list[tuple[Table, Mapping[str, Any], datetime, datetime]] = []
+        # Rows nobody knows of whether they stand: their stamp, and the tick it was taken at.
+        self._doubted: list[tuple[Table, Mapping[str, Any], datetime, float]] = []
 
     async def note(
         self, watches: Sequence[Watching], *, source_key: str, last_frame_at: datetime | None,
@@ -208,19 +216,23 @@ class ProofStore:
                     },
                 )
             )  # fmt: skip
+        names = ("watch_key", "confirmed_until")
         if rows:
-            async with self.sessions.begin() as session:
-                for _, row in rows:
-                    await insert_ignore(
-                        session, watch_proofs, row, ["watch_key", "confirmed_until"]
-                    )
+            try:
+                async with self.sessions.begin() as session:
+                    for _, row in rows:
+                        await insert_ignore(session, watch_proofs, row, list(names))
+            except BaseException:
+                self._doubted += [
+                    (watch_proofs, {k: row[k] for k in names}, now, began) for _, row in rows
+                ]
+                raise
         took = timedelta(seconds=self.tick() - began)
         # Only after the commit: a write that failed is tried again with the next frame.
         self._last = kept | {
             key: (row["confirmed_until"], now, int(row["trades"])) for key, row in rows
         }
         if took > COMMIT:
-            names = ("watch_key", "confirmed_until")
             await self.late(
                 watch_proofs, [{k: row[k] for k in names} for _, row in rows], now, now + took
             )
@@ -233,11 +245,25 @@ class ProofStore:
         self._owed += [(table, key, stamp, readable) for key in keys]
         await self._pay()
 
+    def doubt(self, table: Table, key: Mapping[str, Any], stamp: datetime, spent: float) -> None:
+        """Writing this row was reported as failed, `spent` seconds after its stamp."""
+        self._doubted.append((table, key, stamp, self.tick() - spent))
+
     async def _pay(self) -> None:
-        if not self._owed:
+        if not self._owed and not self._doubted:
             return
         async with self.sessions.begin() as session:
-            for table, key, stamp, readable in self._owed:
+            seen, open_ = [], []
+            for table, key, stamp, taken in self._doubted:
+                there = select(table.c.recorded_at).where(
+                    *(table.c[name] == value for name, value in key.items())
+                )
+                spent = self.tick() - taken
+                if (await session.execute(there)).first() is not None:
+                    seen.append((table, key, stamp, stamp + timedelta(seconds=spent)))
+                elif spent < DOUBT_SECONDS:  # its commit may still be under way
+                    open_.append((table, key, stamp, taken))
+            for table, key, stamp, readable in [*self._owed, *seen]:
                 await session.execute(
                     update(table)
                     .where(
@@ -247,6 +273,7 @@ class ProofStore:
                     .values(recorded_at=readable)
                 )
         self._owed.clear()
+        self._doubted = open_
 
 
 def _utc(value: datetime) -> datetime:

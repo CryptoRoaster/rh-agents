@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import insert, select, update
+from sqlalchemy import delete, insert, select, update
 
 from src.solana.api import create_app
 from src.solana.markets import persistence as market_schema
@@ -571,6 +571,56 @@ async def test_the_wallet_profiles_of_today_stand_apart_from_the_decision(pair):
     assert "profiles" not in found["candidate"] and "profiles" not in (found["decision"] or {})
 
 
+def _priced(found: Any) -> str:
+    """The entry of the result on the same page: both name one moment."""
+    base = datetime.fromisoformat(found["outcome"]["base_at"])
+    return (base + timedelta(seconds=rules.PRIMARY["delay"])).isoformat()
+
+
+async def test_the_modelled_entry_is_the_one_the_evaluation_prices(pair: Pair) -> None:  # noqa: F811
+    await fill(pair)
+    await go(pair)
+    async with pair.store() as session:
+        row = (await session.execute(select(s.signals))).first()
+    assert row is not None
+    # Received two days after the event, it is a reconstruction and counts from the block.
+    late, base = utc(row.signal_at) + timedelta(days=2), utc(row.signal_at)
+    async with pair.store.begin() as session:
+        await session.execute(
+            update(s.signals).where(s.signals.c.key == row.key).values(available_at=late)
+        )
+        await session.execute(
+            update(s.outcomes).where(s.outcomes.c.key == row.key).values(base_at=base)
+        )
+    found = await views.Views(pair.store).detail(row.key)
+    assert found is not None
+    assert found["timing"]["modelled_entry_at"] == _priced(found) < late.isoformat()
+    async with pair.store.begin() as session:
+        await session.execute(delete(s.outcomes).where(s.outcomes.c.key == row.key))
+    found = await views.Views(pair.store).detail(row.key)
+    assert found is not None and found["timing"]["modelled_entry_at"] is None
+
+
+async def test_an_assumed_storing_proves_no_entry(pair: Pair) -> None:  # noqa: F811
+    await fill(pair)
+    await go(pair)
+    async with pair.store.begin() as session:
+        run = dict((await session.execute(select(s.runs))).one()._mapping)
+        await session.execute(update(s.runs).values(finished_at=None))
+        # How long a run takes is only known from the one before: an assumption for this one.
+        before = utc(run["started_at"]) - timedelta(minutes=5)
+        await session.execute(
+            insert(s.runs).values(
+                **{k: v for k, v in run.items() if k not in ("id", "started_at", "finished_at")},
+                started_at=before, finished_at=before + timedelta(seconds=20),
+            )
+        )  # fmt: skip
+        key = (await session.execute(select(s.signals.c.key))).scalars().first()
+    told = (await views.Views(pair.store).detail(str(key)))["timing"]  # type: ignore[index]
+    assert told["stored_basis"] == "ESTIMATED"
+    assert told["earliest_entry_at"] is None and told["slowest"] is None
+
+
 async def test_a_signal_shows_its_way_and_whether_an_entry_was_possible(pair: Pair) -> None:  # noqa: F811
     await fill(pair)
     await go(pair)
@@ -586,6 +636,7 @@ async def test_a_signal_shows_its_way_and_whether_an_entry_was_possible(pair: Pa
         assert told["visible_at"] is None  # nobody records it: never guessed
         assert told["reachable"] in ("NO", "UNKNOWN")  # the price is not looked up here
         assert told["earliest_entry_at"] > told["stored_at"] >= told["received_at"]
+        assert told["modelled_entry_at"] == _priced(found)
         window = told["proofs"][-1]
         assert window["name"] == "Fenster vor dem Signal"
         proven = found["candidate"]["features"].get("course_proven")

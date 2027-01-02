@@ -30,6 +30,8 @@ const AWAY: Record<string, string> = {
   SIMULATION_NOT_COMPUTABLE:
     "Die Aufzeichnung reicht für eine Simulation nicht aus.",
   SIMULATION_REPORT_UNREADABLE: "Der Simulationsbericht ist nicht lesbar.",
+  REPORT_WITHOUT_RECORDING:
+    "In den 24 Stunden vor dem Bericht wurde nichts beobachtet.",
 };
 export const awayText = (reason: string): string =>
   AWAY[reason] ?? "Die Quelle ist gerade nicht lesbar.";

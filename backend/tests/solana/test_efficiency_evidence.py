@@ -423,7 +423,14 @@ class Slot:
 def test_a_nearly_full_window_is_not_cut_off_and_a_silent_market_is() -> None:
     policy = watchpolicy.WatchPolicy("P", "P", near_seconds=60)
     now = at(0)
-    for age, held in ((239, False), (240, True), (299, True), (300, False), (560, True)):
+    for age, held in (
+        (239, False),
+        (240, True),
+        (299, True),
+        (304, True),
+        (305, False),
+        (560, True),
+    ):
         assert watchpolicy.holds(policy, Slot(age, 3, now), now) is held, age
         assert not watchpolicy.holds(policy, Slot(age, 0, now), now)
     late = Slot(290, 3, now, confirmed_at=now - timedelta(seconds=200))

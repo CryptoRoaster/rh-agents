@@ -36,10 +36,11 @@ Data: [`data/intelligence-efficiency.json`](data/intelligence-efficiency.json) (
   tested, not started.
 - **It does not make signals profitable.** On the 22 cases both sides could have entered in time,
   all of D, the mean after costs is -4.7 % running and -12.1 % fast. A, B and C have no proven one.
-- **More of the day can be watched for the same credits** (80 % instead of 36 %, simulated), but
-  only with up to 95 requests a day, where 49 are approved. **Within the approved requests the same
-  rule watches 44 % of the time for half the credits, with 55 % fewer usable trades than today.**
-  The spans of the two overlap (37 to 48 %, 31 to 42 %). It is no recommendation.
+- **More of the day can be watched for the same credits**, all simulated. Within the approved 49
+  requests S4, where low-yield markets make room, reaches 67 % instead of 36 %, with 8 % fewer
+  usable trades. S13 reaches 80 %, but only with up to 95 requests a day. **Held to the approved
+  requests S13 watches 44 % of the time for half the credits, with 55 % fewer usable trades than
+  today**; its span and that of today overlap (37 to 48 %, 31 to 42 %). None is a recommendation.
 - **The main obstacles are not speed.** Of 1,060 fast signals 954 lack a safety reading, 858 a
   known creator, 852 are refused on their merits. Speed alone makes 1 more fully checkable, 5 with
   those from before the service ran.
@@ -131,14 +132,16 @@ with equal stamps have no provable order; equal counts as not yet there.
 
 `watchproof` writes, for a running watch, the time up to 3 s before its last received frame. A frame
 read after a pause of our own may have waited, with others behind it: then only up to 3 s before the
-moment when the queue was last found empty.
+moment when the queue was last found empty. That moment is the beginning of a wait for a frame, not
+its end: another task may have blocked the process in between.
 Nothing is proven before the subscription is confirmed, by the clock alone, or over a gap. It ends
 for good, also 3 s earlier, at the first thing received that was lost: a trade that could not be
 decoded, a log the node cut off, a message that was no JSON or said nothing usable. What cannot be
 told to belong to one market ends the proofs of all. A host clock that leaps by more than a second
 between two frames ends them too; one that was wrong all along is not noticed. The stamp is taken
 after the trades it speaks of were written. A decision may use it only strictly after stamp plus
-one second, and a row whose commit took longer gets the later stamp. Its table exists only in test
+one second, and a row whose commit took longer gets the later stamp; so does one whose write was
+reported as failed and that stands all the same. Its table exists only in test
 databases: **no migration of an operative store is part of this.**
 
 ## Time model
@@ -199,8 +202,8 @@ is admissible for 1,179, not proven for 4 (D) and without an answer for 2. That 
 recorded; the 169 without proof are not in it. Judged anew at a sound moment, none of the 4
 qualifies. The stored rows stay as they are.
 
-A planted reading from the future is found: the control passes up to a lag of 4 s and turns
-UNKNOWN after it. Under added delays of 0 to 120 s no signal qualifies at any lag.
+A planted reading from the future is found: written 4 s before the decision, the control still passes
+at a lag of 3 s and is UNKNOWN at the next one tried, 5 s. Under added delays of 0 to 120 s no signal qualifies at any lag.
 
 A check whose source is not replayed (the USD value of the liquidity) is never read as a changed
 verdict: such a verdict counts as not comparable. There was none.
@@ -279,12 +282,15 @@ Both sides had one in 22 cases, all of D:
 | A, B, C | 0 | | | |
 | D | 22 | 21 | -4.7 % (-8.5 to -0.8) | -12.1 % (-22.9 to -2.2) |
 
+The spans are 90 % intervals, drawn anew by token. Signals that share a wallet count there as
+independent, which by the rule of G7 they are not: the true spans are wider, by an unknown amount.
+
 Every case with a price on both sides, whether or not the running side was still in time. The 22 above
 are in it, so this is hindsight and no comparison:
 
 | | Cases | Running | Fast |
 | --- | --- | --- | --- |
-| A | 27 | -12.7 % | -7.6 % |
+| A | 27 | -12.7 % | -7.5 % |
 | B | 17 | -20.2 % | -19.1 % |
 | C | 3 | -4.7 % | +1.3 % |
 | D | 23 | -4.8 % | -11.8 % |
@@ -324,24 +330,24 @@ One day at the unchanged 2,000 credits, 40 days each, drawn from the later half 
 The parameters come from the earlier half. **Every figure is exploratory**: the rule that
 chooses S13 was changed after both halves had been seen, so neither half is independent.
 
-| | Rules | Credits | Requests | Time | Usable trades | Decided in time | Complete, certain to at most |
+| | Rules | Credits | Requests | Time | Usable trades | Decided in time, certain to at most | Complete, certain to at most |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | S0 | as it runs | 1,968 | 48 | 36 % | 1,788 | 85 | 0 |
-| S1 | refill after silence | 1,968 | 48 | 37 % | 2,072 | 91 | 0 to 7 |
-| S2 | connections of 1 MB, no extension | 1,995 | **95** | 43 % | 1,949 | 96 | 0 to 8 |
-| S3 | release spread over the day | 1,968 | 48 | 36 % | 1,788 | 85 | 0 to 8 |
+| S1 | refill after silence | 1,968 | 48 | 37 % | 2,072 | 91 to 93 | 0 to 7 |
+| S2 | connections of 1 MB, no extension | 1,995 | **95** | 43 % | 1,949 | 96 to 98 | 0 to 8 |
+| S3 | release spread over the day | 1,968 | 48 | 36 % | 1,788 | 85 to 87 | 0 to 8 |
 | S4 | low-yield markets make room | 1,968 | 48 | 67 % | 1,641 | 113 | 0 to 22 |
-| S5 | two markets | 1,968 | 48 | 28 % | 994 | 36 | 0 to 3 |
-| S6 | safety by urgency | 1,968 | 48 | 36 % | 1,788 | 85 | 0 to 8 |
-| S7 | fast detection | 1,968 | 48 | 36 % | 1,788 | 226 | 3.0 |
-| S9 | S1, S2, S4, S7 | 1,908 | **95** | 80 % | 1,397 | 396 | 0 to 204 |
-| S10 | S9 with a reserve | 1,680 | **86** | 70 % | 1,223 | 350 | 0 to 180 |
-| S12 | S7, proofs, true availability | 1,968 | 48 | 36 % | 1,788 | 226 | 3.0 |
-| S13 | S9, proofs, safety by urgency | 1,908 | **95** | 80 % | 1,397 | 396 | 0 to 204 |
-| **S13@49** | S13 within the approved requests | 1,029 | 49 | **44 %** | 799 | 214 | 0 to 109 |
-| PLAN@49 | the frozen rule of the holdout, as it is | 539 | 49 | 23 % | 384 | 112 | 0 to 55 |
-| goal:TRADES | the earlier rule of choice, 20 days | 1,995 | **95** | 52 % | 2,134 | 362 | 0 to 183 |
-| goal:TRADES@49 | the same within the approved requests, 20 days | 1,029 | 49 | 27 % | 1,083 | 184 | 0 to 95 |
+| S5 | two markets | 1,968 | 48 | 28 % | 994 | 36 to 38 | 0 to 3 |
+| S6 | safety by urgency | 1,968 | 48 | 36 % | 1,788 | 85 to 87 | 0 to 8 |
+| S7 | fast detection | 1,968 | 48 | 36 % | 1,788 | 226 | 2.95 |
+| S9 | S1, S2, S4, S7 | 1,908 | **95** | 80 % | 1,397 | 396 to 425 | 0 to 204 |
+| S10 | S9 with a reserve | 1,680 | **86** | 70 % | 1,223 | 350 to 374 | 0 to 180 |
+| S12 | S7, proofs, true availability | 1,968 | 48 | 36 % | 1,788 | 226 | 2.95 |
+| S13 | S9, proofs, safety by urgency | 1,908 | **95** | 80 % | 1,397 | 396 to 425 | 0 to 204 |
+| **S13@49** | S13 within the approved requests | 1,029 | 49 | **44 %** | 799 | 214 to 230 | 0 to 109 |
+| PLAN@49 | the frozen rule of the holdout, as it is | 539 | 49 | 23 % | 384 | 113 to 121 | 0 to 55 |
+| goal:TRADES | the earlier rule of choice, 20 days | 1,995 | **95** | 52 % | 2,134 | 362 to 432 | 0 to 183 |
+| goal:TRADES@49 | the same within the approved requests, 20 days | 1,029 | 49 | 27 % | 1,083 | 184 to 219 | 0 to 95 |
 
 **Certain to at most.** A procedure that watches other markets, or longer, or reads safety in
 another order, would have known other things at the decision. The recording does not say what.
@@ -396,6 +402,9 @@ with up to 95 requests, 80 % by none. In the mean of the days S4 reaches 60 % to
 | three times the breaks | 32 % | 72 % |
 | longer silence before a market ends | 13 % | 39 % |
 | fewer markets | 46 % | 80 % |
+
+With the longer silence S13 has more usable trades than without it, 2,188 against 1,397, and S0
+fewer, 712 against 1,788.
 
 Each of these changes what would have been seen, so the checks of every row are open, those of S0
 and S7 too. Only without the proofs of the windows they are not: then no procedure has one
@@ -491,7 +500,9 @@ created outside tests.**
   that failed holds the mark; after a stop or a crash the run continues there. Findings are stored
   once, whatever is repeated. A market that cannot be read is tried again ever later and given up
   by name 4 minutes after its first failure, with what it had by its last try; what came since is
-  tried anew. It holds up no other and no later run, and does not end this one.
+  tried anew. It holds up no other and no later run, and does not end this one. A store that is away
+  is no fault of a market that was read: it is kept until the store is back, or ends the run
+  after 5 minutes.
 - **Honest moments.** Seen, judged and confirmed after the commit are three stamps, the last one
   for every decision by itself: a signal is in time by its own storing, not by that of the first
   decision to wait. What was open when a run ended is ended by the next one.
@@ -513,9 +524,11 @@ created outside tests.**
   limit, or a minute spent in such reads, within ten minutes end the run. A poll that took long
   rests as long as it worked. A fault with fewer than three markets is theirs, not the run's.
 - **The source cannot be written**: every transaction is read only and every statement has a limit,
-  whatever the connection that is handed in allows.
+  whatever the connection that is handed in allows. One that cannot be held to it, as in
+  autocommit, is not read.
 - **Evaluation** over 1, 6, 24, 48, 72 hours and 7 days against the operation. A window longer than
-  the run is NOT_RUN. Lost are trades and safety readings the source holds and the run never noted;
+  the run is NOT_RUN. What an earlier run had
+  found is named apart, not missed. Lost are trades and safety readings the source holds and the run never noted;
   what was stamped so shortly before its last look that a row may have been committed after it is
   open, and no later run changes the answer.
 
@@ -534,7 +547,7 @@ trades over 5 markets. The recorded P50 is 5 trades a minute, the P95 66.
 
 Memory 83 to 103 MB. After a kill 0 of 500 events were lost, none was stored twice, caught up in
 1.5 s. One signal with its decision takes 6 to 6.6 KB, one event about 0.5 KB: 46 to 57 MB for
-100,000 trades. On the recorded trades one market takes 24 ms on average and 183 ms at most, on a
+100,000 trades. On the recorded trades one market takes 30.5 ms on average and 213.7 ms at most, on a
 machine that was busy. These
 are no figures of a live run.
 
@@ -673,6 +686,11 @@ The review of the whole state at `1b94094` found these:
 | Twelve swapped or mislabelled figures passed every test | each makes one fail |
 | A busy reader could prove silence past a trade that waited in its queue | see Running watches as evidence |
 | Time spent on putting older stamps right, a clock put back while a watch ends, and a log that breaks off without saying so were not noticed by a proof | they are |
+| A process blocked while it waited could prove silence past a trade that had arrived | the proof counts from the beginning of the wait |
+| A row whose write was reported as failed kept its early stamp when it stood | it gets the moment it was seen |
+| A window held on to for its last minute ended 3 s before it could be proven | held until 5 s after its end, here and in the simulation |
+| The signal page gave reconstructed signals a modelled entry the evaluation never used, and called an entry proven whose storing was only assumed | the entry the evaluation prices; none where nothing is proven |
+| The hub called a simulated comparison one with the operation, and a report without a simulation unreadable | said as simulated; the rest of the report is shown |
 
 **Known and left as it is.** These faults are in the capture that runs today and were there before
 this work. Changing it needs an approval of its own:

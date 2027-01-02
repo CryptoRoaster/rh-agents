@@ -620,6 +620,40 @@ def test_every_figure_of_the_method_is_the_one_it_is_named_after(tmp_path: Path)
         assert row == {k: own[k] for k in row} and "signals" in row and "cases" not in row
 
 
+def test_in_time_here_says_that_no_price_was_looked_for() -> None:
+    assert hub.CLASSES["ON_TIME"] != timing.CLASSES[timing.Class.ON_TIME]
+    assert "belegtem Kurs" not in hub.CLASSES["ON_TIME"]
+
+
+def test_a_report_that_could_not_simulate_keeps_its_method(tmp_path: Path) -> None:
+    whole = json.loads(DATA.read_text())
+    whole["simulation"] = {"state": "NOT_COMPUTABLE", "reason": "BYTE_PRICES_NOT_MEASURED"}
+    del whole["holdout"]["explored"]
+    place = tmp_path / "report.json"
+    place.write_text(json.dumps(whole))
+    shown = hub._method({hub.REPORT_ENV: str(place)})
+    assert shown["holdout"]["explored"] is None and shown["groups"] and shown["obstacles"]
+    assert hub._evidence({hub.REPORT_ENV: str(place)})["day"]["state"]
+
+
+def test_every_figure_of_a_procedure_is_the_one_it_is_named_after(tmp_path: Path) -> None:
+    whole, unique = json.loads(DATA.read_text()), iter(range(10_000, 999_999))
+    told = whole["simulation"]
+    for own in (*told["results"].values(), *told["approved"].values()):
+        for name in hub.SHOWN:
+            if isinstance(own[name], dict) and "mean" in own[name]:
+                own[name] = {k: next(unique) for k in own[name]}
+    whole["baseline"]["24"]["state"] = "PARTIALLY_RECORDED"
+    place = tmp_path / "report.json"
+    place.write_text(json.dumps(whole))
+    for row in hub._read({hub.REPORT_ENV: str(place)})["rows"]:
+        own = told["approved" if row["key"] in hub.SHOWN_APPROVED else "results"][row["key"]]
+        assert {k: row[k] for k in hub.SHOWN} == {k: own[k] for k in hub.SHOWN}
+    assert {"decided", "decided_possible", "checkable", "checkable_possible"} <= set(hub.SHOWN)
+    shown = hub._evidence({hub.REPORT_ENV: str(place)})
+    assert shown["day"]["state"] == "PARTIALLY_RECORDED"
+
+
 async def test_what_was_observed_is_passed_on_under_its_own_name(
     pair: Pair,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,

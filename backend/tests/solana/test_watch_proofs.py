@@ -154,13 +154,17 @@ class Beating(QuietConnection):
 
     def __init__(self, clock: list[float], beats: int) -> None:
         super().__init__(clock)
-        self.beats = beats
+        self.beats, self.passed = beats, 0
 
     async def recv(self) -> str:
         await asyncio.sleep(0)
         if self.inbox:
             return self.inbox.pop(0)
-        self.clock[0] += 30
+        # No wait for a frame is longer than a tick: the reader looks up in between.
+        self.clock[0] += dc.TICK_SECONDS
+        self.passed = (self.passed + 1) % 30
+        if self.passed:
+            raise TimeoutError
         if self.beats:
             self.beats -= 1
             return json.dumps({"jsonrpc": "2.0", "id": 9_999, "result": True})

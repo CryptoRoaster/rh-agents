@@ -684,10 +684,46 @@ describe("Effizienz", () => {
     expect(row("S13")).toContain("Freigabe nötig, erlaubt sind 49");
     expect(row("S13")).toContain("Prüfungen offen");
     expect(row("S13")).toMatch(/höchstens .*, nicht geprüft/);
+    // What is decided in time is a span too, where other things would have been known.
+    expect(row("S13")).toMatch(/396höchstens 425/);
+    expect(row("S7")).not.toMatch(/226höchstens/);
     expect(row("S13@49")).toContain("freigegeben sind 49");
     expect(row("S0")).toContain("innerhalb der bestehenden Grenzen");
     expect(box.textContent).toContain("Explorativ:");
     expect(box.textContent).toContain("Es ist hier nicht vergleichbar");
+  });
+
+  it("vertauscht weder Zahl und Obergrenze noch Betrieb und Simulation", async () => {
+    const { simulation, evidence } = data.efficiency as unknown as {
+      simulation: { rows: Record<string, { mean: number }>[] };
+      evidence: {
+        windows: Record<string, { strategies: Record<string, Json> }>;
+      };
+    };
+    const first = simulation.rows.find((x) => String(x.key) === "S13")!;
+    for (const [name, mean] of [
+      ["decided", 1111],
+      ["decided_possible", 2222],
+      ["checkable", 33.3],
+      ["checkable_possible", 44.4],
+    ] as const)
+      first[name] = { ...first[name], mean };
+    evidence.windows.operated.strategies.A.signals = 5111;
+    evidence.windows.fast.strategies.A.signals = 5222;
+    const box = await open();
+    const table = (await within(box).findByText("Anfragen je Tag")).closest(
+      "table",
+    )!;
+    const row = [...table.querySelectorAll("small")]
+      .find((x) => x.textContent === "S13")!
+      .closest("tr")!.textContent!;
+    expect(row).toMatch(/1\.111höchstens 2\.222/);
+    expect(row).toMatch(/33,3.*höchstens 44,4, nicht geprüft/);
+    const block = (name: RegExp) =>
+      [...box.querySelectorAll("h4")].find((x) => name.test(x.textContent!))!
+        .parentElement!.textContent;
+    expect(block(/^Betrieb/)).toContain("5.111");
+    expect(block(/^Schnelle Erkennung/)).toContain("5.222");
   });
 
   it("sagt, was später bekannte Belege änderten und was im Weg steht", async () => {
@@ -747,7 +783,10 @@ describe("Effizienz", () => {
     expect(model.textContent).toMatch(/Marktstunden je Tag––/);
     expect(box.textContent).toContain("bei 25 davon auch zum Zeitpunkt");
     expect(box.textContent).toContain("Die Regel müsste dafür selbst");
-    expect(box.textContent).toContain("25 % weniger auswertbare Trades");
+    // Both sides come from the model: the running operation was never one of them.
+    expect(box.textContent).toMatch(
+      /in der Simulation ein Kriterium: 25 % weniger auswertbare Trades je Credit als die simulierte heutige Regel/,
+    );
   });
 
   it("verträgt eine ältere Schnittstelle, ohne etwas zu versprechen", async () => {

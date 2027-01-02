@@ -98,10 +98,14 @@ async def observed(
                     dm.first_seen_at, dm.source, t.launches.c.launched_at,
                 )
                 .join(t.discovery_markets, dm.mint == w.mint, isouter=True)
-                # As in the replay: a record that was not there yet tells no launch.
+                # As in the replay: a record that was not there yet, or was changed later,
+                # tells no launch.
                 .join(
                     t.launches,
-                    and_(t.launches.c.mint == w.mint, t.launches.c.first_known_at <= end),
+                    and_(
+                        t.launches.c.mint == w.mint, t.launches.c.first_known_at <= end,
+                        t.launches.c.updated_at <= end,
+                    ),
                     isouter=True,
                 )
                 .where(

@@ -154,7 +154,9 @@ class Filter:
         return out
 
 
-def _timing(signal: Any, first: Any, stored_by: timing.Available) -> dict[str, Any]:
+def _timing(
+    signal: Any, first: Any, stored_by: timing.Available, base_at: datetime | None
+) -> dict[str, Any]:
     """The way of a signal up to its original decision, as it was stored: later ones only
     close it and never replace it. When the rows it used were written lies in other stores;
     here their own stamps count, with the assumed time until they can be read."""
@@ -188,8 +190,10 @@ def _timing(signal: Any, first: Any, stored_by: timing.Available) -> dict[str, A
     )  # fmt: skip
     return {
         **{k: _iso(v) if isinstance(v, datetime) else v for k, v in found.items()},
-        # The entry the evaluation prices: counted from the receipt, not from the decision.
-        "modelled_entry_at": _iso(received + timedelta(seconds=rules.PRIMARY["delay"])),
+        # The entry the evaluation prices, from the moment it counts from itself: the receipt,
+        # the block time of a reconstruction, or the reading that completed a signal.
+        "modelled_entry_at": None if base_at is None
+        else _iso(base_at + timedelta(seconds=rules.PRIMARY["delay"])),
         "proofs": [
             *(
                 []
@@ -512,7 +516,11 @@ class Views:
             }  # fmt: skip
         return {
             "signal": item(row),
-            "timing": None if stored_by is None else _timing(signal, decided[0], stored_by),
+            "timing": None
+            if stored_by is None
+            else _timing(
+                signal, decided[0], stored_by, None if outcome is None else utc(outcome.base_at)
+            ),
             "candidate": document,
             "price_before": before,
             "computed_at": _iso(signal.recorded_at),

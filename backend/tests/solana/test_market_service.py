@@ -329,6 +329,19 @@ async def test_the_measurement_reads_nothing_written_after_its_end(db):
     assert (len(early.draws["all"]), len(whole.draws["all"])) == (1, 2)
 
 
+async def test_what_was_drawn_does_not_hang_on_where_the_rows_lie(db):
+    """A database keeps no order of its own: an update moves a row to another place."""
+    await ms.add(db, t.discovery_markets, ms.discovery_row(TOKEN, seen=NOW - timedelta(days=2)))
+    await runner.run(db, now=NOW)
+    for n in (3, 1, 2):
+        begun = NOW - timedelta(hours=n)
+        row = ms.watch_row(TOKEN, begun, begun + timedelta(minutes=n), n=5)
+        await ms.add(db, t.market_watches, {**row, "watch_key": f"{n:064d}"})
+    async with db() as session:
+        found = await measure.measured(session, [])
+    assert [d.seconds for d in found.draws["all"]] == [60.0, 120.0, 180.0]
+
+
 def test_a_later_price_is_never_used_for_an_earlier_moment():
     early = money.Price(money.USDC_MINT, Decimal(1), NOW, NOW, "a")
     late = money.Price(

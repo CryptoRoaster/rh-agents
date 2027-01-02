@@ -111,6 +111,9 @@ def goes_on(policy: WatchPolicy, watch: Watched, now: datetime, end: str) -> boo
 
 
 WINDOWS: Final = (300, 600, 900)  # seconds; what a full window means to the checks
+# A window is proven only by a frame that comes this much after its end: what
+# `watchproof.ARRIVAL` keeps free, and the distance to the next usual frame.
+PROVEN_AFTER: Final = 5
 
 
 def holds(policy: WatchPolicy, watch: Watched, now: datetime) -> bool:
@@ -121,7 +124,9 @@ def holds(policy: WatchPolicy, watch: Watched, now: datetime) -> bool:
     age = (now - began).total_seconds()
     if policy.hold_seconds and watch.trades >= policy.hold_trades and age < policy.hold_seconds:
         return True
-    return bool(watch.trades) and any(0 < n - age <= policy.near_seconds for n in WINDOWS)
+    return bool(watch.trades and policy.near_seconds) and any(
+        n - policy.near_seconds <= age < n + PROVEN_AFTER for n in WINDOWS
+    )
 
 
 def slots_now(policy: WatchPolicy | None, slots: int, left_share: float) -> int:

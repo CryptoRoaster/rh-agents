@@ -173,6 +173,8 @@ def _evidence(environ: Mapping[str, str]) -> dict[str, Any]:
     whole = _file(environ)
     try:
         day = whole["baseline"]["24"]
+        if day["state"] == "NO_RECORDING":
+            raise NotAvailable("REPORT_WITHOUT_RECORDING")
         windows = whole["windows"]
         return {
             "at": whole["at"],
@@ -301,9 +303,13 @@ def _method(environ: Mapping[str, str]) -> dict[str, Any]:
                 for k, own in whole["slower"].items()
             },
             "holdout": {
-                k: holdout[k]
-                for k in ("state", "reason", "unseen_days", "earliest", "looked_until",
-                          "needs_its_own_recording", "explored")
+                **{
+                    k: holdout[k]
+                    for k in ("state", "reason", "unseen_days", "earliest", "looked_until",
+                              "needs_its_own_recording")
+                },
+                # Only a report that could simulate has explored anything; the rest stands.
+                "explored": holdout.get("explored"),
             },
         }  # fmt: skip
     except (KeyError, TypeError, AttributeError) as error:

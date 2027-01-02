@@ -346,7 +346,9 @@ function TimingCard({
           />
         </Row>
       ))}
-      <Row label={`Modellierter Einstieg (Empfang + ${timing.delay} s)`}>
+      <Row
+        label={`Modellierter Einstieg der Auswertung (${timing.delay} s nach ihrem Beginn)`}
+      >
         {exact(timing.modelled_entry_at)}
       </Row>
       <Row

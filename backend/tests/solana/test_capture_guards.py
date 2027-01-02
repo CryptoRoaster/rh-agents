@@ -7,6 +7,7 @@ SYNTHETIC FIXTURES, no provider. By default all of these parts are off.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from dataclasses import replace
 from datetime import timedelta
@@ -60,9 +61,9 @@ class Losing(Beating):
         self.frame = frame
 
     async def recv(self) -> str:
-        if self.clock[0] == LOST - 30 and not self.inbox:
+        if self.clock[0] == LOST - 1 and not self.inbox:
             await asyncio.sleep(0)
-            self.clock[0] = LOST
+            self.clock[0], self.passed = LOST, 0
             self.beats -= 1
             return self.frame if isinstance(self.frame, str) else json.dumps(self.frame)
         return await super().recv()
@@ -175,7 +176,8 @@ async def test_a_clock_that_is_only_trimmed_goes_on_proving(db) -> None:  # noqa
     await candidate(db, TOKEN)
     clock = [0.0]
     run = watcher(db, FakePort([Beating(clock, 8)]), FakeLedger(allow=1), asyncio.Event())
-    run.monotonic, run.clock = (lambda: clock[0]), (lambda: at(clock[0] * 1.02))
+    run.monotonic = lambda: clock[0]
+    run.clock = lambda: at(clock[0] - (0.6 if clock[0] >= LOST else 0))  # between two looks
     run.proofs = wp.ProofStore(db, tick=lambda: 0.0)
     await run.session()
     assert "CLOCK_LEAPT" not in run.status.errors
@@ -220,6 +222,77 @@ async def test_a_stamp_that_could_not_be_put_right_is_owed(db) -> None:  # noqa:
     assert store._pay == real
     assert await store.note(one, last_frame_at=at(50), now=at(52), **kw) == 1
     assert [utc(r.recorded_at) for r in await rows_of(db)] == [at(29), at(52)]
+
+
+class Lossy:
+    """The first write stands, or does not, and is reported as failed after ten seconds."""
+
+    def __init__(self, real: Any, tick: list[float], stands: bool) -> None:
+        self.real, self.tick, self.stands, self.left = real, tick, stands, 1
+
+    @contextlib.asynccontextmanager
+    async def begin(self) -> Any:
+        broken, self.left = self.left, 0
+        async with self.real.begin() as session:
+            yield session
+            if broken and not self.stands:
+                await session.rollback()
+        if broken:
+            self.tick[0] += 10
+            raise ConnectionError
+
+
+@pytest.mark.parametrize("stands", [True, False])
+async def test_a_write_reported_as_failed_is_no_evidence_before_it_was_seen(
+    db,  # noqa: F811
+    stands: bool,
+) -> None:
+    await prepare(db)
+    tick = [0.0]
+    store = wp.ProofStore(Lossy(db, tick, stands), tick=lambda: tick[0])  # type: ignore[arg-type]
+    one = [watch(confirmed_at=at(0))]
+    kw: dict[str, Any] = {"source_key": "s", "last_frame_at": at(50), "fixture": True}
+    with pytest.raises(ConnectionError):
+        await store.note(one, now=at(51), traded=False, **kw)
+    assert len(await rows_of(db)) == stands
+    tick[0] = 12.0
+    assert await store.note(one, now=at(63), traded=False, **kw) == 1
+    (row,) = await rows_of(db)
+    assert utc(row.recorded_at) == at(63)  # never the stamp nobody could have read it at
+    async with db() as session:
+        assert wp.known(await wp.running(session, [TOKEN]), at(62)) == []
+    assert len(store._doubted) == (not stands)  # its commit may still be under way
+    tick[0] += wp.DOUBT_SECONDS
+    await store.note(one, now=at(700), traded=False, **kw)
+    assert store._doubted == []
+
+
+async def test_a_final_row_reported_as_failed_is_put_right(
+    db,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await prepare(db)
+    await candidate(db, TOKEN)
+    clock = [0.0]
+    run = watcher(db, FakePort([Beating(clock, 4)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic, run.clock = (lambda: clock[0]), (lambda: at(clock[0]))
+    store = run.proofs = wp.ProofStore(db, tick=lambda: clock[0])
+    real, done = dc.record_watch, []
+
+    async def broken(*args: Any, **kw: Any) -> bool:
+        await real(*args, **kw)
+        clock[0] += 20
+        done.append(clock[0])
+        raise ConnectionError
+
+    monkeypatch.setattr(dc, "record_watch", broken)
+    await run.session()
+    assert run.status.errors["WATCH_NOT_RECORDED"] == 1
+    await store._pay()
+    async with db() as session:
+        (final,) = await wp.finals(session, [TOKEN])
+    (end,) = done
+    assert at(end) <= final.recorded_at <= at(clock[0])
 
 
 @pytest.mark.parametrize("slow", ["before", "commit"])
@@ -467,6 +540,53 @@ class Queued(QuietConnection):
             raise TimeoutError
         self.clock[0] = max(self.clock[0], arrives)
         return json.dumps(self.frames.pop(0)[1])
+
+
+class Stalled(Queued):
+    """Another task blocks the loop while this one waits: what arrives lies unread."""
+
+    async def recv(self) -> str:
+        if self.clock[0] == 20 and not self.inbox:
+            await asyncio.sleep(0)
+            self.clock[0] = 26.0
+            return json.dumps(self.frames.pop(0)[1])
+        return await super().recv()
+
+
+async def test_a_wait_in_a_blocked_loop_shows_no_empty_queue(db) -> None:  # noqa: F811
+    """Two frames arrived at second 21; only the first is read before the connection ends."""
+    await prepare(db)
+    await candidate(db, TOKEN)
+    clock = [0.0]
+    large = {"jsonrpc": "2.0", "id": 9_999, "result": "x" * 60_000}
+    frames = [*((float(n), BEAT) for n in range(2, 20, 2)), (21.0, large), (21.0, traded(1))]
+    run = watcher(db, FakePort([Stalled(clock, frames)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic, run.clock = (lambda: clock[0]), (lambda: at(clock[0]))
+    run.proofs, run.session_bytes = wp.ProofStore(db, tick=lambda: clock[0]), 50_000
+    assert await run.session() == "SESSION_BYTES"
+    async with db() as session:
+        found = [*await wp.running(session, [TOKEN]), *await wp.finals(session, [TOKEN])]
+    assert found and max(p.until for p in found) <= at(21) - wp.ARRIVAL
+
+
+@pytest.mark.parametrize(("near", "full"), [(0, False), (60, True)])
+async def test_a_window_held_on_to_is_proven_when_it_ends(db, near: int, full: bool) -> None:  # noqa: F811
+    await prepare(db)
+    await candidate(db, TOKEN)
+    clock = [0.0]
+    frames = [
+        *((float(n), BEAT) for n in range(4, 130, 2)), (130.0, traded(1)),
+        *((float(n), BEAT) for n in range(132, 420, 2)),
+    ]  # fmt: skip
+    run = watcher(db, FakePort([Queued(clock, frames)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic, run.clock = (lambda: clock[0]), (lambda: at(clock[0]))
+    run.proofs, run.request_id = wp.ProofStore(db, tick=lambda: clock[0]), 0
+    run.policy = watchpolicy.WatchPolicy("N", "N", near_seconds=near, spares=())
+    await run.session()
+    async with db() as session:
+        proofs = sorted(await wp.finals(session, [TOKEN]), key=lambda p: p.start)
+    first = proofs[0]
+    assert ((first.until - first.start).total_seconds() >= 300) is full
 
 
 def traded(number: int) -> dict[str, Any]:

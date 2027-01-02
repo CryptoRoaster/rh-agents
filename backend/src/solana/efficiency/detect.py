@@ -187,7 +187,12 @@ class Sink(Protocol):
     async def put(self, detection: Detection) -> bool:
         """Stores it once; False if it was there. Raises if it could not."""
 
-    async def update(self, detection: Detection) -> None: ...
+    async def update(self, detection: Detection) -> bool:
+        """False if it takes no further decision: what it holds is over, or was proven to be
+        stored in time. Raises if it could not."""
+
+    async def away(self) -> bool:
+        """Whether it takes nothing at all now, whatever it is given."""
 
     async def known(self) -> Sequence[str]: ...
 
@@ -208,8 +213,12 @@ class MemorySink:
         self.found[detection.key] = detection
         return True
 
-    async def update(self, detection: Detection) -> None:
+    async def update(self, detection: Detection) -> bool:
         self.found[detection.key] = detection
+        return True
+
+    async def away(self) -> bool:
+        return False
 
     async def known(self) -> Sequence[str]:
         return list(self.found)
@@ -318,6 +327,7 @@ class Detector:
     # The first and the last of each row: one that nobody adds to is no fault that goes on.
     failing: dict[str, tuple[datetime, datetime]] = field(default_factory=dict)
     faulty: set[str] = field(default_factory=set)  # the markets of the row of failed steps
+    asked: set[str] = field(default_factory=set)  # had a turn of its own once it could be decided
     trying: tuple[_Item, datetime] | None = None  # the market being read, since when
     polled_at: datetime | None = None  # the last look that took up all it found
     polled_for: datetime | None = None  # the same by `lasting`
@@ -426,6 +436,7 @@ class Detector:
         mint, started, began = item.change.mint, self.clock(), time.monotonic()
         self.trying = item, self._lasted()
         began_at = self.trying[1]
+        loaded: sources.Loaded | None = None
         try:
             loaded = await self.feed.load(mint)
             seen = self.clock()  # only now is it proven that these rows could be read
@@ -435,6 +446,10 @@ class Detector:
             for detection in [d for d in self.waiting.values() if d.candidate.mint == mint]:
                 await self._again(detection, loaded)
         except Exception as error:  # noqa: BLE001 - named, and tried again with the next poll
+            if loaded is not None and await self.sink.away():
+                # It was read: a store that is away is no fault of this market, which is
+                # kept for as long as the run itself is.
+                item = replace(item, failed_at=None)
             self.counts[f"failed:{type(error).__name__}"] += 1
             self._fault("step")
             self.faulty.add(mint)
@@ -487,14 +502,16 @@ class Detector:
         stored = self.clock()
         ended = timely(detection.decisions, detection.valid_until, stored)
         late = len(ended) > len(detection.decisions)
-        if late:
-            self.counts["expired_while_stored"] += 1
         final = replace(
             detection, decisions=ended, persisted_at=stored,
             decided_at=stored if late else detection.decided_at,
         )  # fmt: skip
         if final.state in (State.PAPER_SIGNAL, State.EXPIRED):
-            await self.sink.update(final)
+            if await self.sink.update(final) is False and late:
+                detection.persisted_at = stored  # the store saw it in time, earlier than this
+                return
+        if late:
+            self.counts["expired_while_stored"] += 1
         detection.decisions, detection.persisted_at = ended, stored
 
     async def _again(self, detection: Detection, loaded: sources.Loaded) -> None:
@@ -519,6 +536,7 @@ class Detector:
         self.counts["decided_again"] += 1
         if fresh.state in CLOSED:
             self.waiting.pop(detection.key, None)
+            self.asked.discard(detection.key)
         else:
             self.waiting[detection.key] = fresh
 
@@ -526,7 +544,20 @@ class Detector:
         """Ends what waited until its validity was over. It is never decided later."""
         now, ended = self.clock(), 0
         for key, detection in list(self.waiting.items()):
+            mint = detection.candidate.mint
+            if (
+                not detection.decisions
+                and detection.detected_at < detection.candidate.available_at <= now
+                and key not in self.asked
+                and not (mint in self.queue or mint in self.failed)
+            ):
+                # The clock of the chain was ahead of this one, and nothing is decided before
+                # its moment. No further row has to come for that: its market has a turn now.
+                self.asked.add(key)
+                self._order += 1
+                self.queue[mint] = _Item(Change(mint, frozenset()), now, self._order)
             if now > detection.valid_until:
+                self.asked.discard(key)
                 if not detection.decisions:
                     del self.waiting[key]  # nothing was ever decided: nothing to end
                     self.counts["expired_undecided"] += 1

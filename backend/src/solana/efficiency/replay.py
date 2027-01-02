@@ -211,12 +211,15 @@ def bound(rec: Recording, until: datetime) -> None:
 
 
 def launch_at(found: Any, last: datetime) -> Any:
+    """The record as it is known to have been by then. One that was changed later proves only
+    that it was there: its creator and its start may both be what was filled in."""
     if found is None or utc(found.first_known_at) > last:
         return None
     if utc(found.updated_at) <= last:
         return found
     known_ = found._mapping if hasattr(found, "_mapping") else vars(found)
-    return SimpleNamespace(**{**known_, "creator_address": None})
+    later = ("creator_address", "launched_at", "launched_at_basis")
+    return SimpleNamespace(**{**known_, **dict.fromkeys(later)})
 
 
 def _row(rec: Recording, row: Mapping[Any, Any]) -> datetime:

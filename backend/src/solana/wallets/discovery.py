@@ -127,8 +127,8 @@ FLUSH_TRADES: Final = 200
 TICK_SECONDS: Final = 1.0
 TRADING_SECONDS: Final = 60  # a market with a trade this recent is running
 CLOCK_LEAP_SECONDS: Final = 1.0  # more than this between two frames is no adjustment
-# Only with proofs. Who waited this long for a frame had read all others before it; and a frame
-# that came within `PROMPT` of such a moment is as good as new: `watchproof.ARRIVAL` covers it.
+# Only with proofs. Who waited this long for a frame had read all others when the wait began;
+# and a frame read within `PROMPT` of that is as good as new: `watchproof.ARRIVAL` covers it.
 WAITED_SECONDS: Final = 0.05
 PROMPT_SECONDS: Final = 1.0
 EXTEND_MARGIN_BYTES: Final = 16_000  # room for one more usual frame while credits are asked for
@@ -1044,10 +1044,11 @@ class TradeWatcher:
     def _arrived(self, now: datetime, asked: float, *, frame: bool) -> None:
         """A frame is stamped when it is read. One that was there at once may have waited in
         the queue while this loop did something else, and others may wait behind it: all that
-        is known is that it came after the queue was last found empty."""
+        is known is that it came after the queue was last found empty. That was when the wait
+        began, not when it ended: another task may have blocked the loop in between."""
         tick = self.monotonic()
         if self._drained is None or tick - asked >= WAITED_SECONDS:
-            self._drained = (now, tick)
+            self._drained = (now - timedelta(seconds=tick - asked), asked)
         if frame:
             empty, then = self._drained
             reach = now if tick - then <= PROMPT_SECONDS else empty
@@ -1247,6 +1248,11 @@ class TradeWatcher:
                     await self.proofs.late(market_watches, [{"watch_key": key}], now, now + took)
         except Exception:  # noqa: BLE001 - research evidence only: the discovery goes on
             self.status.errors["WATCH_NOT_RECORDED"] += 1
+            if self.proofs is not None and watch.confirmed_at is not None:
+                # It may stand all the same, readable only later than its stamp says.
+                key = watchproof.watch_key(watch.mint, self.source.source_key, watch.confirmed_at)
+                spent = self.monotonic() - began
+                self.proofs.doubt(market_watches, {"watch_key": key}, now, spent)
 
     async def _end_all(self, end: str) -> None:
         now = self.clock()

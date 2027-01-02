@@ -540,7 +540,7 @@ _LABEL: Final[dict[Class, str]] = {
 }  # fmt: skip
 STAGES: Final[dict[str, str]] = {
     "RECEIPT": "vom Ereignis bis zum Empfang",
-    "DETECTION": "vom Empfang bis zum Lauf, der es fand (Takt der Auswertung)",
+    "DETECTION": "vom Empfang bis zum Lauf, der es fand",
     "STORAGE": "vom Beginn dieses Laufs bis zur Speicherung, höchstens",
 }
 
@@ -567,7 +567,9 @@ def timeline(
     longest = seconds.pop("STORAGE", None) if wide else 0.0
     # How long a wide one took is not known, only that it was no longer than this: another
     # stage is the slowest for certain when it took longer than that.
-    if longest is None or max(seconds.values(), default=0.0) < longest:
+    # Nor is it known of one whose end is only assumed.
+    proven = case.stored_by is None or case.stored_by.basis in PROOF
+    if not proven or longest is None or max(seconds.values(), default=0.0) < longest:
         seconds.clear()
     slowest = max(seconds, key=lambda k: seconds[k], default=None)
     labels = [_LABEL[told.class_], *([] if safety == "PASS" else ["NO_PROOF"])]
@@ -579,7 +581,10 @@ def timeline(
             return None
         if stored > end:
             return (end - stored).total_seconds()
-        return None if last is None or last > end else (end - last).total_seconds()
+        # That it came too late rests on the stamp; that it did not, on when it was stored.
+        if not proven or last is None or last > end:
+            return None
+        return (end - last).total_seconds()
 
     return {
         "event_at": case.signal_at, "received_at": received_at,
@@ -590,7 +595,7 @@ def timeline(
         "visible_at": None,  # nobody records when a page showed it
         "valid_until": end,
         "left_when_stored": left(),
-        "delay": delay, "earliest_entry_at": told.entry_at,
+        "delay": delay, "earliest_entry_at": told.entry_at if proven else None,
         "reachable": told.answer, "basis": str(told.basis), "basis_text": BASES[told.basis],
         "order": str(order.state), "class": str(told.class_),
         # The price is not looked up here: that is no price that was looked for in vain.

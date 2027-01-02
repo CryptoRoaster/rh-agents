@@ -14,7 +14,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import delete, func, insert, select, text, update
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from src.solana.efficiency import detect, shadow
 from src.solana.efficiency import shadowsql as q
@@ -22,7 +23,16 @@ from src.solana.signals.contracts import State
 from src.solana.wallets import sql as t
 from src.solana.wallets.research.history import utc
 from tests.solana.signal_support import consensus_market
-from tests.solana.test_shadow_run import Rig, closed, reading, rig, rows, work  # noqa: F401
+from tests.solana.test_shadow_run import (  # noqa: F401
+    LAST,
+    Rig,
+    closed,
+    reading,
+    rig,
+    rows,
+    watch,
+    work,
+)
 
 NOW = datetime(2027, 1, 5, tzinfo=UTC)
 
@@ -417,14 +427,14 @@ async def test_an_end_noticed_while_storing_is_stamped_when_it_was_noticed(
     run = rig.run()
     await run.start()
     await rig.arrive(rig.now)
-    put = run.sink.put
+    confirmed, first = run.sink._confirmed, [True]
 
-    async def slow(detection: Any) -> bool:
-        found = await put(detection)
-        rig.now += timedelta(minutes=20)
-        return found
+    async def slow(keys: Any) -> None:
+        if first.pop() if first else False:
+            rig.now += timedelta(minutes=20)  # so long the commit took
+        await confirmed(keys)
 
-    run.sink.put = slow  # type: ignore[method-assign]
+    run.sink._confirmed = slow  # type: ignore[method-assign]
     await work(run)
     (found,) = await rows(rig, q.signals)
     last = max(await rows(rig, q.decisions), key=lambda d: d.seq)
@@ -497,3 +507,255 @@ async def test_an_evaluation_opens_every_store_for_reading_alone(
             )  # fmt: skip
             with pytest.raises(Exception, match="read-only"):
                 await session.execute(insert(t.trades).values(consensus_market()[0]))
+
+
+# --------------------------------------------------------------- what the sixth review found
+
+
+def reference(tmp_path: Any, **values: Any) -> Any:
+    """The store of the operation with one signal."""
+    o = shadow.operation.signals
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'operation.db'}",
+        execution_options={"schema_translate_map": {o.schema: None}},
+    )
+
+    async def made() -> Any:
+        async with engine.begin() as connection:
+            await connection.run_sync(lambda c: o.create(c))
+            await connection.execute(
+                insert(o).values(
+                    variant="x", rules_version="x", venue="x", episode="x", trigger="x",
+                    document={}, is_fixture=False, **values,
+                )
+            )  # fmt: skip
+        return async_sessionmaker(engine)
+
+    return made()
+
+
+async def test_what_an_earlier_run_found_is_not_missed_by_this_one(
+    rig: Rig,  # noqa: F811
+    tmp_path: Any,
+) -> None:
+    first = rig.run()
+    await first.start()
+    await rig.arrive(rig.now)
+    await work(first)
+    (own,) = await rows(rig, q.signals)
+    await first.finish("STOPPED", "ASKED")
+    rig.now += timedelta(seconds=5)
+    second = rig.run()
+    await second.start()
+    await work(second)
+    assert second.began is not None
+    at = second.began + timedelta(seconds=30)  # an older trade moved it into this run
+    stored = await reference(
+        tmp_path, key=own.key, strategy=own.strategy, mint=own.mint, signal_at=own.signal_at,
+        available_at=at, recorded_at=at,
+    )  # fmt: skip
+    await closed(rig, second)
+    told = (await shadow.evaluate(rig.store, rig.source, stored, second.run_id, 1))["reference"]
+    assert (told["only_reference"], told["signals"], told["found_by_an_earlier_run"]) == (0, 0, 1)
+    # What only a later run found, the earlier one did miss.
+    async with rig.store.begin() as session:
+        await session.execute(
+            update(q.signals).values(stored_at=at + timedelta(hours=3), run_id=first.run_id)
+        )
+    told = (await shadow.evaluate(rig.store, rig.source, stored, second.run_id, 1))["reference"]
+    assert (told["only_reference"], told["found_by_an_earlier_run"]) == (1, 0)
+
+
+@pytest.mark.parametrize("behind", [1.0, -1.0])
+async def test_a_signal_of_a_clock_ahead_is_decided_when_its_moment_has_come(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    behind: float,
+) -> None:
+    real = detect.judge
+
+    def judge(candidate: Any, loaded: Any, now: datetime) -> Any:
+        found = real(candidate, loaded, now)
+        return [*found[:-1], *(replace(x, state=State.PAPER_SIGNAL) for x in found[-1:])]
+
+    monkeypatch.setattr(detect, "judge", judge)
+    event = LAST - timedelta(seconds=120)
+    rig.now = event - timedelta(seconds=behind)
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    async with rig.source.begin() as session:
+        await session.execute(delete(t.trades).where(t.trades.c.event_time > event))
+    await work(run)
+    assert run.detector is not None
+    assert bool(await rows(rig, q.decisions)) == (behind < 0)
+    for _ in range(4):  # no further row comes
+        rig.now += timedelta(seconds=1)
+        await run.detector.expire()
+        await work(run)
+    (one,) = await rows(rig, q.decisions)
+    assert one.state == str(State.PAPER_SIGNAL) and not run.detector.asked
+    (found,) = await rows(rig, q.signals)
+    assert utc(one.confirmed_at) <= utc(found.valid_until)
+
+
+async def test_one_that_cannot_be_decided_has_one_turn_of_its_own(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(detect, "judge", lambda *_: [])
+    event = LAST - timedelta(seconds=120)
+    rig.now = event - timedelta(seconds=1)
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    async with rig.source.begin() as session:
+        await session.execute(delete(t.trades).where(t.trades.c.event_time > event))
+    await work(run)
+    assert run.detector is not None
+    before = run.detector.counts["markets"]
+    for _ in range(5):
+        rig.now += timedelta(seconds=1)
+        await run.detector.expire()
+        await work(run)
+    assert run.detector.counts["markets"] == before + 1
+
+
+async def test_a_signal_proven_in_time_is_not_ended_by_a_later_look(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    as_paper(monkeypatch)
+    run = rig.run()
+    await run.start()
+    await watch(rig, run, LAST + timedelta(seconds=470))  # ten seconds before its end
+    await rig.arrive(rig.now)
+    good, broken = run.sink.update, True
+
+    async def blips(detection: Any) -> bool:
+        if broken:
+            raise ConnectionError("away")
+        return await good(detection)
+
+    run.sink.update = blips  # type: ignore[method-assign]
+    await work(run)  # stored and confirmed, but the second write fails
+    (found,) = await rows(rig, q.signals)
+    assert found.confirmed_at is not None and utc(found.confirmed_at) <= utc(found.valid_until)
+    rig.now, broken = utc(found.valid_until) + timedelta(seconds=5), False
+    await work(run)
+    (found,), (one,) = await rows(rig, q.signals), await rows(rig, q.decisions)
+    assert found.state == one.state == str(State.PAPER_SIGNAL)
+    told = (await closed(rig, run))["signals"]
+    assert told["paper_signals_in_time"] == 1
+    assert told["by_state"] == {str(State.PAPER_SIGNAL): 1}
+
+
+async def test_an_end_between_two_looks_at_the_clock_ends_no_signal_in_time(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    as_paper(monkeypatch)
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    put = run.sink.put
+
+    async def then_over(detection: Any) -> bool:
+        found = await put(detection)
+        rig.now = detection.valid_until + timedelta(seconds=1)
+        return found
+
+    run.sink.put = then_over  # type: ignore[method-assign]
+    await work(run)
+    (one,) = await rows(rig, q.decisions)
+    assert one.state == str(State.PAPER_SIGNAL)
+    assert run.detector is not None and not run.detector.counts["expired_while_stored"]
+
+
+@pytest.mark.parametrize("seconds", [200, 290])
+async def test_a_store_that_is_away_gives_up_no_market_that_was_read(
+    rig: Rig,  # noqa: F811
+    seconds: int,
+) -> None:
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    assert run.detector is not None
+    good = run.sink.store
+
+    class Away:
+        def begin(self) -> Any:
+            raise ConnectionError("store")
+
+        def __call__(self) -> Any:
+            raise ConnectionError("store")
+
+    run.sink.store = Away()  # type: ignore[assignment]
+    for _ in range(seconds // 5):
+        await run.detector.poll()
+        while run.detector.queue:
+            await run.detector.step()
+        rig.now += timedelta(seconds=5)
+    assert not await rows(rig, q.signals) and not run.feed.loads.failed
+    run.sink.store = good
+    for _ in range(12):
+        assert await work(run) is None
+        rig.now += timedelta(seconds=5)
+    assert await rows(rig, q.signals) and not run.detector.counts["given_up"]
+    assert {e.state for e in await rows(rig, q.events)} == {"HANDLED"}
+
+
+async def test_a_market_the_store_refuses_is_given_up_while_the_store_is_there(
+    rig: Rig,  # noqa: F811
+) -> None:
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    assert run.detector is not None
+
+    async def refuses(_: Any) -> bool:
+        raise ValueError("refused")
+
+    run.sink.put = refuses  # type: ignore[method-assign]
+    for _ in range(60):
+        await run.detector.poll()
+        while run.detector.queue:
+            await run.detector.step()
+        rig.now += timedelta(seconds=5)
+    assert run.detector.counts["given_up"] == 1
+
+
+async def test_a_store_away_ends_the_run_by_time_and_not_by_the_number_of_beats(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = rig.run(guards=shadow.Guards(faults=3, waiting_seconds=0.4), end_seconds=0.1)
+    beats = 0
+
+    async def away() -> Any:
+        nonlocal beats
+        beats += 1
+        raise ConnectionError("store")
+
+    monkeypatch.setattr(run, "beat", away)
+    monkeypatch.setattr(run, "guarded", lambda: None)
+    began = time.monotonic()
+    ended = await asyncio.wait_for(run.go(asyncio.Event(), beat_seconds=0.01), 5)
+    assert ended.startswith("ENDED_BY_GUARD:GUARD:STORE_AWAY")
+    assert beats > 3 and time.monotonic() - began >= 0.4
+
+
+async def test_a_source_that_cannot_be_held_to_reading_is_not_read(rig: Rig) -> None:  # noqa: F811
+    async with rig.source() as session:
+        bind = session.get_bind()
+        if bind.dialect.name != "postgresql":
+            pytest.skip("only PostgreSQL has a transaction that is read only")
+    engine = create_async_engine(
+        bind.engine.url.render_as_string(hide_password=False), isolation_level="AUTOCOMMIT"
+    )
+    with pytest.raises(shadow.ShadowRefused, match="NOT_READ_ONLY"):
+        async with shadow.read_only(async_sessionmaker(engine))() as session:
+            pytest.fail("it was opened")
+    await engine.dispose()
+    async with shadow.read_only(rig.source)() as session:
+        assert await session.scalar(text("SHOW transaction_read_only")) == "on"

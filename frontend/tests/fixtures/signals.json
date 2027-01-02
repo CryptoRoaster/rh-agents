@@ -1121,7 +1121,7 @@
         }
       ],
       "slowest": {
-        "text": "vom Empfang bis zum Lauf, der es fand (Takt der Auswertung)",
+        "text": "vom Empfang bis zum Lauf, der es fand",
         "seconds": 15474.2
       },
       "modelled_entry_at": "2026-12-29T06:02:31.592237+00:00",

@@ -628,6 +628,33 @@ describe("Signaldetail", () => {
     );
   });
 
+  it("zeigt jeden Zeitpunkt unter seinem eigenen Namen", async () => {
+    const at = (minute: number) =>
+      `2026-12-29T10:${String(minute).padStart(2, "0")}:00+00:00`;
+    const timing = {
+      ...(DATA.detail as { timing: object }).timing,
+      event_at: at(1),
+      received_at: at(2),
+      detected_at: at(3),
+      modelled_entry_at: at(7),
+      earliest_entry_at: at(8),
+    };
+    answers.detail = { ...DATA.detail, timing };
+    open();
+    const card = (
+      await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
+    ).closest(".sr-box")!;
+    for (const [name, minute] of [
+      ["Empfangen", "02"],
+      ["Erkannt", "03"],
+      ["Modellierter Einstieg", "07"],
+      ["Frühester belegter Einstieg", "08"],
+    ])
+      expect(card.textContent).toMatch(
+        new RegExp(`${name}[^:]*?11:${minute}:00`),
+      );
+  });
+
   it("nennt eine nur geschätzte Reihenfolge nicht belegt", async () => {
     const timing = {
       ...(DATA.detail as { timing: object }).timing,
