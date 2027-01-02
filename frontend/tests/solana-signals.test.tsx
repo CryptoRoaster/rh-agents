@@ -562,7 +562,7 @@ describe("Signaldetail", () => {
     expect(text).toContain("durch Schranken belegt");
     // No bound for all evidence: what has no moment here is named.
     expect(text).toMatch(
-      /Trade, Marktbewertung und Sicherheit lesbar bis.*geschätzt.*Hier nicht geprüft: Wallet-Historie, Beobachtungszeilen, Wallet-Beziehungen/,
+      /Trade, Marktbewertung und Sicherheit spätestens lesbar ab.*geschätzt.*Hier nicht geprüft: Wallet-Historie, Beobachtungszeilen, Wallet-Beziehungen/,
     );
     expect(text).not.toContain("Letzter Beleg");
   });
@@ -647,6 +647,7 @@ describe("Signaldetail", () => {
       await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
     ).closest(".sr-box")!;
     for (const [name, minute] of [
+      ["Ereignis auf der Kette", "01"],
       ["Empfangen", "02"],
       ["Erkannt", "03"],
       ["Modellierter Einstieg", "07"],

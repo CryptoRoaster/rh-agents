@@ -6,7 +6,7 @@ import contextlib
 import os
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -35,6 +35,7 @@ from src.solana.signals import (
     scoring,
     service,
     sources,
+    timing,
     views,
 )
 from src.solana.signals import sql as s
@@ -599,6 +600,26 @@ async def test_the_modelled_entry_is_the_one_the_evaluation_prices(pair: Pair) -
         await session.execute(delete(s.outcomes).where(s.outcomes.c.key == row.key))
     found = await views.Views(pair.store).detail(row.key)
     assert found is not None and found["timing"]["modelled_entry_at"] is None
+
+
+@pytest.mark.parametrize("last", ["reading", "safety", "trade"])
+def test_the_evidence_is_there_with_the_last_of_it(last: str) -> None:
+    base = datetime(2026, 12, 29, 10, tzinfo=UTC)
+    at = {k: base + timedelta(seconds=300 if k == last else 10) for k in
+          ("reading", "safety", "trade")}  # fmt: skip
+    signal = SimpleNamespace(
+        strategy="A", signal_at=base, available_at=at["trade"], recorded_at=base,
+        document={
+            "market": {"market_intelligence": {
+                "status": "AVAILABLE", "recorded_at": at["reading"].isoformat()}},
+            "features": {},
+        },
+    )  # fmt: skip
+    gate = {"key": "security", "status": "PASS", "reason": None, "at": at["safety"].isoformat()}
+    first = SimpleNamespace(document={"gates": [gate]}, decided_at=base, recorded_at=base)
+    stored = timing.available(recorded_at=base, committed_by=base, source="si_runs")
+    told = views._timing(signal, first, stored, None)
+    assert base + timedelta(seconds=300) <= datetime.fromisoformat(told["evidence_at"])
 
 
 async def test_an_assumed_storing_proves_no_entry(pair: Pair) -> None:  # noqa: F811

@@ -818,6 +818,22 @@ def test_a_wide_bound_is_no_duration() -> None:
     assert "STORING_OPEN" in obstacles.of(s, study.Priced("PROVEN"), 30)
 
 
+@pytest.mark.parametrize(
+    ("begun", "ended", "slowest"),
+    [(26, 52, None), (50, 109, None), (50, 80, ("DETECTION", 49.0)), (50, 100, None)],
+)
+def test_the_storing_is_never_called_the_longest(
+    begun: int, ended: int, slowest: tuple[str, float] | None
+) -> None:
+    """Somewhere between the start and the end of its run: it may have taken a second."""
+    s = signal(imported_at=at(1), persisted_at=at(begun),
+               stored_by=Available(at(ended), Basis.BOUNDED, "r", at(begun)))  # fmt: skip
+    told = timing.timeline(
+        study.case_of(s), received_at=at(1), detected_at=at(begun), delay=30, safety="PASS"
+    )["slowest"]
+    assert told == (slowest and {"text": timing.STAGES[slowest[0]], "seconds": slowest[1]})
+
+
 def test_a_venue_nobody_could_name_is_not_an_unfit_one() -> None:
     known = fast("b", supported=False, checks={"venue": "REJECTED"})
     unknown = fast("b", supported=False, checks={"venue": "UNKNOWN"})

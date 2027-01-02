@@ -155,26 +155,34 @@ async def record(
 
 
 async def _hints(session: AsyncSession, until: datetime) -> list[Hint]:
-    """The relations as a detector of that time read them. The row says when a pass found one
-    last, not when a later pass dropped it: until then it counted. Where no finished pass
-    proves the drop within `until`, it goes on counting; that can only join wallets."""
+    """The relations as a detector of that time read them. A row bears the start of the pass
+    that found it and was there by its end at the latest; where no end is recorded, its start
+    is all there is. The row says when a pass found one last, not when a later pass dropped
+    it: until then it counted. Where no finished pass proves the drop within `until`, it goes
+    on counting. Each of these can only join wallets."""
     runs = t.analytics_runs.c
-    found = await session.execute(
-        select(runs.started_at, runs.finished_at, runs.notes).where(runs.finished_at <= until)
-    )
+    found = (
+        await session.execute(
+            select(runs.started_at, runs.finished_at, runs.notes)
+            .where(runs.started_at <= until, runs.finished_at.is_not(None))
+        )
+    ).all()  # fmt: skip
+    ends = {utc(r.started_at): utc(r.finished_at) for r in found}
     passes = sorted(
         (utc(r.started_at), utc(r.finished_at))
         for r in found
         if ((r.notes or {}).get("relations") or {}).get("state") == "REFRESHED"
+        and utc(r.finished_at) <= until
     )
     out: list[Hint] = []
     for hint in await detect.hints(session):
-        if hint.seen_at > until:
+        written = ends.get(hint.seen_at)
+        if hint.seen_at > until or (written is not None and written > until):
             continue
-        if isinstance(hint, detect.Known) and (last := hint.until) is not None:
+        dropped = None
+        if (last := hint.until) is not None:
             dropped = next((end for start, end in passes if start > last), None)
-            hint = replace(hint, until=dropped)
-        out.append(hint)
+        out.append(replace(hint, until=dropped, written_by=written))
     return out
 
 
@@ -330,7 +338,7 @@ class View:
                     if there("state", s.known_at, s.known_at)]},
             self._pool(last),
         )  # fmt: skip
-        hints = [h for h in rec.hints if h.seen_at <= last]
+        hints = [h for h in rec.hints if (getattr(h, "written_by", None) or h.seen_at) <= last]
         loaded = sources.Loaded({}, {}, {}, Book("UNAVAILABLE"), {}, set())
         if rows:
             launch = self._launch(last)

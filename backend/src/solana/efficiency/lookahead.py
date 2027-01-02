@@ -125,10 +125,16 @@ def used(s: study.Signal, rec: replay.Recording) -> dict[str, Available]:
                     recorded_at=max(read), bound=timing.COMMIT, source="wi_market_watches"
                 )
     members = set(s.wallets)
-    hints = [h.seen_at for h in rec.hints if h.seen_at <= s.signal_at and members & set(h.members)]
-    if hints:
-        # The stamp of the pass that found it; when that pass ended is not kept.
-        out["relation"] = Available(None, Basis.UNKNOWN, "wi_relation_hints", max(hints))
+    hints = [
+        timing.available(
+            recorded_at=h.seen_at, committed_by=getattr(h, "written_by", None),
+            source="wi_relation_hints",
+        )
+        for h in rec.hints
+        if h.seen_at <= s.signal_at and members & set(h.members)
+    ]  # fmt: skip
+    if hints:  # all of them were counted with: the last one says when
+        out["relation"] = timing.together(hints)
     launch = rec.launches.get(s.mint)
     if launch is not None and launch.creator_address and s.checks.get("creator") != "UNKNOWN":
         # Any later merge of the row moves its stamp: a late one says nothing about when the

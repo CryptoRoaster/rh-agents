@@ -423,7 +423,7 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
                 Vollständig prüfbar
               </th>
               <th scope="col" className="ck-num">
-                Anfragen je Tag
+                Anfragen je Tag, höchstens
               </th>
               <th scope="col" className="ck-num">
                 Beobachtungen ab fünf Minuten
@@ -481,7 +481,7 @@ function Procedures({ data }: { data: Ready<"simulation"> }) {
                       : `höchstens ${one(row.checkable_possible.mean)}, nicht geprüft`}
                   </small>
                 </td>
-                <td data-label="Anfragen je Tag" className="ck-num">
+                <td data-label="Anfragen je Tag, höchstens" className="ck-num">
                   {num(row.most_requests)}
                   <small>
                     {row.approval === "NONE"

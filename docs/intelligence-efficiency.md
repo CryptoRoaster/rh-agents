@@ -132,8 +132,9 @@ with equal stamps have no provable order; equal counts as not yet there.
 
 `watchproof` writes, for a running watch, the time up to 3 s before its last received frame. A frame
 read after a pause of our own may have waited, with others behind it: then only up to 3 s before the
-moment when the queue was last found empty. That moment is the beginning of a wait for a frame, not
-its end: another task may have blocked the process in between.
+moment when nothing was last found to be there. That is the beginning of a wait for a frame after which
+the process had read its socket and still had none. How long the wait took says nothing: another task
+may have blocked the process, with frames in the socket nobody had looked at.
 Nothing is proven before the subscription is confirmed, by the clock alone, or over a gap. It ends
 for good, also 3 s earlier, at the first thing received that was lost: a trade that could not be
 decoded, a log the node cut off, a message that was no JSON or said nothing usable. What cannot be
@@ -186,8 +187,8 @@ first row that fits; one signal can have several kinds of later evidence.
 | --- | --- | --- |
 | Proven later | 343 | history of the wallets imported after the moment the decision states: A 120, B 62, D 55 signals; rows of watches that had not ended: D 118 |
 | Possibly later | 30 | the same history (A 3, B 7, D 15), market evaluations, safety readings |
-| No proof | 169 | relations of wallets, whose moment is not recorded |
-| In time | 643 | |
+| No proof | 0 | |
+| In time | 812 | every relation of wallets a signal used (A 129, B 46, D 52) was written in time, by the recorded end of its pass |
 
 **The history was missing in the first two rounds**, which named 118 signals. The trades a wallet had
 made elsewhere were read by the checks without asking when they had been imported. They are a
@@ -400,6 +401,8 @@ with up to 95 requests, 80 % by none. In the mean of the days S4 reaches 60 % to
 
 ### Worse conditions
 
+20 days each, like every variant that is not in the table above.
+
 | Time coverage | S0 | S13 (up to 95 requests) |
 | --- | --- | --- |
 | 30 % fewer, 30 % more bytes per message | 50 %, 29 % | 83 %, 68 % |
@@ -408,8 +411,8 @@ with up to 95 requests, 80 % by none. In the mean of the days S4 reaches 60 % to
 | longer silence before a market ends | 13 % | 39 % |
 | fewer markets | 46 % | 80 % |
 
-With the longer silence S13 has more usable trades than without it, 2,188 against 1,397, and S0
-fewer, 712 against 1,788.
+With the longer silence S13 has more usable trades than without it, 2,188 against 1,393, and S0
+fewer, 712 against 1,775: each against its own 20 days.
 
 Each of these changes what would have been seen, so the checks of every row are open, those of S0
 and S7 too. Only without the proofs of the windows they are not: then no procedure has one
@@ -553,7 +556,7 @@ trades over 5 markets. The recorded P50 is 5 trades a minute, the P95 66.
 
 Memory 83 to 103 MB. After a kill 0 of 500 events were lost, none was stored twice, caught up in
 1.5 s. One signal with its decision takes 6 to 6.6 KB, one event about 0.5 KB: 46 to 57 MB for
-100,000 trades. On the recorded trades one market takes 34.3 ms on average and 818.9 ms at most, on a
+100,000 trades. On the recorded trades one market takes 25.8 ms on average and 200.7 ms at most, on a
 machine that was busy. These
 are no figures of a live run.
 
@@ -703,6 +706,20 @@ The review of the whole state at `1b94094` found these:
 | A window held on to for its last minute ended 3 s before it could be proven | held until 5 s after its end, here and in the simulation |
 | The signal page gave reconstructed signals a modelled entry the evaluation never used, and called an entry proven whose storing was only assumed | the entry the evaluation prices; none where nothing is proven |
 | The hub called a simulated comparison one with the operation, and a report without a simulation unreadable | said as simulated; the rest of the report is shown |
+
+The review of the whole state at `ef7419f` found these:
+
+| What was wrong | Now |
+| --- | --- |
+| A relation of wallets counted in the replay from the start of the pass that found it, before that pass had written it | from the recorded end of the pass; one that ended after the limit is left out. No figure of the fast side changed by it |
+| The same end was called not recorded, so every use of a relation stood without proof | it is the bound of its moment |
+| Worse conditions were said to be 40 days and compared with means of 40 | 20 days, compared with their own |
+| A long wait for a frame was taken for an empty queue, though the process had only been blocked with frames in its socket | the socket is read first; what then is still awaited was not there |
+| A busy market with an open signal could keep every other market of a shadow run from its turn | after a turn out of order the one that waited longest is next |
+| A paper signal confirmed after its end stayed one when the process died just then | the next run ends it |
+| The signal page named the storing as the longest proven part, and only its upper bound is known | it is never named; another part is, when it took longer than that bound |
+| The signal page said evidence was readable until the moment from which it was | "spätestens lesbar ab" |
+| The most requests of any day stood unnamed among means | named |
 
 **Known and left as it is.** These faults are in the capture that runs today and were there before
 this work. Changing it needs an approval of its own:

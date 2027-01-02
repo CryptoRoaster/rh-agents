@@ -127,9 +127,11 @@ FLUSH_TRADES: Final = 200
 TICK_SECONDS: Final = 1.0
 TRADING_SECONDS: Final = 60  # a market with a trade this recent is running
 CLOCK_LEAP_SECONDS: Final = 1.0  # more than this between two frames is no adjustment
-# Only with proofs. Who waited this long for a frame had read all others when the wait began;
-# and a frame read within `PROMPT` of that is as good as new: `watchproof.ARRIVAL` covers it.
-WAITED_SECONDS: Final = 0.05
+# Only with proofs. A frame is read from the socket by the loop, one part of it in a round: who
+# still has none after so many rounds had read all that was there when the wait began. Enough
+# for the largest frame allowed. A frame read within `PROMPT` of that is as good as new:
+# `watchproof.ARRIVAL` covers it.
+ROUNDS: Final = 8
 PROMPT_SECONDS: Final = 1.0
 EXTEND_MARGIN_BYTES: Final = 16_000  # room for one more usual frame while credits are asked for
 BUDGET_RECHECK_SECONDS: Final = 300.0  # the ledger refused a connection: look again
@@ -949,6 +951,7 @@ class TradeWatcher:
         # With proofs: up to when everything that had arrived was read, by this clock and by
         # `monotonic`, and how far the frames read since then may speak.
         self._drained: tuple[datetime, float] | None = None
+        self._reading: asyncio.Task[Any] | None = None  # only with proofs
         self.proven_at: datetime | None = None
         self._came: datetime | None = None  # the frame being read came after this, for proofs
         self.byte_limit = session_bytes
@@ -1042,17 +1045,50 @@ class TradeWatcher:
             if watch.confirmed_at is not None and mint in (None, watch.mint):
                 watch.blind_at = min(watch.blind_at or moment, moment)
 
-    def _arrived(self, now: datetime, asked: float, *, frame: bool) -> None:
+    async def _receive(self, connection: Any) -> tuple[Any | None, bool]:
+        """The next frame, or None after a while; and whether nothing was there to be read when
+        it was asked for. How long the wait took does not say so: another task may have
+        blocked the loop, with frames in the socket nobody had looked at yet."""
+        if self.proofs is None:
+            try:
+                return await asyncio.wait_for(connection.recv(), TICK_SECONDS), False
+            except TimeoutError:
+                return None, False
+        if self._reading is None:
+            self._reading = asyncio.create_task(connection.recv())
+        reading = self._reading  # kept over the end of a wait: no frame is lost with it
+        for _ in range(ROUNDS):
+            await asyncio.sleep(0)
+        empty = not reading.done()
+        if empty:
+            await asyncio.wait({reading}, timeout=TICK_SECONDS)
+            if not reading.done():
+                return None, True
+        self._reading = None
+        try:
+            return reading.result(), empty
+        except TimeoutError:
+            return None, True
+
+    async def _read_no_more(self) -> None:
+        reading, self._reading = self._reading, None
+        if reading is not None:
+            reading.cancel()
+            await asyncio.wait({reading})
+            if not reading.cancelled():
+                reading.exception()  # asked for, so nobody misses it
+
+    def _arrived(self, now: datetime, asked: float, *, empty: bool, frame: bool) -> None:
         """A frame is stamped when it is read. One that was there at once may have waited in
         the queue while this loop did something else, and others may wait behind it: all that
-        is known is that it came after the queue was last found empty. That was when the wait
-        began, not when it ended: another task may have blocked the loop in between."""
+        is known is that it came after nothing was last found to be there. That was when the
+        wait began, not when it ended."""
         tick = self.monotonic()
-        if self._drained is None or tick - asked >= WAITED_SECONDS:
+        if self._drained is None or empty:
             self._drained = (now - timedelta(seconds=tick - asked), asked)
         if frame:
-            empty, then = self._drained
-            self._came = reach = now if tick - then <= PROMPT_SECONDS else empty
+            last, then = self._drained
+            self._came = reach = now if tick - then <= PROMPT_SECONDS else last
             self.proven_at = reach if self.proven_at is None else max(self.proven_at, reach)
 
     def _lost(self, read: datetime, mint: str | None = None) -> None:
@@ -1322,17 +1358,15 @@ class TradeWatcher:
             await self._start_watches(connection, self.clock())
             while not self.stop.is_set():
                 asked = 0.0 if self.proofs is None else self.monotonic()
-                try:
-                    frame = await asyncio.wait_for(connection.recv(), TICK_SECONDS)
-                except TimeoutError:
-                    frame = None
-                    if frame_limit:  # what is no message arrives, too: pings, a part of one
-                        received = max(counted, _taken(connection))
-                        self.status.session_bytes = received
+                frame, empty = await self._receive(connection)
+                if frame is None and frame_limit:
+                    # What is no message arrives, too: pings, a part of one.
+                    received = max(counted, _taken(connection))
+                    self.status.session_bytes = received
                 now = self.clock()
                 self._check_clock(now)
                 if self.proofs is not None:
-                    self._arrived(now, asked, frame=frame is not None)
+                    self._arrived(now, asked, empty=empty, frame=frame is not None)
                 if frame is not None:
                     last_frame = self.monotonic()
                     self.last_frame_at = now
@@ -1405,6 +1439,7 @@ class TradeWatcher:
             with contextlib.suppress(Exception):
                 await self._flush()
             await self._end_all("RUN_ENDED" if self.stop.is_set() else "CONNECTION_ENDED")
+            await self._read_no_more()
             if connection is not None:
                 with contextlib.suppress(Exception):
                     await connection.close()

@@ -26,6 +26,7 @@ from src.solana.wallets.research.history import utc
 from tests.solana.signal_support import consensus_market, winners
 from tests.solana.test_shadow_run import (  # noqa: F401
     LAST,
+    Kill,
     Rig,
     closed,
     reading,
@@ -896,3 +897,73 @@ async def test_what_is_open_is_asked_for_once_and_a_detector_that_ends_names_why
     other.start = started  # type: ignore[method-assign]
     assert await other.go(asyncio.Event(), beat_seconds=0.02) == "FAILED:DETECTOR_ENDED"
     assert detector.counts["ended:ZeroDivisionError"] == 1
+
+
+async def test_a_paper_signal_confirmed_too_late_is_ended_after_a_crash(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Killed after it was seen to be stored, too late, and before its end was written."""
+    as_paper(monkeypatch)
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    confirmed = run.sink._confirmed
+
+    async def slow(keys: Any) -> None:
+        rig.now += timedelta(minutes=20)
+        await confirmed(keys)
+
+    async def dies(_: Any) -> bool:
+        raise Kill
+
+    run.sink._confirmed = slow  # type: ignore[method-assign]
+    run.sink.update = dies  # type: ignore[method-assign]
+    assert run.detector is not None
+    await run.detector.poll()
+    with pytest.raises(Kill):
+        await run.detector.step()
+    (found,) = await rows(rig, q.signals)
+    assert found.state == str(State.PAPER_SIGNAL) and found.confirmed_at is not None
+    assert utc(found.confirmed_at) > utc(found.valid_until)
+    rig.now += timedelta(minutes=2)
+    again = rig.run()
+    await again.start()
+    assert again.detector is not None
+    for _ in range(3):
+        await again.detector.expire()
+        await work(again)
+        rig.now += timedelta(seconds=60)
+    (found,) = await rows(rig, q.signals)
+    states = [d.state for d in sorted(await rows(rig, q.decisions), key=lambda d: d.seq)]
+    assert found.state == str(State.EXPIRED)
+    assert states == [str(State.PAPER_SIGNAL), str(State.EXPIRED)]
+
+
+async def test_a_busy_market_with_an_open_signal_leaves_the_others_their_turn() -> None:
+    loads: list[str] = []
+
+    class Busy:
+        number = 0
+
+        async def changes(self, _: datetime) -> tuple[list[detect.Change], datetime]:
+            self.number += 1  # A has news at every look, B and C had it once
+            news = [detect.Change("A", frozenset(range(self.number)))]
+            return [*news, *(detect.Change(m, frozenset({1})) for m in "BC")], NOW
+
+        async def load(self, mint: str) -> Any:
+            loads.append(mint)
+            return detect.sources.Loaded({}, {}, {}, None, {}, set())  # type: ignore[arg-type]
+
+    one = detect.Detector(Busy(), detect.MemorySink(), NOW, lambda: NOW)
+    candidate = SimpleNamespace(mint="A", strategy="D", signal_at=NOW, available_at=NOW)
+    one.waiting["k"] = SimpleNamespace(candidate=candidate)  # type: ignore[assignment]
+
+    async def nothing(*_: Any) -> None:
+        return None
+
+    one._again = nothing  # type: ignore[method-assign]
+    for _ in range(6):
+        await one.poll()
+        await one.step()
+    assert loads == ["A", "A", "B", "A", "C", "A"]  # first, and never twice past another

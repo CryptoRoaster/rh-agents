@@ -509,12 +509,16 @@ class Sink:
 
 
 def _open() -> ColumnElement[bool]:
-    """Not decided for good, or decided so and never seen to be stored. For a rejection it
-    does not matter when it was stored."""
+    """Not decided for good, or decided so and never seen to be stored, or a paper signal that
+    was seen so only after its end. For a rejection it does not matter when it was stored."""
     g, d = q.signals.c, q.decisions.c
     unseen = select(d.key).where(d.key == g.key, d.confirmed_at.is_(None)).exists()
+    late = select(d.key).where(
+        d.key == g.key, d.state == str(State.PAPER_SIGNAL), d.confirmed_at > g.valid_until
+    ).exists()  # fmt: skip
     return or_(
         g.state.not_in([str(x) for x in detect.CLOSED]),
+        and_(g.state == str(State.PAPER_SIGNAL), late),
         and_(g.state != str(State.REJECTED), or_(g.confirmed_at.is_(None), unseen)),
     )
 

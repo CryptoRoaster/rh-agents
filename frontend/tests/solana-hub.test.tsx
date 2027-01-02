@@ -676,9 +676,9 @@ describe("Effizienz", () => {
 
   it("nennt bei jeder Variante Anfragen, Freigabe und offene Prüfungen", async () => {
     const box = await open();
-    const table = (await within(box).findByText("Anfragen je Tag")).closest(
-      "table",
-    )!;
+    const table = (
+      await within(box).findByText("Anfragen je Tag, höchstens")
+    ).closest("table")!;
     const row = (key: string) =>
       [...table.querySelectorAll("small")]
         .find((x) => x.textContent === key)!
@@ -713,9 +713,9 @@ describe("Effizienz", () => {
     evidence.windows.operated.strategies.A.signals = 5111;
     evidence.windows.fast.strategies.A.signals = 5222;
     const box = await open();
-    const table = (await within(box).findByText("Anfragen je Tag")).closest(
-      "table",
-    )!;
+    const table = (
+      await within(box).findByText("Anfragen je Tag, höchstens")
+    ).closest("table")!;
     const row = [...table.querySelectorAll("small")]
       .find((x) => x.textContent === "S13")!
       .closest("tr")!.textContent!;

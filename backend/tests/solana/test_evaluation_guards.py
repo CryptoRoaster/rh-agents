@@ -22,6 +22,7 @@ from src.solana.efficiency import (
     detect,
     holdout,
     load,
+    lookahead,
     observation,
     obstacles,
     replay,
@@ -312,6 +313,48 @@ async def test_a_dropped_relation_counts_until_a_pass_of_the_recording_dropped_i
 
     assert joined(15)  # no longer found, and nobody knew yet
     assert joined(40) is not dropped
+
+
+@pytest.mark.parametrize(("finished", "readable"), [(120, 120), (None, 0)])
+async def test_a_relation_is_known_from_the_end_of_the_pass_that_found_it(
+    pair: Pair, finished: int | None, readable: int,  # noqa: F811
+) -> None:  # fmt: skip
+    """It bears the start of its pass. Without a recorded end the start is all there is."""
+    await fill(pair, 2)
+    found, start = WHEN, NOW - timedelta(days=30)
+    await put(pair.source, t.relation_hints, {
+        "hint_key": "h", "kind": "SAME_FUNDER", "category": "STATISTICAL",
+        "members": ["a", "b"], "member_count": 2, "strength": 80, "evidence": {},
+        "counter": "x", "first_seen_at": found, "last_seen_at": found, "current": True,
+        "rules_version": "x", "is_fixture": False,
+    })  # fmt: skip
+    await put(pair.source, t.analytics_runs, {
+        "run_id": uuid4(), "started_at": found, "state": "COMPLETED", "trigger": "x",
+        "finished_at": None if finished is None else found + timedelta(seconds=finished),
+        "marked_stale": 0, "computed": 0, "failed": 0, "remaining_stale": 0,
+        "notes": {"relations": {"state": "REFRESHED"}}, "rules_version": "x",
+    })  # fmt: skip
+
+    async def record(seconds: int) -> replay.Recording:
+        end = found + timedelta(seconds=seconds)
+        return await replay.record(pair.source, start, end, fixture=True)
+
+    def there(hints: Any) -> bool:
+        return any("a" in h.members for h in hints)
+
+    rec = await record(3_600)
+    mint = next(m for m in rec.mints if replay.View(rec, m).rows)
+    for seconds in (0, 1, 60, 119, 120, 121):
+        seen = replay.View(rec, mint).at(found + timedelta(seconds=seconds)).subjects[mint].hints
+        assert there(seen) is (seconds >= readable), seconds
+    assert there((await record(60)).hints) is (finished is None)  # nothing from after the limit
+    # And so it is told of a stored signal that counted with it.
+    at = found + timedelta(seconds=60)
+    s = replace(running("k"), signal_at=at, wallets=("a",), imported_at=None)
+    for moment, told in ((60, "POSSIBLE"), (121, "IN_TIME")):
+        one = lookahead.used(s, rec)["relation"]
+        own = lookahead.kind(one, found + timedelta(seconds=moment))
+        assert own == ("NO_PROOF" if finished is None else told)
 
 
 @pytest.mark.parametrize("finished", [None, 80])

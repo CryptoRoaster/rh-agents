@@ -306,7 +306,7 @@ function TimingCard({
       <Row label="Ereignis auf der Kette">{exact(timing.event_at)}</Row>
       <Row label="Empfangen">{exact(timing.received_at)}</Row>
       <Row label="Erkannt, frühestens">{exact(timing.detected_at)}</Row>
-      <Row label="Trade, Marktbewertung und Sicherheit lesbar bis">
+      <Row label="Trade, Marktbewertung und Sicherheit spätestens lesbar ab">
         {exact(timing.evidence_at)} ({BASIS[timing.evidence_basis] ?? "offen"})
         <small>
           Hier nicht geprüft:{" "}

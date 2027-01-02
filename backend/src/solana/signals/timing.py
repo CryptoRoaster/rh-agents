@@ -144,11 +144,6 @@ MOMENTS: Final[dict[str, tuple[str, str, str, str, str, str, str, str]]] = {
 }  # fmt: skip
 
 
-# Wider than any run took so far (30 s): the end of one stored within more is not known well
-# enough to be called a duration.
-NARROW_SECONDS: Final = 60
-
-
 class Class(StrEnum):
     ON_TIME = "ON_TIME"
     LATE = "LATE"
@@ -541,7 +536,6 @@ _LABEL: Final[dict[Class, str]] = {
 STAGES: Final[dict[str, str]] = {
     "RECEIPT": "vom Ereignis bis zum Empfang",
     "DETECTION": "vom Empfang bis zum Lauf, der es fand",
-    "STORAGE": "vom Beginn dieses Laufs bis zur Speicherung, höchstens",
 }
 
 
@@ -555,18 +549,13 @@ def timeline(
     told = reach(case, delay=delay, price_proven=None, safety=safety)
     order = causality(case)
     stored, last = case.stored
-    steps = {
-        "RECEIPT": (case.signal_at, received_at),
-        "DETECTION": (received_at, detected_at),
-        "STORAGE": (detected_at, last),
-    }
+    steps = {"RECEIPT": (case.signal_at, received_at), "DETECTION": (received_at, detected_at)}
     seconds = {
         k: (b - a).total_seconds() for k, (a, b) in steps.items() if a is not None and b is not None
     }
-    wide = stored is None or last is None or (last - stored).total_seconds() > NARROW_SECONDS
-    longest = seconds.pop("STORAGE", None) if wide else 0.0
-    # How long a wide one took is not known, only that it was no longer than this: another
-    # stage is the slowest for certain when it took longer than that.
+    longest = None if detected_at is None or last is None else (last - detected_at).total_seconds()
+    # How long the storing took is not known, only that it was no longer than this: another
+    # stage is the slowest for certain when it took longer than that, and it never is itself.
     # Nor is it known of one whose end is only assumed.
     proven = case.stored_by is None or case.stored_by.basis in PROOF
     if not proven or longest is None or max(seconds.values(), default=0.0) < longest:

@@ -566,7 +566,10 @@ class Queued(QuietConnection):
         if arrives > self.clock[0] + 1:
             self.clock[0] += 1
             raise TimeoutError
-        self.clock[0] = max(self.clock[0], arrives)
+        if arrives > self.clock[0]:  # not there yet: this is a wait
+            for _ in range(dc.ROUNDS):
+                await asyncio.sleep(0)
+            self.clock[0] = arrives
         return json.dumps(self.frames.pop(0)[1])
 
 
@@ -595,6 +598,37 @@ async def test_a_wait_in_a_blocked_loop_shows_no_empty_queue(db) -> None:  # noq
     async with db() as session:
         found = [*await wp.running(session, [TOKEN]), *await wp.finals(session, [TOKEN])]
     assert found and max(p.until for p in found) <= at(21) - wp.ARRIVAL
+
+
+@pytest.mark.parametrize("busy", [0.0, 6.0])
+async def test_a_frame_still_in_the_socket_is_no_empty_queue(db, busy: float) -> None:  # noqa: F811
+    """The reader comes back from other work at 26. A frame of 20.5 and a trade of 21 were not
+    looked at yet, and the loop is blocked once more before they are: the wait says nothing."""
+    await prepare(db)
+    await candidate(db, TOKEN)
+    clock = [0.0]
+    large = {"jsonrpc": "2.0", "id": 9_999, "result": "x" * 60_000}
+    frames = [*((float(n), BEAT) for n in range(2, 20, 2)), (20.5, large), (21.0, traded(1))]
+
+    class Socket(Queued):
+        async def recv(self) -> str:
+            if self.frames and self.frames[0][0] == 20.5 and not self.inbox:
+                if self.clock[0] < 26:
+                    self.clock[0] = 26.0  # other work, before this wait began
+                    raise TimeoutError
+                for _ in range(2):
+                    await asyncio.sleep(0)
+                self.clock[0] += busy
+                return json.dumps(self.frames.pop(0)[1])
+            return await super().recv()
+
+    run = watcher(db, FakePort([Socket(clock, frames)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic, run.clock = (lambda: clock[0]), (lambda: at(clock[0]))
+    run.proofs, run.session_bytes = wp.ProofStore(db, tick=lambda: clock[0]), 50_000
+    assert await run.session() == "SESSION_BYTES"
+    async with db() as session:
+        found = [*await wp.running(session, [TOKEN]), *await wp.finals(session, [TOKEN])]
+    assert found and max(p.until for p in found) <= at(21)
 
 
 def unusable(kind: str) -> Any:

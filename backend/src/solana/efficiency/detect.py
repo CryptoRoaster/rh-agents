@@ -60,6 +60,9 @@ class Known(Hint):
     found; the checks of a signal use every hint ever found, as the signal service does."""
 
     until: datetime | None = None  # None: found by the newest pass
+    # The end of the pass that found it. `seen_at` is the start of that pass, and nobody could
+    # read the row then. None: no end of it is recorded.
+    written_by: datetime | None = None
 
 
 def research_groups(hints: Sequence[Hint], now: datetime) -> Groups:
@@ -71,7 +74,7 @@ def research_groups(hints: Sequence[Hint], now: datetime) -> Groups:
     )  # fmt: skip
 
 
-async def hints(session: AsyncSession) -> list[Hint]:
+async def hints(session: AsyncSession) -> list[Known]:
     rh = t.relation_hints.c
     rows = await session.execute(
         select(rh.kind, rh.members, rh.first_seen_at, rh.last_seen_at, rh.current)
@@ -269,7 +272,7 @@ class DatabaseFeed:
     async def load(self, mint: str) -> sources.Loaded:
         async with self.source() as session:
             if self._hints_at is None or time.monotonic() - self._hints_at >= HINT_SECONDS:
-                self._hints, self._hints_at = await hints(session), time.monotonic()
+                self._hints, self._hints_at = [*await hints(session)], time.monotonic()
             return await sources.load(session, [mint], self._hints)
 
 
@@ -333,6 +336,7 @@ class Detector:
     polled_for: datetime | None = None  # the same by `lasting`
     resumed: bool = False
     _order: int = 0
+    _preferred: bool = False  # the last turn went past a market that had waited longer
 
     def _lasted(self) -> datetime:
         return self.clock() if self.lasting is None else self.lasting()
@@ -409,9 +413,15 @@ class Detector:
             self.faulty.clear()
 
     def _next(self) -> _Item | None:
-        """A market with an undecided signal first, then the more urgent, then the older."""
+        """A market with an undecided signal first, then the more urgent, then the older. After
+        each turn given out of order the one that waited longest is next: a busy market must
+        not keep the others from theirs."""
         if not self.queue:
             return None
+        oldest = min(self.queue, key=lambda m: self.queue[m].order)
+        if self._preferred:
+            self._preferred = False
+            return self.queue.pop(oldest)
         open_ = {d.candidate.mint for d in self.waiting.values()}
         mint = min(
             self.queue,
@@ -419,6 +429,7 @@ class Detector:
                 m not in open_, -self.queue[m].change.urgent, self.queue[m].order,
             ),
         )  # fmt: skip
+        self._preferred = mint != oldest
         return self.queue.pop(mint)
 
     def waits_since(self, mint: str, seen: datetime) -> datetime | None:
