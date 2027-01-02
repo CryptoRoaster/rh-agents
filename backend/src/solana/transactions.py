@@ -311,6 +311,13 @@ def _log_events(logs: Sequence[str]) -> tuple[list[RawEvent], list[str]]:
     return events, flags
 
 
+def log_is_whole(logs: Sequence[str] | None) -> bool:
+    """The log of a successful transaction opens an invocation and closes every one. One
+    that is empty or breaks off says so nowhere else; whatever it left out is unknown."""
+    opened = sum(1 for line in logs or () if _INVOKE.fullmatch(line))
+    return 0 < opened == sum(1 for line in logs or () if _SUCCESS.fullmatch(line))
+
+
 def extract_events(envelope: TransactionEnvelope) -> Extraction:
     """Every event the three launch programs emitted in a successful transaction."""
     if envelope.failed:
@@ -353,4 +360,5 @@ __all__ = [
     "extract_events",
     "from_get_transaction",
     "from_logs_notification",
+    "log_is_whole",
 ]

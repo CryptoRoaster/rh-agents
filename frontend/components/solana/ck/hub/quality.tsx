@@ -53,7 +53,11 @@ export function QualityBox() {
       title="Datenqualität und Beobachtungslücken"
       aside={<HoursChoice value={hours} onChange={setHours} />}
     >
-      <Shown polled={polled} what="Datenqualität">
+      <Shown
+        polled={polled}
+        what="Datenqualität"
+        fits={(x) => String(x.hours) === hours}
+      >
         {(data) => <Findings data={data} />}
       </Shown>
     </Section>

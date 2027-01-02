@@ -117,6 +117,12 @@
 .hb .sr-box p + h3 {
   margin-top: 22px;
 }
+/* A cell that holds a sentence: it breaks instead of widening its table. */
+.hb-wrap {
+  display: inline-block;
+  max-width: 34rem;
+  white-space: normal;
+}
 /* Folded parts belong to their list; they are no box of their own here. */
 .hb details {
   border: 0;

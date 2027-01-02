@@ -370,6 +370,33 @@ export function span(seconds: number | null | undefined): string {
   return `${Math.round(s / 86_400)} Tage`;
 }
 
+// A duration that is a bound is rounded so that it stays one: 95 s are not "at least 2 min".
+function bound(
+  seconds: number | null | undefined,
+  round: (value: number) => number,
+): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds))
+    return "unbekannt";
+  const s = Math.max(0, seconds);
+  // What a sum of fractions leaves behind is no further step.
+  const to = (value: number) =>
+    round(
+      Math.abs(value - Math.round(value)) < 1e-6 ? Math.round(value) : value,
+    );
+  const one = (value: number) =>
+    (to(value * 10) / 10).toLocaleString("de-DE", { maximumFractionDigits: 1 });
+  if (s < 60) return `${one(s)} s`;
+  if (s >= 5_400) return `${one(s / 3_600)} h`;
+  const whole = to(s);
+  return whole % 60
+    ? `${Math.floor(whole / 60)} min ${whole % 60} s`
+    : `${whole / 60} min`;
+}
+export const atLeast = (seconds: number | null | undefined) =>
+  bound(seconds, Math.floor);
+export const atMost = (seconds: number | null | undefined) =>
+  bound(seconds, Math.ceil);
+
 export function since(at: string | null, now: number): string {
   return at === null ? "–" : span((now - Date.parse(at)) / 1_000);
 }
@@ -683,8 +710,43 @@ export interface Horizon {
   worst?: number;
 }
 
+export interface Timing {
+  event_at: string | null;
+  received_at: string | null;
+  detected_at: string | null;
+  decided_at: string | null;
+  stored_at: string | null;
+  stored_by: string | null;
+  stored_basis: string;
+  evidence_at: string | null;
+  evidence_basis: string;
+  evidence_unchecked?: string[]; // an older server does not say so
+  basis: string;
+  basis_text: string;
+  order: string;
+  class: string;
+  class_text: string;
+  visible_at: string | null;
+  valid_until: string | null;
+  left_when_stored: number | null;
+  delay: number;
+  modelled_entry_at: string | null;
+  earliest_entry_at: string | null;
+  reachable: "YES" | "NO" | "UNKNOWN";
+  reasons: string[];
+  labels: { key: string; text: string }[];
+  slowest: { text: string; seconds: number } | null;
+  proofs: {
+    name: string;
+    status: string;
+    reason: string | null;
+    at: string | null;
+  }[];
+}
+
 export interface Detail {
   signal: Item;
+  timing?: Timing | null;
   computed_at: string;
   rules_version: string;
   price_before: [number, number][];

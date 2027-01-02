@@ -6,13 +6,13 @@ import contextlib
 import os
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import insert, select, update
+from sqlalchemy import delete, insert, select, update
 
 from src.solana.api import create_app
 from src.solana.markets import persistence as market_schema
@@ -35,11 +35,13 @@ from src.solana.signals import (
     scoring,
     service,
     sources,
+    timing,
     views,
 )
 from src.solana.signals import sql as s
 from src.solana.signals.contracts import State
 from src.solana.wallets import sql as t
+from src.solana.wallets.research.history import utc
 from tests.solana.signal_support import (
     CREATOR,
     ESTABLISHED,
@@ -570,6 +572,195 @@ async def test_the_wallet_profiles_of_today_stand_apart_from_the_decision(pair):
     assert "profiles" not in found["candidate"] and "profiles" not in (found["decision"] or {})
 
 
+def _priced(found: Any) -> str:
+    """The entry of the result on the same page: both name one moment."""
+    base = datetime.fromisoformat(found["outcome"]["base_at"])
+    return (base + timedelta(seconds=rules.PRIMARY["delay"])).isoformat()
+
+
+async def test_the_modelled_entry_is_the_one_the_evaluation_prices(pair: Pair) -> None:  # noqa: F811
+    await fill(pair)
+    await go(pair)
+    async with pair.store() as session:
+        row = (await session.execute(select(s.signals))).first()
+    assert row is not None
+    # Received two days after the event, it is a reconstruction and counts from the block.
+    late, base = utc(row.signal_at) + timedelta(days=2), utc(row.signal_at)
+    async with pair.store.begin() as session:
+        await session.execute(
+            update(s.signals).where(s.signals.c.key == row.key).values(available_at=late)
+        )
+        await session.execute(
+            update(s.outcomes).where(s.outcomes.c.key == row.key).values(base_at=base)
+        )
+    found = await views.Views(pair.store).detail(row.key)
+    assert found is not None
+    assert found["timing"]["modelled_entry_at"] == _priced(found) < late.isoformat()
+    async with pair.store.begin() as session:
+        await session.execute(delete(s.outcomes).where(s.outcomes.c.key == row.key))
+    found = await views.Views(pair.store).detail(row.key)
+    assert found is not None and found["timing"]["modelled_entry_at"] is None
+
+
+@pytest.mark.parametrize("last", ["reading", "safety", "trade"])
+def test_the_evidence_is_there_with_the_last_of_it(last: str) -> None:
+    base = datetime(2026, 12, 29, 10, tzinfo=UTC)
+    at = {k: base + timedelta(seconds=300 if k == last else 10) for k in
+          ("reading", "safety", "trade")}  # fmt: skip
+    signal = SimpleNamespace(
+        strategy="A", signal_at=base, available_at=at["trade"], recorded_at=base,
+        document={
+            "market": {"market_intelligence": {
+                "status": "AVAILABLE", "recorded_at": at["reading"].isoformat()}},
+            "features": {},
+        },
+    )  # fmt: skip
+    gate = {"key": "security", "status": "PASS", "reason": None, "at": at["safety"].isoformat()}
+    first = SimpleNamespace(document={"gates": [gate]}, decided_at=base, recorded_at=base)
+    stored = timing.available(recorded_at=base, committed_by=base, source="si_runs")
+    told = views._timing(signal, first, stored, None)
+    assert base + timedelta(seconds=300) <= datetime.fromisoformat(told["evidence_at"])
+
+
+async def test_an_assumed_storing_proves_no_entry(pair: Pair) -> None:  # noqa: F811
+    await fill(pair)
+    await go(pair)
+    async with pair.store.begin() as session:
+        run = dict((await session.execute(select(s.runs))).one()._mapping)
+        await session.execute(update(s.runs).values(finished_at=None))
+        # How long a run takes is only known from the one before: an assumption for this one.
+        before = utc(run["started_at"]) - timedelta(minutes=5)
+        await session.execute(
+            insert(s.runs).values(
+                **{k: v for k, v in run.items() if k not in ("id", "started_at", "finished_at")},
+                started_at=before, finished_at=before + timedelta(seconds=20),
+            )
+        )  # fmt: skip
+        key = (await session.execute(select(s.signals.c.key))).scalars().first()
+    told = (await views.Views(pair.store).detail(str(key)))["timing"]  # type: ignore[index]
+    assert told["stored_basis"] == "ESTIMATED"
+    assert told["earliest_entry_at"] is None and told["slowest"] is None
+
+
+async def test_a_signal_shows_its_way_and_whether_an_entry_was_possible(pair: Pair) -> None:  # noqa: F811
+    await fill(pair)
+    await go(pair)
+    async with pair.store() as session:
+        keys = (await session.execute(select(s.signals.c.key))).scalars().all()
+    async with pair.store.begin() as session:
+        one = (await session.execute(select(s.signals).where(s.signals.c.key == keys[0]))).one()
+        features = {**one.document["features"], "course_proven": False}
+        await session.execute(
+            update(s.signals)
+            .where(s.signals.c.key == keys[0])
+            .values(document={**one.document, "features": features})
+        )
+    pair.writes.clear()
+    open_windows = 0
+    for key in keys:
+        found = await views.Views(pair.store).detail(key)
+        assert found is not None
+        told = found["timing"]
+        # Of the last trade a check used, which need not be its own: it is called that.
+        assert told["received_at"] == found["candidate"]["available_at"]
+        async with pair.store() as session:
+            own = (
+                await session.execute(
+                    select(s.signals.c.recorded_at, s.decisions.c.decided_at)
+                    .join(s.decisions, s.decisions.c.key == s.signals.c.key)
+                    .where(s.signals.c.key == key)
+                    .order_by(s.decisions.c.decided_at)
+                )
+            ).first()
+        assert own is not None
+        assert told["detected_at"] == utc(own.recorded_at).isoformat()
+        assert told["decided_at"] == utc(own.decided_at).isoformat()
+        assert told["visible_at"] is None  # nobody records it: never guessed
+        assert told["reachable"] in ("NO", "UNKNOWN")  # the price is not looked up here
+        assert told["earliest_entry_at"] > told["stored_at"] >= told["received_at"]
+        assert told["modelled_entry_at"] == _priced(found)
+        window = told["proofs"][-1]
+        assert window["name"] == "Fenster vor dem Signal"
+        proven = found["candidate"]["features"].get("course_proven")
+        assert window["reason"] == (None if proven else "WINDOW_NOT_PROVEN")
+        open_windows += not proven
+        # The decision reads more than what has a moment here: it is named, not bounded.
+        assert len(told["evidence_unchecked"]) == 3
+        if found["decision"]["state"] != "PAPER_SIGNAL":
+            assert told["reasons"]
+    assert pair.writes == [] and open_windows  # both answers were there
+
+
+async def test_the_page_says_when_the_run_ended_and_when_no_safety_was_read(pair):  # noqa: F811
+    """A decision carries the beginning of its run; it was stored by the run's end."""
+    await fill(pair)
+    await go(pair)
+    async with pair.store() as session:
+        first = (await session.execute(select(s.decisions).order_by(s.decisions.c.seq))).first()
+        (began,) = (await session.execute(select(s.runs.c.started_at))).scalars()
+    assert first is not None and utc(first.recorded_at) == utc(began)
+    ended = utc(began) + timedelta(seconds=40)
+    gates = [g for g in first.document["gates"] if g["key"] != "security"]
+    for left in (first.document["gates"], gates):
+        async with pair.store.begin() as session:
+            await session.execute(update(s.runs).values(finished_at=ended))
+            await session.execute(
+                update(s.decisions)
+                .where(s.decisions.c.key == first.key, s.decisions.c.seq == first.seq)
+                .values(document={**first.document, "gates": left})
+            )
+        told = (await views.Views(pair.store).detail(first.key))["timing"]
+        assert (told["stored_at"], told["stored_by"]) == (utc(began).isoformat(), ended.isoformat())
+        entry = datetime.fromisoformat(told["earliest_entry_at"])
+        assert entry == ended + timedelta(seconds=told["delay"])
+        known = [x["name"] for x in told["proofs"]]
+        assert ("Sicherheitsnachweis" in known) is (left is not gates)
+    assert "NO_PROOF" in [x["key"] for x in told["labels"]]  # none was read: never a PASS
+
+
+async def test_the_timing_is_that_of_the_first_decision_and_of_its_own_proofs(pair):  # noqa: F811
+    """A later decision closes the first one; its moment and its answers are not the first's."""
+    await fill(pair)
+    await go(pair)
+    async with pair.store() as session:
+        rows = (await session.execute(select(s.decisions).order_by(s.decisions.c.seq))).all()
+        proven = dict(
+            (await session.execute(select(s.signals.c.key, s.signals.c.document))).tuples().all()
+        )
+    first = {row.key: row for row in reversed(rows)}
+    key = next(k for k, row in first.items() if {"security"} & {
+        g["key"] for g in row.document["gates"]})  # fmt: skip
+    later = dict(first[key]._mapping)
+    last = max(row.seq for row in rows if row.key == key)
+    moved = WHEN + timedelta(hours=5)
+    gates = [
+        {**g, "status": "REJECTED", "reason": "LATER"} if g["key"] == "security" else g
+        for g in later["document"]["gates"]
+    ]
+    later |= {"seq": last + 1, "recorded_at": moved, "decided_at": moved,
+              "document": {**later["document"], "gates": gates}}  # fmt: skip
+    async with pair.store.begin() as session:
+        await session.execute(insert(s.decisions), [later])
+    for known in (True, False):
+        document = proven[key]
+        features = {**document["features"], "course_proven": known}
+        async with pair.store.begin() as session:
+            await session.execute(
+                update(s.signals)
+                .where(s.signals.c.key == key)
+                .values(document={**document, "features": features})
+            )
+        found = await views.Views(pair.store).detail(key)
+        told = found["timing"]
+        assert told["stored_at"] <= told["stored_by"] < moved.isoformat()
+        assert told["stored_basis"] == "BOUNDED"  # by the end of the run that wrote it
+        safety, window = told["proofs"]
+        status = next(g for g in first[key].document["gates"] if g["key"] == "security")["status"]
+        assert (safety["name"], safety["status"]) == ("Sicherheitsnachweis", status)
+        assert status != "REJECTED" and safety["reason"] != "LATER"
+        assert window["status"] == ("PASS" if known else "UNKNOWN")
+
+
 # --- what the second review found ----------------------------------------------------------
 
 
@@ -776,3 +967,36 @@ def test_the_schedule_names_window_earliest_moment_and_what_is_missing():
     done = {name: {"24": SimpleNamespace(verdict="INSUFFICIENT_EVIDENCE", judged_at=late)}}
     taken = evaluation.schedule(start, done, late, missing=2)[0]
     assert (taken["state"], taken["judged_at"]) == ("TAKEN", late)
+
+
+@pytest.mark.parametrize("status", ["AVAILABLE", "STALE", "UNAVAILABLE"])
+def test_the_evidence_of_a_decision_is_dated_with_what_its_writers_take(
+    status: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each row with the assumed time of its own writer, and the entry with the delay in force."""
+    signal_at = NOW - timedelta(minutes=5)
+    received, read = signal_at + timedelta(seconds=2), signal_at + timedelta(seconds=3)
+    scored = signal_at + timedelta(seconds=4)
+    reading = {"status": status, "recorded_at": scored.isoformat()}
+    row = SimpleNamespace(
+        signal_at=signal_at, available_at=received, recorded_at=NOW, strategy="D",
+        document={"market": {"market_intelligence": reading}, "features": {}},
+    )  # fmt: skip
+    gate = {"key": "security", "status": "PASS", "reason": None, "at": read.isoformat()}
+    first = SimpleNamespace(decided_at=NOW, recorded_at=NOW, document={"gates": [gate]})
+    given: dict[str, Any] = {}
+    real = timing.stored_case
+
+    def kept(**kw: Any) -> Any:
+        given.update(kw)
+        return real(**kw)
+
+    monkeypatch.setattr(timing, "stored_case", kept)
+    stored = timing.available(recorded_at=NOW, bound=timing.STORED, source="si_runs")
+    told = views._timing(row, first, stored, received)
+    dated = {x.source: (x.not_before, x.at) for x in given["others"]}
+    wanted = {"wi_market_security": (read, read + timing.STORED)}
+    if status != "UNAVAILABLE":
+        wanted["mi_score_history"] = (scored, scored + timing.EVALUATED)
+    assert dated == wanted and timing.EVALUATED and timing.STORED
+    assert told["delay"] == rules.PRIMARY["delay"] == 30

@@ -1063,7 +1063,7 @@ const ALLOWED = [
   new RegExp(`^market-intelligence/market/${BASE58}/(series|wallets)$`),
   // The hub over all of them (reads what the others stored, read only).
   /^intelligence$/,
-  /^intelligence\/(inflow|activity|agents|quality|latency|forward|operations|groups|markets)$/,
+  /^intelligence\/(inflow|activity|agents|quality|latency|efficiency|forward|operations|groups|markets)$/,
   new RegExp(`^intelligence/(market|wallet)/${BASE58}$`),
   /^wallet-incidents$/,
   // Per-run intelligence views (read-only).
@@ -1222,7 +1222,7 @@ const MARKET_QUERY: Record<string, RegExp> = {
 };
 
 const HUB_QUERY: Record<string, RegExp> = {
-  hours: /^(1|2|6|24|168)$/,
+  hours: /^(1|2|6|24|168|720)$/,
   kind: /^(market|wallet|signal)$/,
   before: TIMESTAMP,
   skip: /^\d{1,5}$/,

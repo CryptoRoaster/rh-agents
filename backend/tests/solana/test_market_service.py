@@ -9,6 +9,7 @@ from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -304,6 +305,84 @@ async def test_the_comparison_reports_what_was_measured_and_what_was_not(db):
     actual = measure.actual(items, 3_600.0)
     assert actual["idle_share"] == 0.5 and actual["credits_reserved_idle"] == 41
     assert actual["credits_per_market_hour"] == 82.0
+
+
+async def test_the_measurement_reads_nothing_written_after_its_end(db):
+    await ms.add(db, t.discovery_markets, ms.discovery_row(TOKEN, seen=NOW - timedelta(days=2)))
+    await runner.run(db, now=NOW)
+    start = NOW - timedelta(hours=3)
+    for n in range(2):  # the second watch and the second hour of the pool end an hour later
+        begun = start + timedelta(hours=n)
+        ended = begun + timedelta(hours=1)
+        await ms.add(db, t.market_watches, ms.watch_row(TOKEN, begun, ended, n=5))
+        row = {
+            "watch_key": f"{n:064d}", "chain": "solana", "mint": TOKEN, "venue": "PUMP_AMM",
+            "stage": "ACTIVE", "source_key": "stream:x", "subscribed_at": begun,
+            "ended_at": ended, "end_reason": "QUIET", "messages": 1, "bytes": 1_000 * 10**n,
+            "states": 1, "recorded_at": ended, "is_fixture": False,
+        }  # fmt: skip
+        names = set(t.state_watches.c.keys())
+        await ms.add(db, t.state_watches, {k: v for k, v in row.items() if k in names})
+    async with db() as session:
+        early = await measure.measured(session, [], start + timedelta(hours=1))
+        whole = await measure.measured(session, [])
+    assert early.pool_bytes_per_hour == 1_000 and whole.pool_bytes_per_hour == 5_500
+    assert (len(early.draws["all"]), len(whole.draws["all"])) == (1, 2)
+
+
+@pytest.mark.parametrize("launch", [None, "before", "after"])
+async def test_the_age_of_a_market_is_the_one_known_at_the_end(db, launch):
+    """The register fills a start in whenever it learns of one, and keeps no moment for it."""
+    start, end = NOW - timedelta(hours=3), NOW - timedelta(hours=1)
+    await ms.add(db, t.discovery_markets, ms.discovery_row(TOKEN, seen=start, source="TRADES"))
+    if launch:
+        changed = end + timedelta(minutes=5 if launch == "after" else -5)
+        await ms.add(
+            db,
+            t.launches,
+            {
+                "id": uuid4(), "chain": "solana", "mint": TOKEN, "launched_at": start,
+                "launched_at_basis": "BLOCK_TIME", "first_known_at": start,
+                "updated_at": changed, "is_fixture": False, "launch_mode": "STANDARD",
+                "mode_basis": "x", "price_quality": "x", "liquidity_quality": "x",
+                "creator_status": "UNKNOWN", "authority_status": "NOT_READ",
+            },
+        )  # fmt: skip
+    await runner.run(db, now=NOW)
+    await ms.add(
+        db, t.market_watches, ms.watch_row(TOKEN, start, start + timedelta(minutes=1), n=5)
+    )
+    async with db() as session:
+        then = await measure.measured(session, [], end)
+        now = await measure.measured(session, [])
+    assert len(then.draws["all"]) == 1
+    assert len(then.draws["fresh"]) == (launch == "before")
+    assert len(now.draws["fresh"]) == (launch is not None)
+
+
+async def test_the_word_of_the_feed_is_the_start_until_one_is_proven(db):
+    start = NOW - timedelta(hours=3)
+    await ms.add(db, t.discovery_markets, ms.discovery_row(TOKEN, seen=start))
+    await runner.run(db, now=NOW)
+    await ms.add(
+        db, t.market_watches, ms.watch_row(TOKEN, start, start + timedelta(minutes=1), n=5)
+    )
+    async with db() as session:
+        found = await measure.measured(session, [], NOW)
+    assert len(found.draws["fresh"]) == 1
+
+
+async def test_what_was_drawn_does_not_hang_on_where_the_rows_lie(db):
+    """A database keeps no order of its own: an update moves a row to another place."""
+    await ms.add(db, t.discovery_markets, ms.discovery_row(TOKEN, seen=NOW - timedelta(days=2)))
+    await runner.run(db, now=NOW)
+    for n in (3, 1, 2):
+        begun = NOW - timedelta(hours=n)
+        row = ms.watch_row(TOKEN, begun, begun + timedelta(minutes=n), n=5)
+        await ms.add(db, t.market_watches, {**row, "watch_key": f"{n:064d}"})
+    async with db() as session:
+        found = await measure.measured(session, [])
+    assert [d.seconds for d in found.draws["all"]] == [60.0, 120.0, 180.0]
 
 
 def test_a_later_price_is_never_used_for_an_earlier_moment():

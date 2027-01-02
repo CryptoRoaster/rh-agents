@@ -12,6 +12,8 @@ import { measured } from "@/components/solana/ck/signals/detail";
 import { priceChange } from "@/components/solana/ck/signals/radar";
 import { berlinDay } from "@/components/solana/ck/signals/performance";
 import {
+  atLeast,
+  atMost,
   filtersOf,
   onWatchlist,
   captions,
@@ -544,6 +546,266 @@ describe("Signaldetail", () => {
     expect(box("Hypothetisches Ergebnis")?.getAttribute("data-time")).toBe(
       "after",
     );
+  });
+
+  it("sagt, wann das Signal vorlag und ob ein Einstieg erreichbar war", async () => {
+    open();
+    const card = (
+      await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
+    ).closest(".sr-box")! as HTMLElement;
+    const text = card.textContent ?? "";
+    expect(text).toContain("verspätet erkannt");
+    expect(text).toContain("nicht aufgezeichnet"); // when a page showed it
+    expect(text).toMatch(/Einstieg erreichbar\s*Nein \(/);
+    expect(text).toMatch(/keine, seit .* abgelaufen/);
+    expect(text).toMatch(/Fenster vor dem Signal\s*Geprüft, nicht belegt/);
+    // The run stored it somewhere between two moments: a span, not a point.
+    expect(text).toMatch(/Entscheidung gespeichert\s*zwischen .* und /);
+    expect(text).toContain("durch Schranken belegt");
+    // No bound for all evidence: what has no moment here is named.
+    expect(text).toMatch(
+      /Trade, Marktbewertung und Sicherheit spätestens lesbar ab.*geschätzt.*Hier nicht geprüft: Wallet-Historie, Beobachtungszeilen, Wallet-Beziehungen/,
+    );
+    expect(text).not.toContain("Letzter Beleg");
+  });
+
+  it("zeigt einen zeitlich unsicheren Fall nie als bestätigt", async () => {
+    const timing = {
+      ...(DATA.detail as { timing: object }).timing,
+      labels: [{ key: "UNCERTAIN", text: "zeitlich nicht belegt" }],
+      order: "NOT_PROVEN",
+      reachable: "UNKNOWN",
+      reasons: [],
+    };
+    answers.detail = { ...DATA.detail, timing };
+    open();
+    const card = (
+      await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
+    ).closest(".sr-box")! as HTMLElement;
+    const label = within(card).getByText("zeitlich nicht belegt");
+    expect(label.getAttribute("data-kind")).toBe("open");
+    expect(card.textContent).toMatch(/Einstieg erreichbar\s*Unbekannt/);
+    expect(card.textContent).toMatch(/vor der Entscheidung\s*nicht belegt/);
+  });
+
+  it("nennt den Lauf eine untere Schranke und lässt Unbekanntes offen", async () => {
+    const timing = {
+      ...(DATA.detail as { timing: object }).timing,
+      left_when_stored: null,
+    };
+    answers.detail = { ...DATA.detail, timing };
+    open();
+    const card = (
+      await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
+    ).closest(".sr-box")!;
+    // The moment is the beginning of the run that found it.
+    expect(card.textContent).toContain("Erkannt, frühestens");
+    expect(card.textContent).toMatch(
+      /Restgültigkeit bei Speicherung, mindestens\s*unbekannt/,
+    );
+  });
+
+  it.each([
+    [95, "1 min 35 s"], // never the whole 2 min of its validity
+    [59.96, "59,9 s"],
+    [570, "9 min 30 s"],
+    [-93, "keine, seit mindestens 1 min 33 s abgelaufen"],
+    [-7_199, "keine, seit mindestens 1,9 h abgelaufen"],
+  ])(
+    "nennt bei %d s keine Restgültigkeit über dem Belegten",
+    async (left, told) => {
+      const timing = {
+        ...(DATA.detail as { timing: object }).timing,
+        left_when_stored: left,
+      };
+      answers.detail = { ...DATA.detail, timing };
+      open();
+      const label = await screen.findByText(
+        "Restgültigkeit bei Speicherung, mindestens",
+      );
+      expect(label.parentElement!.textContent).toBe(
+        `Restgültigkeit bei Speicherung, mindestens${told}`,
+      );
+    },
+  );
+
+  it("rundet eine Grenze nie über sie hinaus", () => {
+    for (const s of [
+      0, 0.3, 62.7, 89.99, 119.5, 626.7, 3_064.3, 5_399.5, 9_001,
+    ]) {
+      const value = (text: string) =>
+        [...text.matchAll(/([\d.,]+) (s|min|h)/g)].reduce(
+          (sum, [, n, unit]) =>
+            sum +
+            Number(n.replace(",", ".")) *
+              ({ s: 1, min: 60, h: 3_600 }[unit] as number),
+          0,
+        );
+      expect(value(atLeast(s))).toBeLessThanOrEqual(s + 1e-6);
+      expect(value(atMost(s))).toBeGreaterThanOrEqual(s - 1e-6);
+    }
+    expect([atLeast(120), atMost(120), atMost(62.7)]).toEqual([
+      "2 min",
+      "2 min",
+      "1 min 3 s",
+    ]);
+    expect(atMost(null)).toBe("unbekannt");
+  });
+
+  it("gilt für die erste Entscheidung und nennt die spätere, die qualifizierte", async () => {
+    const first = (DATA.detail as { decisions: object[] }).decisions[0];
+    const of = (seq: number, state: string) => ({
+      ...first,
+      seq,
+      state,
+      recorded_at: `2026-12-30T10:0${seq}:00+00:00`,
+    });
+    answers.detail = {
+      ...DATA.detail,
+      // In no order the page could rely on.
+      decisions: [of(2, "PAPER_SIGNAL"), of(1, "WAITING_FOR_EVIDENCE")],
+    };
+    open();
+    const card = (
+      await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
+    ).closest(".sr-box")!;
+    expect(card.textContent).toContain(
+      "Alle Angaben hier gelten für die erste",
+    );
+    expect(card.textContent).toMatch(
+      /Qualifiziert hat erst Nummer 2.*11:02:00/,
+    );
+    expect(card.textContent).toContain("Eine weitere Entscheidung folgte.");
+  });
+
+  it("zeigt jeden Zeitpunkt unter seinem eigenen Namen", async () => {
+    const at = (minute: number) =>
+      `2026-12-29T10:${String(minute).padStart(2, "0")}:00+00:00`;
+    const timing = {
+      ...(DATA.detail as { timing: object }).timing,
+      event_at: at(1),
+      received_at: at(2),
+      detected_at: at(3),
+      stored_at: at(4),
+      stored_by: at(5),
+      modelled_entry_at: at(7),
+      earliest_entry_at: at(8),
+      evidence_at: at(6),
+    };
+    answers.detail = { ...DATA.detail, timing };
+    open();
+    const card = (
+      await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
+    ).closest(".sr-box")!;
+    for (const [name, minute] of [
+      ["Ereignis auf der Kette", "01"],
+      ["Letzter genutzter Trade empfangen", "02"],
+      ["Erkannt", "03"],
+      ["Trade, Marktbewertung und Sicherheit spätestens lesbar ab", "06"],
+      ["Modellierter Einstieg", "07"],
+      ["Frühester belegter Einstieg", "08"],
+    ])
+      expect(card.textContent).toMatch(
+        new RegExp(`${name}[^:]*?11:${minute}:00`),
+      );
+    expect(card.textContent).toMatch(
+      /zwischen [^:]*11:04:00.* und [^:]*11:05:00/,
+    );
+  });
+
+  it("nennt den längsten Abschnitt beim Namen und mit seiner Dauer", async () => {
+    const timing = {
+      ...(DATA.detail as { timing: object }).timing,
+      slowest: { text: "Empfang bis Import", seconds: 42 },
+    };
+    answers.detail = { ...DATA.detail, timing };
+    open();
+    const row = (await screen.findByText("Längster belegter Abschnitt"))
+      .parentElement!;
+    expect(row.textContent).toMatch(/Empfang bis Import: 42\s*s/);
+  });
+
+  it("nennt eine nur geschätzte Reihenfolge nicht belegt", async () => {
+    const timing = {
+      ...(DATA.detail as { timing: object }).timing,
+      order: "ADMISSIBLE",
+      basis: "ESTIMATED",
+      basis_text: "nur unter einer Annahme",
+    };
+    answers.detail = { ...DATA.detail, timing };
+    open();
+    const card = (
+      await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
+    ).closest(".sr-box")!;
+    expect(card.textContent).toMatch(
+      /vor der Entscheidung\s*nicht belegt, geschätzt: nur unter einer Annahme/,
+    );
+    expect(card.textContent).not.toContain("ja, belegt");
+  });
+
+  it("nennt auch eine simulierte Reihenfolge nicht belegt", async () => {
+    const timing = {
+      ...(DATA.detail as { timing: object }).timing,
+      order: "ADMISSIBLE",
+      basis: "SIMULATED",
+      left_when_stored: -20,
+    };
+    answers.detail = { ...DATA.detail, timing };
+    open();
+    const card = (
+      await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
+    ).closest(".sr-box")!;
+    expect(card.textContent).not.toContain("ja, belegt");
+    expect(card.textContent).toMatch(/keine, seit mindestens 20\s*s/);
+  });
+
+  it("nennt einen Beleg, der nach der Entscheidung kam, beim Namen", async () => {
+    const timing = {
+      ...(DATA.detail as { timing: object }).timing,
+      order: "INADMISSIBLE",
+      basis: "RECORDED",
+    };
+    answers.detail = { ...DATA.detail, timing };
+    open();
+    const card = (
+      await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
+    ).closest(".sr-box")!;
+    expect(card.textContent).toContain("nein, der Beleg kam später");
+    expect(card.textContent).not.toContain("ja, belegt");
+  });
+
+  it("verträgt Zeitangaben einer älteren Schnittstelle", async () => {
+    const timing: Record<string, unknown> = {
+      ...(DATA.detail as { timing: object }).timing,
+    };
+    for (const key of [
+      "stored_by",
+      "stored_basis",
+      "evidence_at",
+      "evidence_basis",
+      "evidence_unchecked",
+      "basis",
+      "basis_text",
+      "order",
+      "class",
+      "class_text",
+    ])
+      delete timing[key];
+    answers.detail = { ...DATA.detail, timing };
+    open();
+    const card = (
+      await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
+    ).closest(".sr-box")!;
+    expect(card.textContent).not.toMatch(/Invalid|undefined|NaN/);
+    expect(card.textContent).toMatch(/Einordnung\s*nicht angegeben/);
+    expect(card.textContent).toMatch(/vor der Entscheidung\s*nicht bestimmbar/);
+  });
+
+  it("zeigt ohne Zeitangaben keinen erfundenen Ablauf", async () => {
+    answers.detail = { ...DATA.detail, timing: null };
+    open();
+    await screen.findByText("Entscheidung");
+    expect(screen.queryByText(/Zeitlicher Ablauf/)).toBeNull();
   });
 
   it("hat vier Reiter mit Pfeiltasten", async () => {

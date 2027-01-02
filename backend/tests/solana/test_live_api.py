@@ -111,6 +111,7 @@ def test_every_route_is_a_get():
         "/api/solana/intelligence/agents",
         "/api/solana/intelligence/quality",
         "/api/solana/intelligence/latency",
+        "/api/solana/intelligence/efficiency",
         "/api/solana/intelligence/forward",
         "/api/solana/intelligence/operations",
         "/api/solana/intelligence/groups",

@@ -14,12 +14,15 @@ PumpPortal feed and the Helius log stream, each failing alone.
 
 import asyncio
 import contextlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
+from sqlalchemy import select
+
+from src.solana.providerbudget import sql as ledger_sql
 from src.solana.providerbudget.ledger import (
     HELIUS_FREE,
     ApprovalSpec,
@@ -29,6 +32,8 @@ from src.solana.providerbudget.ledger import (
     SharedBudget,
 )
 from src.solana.wallets import discovery as dc
+from src.solana.wallets.dayplan import Pacing, allowance, next_release, step_of
+from src.solana.wallets.research.history import utc
 
 if TYPE_CHECKING:
     from src.solana.wallets.enrichseries import Controller
@@ -65,8 +70,10 @@ def discovery_caps(
     approval_used: int,
     series_used: int,
     now: datetime,
+    paced: int | None = None,
 ) -> dict[str, int]:
-    """What the discovery may still reserve now, by cap (the smallest binds)."""
+    """What the discovery may still reserve now, by cap (the smallest binds). `paced`:
+    the release of another plan; every other cap stands beside it."""
     plan = status["plan"]
     day, month = now.strftime("%Y-%m-%d"), now.strftime("%Y-%m")
     used = {(str(c["kind"]), str(c["key"])): int(c["reserved_used"]) for c in status["counters"]}
@@ -81,7 +88,8 @@ def discovery_caps(
         else {"SERIES_DISCOVERY_TOTAL": int(terms["total_credit_limit"]) - series_used}
     )
     caps = {
-        "PACED": dc.paced_allowance(day_cap, now) - approval_used,
+        "PACED": (dc.paced_allowance(day_cap, now) if paced is None else min(paced, day_cap))
+        - approval_used,
         "SERIES_DISCOVERY_DAY": day_cap - approval_used,
         **total,
         "CONSUMER_DAY": (0 if share is None else int(share))
@@ -101,8 +109,21 @@ def discovery_caps(
 class DiscoveryLedger:
     """The discovery's reservations under the controller's series."""
 
-    def __init__(self, controller: "Controller") -> None:
+    def __init__(
+        self, controller: "Controller", pacing: Pacing | None = None,
+        *, smallest: int = dc.SESSION_RESERVED,
+    ) -> None:  # fmt: skip
         self.controller = controller
+        # The smallest reservation this gate is asked for. The day counts its requests, too:
+        # with extensions of a few credits it needs more of them for the same credits. The
+        # running operation asks for whole connections only; less is another permission.
+        self.smallest = max(1, min(smallest, dc.SESSION_RESERVED))
+        # None in the running operation: the hourly shares of `paced_allowance`.
+        self.pacing = pacing
+        self.wanted: frozenset[str] = frozenset()  # what the next connection would serve
+        self._last_start: datetime | None = None
+        self._last_extension: datetime | None = None
+        self._step: tuple[datetime, int] | None = None  # and what was reserved as it began
         self.last_refusal: str | None = None
         self.binding: str | None = None
         self._opened_at: dict[str, datetime] = {}
@@ -127,10 +148,13 @@ class DiscoveryLedger:
             key=lambda item: item[0],
         )
 
-    async def _approval(self, budget: SharedBudget, now: datetime, day_used: int) -> str | None:
+    async def _approval(
+        self, budget: SharedBudget, now: datetime, day_used: int, day_asked: int
+    ) -> str | None:
         """Today's open approval. A stop consumes it (`close_day`); the next
         start the same day continues with a new one over what is left of the
-        day's limit, so a restart neither ends the day nor adds to it. A
+        day's limits, so a restart neither ends the day nor adds to it: not to its
+        credits, and not to its requests (`day_asked` of them were made). A
         revoked approval is an operator's decision and is not continued."""
         from src.solana.wallets.enrichseries import DISCOVERY_SCOPE, ORDER
 
@@ -145,9 +169,10 @@ class DiscoveryLedger:
                 return None
         approval_id = continued_id(day_id, number)
         terms = self._terms()
-        left = int(terms["day_credit_limit"]) - day_used
+        limit = int(terms["day_credit_limit"])
+        left, requests = limit - day_used, limit // self.smallest + 1 - day_asked
         if info is None:
-            if left <= 0:
+            if left <= 0 or requests <= 0:
                 return None
             ends = next_midnight(now)
             await budget.issue(
@@ -158,7 +183,7 @@ class DiscoveryLedger:
                     methods=(dc.WS_METHOD,),
                     max_duration_seconds=max(1, int((ends - now).total_seconds())),
                     wallet_limit=0,
-                    request_limit=left // dc.SESSION_RESERVED + 1,
+                    request_limit=requests,
                     credit_limit=left,
                     starts_at=now,
                     ends_at=ends,
@@ -180,7 +205,53 @@ class DiscoveryLedger:
             return None
         return approval_id
 
+    async def _recall(
+        self, budget: SharedBudget, days: Sequence[str], used: int, now: datetime
+    ) -> None:
+        """What an earlier ledger reserved in this step and when it last did: a restart
+        begins no step and lets no connection wait less."""
+        if self.pacing is None or self._step is not None:
+            return
+        rv, step = ledger_sql.reservations.c, step_of(self.pacing, now)
+        async with budget.sessions() as session:
+            rows = (
+                await session.execute(
+                    select(rv.created_at, rv.reserved)
+                    .where(rv.approval_id.in_(days))
+                    .order_by(rv.created_at)
+                )
+            ).all()
+        made = [(utc(row.created_at), int(row.reserved)) for row in rows]
+        self._step = step, max(0, used - sum(r for at, r in made if at >= step))
+        if made and self._last_start is None:  # which of them began a connection is not told
+            self._last_start = made[-1][0]
+
+    def _released(
+        self, used: int, credits: int, now: datetime, after: datetime | None
+    ) -> int | None:
+        if self.pacing is None:
+            return None
+        limit = int(self._terms()["day_credit_limit"])
+        step = step_of(self.pacing, now)
+        if self._step is None or self._step[0] != step:  # nothing is reserved unasked
+            self._step = step, used
+        return allowance(
+            self.pacing, limit, now, used=used, cost=credits, last_start=after,
+            wanted=self.wanted, before=self._step[1],
+        )  # fmt: skip
+
+    @property
+    def recheck_seconds(self) -> float | None:
+        """How long a refused gate waits; None: the discovery's own interval."""
+        if self.pacing is None:
+            return None
+        now = self.controller.clock()
+        return max(1.0, (next_release(self.pacing, now) - now).total_seconds())
+
     async def reserve_session(self, credits: int) -> Any | None:
+        return await self._reserve(credits)
+
+    async def _reserve(self, credits: int, *, extends: bool = False) -> Any | None:
         from src.solana.wallets.enrichseries import (
             DISCOVERY_DAY_PATTERN,
             SeriesRefused,
@@ -222,18 +293,30 @@ class DiscoveryLedger:
                 for r in days
                 if str(r["approval_id"]).startswith(day_id)
             )
+            today = [
+                str(r["approval_id"]) for r in days if str(r["approval_id"]).startswith(day_id)
+            ]
+            await self._recall(budget, today, day_used, now)
+            after = self._last_start
+            if extends and self._last_extension is not None:  # each waits from the one before
+                after = max(after or self._last_extension, self._last_extension)
             caps = discovery_caps(
                 status,
                 self._terms(),
                 approval_used=day_used,
                 series_used=sum(used.get(("APPROVAL", str(r["approval_id"])), 0) for r in days),
                 now=now,
+                paced=self._released(day_used, credits, now, after),
             )
             self.binding = min(caps, key=lambda key: caps[key])
             if caps[self.binding] < credits:
                 self.last_refusal = f"CAP:{self.binding}"
                 return None
-            opened = await self._approval(budget, now, day_used)
+            asked = sum(
+                int(c["requests"]) for c in status["counters"]
+                if c["kind"] == "APPROVAL" and str(c["key"]) in today
+            )  # fmt: skip
+            opened = await self._approval(budget, now, day_used, asked)
             if opened is None:
                 self.last_refusal = "DAY_APPROVAL_NOT_ACTIVE"
                 return None
@@ -248,7 +331,10 @@ class DiscoveryLedger:
             self.last_refusal = refused.code
             return None
         self.last_refusal = None
-        self._opened_at[str(reservation.id)] = now
+        if extends:
+            self._last_extension = now
+        else:
+            self._last_start, self._opened_at[str(reservation.id)] = now, now
         # Counted when reserved, not when the connection ends: the day's
         # reserved credits on the dashboard include the running session.
         with contextlib.suppress(Exception):
@@ -262,6 +348,12 @@ class DiscoveryLedger:
                     fixture=self.controller.is_fixture,
                 )
         return (budget, reservation)
+
+    async def extend_session(self, credits: int) -> Any | None:
+        """More credits for the connection that is open, under every cap of a new one. Its
+        seconds are counted with the first reservation, not again with this one."""
+        # No connection begins: the next one waits from the last that did.
+        return await self._reserve(credits, extends=True)
 
     async def settle_session(
         self, handle: Any, *, received_bytes: int, outcome: str, messages: int = 0
@@ -278,7 +370,10 @@ class DiscoveryLedger:
                 dc.HELIUS_SOURCE,
                 now,
                 messages=messages,
-                estimated=Decimal(dc.estimated_credits(received_bytes)),
+                # An extension is no connection of its own: its bytes are in the first one.
+                estimated=Decimal(
+                    0 if outcome == "EXTENDED" else dc.estimated_credits(received_bytes)
+                ),
                 connected_seconds=int((now - opened).total_seconds()),
                 fixture=self.controller.is_fixture,
             )

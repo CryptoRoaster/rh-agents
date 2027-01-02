@@ -33,9 +33,11 @@ from src.solana.signals import (
     runner,
     service,
     sources,
+    storing,
     views,
 )
 from src.solana.signals import sql as s
+from src.solana.signals.timing import Basis
 from src.solana.wallets import persistence as wallets
 from src.solana.wallets import sql as t
 from src.solana.wallets.research import runner as research_runner
@@ -594,3 +596,59 @@ async def test_31_the_source_is_opened_read_only_and_bounded(monkeypatch):
     await engine.dispose()
     assert sources.COMMIT_LAG >= timedelta(minutes=1)
     assert utc(T0) == T0
+
+
+async def test_any_later_run_proves_when_a_stored_decision_was_there(pair):
+    """The rows of old runs are not kept, but whatever a later run wrote carries its beginning."""
+    stamp, later = NOW, NOW + timedelta(minutes=1)
+    async with pair.store() as session:
+        assert (await storing.ends(session, [stamp]))[stamp].basis is Basis.UNKNOWN
+    async with pair.store.begin() as session:
+        await session.execute(
+            insert(s.mints).values(
+                mint="M" * 44, stale=False, undecided=False, computed_at=later, signals=0,
+                not_evaluable=0,
+            )
+        )  # fmt: skip
+    async with pair.store() as session:
+        for stamps in ([stamp], [stamp, stamp - timedelta(hours=1)]):  # both ways of asking
+            found = (await storing.ends(session, stamps))[stamp]
+            assert (found.at, found.basis, found.not_before) == (later, Basis.BOUNDED, stamp)
+        # For a look at an earlier state it was not there yet; at that very moment it was.
+        for stamps in ([stamp], [stamp, stamp - timedelta(hours=1)]):
+            early = await storing.ends(session, stamps, later - timedelta(seconds=1))
+            assert early[stamp].basis is Basis.UNKNOWN
+            assert (await storing.ends(session, stamps, later))[stamp].at == later
+        # Its own rows prove nothing about itself.
+        assert (await storing.ends(session, [later]))[later].basis is Basis.UNKNOWN
+
+
+async def test_the_tables_are_only_asked_for_a_run_whose_end_is_gone(pair):
+    """Every table of the store, for stamps that all have the end of their own run already."""
+    asked: list[str] = []
+
+    @event.listens_for(pair.store_engine.sync_engine, "before_cursor_execute")
+    def note(_c, _cursor, statement, *_):
+        asked.append(statement)
+
+    async with pair.store.begin() as session:
+        for n in range(2):
+            began = NOW + timedelta(minutes=n)
+            await session.execute(
+                insert(s.runs).values(
+                    started_at=began,
+                    finished_at=began + timedelta(seconds=5),
+                    state="DONE",
+                    report={},
+                    rules_version=rules.VERSION,
+                )
+            )
+    for stamps, more in (([NOW], 0), ([NOW, NOW + timedelta(minutes=1)], 0), (
+        [NOW - timedelta(minutes=9)], len(storing.STAMPS)
+    )):  # fmt: skip
+        asked.clear()
+        async with pair.store() as session:
+            found = await storing.ends(session, stamps)
+        assert len([x for x in asked if x.startswith("SELECT")]) == 1 + more
+        if not more:
+            assert found[NOW].at == NOW + timedelta(seconds=5)

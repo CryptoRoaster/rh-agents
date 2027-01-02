@@ -25,6 +25,13 @@ const AWAY: Record<string, string> = {
   NO_SCHEMA: "Die Quelle hat noch keine Tabellen.",
   NO_BACKUP: "Es wurde noch keine Sicherung erstellt.",
   UNREADABLE: "Der Stand ist nicht lesbar.",
+  NO_RECORDING: "In diesem Zeitraum wurde keine Beobachtung aufgezeichnet.",
+  NO_SIMULATION_REPORT: "Es liegt kein Simulationsbericht vor.",
+  SIMULATION_NOT_COMPUTABLE:
+    "Die Aufzeichnung reicht für eine Simulation nicht aus.",
+  SIMULATION_REPORT_UNREADABLE: "Der Simulationsbericht ist nicht lesbar.",
+  REPORT_WITHOUT_RECORDING:
+    "In den 24 Stunden vor dem Bericht wurde nichts beobachtet.",
 };
 export const awayText = (reason: string): string =>
   AWAY[reason] ?? "Die Quelle ist gerade nicht lesbar.";
@@ -392,6 +399,11 @@ export const WATCH_END: Record<string, string> = {
   CONNECTION_ENDED: "Verbindung beendet",
   STORM_CAP: "Mengengrenze erreicht",
   FIRST_LOOK_DONE: "erster Blick beendet",
+  LOW_YIELD: "zu wenige Trades je Nachricht",
+  RUNNING: "läuft noch",
+  RUN_ENDED: "Dienst angehalten",
+  GRADUATED: "Markt hat die Kurve verlassen",
+  WATCH_TIME: "längste Dauer erreicht",
 };
 
 export interface Spread {
@@ -423,6 +435,309 @@ export interface Latency {
     rows: LatencyRow[];
   }>;
   display: { state: string; every_seconds: number; text: string };
+}
+
+// --- efficiency: measured observation and signals, simulated rules ------------------------------
+
+export interface Quantiles {
+  n: number;
+  min: number | null;
+  p50: number | null;
+  p75: number | null;
+  p90: number | null;
+  p95: number | null;
+  p99: number | null;
+  max: number | null;
+}
+export interface EfficiencyRow {
+  strategy: StrategyId;
+  live: number;
+  reconstructed: number;
+  before_operation: number;
+  missing_moments: number;
+  in_time: number;
+  in_time_open: number;
+  event_to_receipt: Quantiles;
+  receipt_to_stored: Quantiles; // by the latest moment of each
+  receipt_to_stored_at_least?: Quantiles; // by the earliest
+  event_to_stored: Quantiles;
+  by_class: Record<string, number>;
+  valid_seconds: number;
+}
+export interface Range {
+  mean: number;
+  low: number;
+  high: number;
+}
+export interface Procedure {
+  key: string;
+  name: string;
+  time_share: Range;
+  market_hours: Range;
+  market_hours_with_trades: Range;
+  usable_trades: Range;
+  signals: Range;
+  timely: Range;
+  decided: Range;
+  credits: Range;
+  credits_per_decided: number | null;
+  at_least_300: Range;
+  timely_possible: Range;
+  timely_possible_per_1000: number | null;
+  decided_possible: Range;
+  checkable: Range;
+  checkable_possible: Range;
+  requests: Range;
+  checks: "VERIFIED" | "NOT_VERIFIED";
+  most_requests: number;
+  whole_watch_share: number | null;
+  requests_allowed: number;
+  approval: "NONE" | "HIGHER_REQUEST_LIMIT";
+}
+interface Answers {
+  yes: number;
+  no: number;
+  unknown: number;
+}
+export interface MethodReport {
+  at: string;
+  groups: {
+    group: string;
+    name: string;
+    side: "RUNNING" | "FAST" | "MIXED";
+    signals: number;
+    independent: number;
+    qualified: number;
+    executable: Answers;
+    exploratory: Answers;
+  }[];
+  not_comparable?: number | null; // stored, but in none of the groups
+  // Missing from an older report: the gain of its whole time is no stand-in.
+  since_service?: {
+    from: string;
+    before: number;
+    rows: {
+      strategy: StrategyId;
+      signals: number | null;
+      in_time_running: number;
+      in_time_running_open: number | null;
+      in_time_fast: number;
+    }[];
+  } | null;
+  decisions: { state: string; rows: Record<string, number | string>[] };
+  lookahead: {
+    state: string;
+    kinds: Record<string, string>;
+    sources: Record<string, string>;
+    signals: number;
+    strongest: Record<string, number>;
+    rows: ({ strategy: StrategyId; source: string; used: number } & Record<
+      string,
+      number | string
+    >)[];
+    note: string;
+    verdict_changed: number;
+    // An older API does not tell these two.
+    verdict_not_comparable?: number;
+    trigger_gone?: number;
+    // Of these, missing at the beginning of the run, too.
+    trigger_gone_at_both?: number;
+    checks_changed: number;
+  };
+  obstacles: Record<
+    string,
+    {
+      signals: number;
+      without_any: number;
+      ways: Record<string, string>;
+      note: string;
+      rows: {
+        obstacle: string;
+        name: string;
+        way: string;
+        affected: number;
+        alone: number;
+        if_removed?: { fully_checkable: number; without_a_refusal: number };
+      }[];
+      if_improved: Record<
+        string,
+        { fully_checkable: number; without_a_refusal: number }
+      >;
+    }
+  >;
+  slower: Record<
+    string,
+    {
+      model: Record<string, number>;
+      found: number;
+      in_time: number;
+      still_in_time: number;
+      lost: number;
+    }
+  >;
+  holdout: {
+    state: string;
+    reason: string | null;
+    unseen_days: number;
+    earliest: string;
+    looked_until?: string;
+    needs_its_own_recording?: boolean;
+    explored?: {
+      usable_trades_per_1000: number;
+      usable_trades_per_1000_s0: number;
+    } | null;
+  };
+}
+export interface WindowSet {
+  state: string;
+  strategies: Record<
+    string,
+    { signals: number; lengths: Record<string, Record<string, number>> }
+  >;
+}
+export interface StageRow {
+  strategy: StrategyId;
+  class: string;
+  signals: number;
+  within: Record<string, number | null>;
+  total: Quantiles;
+  steps: Record<string, { p50: number | null; unknown_share: number | null }>;
+}
+export interface StageSet {
+  state: string;
+  names: Record<string, string>;
+  unknown: Record<string, string | null>;
+  before_the_service?: number | null; // received before it ran, and in no row
+  rows: StageRow[];
+}
+export interface EvidenceReport {
+  at: string;
+  day: {
+    state: string;
+    from: string;
+    until: string;
+    pauses: { state: string; seconds?: Record<string, number> };
+    limits: {
+      names: Record<string, string>;
+      rows: Record<string, { pauses: number; seconds: number }>;
+    };
+    markets: { observed: number; by_class: Record<string, number> };
+    parallel: Record<string, number>;
+    candidates: {
+      rows: Record<
+        string,
+        { signals: number; markets: number; per_1000: number | null }
+      >;
+      late_share: number | null;
+      reconstructed_share: number | null;
+    };
+    per_credit: Record<string, number | null>;
+    credits: { in_window: number | null };
+  };
+  windows: {
+    states: Record<string, string>;
+    markets: Record<string, number>;
+    markets_seen: number;
+    operated: WindowSet;
+    fast: WindowSet;
+    fast_with_running_proofs: WindowSet;
+  };
+  stages: { operated: StageSet; fast: StageSet };
+  reach: {
+    reasons: Record<string, string>;
+    rows: Record<string, Record<string, Record<string, number>>>;
+    operated: { all: number; compared: number; left_out: number };
+  };
+  safety: {
+    operated: {
+      state: string;
+      signals: number;
+      readings: number;
+      used_by_a_signal: number;
+      not_looked_up?: number;
+      by_signal: Record<string, number>;
+    };
+    orders: {
+      order: string;
+      name: string;
+      credits: number;
+      signals: number;
+      before: number;
+      in_time: number;
+    }[];
+  };
+  dollar: { state: string; dollar_markets: number; pairs: number };
+}
+export interface Efficiency {
+  hours: number;
+  from: string;
+  until: string;
+  active: boolean;
+  observation: Part<{
+    from: string;
+    complete: boolean;
+    coverage: {
+      share: number | null;
+      market_hours: number;
+      market_hours_with_trades: number;
+      markets: number;
+      pauses: number;
+      longest_pause_seconds: number;
+      at_least: Record<string, number>;
+    };
+    ends: Record<string, { watches: number; hours: number; trades: number }>;
+    trades: number;
+    usable_trades: number;
+    wallets: number;
+    new_wallets: number;
+    targets: number[];
+    trade_share: number | null;
+  }>;
+  signals: Part<{
+    classes: Record<string, string>;
+    rows: EfficiencyRow[];
+    order: Record<string, number>;
+  }>;
+  simulation: Part<{
+    at: string;
+    evaluation: { from: string; until: string };
+    optimism: number;
+    targets: {
+      share: number;
+      state: string;
+      by: string[]; // on a weak simulated day: at most one in twenty is weaker
+      by_the_mean_only?: string[];
+    }[];
+    limits: string[];
+    // Per half of the recording: the model of today's rule against what was measured.
+    validation?: Record<
+      string,
+      Record<
+        string,
+        { measured: number; simulated: number; ratio: number | null }
+      >
+    > | null;
+    status: string;
+    primary: {
+      name: string;
+      state: string;
+      cases_in_the_recording: Record<string, number>;
+      needed: number;
+      note: string;
+    };
+    rows: Procedure[];
+    detection: Record<
+      string,
+      {
+        live: number;
+        in_time: number;
+        receipt_to_stored: Quantiles;
+        event_to_stored: Quantiles;
+      }
+    >;
+  }>;
+  evidence: Part<EvidenceReport>;
+  method: Part<MethodReport>;
 }
 
 // --- operation, budget, backup ----------------------------------------------------------------

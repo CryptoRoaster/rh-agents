@@ -13,6 +13,7 @@ import {
 } from "@/lib/intelligence";
 import { useLive } from "../signals/parts";
 import { BackupBox } from "./backup";
+import { EfficiencyBox } from "./efficiency";
 import { ForwardBox } from "./forward";
 import { LatencyBox } from "./latency";
 import { Meter, Shown, Source, State, toneOf } from "./parts";
@@ -52,6 +53,7 @@ export function OperationsArea() {
         )}
       </Shown>
       <QualityBox />
+      <EfficiencyBox />
       <ForwardBox />
       <LatencyBox />
       <p className="sr-muted">

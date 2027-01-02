@@ -33,6 +33,7 @@ from src.solana.wallets import enrichseries as es
 from src.solana.wallets import operation as op
 from src.solana.wallets import register as rg
 from src.solana.wallets import tradeviews as tv
+from src.solana.wallets.dayplan import PLANS
 from src.solana.wallets.operationviews import operation_status, origin_of
 from src.solana.wallets.sql import (
     analysis_queue,
@@ -432,6 +433,38 @@ async def test_the_discovery_reads_its_terms_from_the_record_before_any_round(
     await gate.settle_session(handle, received_bytes=10_000, outcome="ENDED", messages=12)
     (day,) = await rows(wallet_sessions, discovery_days)
     assert (day.credits_reserved, day.messages) == (dc.SESSION_RESERVED, 12)
+
+
+async def test_another_release_of_the_day_changes_only_when_never_how_much(
+    tmp_path, wallet_sessions, ledger_db
+):
+    rig = await operation_rig(
+        tmp_path,
+        wallet_sessions,
+        ledger_db,
+        discovery_day_credits=480,
+        discovery_month_credits=480 * 31,
+    )
+    run = controller(rig)
+    assert op.DiscoveryLedger(run).pacing is None  # what the running operation uses
+    assert op.DiscoveryLedger(run).recheck_seconds is None
+    gate = op.DiscoveryLedger(run, PLANS["SPREAD"])
+    first = await gate.reserve_session(dc.SESSION_RESERVED)
+    assert first is not None, gate.last_refusal
+    await gate.settle_session(first, received_bytes=10_000, outcome="ENDED", messages=1)
+    assert await gate.reserve_session(dc.SESSION_RESERVED) is None  # its share comes later
+    assert gate.binding == "PACED" and 0 < (gate.recheck_seconds or 0) <= 60
+    # More credits for an open connection begin none: the next one waits as it would have.
+    began = gate._last_start
+    rig.clock.move(hours=8)
+    gate.pacing = None
+    assert await gate.extend_session(11) is not None, gate.last_refusal
+    assert gate._last_start == began is not None
+    caps = op.discovery_caps(
+        await rig.budget.status(), gate.terms, approval_used=0, series_used=0,
+        now=rig.clock(), paced=10**9,
+    )  # fmt: skip
+    assert caps["PACED"] <= 480  # no plan lifts the day
 
 
 class Recording(FakeConnection):

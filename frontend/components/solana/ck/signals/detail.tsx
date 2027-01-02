@@ -5,6 +5,7 @@ import { X } from "lucide-react";
 import { short } from "@/lib/cockpit";
 import { signed, share, sol } from "@/lib/strategy";
 import {
+  atLeast,
   CLASSES,
   decimal,
   only,
@@ -24,6 +25,7 @@ import {
   type Settled,
   type Tab,
   type Tally,
+  type Timing,
 } from "@/lib/signals";
 import { Segments } from "../strategy/parts";
 import { Course } from "./charts";
@@ -238,6 +240,151 @@ function settledText(result: Settled): string {
   return `nicht belegt: ${result.reason ?? "kein Kurs"}`;
 }
 
+const REACHABLE = {
+  YES: "Ja",
+  NO: "Nein",
+  UNKNOWN: "Unbekannt",
+} as const;
+
+// How well a moment is known; an assumption is never shown as a proof.
+const BASIS: Record<string, string> = {
+  PROVEN: "belegt",
+  BOUNDED: "durch Schranken belegt",
+  ESTIMATED: "geschätzt",
+  SIMULATED: "simuliert",
+  UNKNOWN: "unbekannt",
+  CONTRADICTORY: "widersprüchlich",
+};
+const PROOF = ["PROVEN", "BOUNDED"];
+const ORDER: Record<string, string> = {
+  ADMISSIBLE: "ja, belegt",
+  INADMISSIBLE: "nein, der Beleg kam später",
+  NOT_PROVEN: "nicht belegt",
+};
+
+// The way of the signal up to its first decision, and whether an entry was possible.
+function TimingCard({
+  timing,
+  decisions,
+}: {
+  timing: Timing;
+  decisions: Detail["decisions"];
+}) {
+  // The stored order is not relied on: the lowest number is the first decision.
+  const later = [...decisions].sort((a, b) => a.seq - b.seq).slice(1);
+  const qualified = later.find((one) => one.state === "PAPER_SIGNAL");
+  const left = timing.left_when_stored;
+  return (
+    <Card title="Zeitlicher Ablauf bis zur ersten Entscheidung">
+      {later.length ? (
+        <p className="sr-muted">
+          {later.length === 1
+            ? "Eine weitere Entscheidung folgte. "
+            : `${later.length} weitere Entscheidungen folgten. `}
+          Alle Angaben hier gelten für die erste.
+          {qualified
+            ? ` Qualifiziert hat erst Nummer ${qualified.seq}, gespeichert frühestens ${exact(qualified.recorded_at)}.`
+            : ""}
+        </p>
+      ) : null}
+      <p>
+        {timing.labels.map((label) => (
+          <span
+            key={label.key}
+            className="si-badge"
+            data-kind={
+              label.key === "IN_TIME"
+                ? "ok"
+                : label.key === "UNCERTAIN"
+                  ? "open"
+                  : "later"
+            }
+          >
+            {label.text}
+          </span>
+        ))}
+      </p>
+      <Row label="Ereignis auf der Kette">{exact(timing.event_at)}</Row>
+      <Row label="Letzter genutzter Trade empfangen">
+        {exact(timing.received_at)}
+      </Row>
+      <Row label="Erkannt, frühestens">{exact(timing.detected_at)}</Row>
+      <Row label="Trade, Marktbewertung und Sicherheit spätestens lesbar ab">
+        {exact(timing.evidence_at)} ({BASIS[timing.evidence_basis] ?? "offen"})
+        <small>
+          Hier nicht geprüft:{" "}
+          {(timing.evidence_unchecked ?? ["andere Belege"]).join(", ")}
+        </small>
+      </Row>
+      <Row label="Entscheidung gespeichert">
+        {timing.stored_by && timing.stored_by !== timing.stored_at
+          ? `zwischen ${exact(timing.stored_at)} und ${exact(timing.stored_by)}`
+          : exact(timing.stored_at)}{" "}
+        ({BASIS[timing.stored_basis] ?? "offen"})
+      </Row>
+      <Row label="Beleg vor der Entscheidung">
+        {timing.order === "ADMISSIBLE" && !PROOF.includes(timing.basis)
+          ? `nicht belegt, ${BASIS[timing.basis] ?? "Güte unbekannt"}: ${timing.basis_text ?? "ohne nähere Angabe"}`
+          : (ORDER[timing.order] ?? "nicht bestimmbar")}
+      </Row>
+      <Row label="Im Dashboard sichtbar">
+        {timing.visible_at ? exact(timing.visible_at) : "nicht aufgezeichnet"}
+      </Row>
+      <Row label="Restgültigkeit bei Speicherung, mindestens">
+        {left === null
+          ? "unbekannt"
+          : left < 0
+            ? `keine, seit mindestens ${atLeast(-left)} abgelaufen`
+            : atLeast(left)}
+      </Row>
+      {timing.proofs.map((proof) => (
+        <Row key={proof.name} label={proof.name}>
+          <StatusBadge
+            status={proof.status}
+            text={
+              proof.reason === "WINDOW_NOT_PROVEN"
+                ? "Geprüft, nicht belegt"
+                : (SECURITY[proof.status] ?? proof.status)
+            }
+          />
+        </Row>
+      ))}
+      <Row
+        label={`Modellierter Einstieg der Auswertung (${timing.delay} s nach ihrem Beginn)`}
+      >
+        {exact(timing.modelled_entry_at)}
+      </Row>
+      <Row
+        label={`Frühester belegter Einstieg (Speicherung + ${timing.delay} s)`}
+      >
+        {exact(timing.earliest_entry_at)}
+      </Row>
+      <Row label="Einordnung">{timing.class_text ?? "nicht angegeben"}</Row>
+      <Row label="Einstieg erreichbar">
+        {REACHABLE[timing.reachable]}
+        {timing.reasons.length ? ` (${timing.reasons.join("; ")})` : ""}
+      </Row>
+      {timing.slowest ? (
+        <Row label="Längster belegter Abschnitt">
+          {timing.slowest.text}: {span(timing.slowest.seconds)}
+        </Row>
+      ) : null}
+    </Card>
+  );
+}
+
+const exact = (value: string | null | undefined) =>
+  value === null || value === undefined
+    ? "unbekannt"
+    : new Date(value).toLocaleString("de-DE", {
+        timeZone: "Europe/Berlin",
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+
 function OverviewTab({ detail, nav }: { detail: Detail; nav: Nav }) {
   const { signal, candidate, outcome, plan } = detail;
   const primary = outcome?.primary;
@@ -301,6 +448,9 @@ function OverviewTab({ detail, nav }: { detail: Detail; nav: Nav }) {
           Alle Signale der Strategie {signal.strategy}
         </button>
       </Card>
+      {detail.timing ? (
+        <TimingCard timing={detail.timing} decisions={detail.decisions} />
+      ) : null}
       <Card title="Kurs vor und nach dem Signal">
         <Course
           before={detail.price_before}

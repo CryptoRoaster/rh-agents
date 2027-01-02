@@ -39,7 +39,11 @@ export function InflowBox() {
         />
       }
     >
-      <Shown polled={polled} what="Dateneingang">
+      <Shown
+        polled={polled}
+        what="Dateneingang"
+        fits={(x) => !x.available || String(x.hours) === hours}
+      >
         {(part) => (
           <Source part={part} what="Dateneingang">
             {(data) => <Inflow key={data.hours} data={data} />}

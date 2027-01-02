@@ -316,6 +316,11 @@ export function share(value: number | null | undefined, digits = 1): string {
     return "–";
   return `${fixed(value * 100, digits)} %`;
 }
+/** One that is at least so much: what is shown is never more. */
+export function shareAtLeast(value: number | null | undefined): string {
+  if (value === null || value === undefined) return share(value);
+  return share(Math.floor(value * 1_000 + 1e-6) / 1_000);
+}
 
 export function signedShare(
   value: number | null | undefined,

@@ -30,7 +30,11 @@ export function LatencyBox() {
       title="Verzögerungen"
       aside={<HoursChoice value={hours} onChange={setHours} />}
     >
-      <Shown polled={polled} what="Verzögerungen">
+      <Shown
+        polled={polled}
+        what="Verzögerungen"
+        fits={(x) => String(x.hours) === hours}
+      >
         {(data) => <Chain data={data} />}
       </Shown>
     </Section>

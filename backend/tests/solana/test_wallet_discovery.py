@@ -10,6 +10,7 @@ import json
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
@@ -857,6 +858,126 @@ async def test_the_discovery_reserves_per_connection_under_its_day_approval_and_
     assert closed is not None and closed["state"] == ApprovalState.CONSUMED
 
 
+async def test_an_extension_is_bound_by_every_cap_of_a_new_connection(
+    tmp_path, wallet_sessions, ledger_db
+):
+    rig = await continuous_rig(tmp_path, wallet_sessions, ledger_db, discovery_day_credits=480)
+    controller = continuous_controller(rig)
+    await controller._series()
+    gate = op.DiscoveryLedger(controller, smallest=11)
+    held = [await gate.reserve_session(dc.SESSION_RESERVED)]
+    while (more := await gate.extend_session(11)) is not None:
+        held.append(more)
+    taken = dc.SESSION_RESERVED + 11 * (len(held) - 1)
+    assert taken <= 220 < taken + 11 and gate.last_refusal == "CAP:PACED"
+    status = await rig.budget.status()
+    used = {(c["kind"], c["key"]): c["reserved_used"] for c in status["counters"]}
+    assert used[("CONSUMER_DAY", f"{rig.clock().date()}:{Consumer.DISCOVERY.value}")] == taken
+    (day,) = await rows(wallet_sessions, discovery_days)
+    assert day.credits_reserved == taken
+    # Only the first reservation carries the seconds of the one connection.
+    assert list(gate._opened_at) == [str(held[0][1].id)]
+    await gate.settle_session(held[0], received_bytes=2_100_000, outcome="SESSION_BYTES")
+    for more in held[1:]:
+        await gate.settle_session(more, received_bytes=0, outcome="EXTENDED")
+    (day,) = await rows(wallet_sessions, discovery_days)
+    assert day.credits_estimated == dc.estimated_credits(2_100_000)  # its bytes, once
+
+
+async def test_an_extension_is_no_connection_of_its_own():
+    from src.solana.markets import measure
+    from src.solana.providerbudget.sql import reservations as rv
+
+    class Rows:
+        """The settled reservations, as the ledger returns them."""
+
+        def __call__(self) -> "Rows":
+            return self
+
+        async def __aenter__(self) -> "Rows":
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+        async def execute(self, query: object) -> list[SimpleNamespace]:
+            assert rv.c.created_at in query.selected_columns.values()  # type: ignore[attr-defined]
+            return [
+                SimpleNamespace(
+                    created_at=T0 + timedelta(minutes=a), settled_at=T0 + timedelta(minutes=b),
+                    outcome=outcome, reserved=credits,
+                )
+                for a, b, outcome, credits in (
+                    (0, 20, "SESSION_BYTES", 41), (9, 20, "EXTENDED", 11), (15, 20, "EXTENDED", 11),
+                    (60, 70, "IDLE", 41), (80, 95, "EXTENDED", 11),
+                )
+            ]  # fmt: skip
+
+    found = await measure.connections(Rows(), T0)  # type: ignore[arg-type]
+    assert [(c["outcome"], c["reserved"]) for c in found] == [("SESSION_BYTES", 63), ("IDLE", 41)]
+    assert found[0]["extensions"] == 2
+    # A connection that began before the span, or is not settled, takes its extension along.
+    late = await measure.connections(Rows(), T0 + timedelta(minutes=5))  # type: ignore[arg-type]
+    assert [(c["outcome"], c["reserved"]) for c in late] == [("IDLE", 41)]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reserved", "extensions", "full"),
+    [("SESSION_BYTES", 41, 0, True), ("SESSION_BYTES", 11, 0, False),
+     ("SESSION_BYTES", 41, 1, False), ("SESSION_BYTES:KEPT", 41, 0, False),
+     # Its extension is not settled, so nothing but its own outcome tells of it.
+     ("SESSION_BYTES:EXTENDED", 41, 0, False),
+     ("IDLE", 41, 0, False)],
+)  # fmt: skip
+def test_only_a_connection_of_the_usual_size_tells_what_a_message_costs(
+    outcome: str, reserved: int, extensions: int, full: bool
+) -> None:
+    from src.solana.markets import measure
+
+    own = {"outcome": outcome, "reserved": reserved, "extensions": extensions}
+    assert measure.full_bytes(own) is full
+
+
+async def test_the_day_approval_counts_requests_for_the_smallest_reservation(
+    tmp_path, wallet_sessions, ledger_db
+):
+    """Extensions of 11 credits under an approval for whole connections stopped at its
+    requests, long before its credits."""
+    rig = await continuous_rig(tmp_path, wallet_sessions, ledger_db, discovery_day_credits=480)
+    controller = continuous_controller(rig)
+    await controller._series()
+    gate = op.DiscoveryLedger(controller)
+    assert await gate.reserve_session(dc.SESSION_RESERVED) is not None
+    approval = await rig.budget.approval(op.day_approval_id(SERIES, rig.clock()))
+    assert approval is not None and approval["request_limit"] == 480 // 41 + 1  # as before
+    while await gate.extend_session(11) is not None:
+        pass
+    assert gate.last_refusal != "CAP:PACED"
+    for asked, kept in ((0, 1), (11, 11), (10_000, dc.SESSION_RESERVED)):
+        assert op.DiscoveryLedger(controller, smallest=asked).smallest == kept
+
+
+async def test_a_contradicting_ledger_releases_nothing(tmp_path, wallet_sessions, ledger_db):
+    rig = await continuous_rig(tmp_path, wallet_sessions, ledger_db, discovery_day_credits=480)
+    controller = continuous_controller(rig)
+    await controller._series()
+    status = await rig.budget.status()
+    terms = {"day_credit_limit": 480, "month_credit_limit": 10_000}
+    now = rig.clock()
+
+    def left(found, **kw):
+        return min(
+            op.discovery_caps(found, terms, approval_used=0, series_used=0, now=now, **kw).values()
+        )
+
+    assert left(status) > 0
+    periods = [p for p in status["billing_periods"] if p.get("running")]
+    assert left({**status, "billing_periods": []}) == 0  # no running period
+    assert left({**status, "billing_periods": periods * 2}) == 0  # two at once
+    assert left({**status, "plan": {**status["plan"], "consumer_day_limits": {}}}) == 0
+    assert left(status, paced=10_000) <= 480  # no plan releases more than the day
+
+
 async def test_a_restart_continues_the_day_within_its_unchanged_limit(
     tmp_path, wallet_sessions, ledger_db
 ):
@@ -885,6 +1006,30 @@ async def test_a_restart_continues_the_day_within_its_unchanged_limit(
     assert await es.series_in_force(rig.budget, other_than="RH_WALLET_ENRICHMENT_SERIES_04") == [
         SERIES
     ]  # a continuation is no series of its own
+
+
+@pytest.mark.parametrize("credits", [11, 21, dc.SESSION_RESERVED])
+async def test_a_restart_adds_no_request_to_the_day(tmp_path, wallet_sessions, ledger_db, credits):
+    """Smaller connections are stopped by the requests, and a stop began them anew: 131 of 11
+    credits were possible where the day has 49."""
+    rig = await continuous_rig(tmp_path, wallet_sessions, ledger_db, discovery_day_credits=480)
+    controller = continuous_controller(rig)
+    await controller._series()
+    most, made = 480 // dc.SESSION_RESERVED + 1, 0
+    for stop_after in (3, 4, 99):
+        gate = op.DiscoveryLedger(controller)
+        for _ in range(stop_after):
+            handle = await gate.reserve_session(credits)
+            if handle is None:
+                break
+            made += 1
+        await gate.close_day()
+    status = await rig.budget.status()
+    (day,) = [c for c in status["counters"] if c["kind"] == "CONSUMER_DAY" and c["requests"]]
+    assert day["requests"] == made <= most
+    assert made == (most if credits == 11 else 220 // credits)  # the rest is paced
+    if credits == 11:
+        assert await op.DiscoveryLedger(controller).reserve_session(credits) is None
 
 
 async def test_a_revoked_day_is_not_continued(tmp_path, wallet_sessions, ledger_db):
@@ -938,6 +1083,10 @@ class FakePort:
     def __init__(self, connections: list[Any]) -> None:
         self.connections = connections
         self.opened = 0
+
+    def limited(self, max_frame_bytes: int) -> "FakePort":
+        self.frame_limit = max_frame_bytes
+        return self
 
     async def connect(self, url: str, *, timeout_seconds: float) -> FakeConnection:
         self.opened += 1

@@ -165,6 +165,7 @@ class LineResult:
     failed_tx: bool = False
     trades: tuple[StreamTrade, ...] = ()
     rejects: tuple[tuple[int, str], ...] = ()  # (item, reason)
+    incomplete: bool = False  # the log was cut or not readable: a trade may be missing
 
 
 def decode_line(raw: bytes) -> LineResult:
@@ -218,7 +219,10 @@ def decode_notification(
             )
         except (LayoutError, ValueError, KeyError, OverflowError):
             rejects.append((event.index, "TRADE_DECODE_FAILED"))
-    return LineResult(kind, trades=tuple(found), rejects=tuple(rejects))
+    return LineResult(
+        kind, trades=tuple(found), rejects=tuple(rejects),
+        incomplete=bool(extraction.flags) or not tx.log_is_whole(envelope.logs),
+    )  # fmt: skip
 
 
 def trade_row(
