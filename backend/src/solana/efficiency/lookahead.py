@@ -16,7 +16,6 @@ from the rows that could be read at each of the two moments, with the strategy's
 
 from __future__ import annotations
 
-from bisect import bisect_left
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -27,6 +26,7 @@ from src.solana.efficiency import detect, replay, study
 from src.solana.signals import rules, timing
 from src.solana.signals.contracts import State
 from src.solana.signals.timing import Available, Basis
+from src.solana.wallets.analytics.metrics import closed_of
 from src.solana.wallets.research.history import utc
 
 # From the strongest finding to the weakest. A signal counts once in each row.
@@ -38,8 +38,8 @@ KINDS: Final[dict[str, str]] = {
 }
 SOURCES: Final[dict[str, str]] = {
     "trade": "wi_trades: die Zeile des auslösenden Trades, gemessen am Beginn des Laufs",
-    "history": "wi_trades: frühere abgeschlossene Positionen der Wallets, gemessen am Empfang "
-    "ihres letzten Trades",
+    "history": "wi_trades: frühere abgeschlossene Positionen der Wallets, gemessen am Stempel "
+    "ihrer letzten Zeile",
     "market": "mi_score_history: Bewertung, verfügbar mit dem Ende ihres Laufs",
     "safety": "wi_market_security: Sicherheitsnachweis",
     "watch": "wi_market_watches: Beobachtung, erst nach ihrem Ende gespeichert (Stunden, Schritte)",
@@ -150,16 +150,24 @@ def used(s: study.Signal, rec: replay.Recording) -> dict[str, Available]:
 
 def histories(view: replay.View, s: study.Signal, begun: datetime) -> Available | None:
     """The record of the signal's wallets as the run could read it. The strategy takes every
-    position closed before the signal, also one whose trades were fetched only later: the
-    newest receipt among them says from when that record was known."""
-    newest: list[datetime] = []
+    position closed before the signal, also one whose trades were fetched only later. A
+    trade that was received is not yet readable: the newest row of those positions says from
+    when the whole record was. One without a stamp leaves that open."""
+    rows: list[Available] = []
     for wallet in s.wallets:
         found = view._history(wallet, begun)
-        if found is not None:
-            newest += found._known[: bisect_left(found._closed_at, s.signal_at)]
-    if not newest:
-        return None
-    return timing.available(recorded_at=max(newest), seen_at=max(newest), source="wi_trades")
+        if found is None:
+            continue
+        for position in closed_of(p for own in found.positions.values() for p in own):
+            if position.closed_at is not None and utc(position.closed_at) < s.signal_at:
+                rows += [
+                    timing.available(
+                        recorded_at=view.rec.imported.get((str(e.signature), int(e.event_index))),
+                        bound=timing.COMMIT, source="wi_trades",
+                    )
+                    for e in position.events
+                ]  # fmt: skip
+    return timing.together(rows) if rows else None
 
 
 # The market evaluation is not part of the recording: judged again, a check that rests on it

@@ -401,6 +401,9 @@ export const WATCH_END: Record<string, string> = {
   FIRST_LOOK_DONE: "erster Blick beendet",
   LOW_YIELD: "zu wenige Trades je Nachricht",
   RUNNING: "läuft noch",
+  RUN_ENDED: "Dienst angehalten",
+  GRADUATED: "Markt hat die Kurve verlassen",
+  WATCH_TIME: "längste Dauer erreicht",
 };
 
 export interface Spread {
@@ -603,6 +606,7 @@ export interface StageSet {
   state: string;
   names: Record<string, string>;
   unknown: Record<string, string | null>;
+  before_the_service?: number | null; // received before it ran, and in no row
   rows: StageRow[];
 }
 export interface EvidenceReport {

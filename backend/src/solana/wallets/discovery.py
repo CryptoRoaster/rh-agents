@@ -132,6 +132,10 @@ CLOCK_LEAP_SECONDS: Final = 1.0  # more than this between two frames is no adjus
 # for the largest frame allowed. A frame read within `PROMPT` of that is as good as new:
 # `watchproof.ARRIVAL` covers it.
 ROUNDS: Final = 8
+# Who read nothing for longer than this may have filled every buffer on the way: the rest then
+# waits at the sender, and comes only after the socket was found empty. It ends with a whole
+# `TICK` without a frame. What a shorter pause leaves behind is younger than `ARRIVAL`.
+STALLED_SECONDS: Final = 2.0
 PROMPT_SECONDS: Final = 1.0
 EXTEND_MARGIN_BYTES: Final = 16_000  # room for one more usual frame while credits are asked for
 BUDGET_RECHECK_SECONDS: Final = 300.0  # the ledger refused a connection: look again
@@ -952,6 +956,7 @@ class TradeWatcher:
         # `monotonic`, and how far the frames read since then may speak.
         self._drained: tuple[datetime, float] | None = None
         self._reading: asyncio.Task[Any] | None = None  # only with proofs
+        self._silent = False  # the last wait found nothing there and brought nothing
         self.proven_at: datetime | None = None
         self._came: datetime | None = None  # the frame being read came after this, for proofs
         self.byte_limit = session_bytes
@@ -1082,9 +1087,12 @@ class TradeWatcher:
         """A frame is stamped when it is read. One that was there at once may have waited in
         the queue while this loop did something else, and others may wait behind it: all that
         is known is that it came after nothing was last found to be there. That was when the
-        wait began, not when it ended."""
-        tick = self.monotonic()
-        if self._drained is None or empty:
+        wait began, not when it ended. After a long pause that takes a wait in vain before."""
+        tick, silent = self.monotonic(), self._silent
+        self._silent = empty and not frame
+        if self._drained is None or (
+            empty and (silent or asked - self._drained[1] <= STALLED_SECONDS)
+        ):
             self._drained = (now - timedelta(seconds=tick - asked), asked)
         if frame:
             last, then = self._drained
@@ -1328,6 +1336,7 @@ class TradeWatcher:
         further: list[Any] = []
         self.messages = 0
         self.last_frame_at = self.proven_at = self._came = self._drained = None
+        self._silent = False
         outcome = "ENDED"
         connection: WsConnectionLike | None = None
         try:

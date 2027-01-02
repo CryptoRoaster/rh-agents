@@ -6542,7 +6542,8 @@
         "END_WITHIN_BOUNDS": "Speicherung nur auf eine Spanne genau, das Ende liegt darin",
         "IN_TIME_BY_ASSUMPTION": "rechtzeitig nur unter einer Annahme über Schreibdauer oder Commit",
         "UNEXECUTABLE": "rechtzeitig, aber ohne belegten Marktzustand beim Einstieg",
-        "RECONSTRUCTED": "Belege erst nachträglich eingelesen"
+        "RECONSTRUCTED": "Belege erst nachträglich eingelesen",
+        "BEFORE_SERVICE": "vor dem Start des Dienstes empfangen, keine Verspätung des Dienstes"
       },
       "rows": [
         {
@@ -7082,7 +7083,7 @@
             "high": 109.9
           },
           "decided": {
-            "mean": 90.8,
+            "mean": 90.7,
             "low": 71.1,
             "high": 107.7
           },
@@ -7097,9 +7098,9 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 7.47,
-            "low": 0.4,
-            "high": 20.23
+            "mean": 9.86,
+            "low": 1.06,
+            "high": 22.33
           },
           "credits": {
             "mean": 1968,
@@ -7126,7 +7127,7 @@
             "low": 20.53,
             "high": 43.38
           },
-          "credits_per_decided": 21.68,
+          "credits_per_decided": 21.7,
           "timely_possible_per_1000": 15.5,
           "checks": "NOT_VERIFIED",
           "most_requests": 48,
@@ -7173,8 +7174,8 @@
             "high": 114.0
           },
           "decided": {
-            "mean": 95.7,
-            "low": 80.1,
+            "mean": 95.6,
+            "low": 80.0,
             "high": 111.4
           },
           "decided_possible": {
@@ -7188,9 +7189,9 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 8.41,
-            "low": 0.56,
-            "high": 19.09
+            "mean": 10.93,
+            "low": 1.55,
+            "high": 20.95
           },
           "credits": {
             "mean": 1995,
@@ -7217,7 +7218,7 @@
             "low": 20.11,
             "high": 40.2
           },
-          "credits_per_decided": 20.85,
+          "credits_per_decided": 20.87,
           "timely_possible_per_1000": 14.16,
           "checks": "NOT_VERIFIED",
           "most_requests": 95,
@@ -7264,9 +7265,9 @@
             "high": 98.0
           },
           "decided": {
-            "mean": 84.6,
-            "low": 66.8,
-            "high": 97.8
+            "mean": 84.5,
+            "low": 66.7,
+            "high": 97.7
           },
           "decided_possible": {
             "mean": 86.7,
@@ -7279,9 +7280,9 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 7.64,
-            "low": 0.18,
-            "high": 18.09
+            "mean": 10.06,
+            "low": 3.19,
+            "high": 18.94
           },
           "credits": {
             "mean": 1968,
@@ -7308,7 +7309,7 @@
             "low": 21.27,
             "high": 42.69
           },
-          "credits_per_decided": 23.26,
+          "credits_per_decided": 23.29,
           "timely_possible_per_1000": 15.89,
           "checks": "NOT_VERIFIED",
           "most_requests": 48,
@@ -7370,9 +7371,9 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 22.02,
-            "low": 7.53,
-            "high": 38.65
+            "mean": 22.97,
+            "low": 8.61,
+            "high": 39.93
           },
           "credits": {
             "mean": 1968,
@@ -7448,7 +7449,7 @@
           "decided": {
             "mean": 36.4,
             "low": 25.8,
-            "high": 50.3
+            "high": 50.2
           },
           "decided_possible": {
             "mean": 37.5,
@@ -7461,9 +7462,9 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 3.32,
-            "low": 0,
-            "high": 7.58
+            "mean": 4.42,
+            "low": 0.37,
+            "high": 10.0
           },
           "credits": {
             "mean": 1968,
@@ -7490,7 +7491,7 @@
             "low": 6.0,
             "high": 24.4
           },
-          "credits_per_decided": 54.03,
+          "credits_per_decided": 54.1,
           "timely_possible_per_1000": 7.64,
           "checks": "NOT_VERIFIED",
           "most_requests": 48,
@@ -7719,9 +7720,9 @@
             "high": 490.0
           },
           "decided": {
-            "mean": 395.8,
-            "low": 343.0,
-            "high": 451.0
+            "mean": 369.9,
+            "low": 318.0,
+            "high": 428.0
           },
           "decided_possible": {
             "mean": 424.5,
@@ -7734,9 +7735,9 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 204.45,
-            "low": 161.0,
-            "high": 245.0
+            "mean": 315.52,
+            "low": 262.0,
+            "high": 368.0
           },
           "credits": {
             "mean": 1908.0,
@@ -7763,7 +7764,7 @@
             "low": 109.0,
             "high": 188.0
           },
-          "credits_per_decided": 4.82,
+          "credits_per_decided": 5.16,
           "timely_possible_per_1000": 79.23,
           "checks": "NOT_VERIFIED",
           "most_requests": 95,
@@ -7810,9 +7811,9 @@
             "high": 425.0
           },
           "decided": {
-            "mean": 349.7,
-            "low": 303.0,
-            "high": 390.0
+            "mean": 327.2,
+            "low": 277.0,
+            "high": 372.0
           },
           "decided_possible": {
             "mean": 374.4,
@@ -7825,9 +7826,9 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 180.45,
-            "low": 146.0,
-            "high": 206.0
+            "mean": 278.45,
+            "low": 229.0,
+            "high": 320.0
           },
           "credits": {
             "mean": 1680,
@@ -7854,7 +7855,7 @@
             "low": 97.0,
             "high": 181.0
           },
-          "credits_per_decided": 4.8,
+          "credits_per_decided": 5.13,
           "timely_possible_per_1000": 80.28,
           "checks": "NOT_VERIFIED",
           "most_requests": 86,
@@ -8083,9 +8084,9 @@
             "high": 490.0
           },
           "decided": {
-            "mean": 395.8,
-            "low": 343.0,
-            "high": 451.0
+            "mean": 369.9,
+            "low": 318.0,
+            "high": 428.0
           },
           "decided_possible": {
             "mean": 424.5,
@@ -8098,9 +8099,9 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 204.45,
-            "low": 161.0,
-            "high": 245.0
+            "mean": 315.52,
+            "low": 262.0,
+            "high": 368.0
           },
           "credits": {
             "mean": 1908.0,
@@ -8127,7 +8128,7 @@
             "low": 109.0,
             "high": 188.0
           },
-          "credits_per_decided": 4.82,
+          "credits_per_decided": 5.16,
           "timely_possible_per_1000": 79.23,
           "checks": "NOT_VERIFIED",
           "most_requests": 95,
@@ -8174,9 +8175,9 @@
             "high": 268.0
           },
           "decided": {
-            "mean": 213.9,
-            "low": 179.0,
-            "high": 250.0
+            "mean": 199.9,
+            "low": 162.0,
+            "high": 230.0
           },
           "decided_possible": {
             "mean": 230.0,
@@ -8189,9 +8190,9 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 108.9,
-            "low": 82.0,
-            "high": 136.0
+            "mean": 169.93,
+            "low": 137.0,
+            "high": 201.0
           },
           "credits": {
             "mean": 1029,
@@ -8218,7 +8219,7 @@
             "low": 62.0,
             "high": 112.0
           },
-          "credits_per_decided": 4.81,
+          "credits_per_decided": 5.15,
           "timely_possible_per_1000": 80.54,
           "checks": "NOT_VERIFIED",
           "most_requests": 49,
@@ -8265,9 +8266,9 @@
             "high": 252.0
           },
           "decided": {
-            "mean": 183.8,
-            "low": 151.0,
-            "high": 216.0
+            "mean": 165.4,
+            "low": 133.0,
+            "high": 195.0
           },
           "decided_possible": {
             "mean": 218.7,
@@ -8280,9 +8281,9 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 94.65,
-            "low": 61.0,
-            "high": 113.0
+            "mean": 158.5,
+            "low": 133.0,
+            "high": 184.0
           },
           "credits": {
             "mean": 1029,
@@ -8309,7 +8310,7 @@
             "low": 47.0,
             "high": 110.0
           },
-          "credits_per_decided": 5.6,
+          "credits_per_decided": 6.22,
           "timely_possible_per_1000": 79.4,
           "checks": "NOT_VERIFIED",
           "most_requests": 49,
@@ -8356,9 +8357,9 @@
             "high": 140.0
           },
           "decided": {
-            "mean": 112.5,
-            "low": 90.0,
-            "high": 130.0
+            "mean": 104.5,
+            "low": 77.0,
+            "high": 125.0
           },
           "decided_possible": {
             "mean": 121.3,
@@ -8371,9 +8372,9 @@
             "high": 0
           },
           "checkable_possible": {
-            "mean": 54.55,
-            "low": 36.0,
-            "high": 71.0
+            "mean": 88.15,
+            "low": 70.0,
+            "high": 105.0
           },
           "credits": {
             "mean": 539,
@@ -8400,7 +8401,7 @@
             "low": 11.0,
             "high": 35.0
           },
-          "credits_per_decided": 4.79,
+          "credits_per_decided": 5.16,
           "timely_possible_per_1000": 41.65,
           "checks": "NOT_VERIFIED",
           "most_requests": 49,
@@ -9524,6 +9525,7 @@
             "T7": "Abrufe werden nicht aufgezeichnet; die Schnittstelle hält Antworten bis 60 s",
             "T8": "Anzeige geschieht im Browser; die Seite fragt alle 30 s"
           },
+          "before_the_service": 1171,
           "rows": [
             {
               "strategy": "A",
@@ -10114,6 +10116,7 @@
             "T7": "Abrufe werden nicht aufgezeichnet; die Schnittstelle hält Antworten bis 60 s",
             "T8": "Anzeige geschieht im Browser; die Seite fragt alle 30 s"
           },
+          "before_the_service": 0,
           "rows": [
             {
               "strategy": "A",
@@ -10936,7 +10939,7 @@
         },
         "sources": {
           "trade": "wi_trades: die Zeile des auslösenden Trades, gemessen am Beginn des Laufs",
-          "history": "wi_trades: frühere abgeschlossene Positionen der Wallets, gemessen am Empfang ihres letzten Trades",
+          "history": "wi_trades: frühere abgeschlossene Positionen der Wallets, gemessen am Stempel ihrer letzten Zeile",
           "market": "mi_score_history: Bewertung, verfügbar mit dem Ende ihres Laufs",
           "safety": "wi_market_security: Sicherheitsnachweis",
           "watch": "wi_market_watches: Beobachtung, erst nach ihrem Ende gespeichert (Stunden, Schritte)",
@@ -10945,10 +10948,10 @@
         },
         "signals": 1185,
         "strongest": {
-          "CONFIRMED": 343,
-          "POSSIBLE": 30,
-          "NO_PROOF": 169,
-          "IN_TIME": 643
+          "CONFIRMED": 362,
+          "POSSIBLE": 59,
+          "NO_PROOF": 0,
+          "IN_TIME": 764
         },
         "rows": [
           {
@@ -10967,10 +10970,10 @@
             "source": "history",
             "signals": 484,
             "used": 484,
-            "CONFIRMED": 120,
-            "POSSIBLE": 3,
+            "CONFIRMED": 133,
+            "POSSIBLE": 18,
             "NO_PROOF": 0,
-            "IN_TIME": 361,
+            "IN_TIME": 333,
             "there_when_judged": 484
           },
           {
@@ -11002,8 +11005,8 @@
             "used": 129,
             "CONFIRMED": 0,
             "POSSIBLE": 0,
-            "NO_PROOF": 129,
-            "IN_TIME": 0,
+            "NO_PROOF": 0,
+            "IN_TIME": 129,
             "there_when_judged": 129
           },
           {
@@ -11022,10 +11025,10 @@
             "source": "history",
             "signals": 283,
             "used": 202,
-            "CONFIRMED": 62,
-            "POSSIBLE": 7,
+            "CONFIRMED": 66,
+            "POSSIBLE": 15,
             "NO_PROOF": 0,
-            "IN_TIME": 133,
+            "IN_TIME": 121,
             "there_when_judged": 202
           },
           {
@@ -11057,8 +11060,8 @@
             "used": 46,
             "CONFIRMED": 0,
             "POSSIBLE": 0,
-            "NO_PROOF": 46,
-            "IN_TIME": 0,
+            "NO_PROOF": 0,
+            "IN_TIME": 46,
             "there_when_judged": 46
           },
           {
@@ -11110,10 +11113,10 @@
             "source": "history",
             "signals": 303,
             "used": 222,
-            "CONFIRMED": 55,
-            "POSSIBLE": 15,
+            "CONFIRMED": 59,
+            "POSSIBLE": 26,
             "NO_PROOF": 0,
-            "IN_TIME": 152,
+            "IN_TIME": 137,
             "there_when_judged": 222
           },
           {
@@ -11156,8 +11159,8 @@
             "used": 52,
             "CONFIRMED": 0,
             "POSSIBLE": 0,
-            "NO_PROOF": 52,
-            "IN_TIME": 0,
+            "NO_PROOF": 0,
+            "IN_TIME": 52,
             "there_when_judged": 52
           }
         ],
@@ -11235,14 +11238,14 @@
               "obstacle": "BEFORE_SERVICE",
               "name": "vor dem Start des Signaldienstes empfangen",
               "way": "RUNNING_SERVICE",
-              "affected": 698,
+              "affected": 922,
               "alone": 0,
-              "with_others": 698,
+              "with_others": 922,
               "by_strategy": {
-                "A": 305,
-                "B": 157,
-                "C": 77,
-                "D": 159
+                "A": 372,
+                "B": 224,
+                "C": 91,
+                "D": 235
               },
               "if_removed": {
                 "fully_checkable": 4,
@@ -11346,9 +11349,9 @@
               }
             },
             {
-              "obstacle": "VALIDITY",
-              "name": "schon beim Empfang zu spät",
-              "way": "NOT_REMOVABLE",
+              "obstacle": "CONTEXT",
+              "name": "älterer Trade des Zeitfensters erst später eingelesen",
+              "way": "FASTER_PROCESSING",
               "affected": 229,
               "alone": 0,
               "with_others": 229,
@@ -11357,6 +11360,10 @@
                 "B": 68,
                 "C": 14,
                 "D": 80
+              },
+              "if_removed": {
+                "fully_checkable": 0,
+                "without_a_refusal": 0
               }
             },
             {
@@ -11519,16 +11526,16 @@
               "without_a_refusal": 0
             },
             "FASTER_AND_EXISTING": {
-              "fully_checkable": 65,
+              "fully_checkable": 77,
               "without_a_refusal": 0
             },
             "WITHOUT_A_NEW_SOURCE": {
-              "fully_checkable": 732,
-              "without_a_refusal": 194
+              "fully_checkable": 881,
+              "without_a_refusal": 254
             },
             "EVERYTHING": {
-              "fully_checkable": 956,
-              "without_a_refusal": 194
+              "fully_checkable": 1185,
+              "without_a_refusal": 254
             }
           },
           "note": "Zeilen überschneiden sich und werden nie addiert. Die möglichen Fälle sind eine Obergrenze: ob eine bessere Beobachtung den Nachweis geliefert hätte, ist offen, und vollständig prüfbar heißt nicht qualifiziert."

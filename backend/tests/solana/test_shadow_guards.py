@@ -528,8 +528,8 @@ def reference(tmp_path: Any, **values: Any) -> Any:
             await connection.run_sync(lambda c: o.create(c))
             await connection.execute(
                 insert(o).values(
-                    variant="x", rules_version="x", venue="x", episode="x", trigger="x",
-                    document={}, is_fixture=False, **values,
+                    variant="x", rules_version="x", venue="x", episode="x",
+                    document={}, is_fixture=False, **{"trigger": "x", **values},
                 )
             )  # fmt: skip
         return async_sessionmaker(engine)
@@ -967,3 +967,118 @@ async def test_a_busy_market_with_an_open_signal_leaves_the_others_their_turn() 
         await one.poll()
         await one.step()
     assert loads == ["A", "A", "B", "A", "C", "A"]  # first, and never twice past another
+
+
+@pytest.mark.parametrize("side", ["shadow", "operation"])
+@pytest.mark.parametrize("minutes", [10, 20])
+async def test_a_miss_counts_the_same_on_both_sides(
+    rig: Rig,  # noqa: F811
+    tmp_path: Any,
+    minutes: int,
+    side: str,
+) -> None:
+    """The signal's own trade came live, an older one it reads was imported later. Whoever
+    alone has it, it is a difference and no imported history."""
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    await work(run)
+    (own,) = await rows(rig, q.signals)
+    at = utc(own.signal_at) + timedelta(minutes=minutes)
+    async with rig.store.begin() as session:
+        if side == "shadow":
+            moved = {**own.candidate, "available_at": at.isoformat()}
+            await session.execute(update(q.signals).values(candidate=moved))
+        else:
+            await session.execute(delete(q.signals))
+            await session.execute(delete(q.decisions))
+    found = await reference(
+        tmp_path, key=own.key if side == "operation" else "another", strategy="D", mint=own.mint,
+        trigger=own.candidate["trigger"], signal_at=own.signal_at, recorded_at=at,
+        available_at=at if side == "operation" else at - timedelta(days=9),
+    )  # fmt: skip
+    await closed(rig, run)
+    told = (await shadow.evaluate(rig.store, rig.source, found, run.run_id, 1))["reference"]
+    assert told["imported_history"] == 0
+    assert (told["only_reference"], told["only_shadow"]) == (
+        (1, 0) if side == "operation" else (0, 1)
+    )
+
+
+@pytest.mark.parametrize("markets", [2, shadow.MARKETS])
+async def test_few_unreadable_markets_are_no_failing_source(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    markets: int,
+) -> None:
+    """They go on trading and are read in vain again and again, beside slow looks."""
+    for module in (shadow, detect):
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=rig.tick))
+    run = rig.run()
+    detector = await run.start()
+    looks = 0
+
+    async def changed(self: Any, since: datetime) -> list[tuple[str, datetime, tuple[str, str]]]:
+        nonlocal looks
+        looks += 1
+        rig.now += timedelta(seconds=1.9)
+        return [(f"m{n}", rig.now, (f"s{looks}", "0")) for n in range(markets)]
+
+    async def unreadable(self: Any, mint: str) -> None:
+        raise ValueError("unreadable")
+
+    monkeypatch.setattr(detect.DatabaseFeed, "rows", changed)
+    monkeypatch.setattr(detect.DatabaseFeed, "load", unreadable)
+    began = beaten = rig.now
+    told = None
+    while told is None and rig.now - began < timedelta(minutes=12):
+        at = rig.now
+        await detector.poll()
+        while detector.queue:
+            await detector.step()
+        rig.now += (rig.now - at) + timedelta(seconds=0.1)
+        if rig.now - beaten > timedelta(seconds=5):
+            beaten, told = rig.now, await run.beat()
+    assert detector.counts["given_up"] or told
+    assert told is None if markets < shadow.MARKETS else str(told).startswith("GUARD:")
+
+
+async def test_a_try_that_hung_for_minutes_is_not_the_last(rig: Rig) -> None:  # noqa: F811
+    """The store hangs for longer than a market is tried, fails, and answers again."""
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    assert run.detector is not None
+    good, first = run.sink.store, [True]
+
+    class Hangs:
+        def begin(self) -> Any:
+            if first:
+                first.clear()
+                rig.now += detect.GIVE_UP + timedelta(seconds=10)
+                raise ConnectionError("closed by the server")
+            return good.begin()
+
+        def __call__(self) -> Any:
+            return good()
+
+    run.sink.store = Hangs()  # type: ignore[assignment]
+    for _ in range(3):
+        await work(run)
+        rig.now += timedelta(seconds=2)
+    assert not first and not run.detector.counts["given_up"]
+    assert await rows(rig, q.signals)
+
+
+@pytest.mark.parametrize("back", [40, 100, 200])
+async def test_a_lease_given_back_is_held_by_nobody(rig: Rig, back: int) -> None:  # noqa: F811
+    """The run ended properly, by a clock that was set back since."""
+    run = rig.run()
+    await run.start()
+    await run.finish("STOPPED", "ASKED")
+    rig.now -= timedelta(seconds=back)
+    async with rig.store.begin() as session:
+        ahead = rig.now + timedelta(seconds=back)
+        await session.execute(update(q.lease).values(run_id=None, until=ahead))
+    with pytest.raises(shadow.ShadowRefused, match="CLOCK_BEHIND_LEASE"):
+        await rig.run().start()

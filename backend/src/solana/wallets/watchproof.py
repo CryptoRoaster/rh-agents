@@ -9,7 +9,8 @@ How shortly: a trade takes a moment to arrive, and a frame of another market say
 one that is still on its way. `ARRIVAL` is kept free for it. What it does not cover is a
 provider that is slower than it ever was in the recording. Frames that waited here while the
 reader was busy are covered, in its queue or still in the socket: a proof goes no further than
-when nothing was last found to be there (`discovery`). It is evidence of a connection that
+when nothing was last found to be there (`discovery`); after a long pause, when the rest may
+wait at the sender, that takes a whole second without a frame. It is evidence of a connection that
 worked, not of silence.
 A host clock that was wrong all along is not noticed either; one that leaps is (`discovery`).
 

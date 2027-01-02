@@ -626,6 +626,7 @@ describe("Signaldetail", () => {
     expect(card.textContent).toMatch(
       /Qualifiziert hat erst Nummer 2.*11:02:00/,
     );
+    expect(card.textContent).toContain("Eine weitere Entscheidung folgte.");
   });
 
   it("zeigt jeden Zeitpunkt unter seinem eigenen Namen", async () => {
@@ -640,6 +641,7 @@ describe("Signaldetail", () => {
       stored_by: at(5),
       modelled_entry_at: at(7),
       earliest_entry_at: at(8),
+      evidence_at: at(6),
     };
     answers.detail = { ...DATA.detail, timing };
     open();
@@ -650,6 +652,7 @@ describe("Signaldetail", () => {
       ["Ereignis auf der Kette", "01"],
       ["Empfangen", "02"],
       ["Erkannt", "03"],
+      ["Trade, Marktbewertung und Sicherheit spätestens lesbar ab", "06"],
       ["Modellierter Einstieg", "07"],
       ["Frühester belegter Einstieg", "08"],
     ])

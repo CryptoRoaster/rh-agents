@@ -273,6 +273,9 @@ function Signals({
                     : `höchstens ${seconds(row.receipt_to_stored.p50)}`}
                   <small>
                     spätestens gespeichert: {quantiles(row.receipt_to_stored)}
+                    {row.missing_moments
+                      ? `; ohne ${num(row.missing_moments)}, deren Ende nicht belegt ist`
+                      : ""}
                   </small>
                 </td>
               </tr>

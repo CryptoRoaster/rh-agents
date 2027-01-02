@@ -121,8 +121,8 @@ export function Evidence({ data }: { data: EvidenceReport }) {
   return (
     <>
       <p className="sr-muted">
-        Aus dem gespeicherten Bericht vom {dayTime(data.at)} Uhr, nicht laufend
-        aktualisiert.
+        Aus dem gespeicherten Bericht, Datenstand {dayTime(data.at)} Uhr, nicht
+        laufend aktualisiert.
       </p>
       <Budget day={data.day} />
       <Windows data={data.windows} />
@@ -249,6 +249,18 @@ function Windows({ data }: { data: EvidenceReport["windows"] }) {
   );
 }
 
+// Quantiles speak for the cases with a known end only, so their number stands beside them.
+export function Counted({ all, known }: { all: number; known: number }) {
+  return (
+    <>
+      {num(all)}
+      {known < all ? (
+        <small>Dauer nur von {num(known)}: bei den übrigen ist sie offen</small>
+      ) : null}
+    </>
+  );
+}
+
 function Stages({ data }: { data: EvidenceReport["stages"] }) {
   const rows = (name: string, own: StageRow[]) =>
     own
@@ -257,7 +269,7 @@ function Stages({ data }: { data: EvidenceReport["stages"] }) {
         key: `${name}-${row.strategy}`,
         cells: [
           <Strategy key="s" id={row.strategy} />,
-          num(row.signals),
+          <Counted key="n" all={row.signals} known={row.total.n} />,
           seconds(row.total.p50),
           seconds(row.total.p95),
           share(row.within["10"]),
@@ -279,11 +291,20 @@ function Stages({ data }: { data: EvidenceReport["stages"] }) {
       <h4>
         Betrieb <EvidenceClass state={data.operated.state} />
       </h4>
+      <p className="sr-muted">
+        {data.operated.before_the_service == null
+          ? "Nur Signale seit dem Start des Signaldienstes."
+          : `Nur Signale seit dem Start des Signaldienstes: ${num(data.operated.before_the_service)} früher empfangene oder nachgeladene fehlen hier.`}
+      </p>
       <Table head={head(true)} rows={rows("operated", data.operated.rows)} />
       <h4>
         Schnelle Erkennung, nicht aktiv{" "}
         <EvidenceClass state={data.fast.state} />
       </h4>
+      <p className="sr-muted">
+        Die ganze Aufzeichnung, auch vor dem Start des Dienstes: andere Anzahlen
+        als oben.
+      </p>
       <Table head={head(false)} rows={rows("fast", data.fast.rows)} />
       <details>
         <summary>Zeitpunkte T0 bis T8</summary>

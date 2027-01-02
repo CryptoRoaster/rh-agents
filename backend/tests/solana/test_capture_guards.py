@@ -631,6 +631,38 @@ async def test_a_frame_still_in_the_socket_is_no_empty_queue(db, busy: float) ->
     assert found and max(p.until for p in found) <= at(21)
 
 
+@pytest.mark.parametrize("silence", [False, True])
+async def test_after_a_stall_an_empty_socket_is_not_yet_the_end(db, silence: bool) -> None:  # noqa: F811
+    """Nothing is read from 20 to 32. The buffers hold frames up to 24; the rest waits at the
+    sender and follows a moment after the socket is empty, a trade of 25 as the last one."""
+    await prepare(db)
+    await candidate(db, TOKEN)
+    clock = [0.0]
+    large = {"jsonrpc": "2.0", "id": 9_999, "result": "x" * 60_000}
+    frames = [*((float(n), BEAT) for n in range(2, 21, 2)), (21.0, BEAT)]
+    frames += [(32 + n / 10, BEAT) for n in range(1, 9)]  # each a tenth after an empty socket
+    if silence:
+        frames += [(float(n), BEAT) for n in range(36, 50, 2)]
+    frames += [(50.0 if silence else 33.0, large), (50.1, traded(1))]
+    run = watcher(db, FakePort([Queued(clock, frames)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic, run.clock = (lambda: clock[0]), (lambda: at(clock[0]))
+    run.proofs, run.session_bytes = wp.ProofStore(db, tick=lambda: clock[0]), 50_000
+    real, stalled = run._on_answer, list[bool]()
+
+    def busy(message: Any) -> None:
+        real(message)
+        if clock[0] >= 20 and not stalled:
+            stalled.append(True)
+            clock[0] = 32.0
+
+    run._on_answer = busy  # type: ignore[method-assign]
+    assert await run.session() == "SESSION_BYTES" and stalled
+    async with db() as session:
+        found = [*await wp.running(session, [TOKEN]), *await wp.finals(session, [TOKEN])]
+    until = max(p.until for p in found)
+    assert until > at(40) if silence else until <= at(21)
+
+
 def unusable(kind: str) -> Any:
     found = traded(3)
     if kind == "JSON":

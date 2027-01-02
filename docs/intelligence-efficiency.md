@@ -134,7 +134,9 @@ with equal stamps have no provable order; equal counts as not yet there.
 read after a pause of our own may have waited, with others behind it: then only up to 3 s before the
 moment when nothing was last found to be there. That is the beginning of a wait for a frame after which
 the process had read its socket and still had none. How long the wait took says nothing: another task
-may have blocked the process, with frames in the socket nobody had looked at.
+may have blocked the process, with frames in the socket nobody had looked at. After more than 2 s
+without such a moment the rest may still wait at the sender, and only a whole second without a frame
+counts again. On a busy connection that can take until its end; the proofs stand still until then.
 Nothing is proven before the subscription is confirmed, by the clock alone, or over a gap. It ends
 for good, also 3 s earlier, at the first thing received that was lost: a trade that could not be
 decoded, a log the node cut off, a message that was no JSON or said nothing usable. What cannot be
@@ -185,10 +187,10 @@ first row that fits; one signal can have several kinds of later evidence.
 
 | Strongest finding | Signals | Where it comes from |
 | --- | --- | --- |
-| Proven later | 343 | history of the wallets imported after the moment the decision states: A 120, B 62, D 55 signals; rows of watches that had not ended: D 118 |
-| Possibly later | 30 | the same history (A 3, B 7, D 15), market evaluations, safety readings |
+| Proven later | 362 | history of the wallets written after the moment the decision states: A 133, B 66, D 59 signals; rows of watches that had not ended: D 118 |
+| Possibly later | 59 | the same history (A 18, B 15, D 26), market evaluations, safety readings |
 | No proof | 0 | |
-| In time | 812 | every relation of wallets a signal used (A 129, B 46, D 52) was written in time, by the recorded end of its pass |
+| In time | 764 | every relation of wallets a signal used (A 129, B 46, D 52) was written in time, by the recorded end of its pass |
 
 **The history was missing in the first two rounds**, which named 118 signals. The trades a wallet had
 made elsewhere were read by the checks without asking when they had been imported. They are a
@@ -286,7 +288,8 @@ Both sides had one in 22 cases, all of D:
 | D | 22 | 21 | -4.7 % (-8.5 to -0.8) | -12.1 % (-22.9 to -2.2) |
 
 The spans are 90 % intervals, drawn anew by token. Signals that share a wallet count there as
-independent, which by the rule of G7 they are not: the true spans are wider, by an unknown amount.
+independent, which by the rule of G7 they are not. Where such signals move together the true spans are
+wider; by how much is not known.
 
 Every case with a price on both sides, whether or not the running side was still in time. The 22 above
 are in it, so this is hindsight and no comparison:
@@ -321,6 +324,12 @@ Every obstacle of a signal is counted; rows overlap and must not be added.
 | Volume of a day | better observation | 303 | 262 |
 | No entry price | better observation | 249 | 188 |
 | An older trade of the window was imported later | do not wait for it | 229 | 0 |
+| Price not settled: span not over, or a trade in the same second | better observation | 49 | 43 |
+| No exit price | better observation | 20 | 16 |
+| Pool reserve or fee tier missing | better observation | 16 | 17 |
+| Observation ended before the exit | better observation | 7 | 7 |
+| Order of evidence and decision open | faster processing | 6 | 0 |
+| Market moved to a pool | new source | 2 | 2 |
 | Too late when it was received | none | 0 | 0 |
 
 At most these become fully checkable, counted from the running side: the service that runs now 4,
@@ -370,7 +379,8 @@ market hours a day against 33.9, 9.3 with trades against 10.2, 799 usable trades
 
 **No procedure beats the others in everything.** Not outdone by another on coverage, quality of
 the windows, usable trades, complete candidates, credits and requests: S1, S3 to S7, S12
-and 25 cases within 49 requests. No weights are given.
+and 25 cases within 49 requests, many of which are the same day by another name: under that limit
+S9, S10 and S13 do not differ. No weights are given.
 
 **The choice is not stable.** The same rule of choice gave the plan its rule when the price of a byte
 was measured on the whole recording. Measured on the earlier half alone, and with credits and hours
@@ -556,7 +566,7 @@ trades over 5 markets. The recorded P50 is 5 trades a minute, the P95 66.
 
 Memory 83 to 103 MB. After a kill 0 of 500 events were lost, none was stored twice, caught up in
 1.5 s. One signal with its decision takes 6 to 6.6 KB, one event about 0.5 KB: 46 to 57 MB for
-100,000 trades. On the recorded trades one market takes 25.8 ms on average and 200.7 ms at most, on a
+100,000 trades. On the recorded trades one market takes 28.6 ms on average and 214.2 ms at most, on a
 machine that was busy. These
 are no figures of a live run.
 
@@ -720,6 +730,22 @@ The review of the whole state at `ef7419f` found these:
 | The signal page named the storing as the longest proven part, and only its upper bound is known | it is never named; another part is, when it took longer than that bound |
 | The signal page said evidence was readable until the moment from which it was | "spätestens lesbar ab" |
 | The most requests of any day stood unnamed among means | named |
+
+The review of the whole state at `b9c5282` found these:
+
+| What was wrong | Now |
+| --- | --- |
+| The history of a wallet counted as readable from the receipt of its trades, though their rows were written later: 343 signals instead of 362 with later evidence | from the newest row of its positions; a row without a stamp leaves it open |
+| After a long stall the socket was empty for milliseconds while older frames still waited at the sender, and a proof reached over them | only a whole second without a frame ends a stall of more than 2 s |
+| A signal the shadow run missed counted as imported history when an older trade it reads was imported later; one the operation missed counted as a difference | both by the receipt of the signal's own trade |
+| Two markets that could not be read ended a shadow run as if the source failed | fewer than three are their own fault there, too |
+| A market was given up after one try when the store had hung for more than 4 minutes | the 4 minutes run from the failure on |
+| A relation written after the signal, by a pass begun before it, stood as "unexplained" among the causes | dated by the end of its pass |
+| A start by a clock that had been set back was refused as if another run wrote | the clock is named |
+| Today's release plan, written out, counted as a changed capture, so its checks stood as not verified | it is today's plan |
+| The page printed the P95 of the signals with a known end as the most for all of them, and an assumed end counted as known | an assumed end counts as missing, and the number behind the durations stands beside them |
+| The page showed the signals since the start of the service beside those of the whole recording without saying so | both say what they cover |
+| Tests said to check every figure of the page, and figures could be swapped without one failing | each has a value of its own |
 
 **Known and left as it is.** These faults are in the capture that runs today and were there before
 this work. Changing it needs an approval of its own:

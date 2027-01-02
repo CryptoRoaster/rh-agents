@@ -361,8 +361,11 @@ def latencies(
             s for s in own if (s.received_at - s.signal_at).total_seconds() <= timing.LIVE_SECONDS
         ]
         live = [s for s in prompt if begun is not None and s.received_at >= begun]
-        # The latest each was stored by: its stamp is only the beginning of its run.
-        stored = [(s, last) for s in live if (last := study.case_of(s).stored[1]) is not None]
+        # The latest each was surely stored by: its stamp is only the beginning of its run. One
+        # without such an end is counted as missing: no quantile here is a bound for it.
+        stored = [
+            (s, last) for s in live if (last := study.case_of(s).stored_surely_by) is not None
+        ]
         least = [
             (s, first) for s in live
             if (first := study.case_of(s).stored[0]) is not None
@@ -382,7 +385,7 @@ def latencies(
             "event_to_stored": quantiles(
                 [(last - s.signal_at).total_seconds() for s, last in stored]
             ),
-            # The two above are upper bounds. These are the lower ones.
+            # The two above are upper bounds, of those with a known end. These are the lower ones.
             "receipt_to_stored_at_least": quantiles(
                 [(first - s.received_at).total_seconds() for s, first in least]
             ),

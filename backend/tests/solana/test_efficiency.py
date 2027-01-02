@@ -35,15 +35,16 @@ from src.solana.efficiency import (
     replay,
     report,
     scenarios,
+    stages,
     study,
 )
 from src.solana.efficiency.knowledge import Checks
 from src.solana.efficiency.observation import Course, Pause, Watched
 from src.solana.hub import efficiency as hub
-from src.solana.signals import runner, sources, timing
+from src.solana.signals import rules, runner, sources, timing
 from src.solana.signals.contracts import State
 from src.solana.signals.marketport import Book
-from src.solana.signals.timing import Basis, Case, Class
+from src.solana.signals.timing import Available, Basis, Case, Class
 from src.solana.signals.views import NotAvailable
 from src.solana.wallets import dayplan, watchpolicy
 from src.solana.wallets import discovery as dc
@@ -897,6 +898,37 @@ def test_the_start_of_the_service_is_not_the_first_signal_of_the_window() -> Non
     assert baseline.latencies([one], at(0), at(100), None)["D"]["live"] == 0
 
 
+def test_no_duration_speaks_for_a_signal_whose_end_nobody_knows() -> None:
+    """One surely stored in time, one within bounds on both sides of the end, one too late,
+    one whose end is only assumed, and one without any."""
+    end = rules.VALID_SECONDS["D"]
+
+    def stored(key: str, last: float | None, basis: Basis) -> study.Signal:
+        by = Available(None if last is None else at(last), basis, "si_runs", at(20))
+        return study.Signal(
+            key, "D", "m", at(0), at(1), at(20), at(20), {}, True, stored_by=by
+        )  # fmt: skip
+
+    late = replace(
+        stored("late", end + 90, Basis.BOUNDED), decided_at=at(end + 60), persisted_at=at(end + 60)
+    )
+    own = [
+        stored("sure", 30, Basis.BOUNDED), stored("open", end + 40, Basis.BOUNDED), late,
+        stored("assumed", 31, Basis.ESTIMATED), stored("unknown", None, Basis.UNKNOWN),
+    ]  # fmt: skip
+    found = baseline.latencies(own, at(0), at(100), at(-5_000))["D"]
+    assert (found["live"], found["missing_moments"]) == (5, 2)
+    assert (found["in_time"], found["in_time_open"]) == (1, 3)
+    bound = found["event_to_stored"]
+    assert (bound["n"], bound["min"], bound["max"]) == (3, 30, end + 90)
+    assert found["event_to_stored_at_least"]["n"] == 5
+    table = stages.table(own, simulated=False, begun=at(-5_000))
+    (row,) = table["rows"]
+    assert (row["signals"], row["steps"]["T0-T6"]["n"]) == (5, 3)
+    assert row["steps"]["T0-T6"]["unknown_share"] == 0.4
+    assert stages.table(own, simulated=False, begun=at(50))["before_the_service"] == 5
+
+
 def test_a_trade_and_another_message_have_their_own_price() -> None:
     links, watched = [], []
     for n, (plain, trades) in enumerate([(3_000, 100), (1_000, 430), (2_000, 265)] * 4):
@@ -1169,3 +1201,24 @@ async def test_the_command_only_verifies_or_reads(capsys: pytest.CaptureFixture[
     for name in ("write", "activate", "freeze"):
         with pytest.raises(SystemExit):
             await cli.run([name], {})
+
+
+@pytest.mark.parametrize("start", [-120, -1, 5])
+async def test_a_relation_written_later_is_the_cause_of_the_difference(
+    pair: Pair,  # noqa: F811
+    start: int,
+) -> None:
+    """Its pass began before the signal or after it, and ended ten minutes later."""
+    await arrive(pair.source, LAST + timedelta(seconds=1))
+    span = LAST - timedelta(days=1), LAST + timedelta(hours=1)
+    rec = await replay.record(pair.source, *span, fixture=True)
+    plain = replay.replay(rec, replay.Model(), tick=LAST)
+    signal = next(x.candidate for x in plain.found.values() if x.candidate.strategy == "D")
+    hint = detect.Known(
+        "SAME_FUNDER", tuple(sorted(wallet(n) for n in (1, 2, 3, 4))),
+        signal.signal_at + timedelta(seconds=start), None,
+        signal.signal_at + timedelta(minutes=10),
+    )  # fmt: skip
+    out = replay.replay(replace(rec, hints=[hint]), replay.Model(), tick=LAST)
+    causes = {(d["kind"], d["strategy"], d["cause"]) for d in out.differences}
+    assert ("ONLY_LIVE", "D", "GROUP_FOUND_LATER") in causes

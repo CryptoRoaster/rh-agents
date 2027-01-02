@@ -132,7 +132,9 @@ class Setup:
             fast=self.fast, security_first=self.security_first, disconnects=self.disconnects,
             proofs=self.proofs, requests=self.requests, altered=self.altered,
         )  # fmt: skip
-        capture = frozenset() if self == same else frozenset(
+        # Today's plan is the same whether it is left out or written down.
+        own = replace(self, pacing=None) if self.pacing == dayplan.PLANS["HOURLY"] else self
+        capture = frozenset() if own == same else frozenset(
             {knowledge.WATCHES, knowledge.WALLETS, knowledge.READING}
         )  # fmt: skip
         return (

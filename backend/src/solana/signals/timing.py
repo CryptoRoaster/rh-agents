@@ -300,6 +300,13 @@ class Case:
         return self.persisted_at, last
 
     @property
+    def stored_surely_by(self) -> datetime | None:
+        """The latest it was stored, if something shows it: an assumed end bounds nothing."""
+        if self.stored_by is not None and self.stored_by.basis not in PROOF:
+            return None
+        return self.stored[1]
+
+    @property
     def earliest_executable_at(self) -> datetime | None:
         """From here on evidence, judgement and storing are all over. None while the order
         of evidence and judgement is not shown: such a decision starts no entry."""

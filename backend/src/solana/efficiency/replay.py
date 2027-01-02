@@ -506,7 +506,11 @@ def _differences(rec: Recording, view: View, mint: str, out: Result) -> list[dic
             wallets = {w.address for w in c.wallets}
             if any(at <= c.signal_at and stamp > detected for at, stamp in late):
                 why = "TRADES_IMPORTED_LATER"
-            elif any(h.seen_at > c.signal_at and wallets & set(h.members) for h in rec.hints):
+            elif any(
+                (getattr(h, "written_by", None) or h.seen_at) > c.signal_at
+                and wallets & set(h.members)
+                for h in rec.hints
+            ):  # fmt: skip
                 why = "GROUP_FOUND_LATER"
             elif near:
                 why = "OTHER_TRIGGER_OF_THE_SAME_CASE"

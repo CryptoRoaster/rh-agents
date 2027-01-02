@@ -34,9 +34,9 @@ COMMIT: Final = timedelta(seconds=0.5)  # the replay's assumption, no commit is 
 
 def moments(s: Signal, simulated: bool) -> dict[str, datetime | None]:
     """T3 is an assumption after T2. T5 has no stamp of its own in the running service:
-    checks and storage are one transaction there. T6 is the latest the decision was stored
-    by; its own stamp is the beginning of the run, which is T4."""
-    stored, last = s.imported_at, case_of(s).stored[1]
+    checks and storage are one transaction there. T6 is the latest the decision was surely
+    stored by; its own stamp is the beginning of the run, which is T4."""
+    stored, last = s.imported_at, case_of(s).stored_surely_by
     return {
         "T0": s.signal_at, "T1": s.received_at, "T2": stored,
         "T3": None if stored is None else stored + COMMIT,

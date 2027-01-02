@@ -687,7 +687,7 @@ describe("Effizienz", () => {
     expect(row("S13")).toContain("Prüfungen offen");
     expect(row("S13")).toMatch(/höchstens .*, nicht geprüft/);
     // What is decided in time is a span too, where other things would have been known.
-    expect(row("S13")).toMatch(/396höchstens 425/);
+    expect(row("S13")).toMatch(/370höchstens 425/);
     expect(row("S7")).not.toMatch(/226höchstens/);
     expect(row("S13@49")).toContain("freigegeben sind 49");
     expect(row("S0")).toContain("innerhalb der bestehenden Grenzen");
@@ -818,6 +818,146 @@ describe("Effizienz", () => {
       expect.stringMatching(/^33/),
       expect.stringMatching(/^44/),
     ]);
+  });
+
+  it("stellt auch Pausen, Vergleiche, Ursachen und Verfahren an ihren Platz", async () => {
+    const own = data.efficiency as unknown as {
+      observation: Json & { coverage: { at_least: Json } };
+      signals: { classes: Json; rows: (Json & { by_class: Json })[] };
+      evidence: {
+        day: { pauses: { seconds: Json } };
+        windows: {
+          markets: Json;
+          markets_seen: number;
+          states: Record<string, string>;
+          operated: {
+            strategies: Record<string, { lengths: Record<string, Json> }>;
+          };
+        };
+        reach: { operated: Json };
+        safety: { orders: Json[] };
+      };
+      method: { slower: Record<string, Json> };
+      simulation: { rows: Json[] };
+    };
+    Object.assign(own.observation.coverage.at_least, {
+      "60": 7001,
+      "300": 7002,
+    });
+    Object.assign(own.signals.rows[0], { live: 7011 });
+    own.signals.rows[0].by_class = { ON_TIME: 7012, LATE: 7013 };
+    own.evidence.day.pauses.seconds = { RECONNECT: 7, UNKNOWN: 8, STOPPED: 9 };
+    own.evidence.windows.markets = { "300": 7021 };
+    own.evidence.windows.markets_seen = 7022;
+    Object.assign(own.evidence.windows.operated.strategies.A.lengths["300"], {
+      TECHNICAL_BREAK: 7031,
+      WATCH_BEGAN_LATER: 7032,
+      BUDGET_PAUSE: 1,
+      NOT_OBSERVED: 1,
+      UNKNOWN: 1,
+      ENDED_BY_RULE: 1,
+    });
+    Object.assign(own.evidence.reach.operated, { compared: 7041, all: 7042 });
+    Object.assign(own.evidence.safety.orders[0], {
+      credits: 7051,
+      before: 7052,
+      in_time: 7053,
+      signals: 7054,
+    });
+    Object.assign(own.method.slower.ASSUMED, {
+      found: 7061,
+      in_time: 7062,
+      lost: 7063,
+    });
+    const mean = (value: number) => ({ mean: value, low: 1, high: 9999 });
+    Object.assign(own.simulation.rows[0], {
+      key: "ROW",
+      usable_trades: mean(7071),
+      decided: mean(7072),
+      decided_possible: mean(7072),
+      at_least_300: mean(7073),
+      timely_possible: mean(7074),
+      requests: mean(7075),
+      most_requests: 7076,
+      credits: mean(7077),
+    });
+    const box = await open();
+    await within(box).findByText("Vergleichsgruppe");
+    const text = box.textContent!;
+    expect(text).toMatch(/Fünf Minuten am Stück[^0-9]*7\.002/);
+    expect(text).toMatch(
+      /Technisch unterbrochen: 7 s\. Ursache unbekannt: 8 s\. Angehalten: 9 s/,
+    );
+    expect(text).toContain("7.021 von 7.022 beobachteten");
+    expect(text).toMatch(/Verglichen sind 7\.041 von 7\.042/);
+    const cells = (part: string) =>
+      [
+        ...[...box.querySelectorAll("tr")]
+          .find((x) => x.textContent!.includes(part))!
+          .querySelectorAll("td"),
+      ].map((x) => x.textContent);
+    expect(cells("7.011")[1]).toBe("7.011");
+    expect(cells("7.012")).toEqual(
+      expect.arrayContaining([own.signals.classes.ON_TIME, "7.012"]),
+    );
+    expect(cells("7.013")).toEqual(
+      expect.arrayContaining([own.signals.classes.LATE, "7.013"]),
+    );
+    // The most frequent cause, by its own name.
+    expect(cells("7.032").at(-1)).toBe(
+      `${own.evidence.windows.states.WATCH_BEGAN_LATER} (7.032)`,
+    );
+    expect(cells("7.051").slice(1)).toEqual([
+      "7.051",
+      "7.052 von 7.054",
+      "7.053 von 7.054",
+    ]);
+    expect(cells("7.061").slice(1)).toEqual(["7.061", "7.062", "7.063"]);
+    const row = [...box.querySelectorAll("small")]
+      .find((x) => x.textContent === "ROW")!
+      .closest("tr")!;
+    const at = (name: string) =>
+      row.querySelector(`td[data-label="${name}"]`)!.textContent;
+    expect(at("Auswertbare Trades")).toBe("7.071");
+    expect(at("Rechtzeitig entschieden")).toMatch(/^7\.072/);
+    expect(at("Beobachtungen ab fünf Minuten")).toBe("7.073");
+    expect(at("Zeitlich noch möglich")).toMatch(/^7\.074/);
+    expect(at("Anfragen je Tag, höchstens")).toMatch(/^7\.076/);
+    expect(at("Credits")).toBe("7.077");
+  });
+
+  it("nennt, für wie viele eine Dauer gilt und welche Signale fehlen", async () => {
+    const own = data.efficiency as unknown as {
+      signals: { rows: Json[] };
+      evidence: {
+        stages: { operated: Json & { rows: Json[] } };
+      };
+    };
+    const { operated } = own.evidence.stages;
+    operated.before_the_service = 8001;
+    const live = operated.rows.find((x) => x.class === "LIVE")!;
+    Object.assign(live, { signals: 8011 });
+    live.total = { ...(live.total as Json), n: 8012 - 2 };
+    own.signals.rows[0].missing_moments = 8021;
+    const box = await open();
+    await within(box).findByText("Vergleichsgruppe");
+    const text = box.textContent!;
+    expect(text).toContain("8.011Dauer nur von 8.010");
+    expect(text).toContain(
+      "seit dem Start des Signaldienstes: 8.001 früher empfangene",
+    );
+    expect(text).toContain("ohne 8.021, deren Ende nicht belegt ist");
+    // Where every end is known nothing is left out, and nothing is said.
+    expect(text.match(/Dauer nur von/g)).toHaveLength(
+      1 +
+        operated.rows.filter(
+          (x) =>
+            x !== live &&
+            x.class === "LIVE" &&
+            (x.total as { n: number }).n < (x.signals as number),
+        ).length,
+    );
+    expect(text.match(/deren Ende nicht belegt ist/g)).toHaveLength(1);
   });
 
   it("sagt, was später bekannte Belege änderten und was im Weg steht", async () => {

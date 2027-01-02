@@ -202,6 +202,7 @@ def _evidence(environ: Mapping[str, str]) -> dict[str, Any]:
             "stages": {
                 key: {
                     "state": own["state"], "names": own["names"], "unknown": own["unknown"],
+                    "before_the_service": own.get("before_the_service"),
                     "rows": [
                         {
                             "strategy": r["strategy"], "class": r["class"],

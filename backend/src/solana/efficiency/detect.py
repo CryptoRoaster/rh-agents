@@ -285,7 +285,7 @@ class _Item:
     seen_at: datetime
     order: int
     tries: int = 0  # that failed
-    failed_at: datetime | None = None  # the first of them
+    failed_at: datetime | None = None  # when the first of them had failed
     tried_at: datetime | None = None  # the last of them
     again: datetime | None = None  # not before
     # These three are moments of the detector's `lasting`, not of the clock on the wall.
@@ -297,10 +297,11 @@ RETRY_MOST: Final = timedelta(seconds=30)
 
 def later(item: _Item, started: datetime, now: datetime) -> _Item:
     """Tried again with the next poll, then ever later: one market whose data cannot be
-    read must neither take the turns of the others nor look like a source that is away."""
+    read must neither take the turns of the others nor look like a source that is away. Its
+    time runs from the failure on: a try that hung for long has not used it up."""
     wait = min(RETRY_MOST, timedelta(seconds=2.0 ** min(item.tries, 10) - 1))
     return replace(
-        item, tries=item.tries + 1, failed_at=item.failed_at or started, tried_at=started,
+        item, tries=item.tries + 1, failed_at=item.failed_at or now, tried_at=started,
         again=now + wait, news=False,
     )  # fmt: skip
 

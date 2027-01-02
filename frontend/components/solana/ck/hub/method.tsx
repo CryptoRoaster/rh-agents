@@ -37,7 +37,7 @@ export function Method({ data }: { data: MethodReport }) {
   return (
     <>
       <p className="sr-muted">
-        Aus dem gespeicherten Bericht vom {dayTime(data.at)} Uhr.
+        Aus dem gespeicherten Bericht, Datenstand {dayTime(data.at)} Uhr.
       </p>
       <Groups data={data} />
       <SinceService data={data.since_service} />

@@ -314,20 +314,29 @@ class Feed(detect.DatabaseFeed):
 
     def failing(self) -> tuple[int, float, float]:
         """Of the reads of the last minutes: how many failed, their share, and the seconds
-        from the first of them to the last."""
+        from the first of them to the last. A market that cannot be read is given up by name:
+        while they are few, their reads say nothing about the source."""
         while self.recent and time.monotonic() - self.recent[0][0] > RECENT.total_seconds():
             self.recent.popleft()
-        bad = [ended for ended, failed, *_ in self.recent if failed]
+        few = len(self._broken()) < MARKETS
+        own = [
+            (ended, failed) for ended, failed, _, kind, _ in self.recent
+            if not (few and failed and kind == "load")
+        ]  # fmt: skip
+        bad = [ended for ended, failed in own if failed]
         if not bad:
             return 0, 0.0, 0.0
-        return len(bad), len(bad) / len(self.recent), bad[-1] - bad[0]
+        return len(bad), len(bad) / len(own), bad[-1] - bad[0]
+
+    def _broken(self) -> set[str | None]:
+        return {mint for _, failed, _, kind, mint in self.recent if failed and kind == "load"}
 
     def slow(self, limit_ms: float) -> bool:
         """The source is slow now, not once and not over the whole run: of the reads of the
         last minutes the 95th part, or much time spent in single ones over the limit. Markets
         that cannot be read are no slow source while they are few: each is given up by name."""
         self.failing()  # lets go of what is older
-        broken = {mint for _, failed, _, kind, mint in self.recent if failed and kind == "load"}
+        broken = self._broken()
         for kind in ("poll", "load"):
             own = [
                 1_000 * seconds for _, failed, seconds, k, _ in self.recent
@@ -620,9 +629,10 @@ class Run:
                 .values(run_id=self.run_id, until=now + LEASE)
             )
             if taken.rowcount != 1:  # type: ignore[attr-defined]
-                until = utc((await session.execute(select(q.lease.c.until))).scalar_one())
-                # Nobody holds it for longer than that: the clock went back since.
-                ahead = until > now + 2 * LEASE
+                held = (await session.execute(select(q.lease.c.until, q.lease.c.run_id))).one()
+                # Nobody holds it for longer than that, and one that was given back is held by
+                # nobody: the clock went back since.
+                ahead = held.run_id is None or utc(held.until) > now + 2 * LEASE
                 raise ShadowRefused("CLOCK_BEHIND_LEASE" if ahead else "ANOTHER_RUN_WRITES")
             before = (
                 await session.execute(
@@ -1162,7 +1172,7 @@ async def evaluate(
         async with reference() as session:
             stored = (
                 await session.execute(
-                    select(o.key, o.signal_at, o.available_at).where(
+                    select(o.key, o.mint, o.trigger, o.signal_at, o.available_at).where(
                         o.available_at >= begun, o.available_at < until, o.is_fixture.is_(False),
                     )
                 )
@@ -1184,10 +1194,24 @@ async def evaluate(
                 asked = select(g.key).where(g.key.in_(part), g.stored_at < begun)
                 before |= {str(k) for k in (await session.execute(asked)).scalars()}
         stored = [x for x in stored if str(x.key) not in before]
-        # Imported history is no difference, and what came after the last look is open.
+        # Imported history is no difference, and what came after the last look is open. By the
+        # receipt of its own trade, as for those of this run: an older trade that was imported
+        # later moves `available_at`, and makes no history of a signal that came live.
+        receipt: dict[tuple[str, str], datetime] = {}
+        async with source() as session:
+            for start in range(0, len(stored), 500):
+                triggers = {str(x.trigger) for x in stored[start : start + 500]}
+                for y in await session.execute(
+                    select(tr.mint, tr.signature, func.min(tr.known_at).label("at"))
+                    .where(tr.signature.in_(triggers))
+                    .group_by(tr.mint, tr.signature)
+                ):
+                    receipt[str(y.mint), str(y.signature)] = utc(y.at)
         old = {
-            str(x.key) for x in stored if utc(x.available_at) - utc(x.signal_at) >= detect.RECENT
-        }
+            str(x.key) for x in stored
+            if receipt.get((str(x.mint), str(x.trigger)), utc(x.available_at)) - utc(x.signal_at)
+            >= detect.RECENT
+        }  # fmt: skip
         late = {str(x.key) for x in stored if utc(x.available_at) > judged_until} - old
         # By the last trade the run used, not by its trigger, as the operation dates its own.
         inside = {k for k, at in dated.items() if begun <= datetime.fromisoformat(at) < until}

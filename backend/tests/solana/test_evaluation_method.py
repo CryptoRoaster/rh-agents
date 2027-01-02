@@ -37,10 +37,12 @@ from src.solana.efficiency.knowledge import Checks
 from src.solana.efficiency.scenarios import APPROVED_REQUESTS, Raised, Setup, Trace
 from src.solana.signals import rules, storing, timing
 from src.solana.signals.timing import Available, Basis
+from src.solana.wallets import dayplan
 from src.solana.wallets.watchpolicy import WatchPolicy
 from tests.solana.signal_support import FILLER, consensus_market, subject
 from tests.solana.test_causal_time import at, signal
 from tests.solana.test_market_intelligence import OTHER, TOKEN
+from tests.solana.test_strategy_research import wallet
 from tests.solana.test_wallet_analytics import SOL
 
 NOW = at(7_200)
@@ -400,18 +402,49 @@ def test_a_signal_without_one_check_is_neither_complete_nor_qualified() -> None:
 
 
 def test_a_position_learned_of_later_is_named_as_later_evidence() -> None:
-    s = running("a", 5, wallets=("w",))
+    """A round trip elsewhere, closed a second before the signal and received before the
+    moment the decision states: it can be read from its row on, not from its receipt."""
+    own = wallet(1)
 
-    def told(known: float) -> str:
-        record = SimpleNamespace(_closed_at=[at(-50), at(90)], _known=[at(known), at(95)])
-        view = SimpleNamespace(_history=lambda wallet, moment: record)
-        found = lookahead.histories(view, s, at(4))  # type: ignore[arg-type]
-        assert found is not None and s.decided_at is not None
-        return lookahead.kind(found, s.decided_at)
+    def row(signature: str, mint: str, side: str, event: float, known: float) -> dict[str, Any]:
+        return {
+            "signature": signature, "event_index": 0, "slot": int(1_000 + event), "mint": mint,
+            "side": side, "event_time": at(event), "known_at": at(known), "wallet": own,
+            "quote_mint": None, "quote_amount": 10**9, "token_amount": 10**9, "fee": 0,
+            "creator_fee": 0, "virtual_quote_reserves": 30 * 10**9, "real_quote_reserves": 10**9,
+            "virtual_token_reserves": 10**15, "real_token_reserves": 10**14,
+            "curve_kind": "STANDARD",
+        }  # fmt: skip
 
-    assert (told(-40), told(1_000)) == ("IN_TIME", "CONFIRMED")
-    empty = SimpleNamespace(_history=lambda wallet, moment: None)
-    assert lookahead.histories(empty, s, at(4)) is None  # type: ignore[arg-type]
+    before = [row("b", "other", "BUY", -60, -59), row("s", "other", "SELL", -1, 0.5)]
+    raised = row("t", "m1", "BUY", 0, 1)
+    s = running("t", 3_600, mint="m1", wallets=(own,), decided_at=at(1), imported_at=at(2.4))
+
+    def told(written: float | None, begun: float = 3_600) -> str | None:
+        base = SimpleNamespace(
+            trades={"m1": [raised]}, wallets={own: [*before, raised]}, security={}, markets={}
+        )
+        stamps = {("b", 0): at(-58), ("s", 0): at(written or 0), ("t", 0): at(2.4)}
+        if written is None:
+            del stamps["s", 0]
+        batch: Any = SimpleNamespace(base=base, pools={}, watches={}, intervals={}, states={})
+        rec = replay.Recording(batch, {}, (), stamps, {}, {"m1": [at(2.4)]})
+        found = lookahead.histories(replay.View(rec, "m1"), s, at(begun))
+        assert s.decided_at is not None
+        return None if found is None else lookahead.kind(found, s.decided_at)
+
+    assert (told(-40), told(0.9)) == ("IN_TIME", "POSSIBLE")
+    assert (told(2.4), told(3_000)) == ("CONFIRMED", "CONFIRMED")
+    assert told(None) == "NO_PROOF"
+    assert told(3_000, 2_000) is None  # the run had no such row
+
+
+def test_todays_plan_written_down_is_todays_plan() -> None:
+    hourly = scenarios.Setup(pacing=dayplan.PLANS["HOURLY"])
+    assert hourly.changed == scenarios.Setup().changed == frozenset()
+    others = [x for x in dayplan.PLANS.values() if x != dayplan.PLANS["HOURLY"]]
+    assert others and all(scenarios.Setup(pacing=x).changed for x in others)
+    assert scenarios.Setup(pacing=dayplan.PLANS["HOURLY"], slots=9).changed
 
 
 def test_a_trigger_missing_at_both_moments_is_told_apart() -> None:
