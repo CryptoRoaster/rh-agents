@@ -9510,7 +9510,7 @@
           "state": "MEASURED",
           "names": {
             "T0": "Ereignis auf der Kette",
-            "T1": "Empfang",
+            "T1": "Empfang des letzten Trades, den eine Prüfung nutzte",
             "T2": "Speicherung",
             "T3": "für die Erkennung lesbar",
             "T4": "Auslöser erkannt",
@@ -10101,7 +10101,7 @@
           "state": "SIMULATED",
           "names": {
             "T0": "Ereignis auf der Kette",
-            "T1": "Empfang",
+            "T1": "Empfang des letzten Trades, den eine Prüfung nutzte",
             "T2": "Speicherung",
             "T3": "für die Erkennung lesbar",
             "T4": "Auslöser erkannt",

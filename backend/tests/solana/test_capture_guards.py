@@ -688,6 +688,70 @@ async def test_a_stall_before_the_first_read_is_no_empty_queue_either(db) -> Non
     assert all(p.until <= at(12) for p in found)
 
 
+@pytest.mark.parametrize("slow", [0.2, 1.5, 2.5])
+@pytest.mark.parametrize("leap", [-30, 40])
+async def test_a_clock_that_leaps_during_the_first_subscription_proves_nothing(
+    db,  # noqa: F811
+    leap: int,
+    slow: float,
+) -> None:
+    """Before the first frame, too: a proof from the time before would reach past now."""
+    await prepare(db)
+    await candidate(db, TOKEN)
+    tick, off = [0.0], [100.0]
+    run = watcher(
+        db, FakePort([Queued(tick, [(float(n), BEAT) for n in range(4, 40)])]),
+        FakeLedger(allow=1), asyncio.Event(),
+    )  # fmt: skip
+    run.monotonic, run.clock = (lambda: tick[0]), (lambda: at(tick[0] + off[0]))
+    run.proofs = wp.ProofStore(db, tick=lambda: tick[0])
+    real = run._send_subscribe
+
+    async def leaping(connection: Any, watch: Any) -> None:
+        await real(connection, watch)
+        tick[0], off[0] = tick[0] + slow, off[0] + leap
+
+    run._send_subscribe = leaping  # type: ignore[method-assign]
+    await run.session()
+    assert run.status.errors["CLOCK_LEAPT"] == 1
+    async with db() as session:
+        assert not await wp.running(session, [TOKEN])
+
+
+@pytest.mark.parametrize("stall", [1.0, 1.4, 1.95])
+async def test_a_short_stall_and_a_slow_trade_together_prove_no_silence(
+    db,  # noqa: F811
+    stall: float,
+) -> None:
+    """One frame fits the buffers, the rest waits at the sender: a large one, then a trade made
+    1.5 s before the stall began, which is after the connection has ended."""
+    await prepare(db)
+    await candidate(db, TOKEN)
+    clock, end = [0.0], 20 + stall
+    large = {"jsonrpc": "2.0", "id": 9_999, "result": "x" * 60_000}
+    frames = [
+        *((float(n), BEAT) for n in range(2, 21, 2)), (20.05, BEAT), (20.1, BEAT),
+        (end + 0.05, large), (end + 0.06, traded(1)),
+    ]  # fmt: skip
+    run = watcher(db, FakePort([Queued(clock, frames)]), FakeLedger(allow=1), asyncio.Event())
+    run.monotonic, run.clock = (lambda: clock[0]), (lambda: at(clock[0]))
+    run.proofs, run.session_bytes = wp.ProofStore(db, tick=lambda: clock[0]), 50_000
+    real, done = run._on_answer, list[bool]()
+
+    def busy(message: Any) -> None:
+        real(message)
+        if clock[0] > 20 and not done:
+            done.append(True)
+            clock[0] = end
+
+    run._on_answer = busy  # type: ignore[method-assign]
+    assert await run.session() == "SESSION_BYTES" and done
+    async with db() as session:
+        found = [*await wp.running(session, [TOKEN]), *await wp.finals(session, [TOKEN])]
+        assert not (await session.execute(select(t.trades))).all()
+    assert found and max(p.until for p in found) < at(18.5)
+
+
 def unusable(kind: str) -> Any:
     found = traded(3)
     if kind == "JSON":

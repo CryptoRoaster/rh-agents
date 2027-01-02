@@ -220,6 +220,10 @@ function Signals({
   );
   return (
     <>
+      <p className="sr-muted">
+        Empfangen ist ein Signal mit dem letzten Trade, den eine Prüfung nutzte.
+        Das muss nicht sein eigener sein.
+      </p>
       <div className="ck-table-wrap ck-stacked">
         <table>
           <thead>

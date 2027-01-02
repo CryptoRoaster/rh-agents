@@ -7,10 +7,12 @@ SYNTHETIC FIXTURES only, in databases made for the test.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,7 +20,7 @@ import pytest
 from sqlalchemy import delete, func, insert, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from src.solana.efficiency import detect, shadow
+from src.solana.efficiency import detect, room, shadow
 from src.solana.efficiency import shadowsql as q
 from src.solana.signals.contracts import State
 from src.solana.wallets import sql as t
@@ -1165,3 +1167,141 @@ async def test_a_lease_given_back_is_held_by_nobody(rig: Rig, back: int) -> None
         await session.execute(update(q.lease).values(run_id=None, until=ahead))
     with pytest.raises(shadow.ShadowRefused, match="CLOCK_BEHIND_LEASE"):
         await rig.run().start()
+
+
+def test_a_share_that_hangs_is_unknown_and_holds_nobody_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = {name: tmp_path for name in room.REQUIRED}
+    for name in room.CLUSTERS:
+        paths[name] = tmp_path / name
+        paths[name].mkdir()
+        (paths[name] / "PG_VERSION").write_text("17")
+    paths["backup"] = tmp_path / "share"
+    paths["backup"].mkdir()
+    (paths["backup"] / room.SETTINGS).write_text('{"reserve_bytes": 7e13}')
+    fine = room.look(paths)
+    assert all(p.problem is None for p in fine.places) and fine.reserve.at_least == 7 * 10**13
+    assert [p.name for p in fine.places] == list(paths)
+    back, real = threading.Event(), room.measure
+    asked: list[str] = []
+
+    def hangs(name: str, path: Path) -> room.Place:
+        if name == "backup":
+            asked.append(name)
+            back.wait(30)
+        return real(name, path)
+
+    monkeypatch.setattr(room, "measure", hangs)
+    began = time.monotonic()
+    for _ in range(3):
+        found = room.look(paths, 0.2)
+        assert found.short(0) == "ROOM_UNKNOWN:backup"
+    assert time.monotonic() - began < 2 and asked == ["backup"]  # no thread for each look
+    told = {p.name: p.problem for p in found.places}
+    assert told.pop("backup") == "NO_ANSWER" and set(told.values()) == {None}
+    back.set()
+    room._asking["backup", paths["backup"]].join(5)
+    assert room.look(paths).reserve.at_least == 7 * 10**13  # there again, and known again
+
+
+class Away:
+    """A store that does not answer."""
+
+    def begin(self) -> Any:
+        raise ConnectionError("away")
+
+    def __call__(self) -> Any:
+        raise ConnectionError("away")
+
+
+async def test_an_outage_ends_with_what_could_not_be_ended(rig: Rig) -> None:  # noqa: F811
+    """The signal whose end failed is judged to its end by a turn of its market instead. What
+    failed is over then, and one short fault later on is the first one again."""
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    await work(run)
+    found = run.detector
+    assert found is not None and run.sink is not None
+    key = next(iter(found.waiting))
+    for other in [k for k in found.waiting if k != key]:
+        del found.waiting[other]
+    kept = found.waiting[key]
+    await watch(rig, run, kept.valid_until - timedelta(seconds=2))
+    good, run.sink.store = run.sink.store, Away()  # type: ignore[assignment]
+    await reading(rig, rig.now)
+    for turn in range(300):
+        await found.expire()
+        await found.poll()
+        if turn > 60 and found.queue:
+            run.sink.store = good  # back in the middle of a turn
+        while found.queue:
+            await found.step()
+        rig.now += timedelta(milliseconds=500)
+        if run.sink.store is good:
+            break
+    assert not found.waiting and found.streak["end"] >= run.guards.faults
+    await watch(rig, run, rig.now + timedelta(minutes=30))
+    assert found.streak["end"] == 0 and "end" not in found.failing
+    found.waiting[key] = kept
+    run.sink.store = Away()  # type: ignore[assignment]
+    await found.expire()
+    assert found.streak["end"] == 1 and run.guarded() is None
+
+
+async def test_a_row_of_during_the_last_look_is_open_and_not_lost(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Committed just after the query, within the time a row may take, and the answer took 30 s."""
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    await work(run)
+    assert run.began is not None and run.detector is not None
+    await watch(rig, run, run.began + timedelta(hours=1, seconds=-5))
+    real = detect.DatabaseFeed.rows
+
+    async def slow(self: Any, since: datetime) -> Any:
+        found = await real(self, since)
+        await reading(rig, rig.now - timedelta(seconds=96))
+        rig.now += timedelta(seconds=30)
+        return found
+
+    monkeypatch.setattr(detect.DatabaseFeed, "rows", slow)
+    await run.detector.poll()
+    await run.beat()
+    await run.finish("FINISHED", None)
+    told = (await shadow.evaluate(rig.store, rig.source, None, run.run_id, 1))["events"]
+    assert (told["lost"], told["open_at_the_end"], told["complete"]) == (0, 1, None)
+
+
+@pytest.mark.parametrize("later", [10, 52, 300])
+async def test_a_clock_set_back_while_no_run_lived_leaves_a_named_time(
+    rig: Rig,  # noqa: F811
+    later: int,
+) -> None:
+    run = rig.run()
+    await run.start()
+    await rig.arrive(rig.now)
+    await work(run)  # killed here: it cannot know what the clock does next
+    rig.now -= timedelta(hours=1)
+    unseen = [await reading(rig, rig.now + timedelta(seconds=5))]
+    rig.now += timedelta(minutes=1)
+    for _ in range(2):  # asked again each minute; the first refusal counts
+        with pytest.raises(shadow.ShadowRefused, match="CLOCK_BEHIND_LEASE"):
+            await rig.run().start()
+        rig.now += timedelta(minutes=5)
+    unseen.append(await reading(rig, rig.now))
+    rig.now += timedelta(minutes=50 + later)
+    second = rig.run()
+    await second.start()
+    await work(second)
+    own = next(r for r in await rows(rig, q.runs) if r.run_id == second.run_id)
+    left, until = (datetime.fromisoformat(x) for x in own.status["skipped"])
+    noted = " ".join(str(x.event) for x in await rows(rig, q.events))
+    for key in unseen:
+        stamp = datetime.fromtimestamp(float(key.removeprefix("reading-")), UTC)
+        assert key in noted or left <= stamp < until
+    assert utc(own.from_mark) == until and len(await rows(rig, q.runs)) == 2

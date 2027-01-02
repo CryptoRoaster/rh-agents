@@ -17,6 +17,7 @@ What it must be able to show afterwards:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import resource
 import sys
@@ -62,6 +63,7 @@ BEAT_LIMIT_SECONDS: Final = 15.0  # one beat; well below the lease
 AWAY: Final = "ENDED_WHILE_NOBODY_LOOKED"
 CLIENT_LIMIT_SECONDS: Final = READ_LIMIT_SECONDS + 5.0  # one read, should the source say nothing
 # What is further back can hold no signal that is still valid: it is skipped, and said so.
+CLOCK_BEHIND: Final = "clock_behind_lease_at"  # the first start that was refused for it
 LOOK_BACK: Final = timedelta(seconds=max(rules.VALID_SECONDS.values())) + detect.OVERLAP
 GAP: Final = timedelta(seconds=30)  # without a look at the source for longer: not watched
 GAPS_KEPT: Final = 500  # by their times; more than these are only counted
@@ -617,6 +619,32 @@ class Run:
 
     async def start(self) -> detect.Detector:
         """Takes the lease, registers the run and goes on where the last one was safe."""
+        try:
+            return await self._start()
+        except ShadowRefused as error:
+            if str(error) == "CLOCK_BEHIND_LEASE":
+                with contextlib.suppress(Exception):  # it is refused either way
+                    await self._clock_behind()
+            raise
+
+    async def _clock_behind(self) -> None:
+        """For the next start: the last run knows nothing of a clock that was set back after
+        it. A run that lives after all writes its own status over this."""
+        now, r = self.clock(), q.runs.c
+        async with self.store.begin() as session:
+            last = (
+                await session.execute(
+                    select(r.run_id, r.status).order_by(r.started_at.desc()).limit(1)
+                )
+            ).first()
+            if last is not None and CLOCK_BEHIND not in last.status:
+                await session.execute(
+                    update(q.runs)
+                    .where(r.run_id == last.run_id)
+                    .values(status={**last.status, CLOCK_BEHIND: now.isoformat()})
+                )
+
+    async def _start(self) -> detect.Detector:
         now, r = self.clock(), q.runs.c
         if not 0 < self.hours <= WINDOWS[-1]:
             raise ShadowRefused("RUN_LENGTH")
@@ -654,12 +682,17 @@ class Run:
                 else float(before.status.get("clock_set_back_seconds") or 0)
             )  # fmt: skip
             mark = now if before is None else min(now, utc(before.safe_mark) - back)
+            behind = None if before is None else before.status.get(CLOCK_BEHIND)
+            if behind is not None:
+                # Set back after that run ended, by how much nobody knows: what lies further
+                # back than is read again from that start on counts as not looked at.
+                mark = min(mark, datetime.fromisoformat(behind) - LOOK_BACK)
             if before is not None and mark < now - LOOK_BACK:
                 # To catch up with days would end this run before it is at the present. The
                 # mark also stands still while nothing is written: only what came after the
                 # last look was left out.
                 looked, until = before.status.get("looked_until"), now - LOOK_BACK
-                left = mark if looked is None else max(
+                left = mark if looked is None or behind is not None else max(
                     mark, datetime.fromisoformat(looked) - back - detect.OVERLAP
                 )  # fmt: skip
                 self.skipped, mark = (left, until) if left < until else None, until

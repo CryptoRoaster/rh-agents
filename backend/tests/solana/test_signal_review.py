@@ -661,7 +661,20 @@ async def test_a_signal_shows_its_way_and_whether_an_entry_was_possible(pair: Pa
         found = await views.Views(pair.store).detail(key)
         assert found is not None
         told = found["timing"]
+        # Of the last trade a check used, which need not be its own: it is called that.
         assert told["received_at"] == found["candidate"]["available_at"]
+        async with pair.store() as session:
+            own = (
+                await session.execute(
+                    select(s.signals.c.recorded_at, s.decisions.c.decided_at)
+                    .join(s.decisions, s.decisions.c.key == s.signals.c.key)
+                    .where(s.signals.c.key == key)
+                    .order_by(s.decisions.c.decided_at)
+                )
+            ).first()
+        assert own is not None
+        assert told["detected_at"] == utc(own.recorded_at).isoformat()
+        assert told["decided_at"] == utc(own.decided_at).isoformat()
         assert told["visible_at"] is None  # nobody records it: never guessed
         assert told["reachable"] in ("NO", "UNKNOWN")  # the price is not looked up here
         assert told["earliest_entry_at"] > told["stored_at"] >= told["received_at"]

@@ -369,6 +369,7 @@ class Detector:
         if len(self.queue) >= self.limit:
             self.counts["polls_held"] += 1  # the mark stays: nothing is skipped
             return 0
+        asked = self.clock()  # what is committed later than this may be missing in the answer
         changes, newest = await self.feed.changes(self.mark - OVERLAP)
         now = self.clock()
         added = 0
@@ -395,7 +396,7 @@ class Detector:
             self.prints.popitem(last=False)
         # Never past now: a stamp from a clock ahead must not hide what comes next.
         self.mark = max(self.mark, min(newest, now))
-        self.polled_at, self.polled_for = now, self._lasted()
+        self.polled_at, self.polled_for = asked, self._lasted()
         self.counts["polls"] += 1
         return added
 
@@ -553,7 +554,7 @@ class Detector:
 
     async def expire(self) -> int:
         """Ends what waited until its validity was over. It is never decided later."""
-        now, ended = self.clock(), 0
+        now, ended, failed = self.clock(), 0, False
         for key, detection in list(self.waiting.items()):
             mint = detection.candidate.mint
             if (
@@ -587,11 +588,14 @@ class Detector:
                 except Exception as error:  # noqa: BLE001 - tried again; the others end now
                     self.counts[f"expire_failed:{type(error).__name__}"] += 1
                     self._fault("end")
+                    failed = True
                     continue
                 self._sound("end")
                 del self.waiting[key]
                 self.counts["expired_waiting"] += 1
                 ended += 1
+        if not failed and "end" in self.failing:
+            self._sound("end")  # what could not be ended was ended another way: it is over
         return ended
 
     async def run(self, stop: asyncio.Event, *, poll_seconds: float = POLL_SECONDS) -> None:

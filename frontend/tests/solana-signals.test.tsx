@@ -650,7 +650,7 @@ describe("Signaldetail", () => {
     ).closest(".sr-box")!;
     for (const [name, minute] of [
       ["Ereignis auf der Kette", "01"],
-      ["Empfangen", "02"],
+      ["Letzter genutzter Trade empfangen", "02"],
       ["Erkannt", "03"],
       ["Trade, Marktbewertung und Sicherheit spätestens lesbar ab", "06"],
       ["Modellierter Einstieg", "07"],
@@ -691,6 +691,37 @@ describe("Signaldetail", () => {
     expect(card.textContent).toMatch(
       /vor der Entscheidung\s*nicht belegt, geschätzt: nur unter einer Annahme/,
     );
+    expect(card.textContent).not.toContain("ja, belegt");
+  });
+
+  it("nennt auch eine simulierte Reihenfolge nicht belegt", async () => {
+    const timing = {
+      ...(DATA.detail as { timing: object }).timing,
+      order: "ADMISSIBLE",
+      basis: "SIMULATED",
+      left_when_stored: -20,
+    };
+    answers.detail = { ...DATA.detail, timing };
+    open();
+    const card = (
+      await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
+    ).closest(".sr-box")!;
+    expect(card.textContent).not.toContain("ja, belegt");
+    expect(card.textContent).toMatch(/keine, seit mindestens 20\s*s/);
+  });
+
+  it("nennt einen Beleg, der nach der Entscheidung kam, beim Namen", async () => {
+    const timing = {
+      ...(DATA.detail as { timing: object }).timing,
+      order: "INADMISSIBLE",
+      basis: "RECORDED",
+    };
+    answers.detail = { ...DATA.detail, timing };
+    open();
+    const card = (
+      await screen.findByText("Zeitlicher Ablauf bis zur ersten Entscheidung")
+    ).closest(".sr-box")!;
+    expect(card.textContent).toContain("nein, der Beleg kam später");
     expect(card.textContent).not.toContain("ja, belegt");
   });
 

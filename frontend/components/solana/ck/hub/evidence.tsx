@@ -286,6 +286,9 @@ function Stages({ data }: { data: EvidenceReport["stages"] }) {
     bound ? "binnen 10 s, mindestens" : "binnen 10 s",
     bound ? "in der Gültigkeit, mindestens" : "in der Gültigkeit",
   ];
+  const later = data.operated.rows
+    .filter((row) => row.class !== "LIVE")
+    .reduce((sum, row) => sum + row.signals, 0);
   return (
     <Block title="Vom Ereignis bis zur gespeicherten Entscheidung">
       <h4>
@@ -293,8 +296,8 @@ function Stages({ data }: { data: EvidenceReport["stages"] }) {
       </h4>
       <p className="sr-muted">
         {data.operated.before_the_service == null
-          ? "Nur Signale seit dem Start des Signaldienstes."
-          : `Nur Signale seit dem Start des Signaldienstes: ${num(data.operated.before_the_service)} früher empfangene oder nachgeladene fehlen hier.`}
+          ? "Nur live empfangene Signale seit dem Start des Signaldienstes."
+          : `Nur live empfangene Signale seit dem Start des Signaldienstes. Hier fehlen ${num(data.operated.before_the_service)} von davor und ${num(later)}, von denen ein Trade erst nachträglich eingelesen wurde.`}
       </p>
       <Table head={head(true)} rows={rows("operated", data.operated.rows)} />
       <h4>

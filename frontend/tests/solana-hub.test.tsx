@@ -603,6 +603,46 @@ describe("Effizienz", () => {
     expect(head.textContent).toBe("Budget und Pausen gemessen, unvollständig");
   });
 
+  it("zählt jedes Signal, das in der Tabelle der Abschnitte fehlt", async () => {
+    const own = evidence().stages.operated as unknown as {
+      before_the_service: number;
+      rows: { class: string; signals: number }[];
+    };
+    own.before_the_service = 1_171;
+    own.rows.forEach((row) => {
+      if (row.class !== "LIVE") row.signals = 0;
+    });
+    own.rows.find((row) => row.class !== "LIVE")!.signals = 106;
+    const box = await open();
+    await within(box).findByText(
+      /Hier fehlen 1\.171 von davor und 106, von denen ein Trade erst nachträglich eingelesen wurde/,
+    );
+  });
+
+  it("nennt jede nicht durchgeführte Prüfung so", async () => {
+    const plan = (data.efficiency as unknown as { method: Json }).method
+      .holdout as Json;
+    for (const reason of ["TOO_FEW_CASES", "OUTAGES_UNKNOWN"]) {
+      plan.reason = reason;
+      const box = await open();
+      const line = await within(box).findByText(
+        /Unabhängige Prüfung der gewählten Regeln/,
+      );
+      expect(line.textContent).toContain(": nicht durchgeführt, ");
+      cleanup();
+    }
+  });
+
+  it("lässt jeden Zeitraum der Seite durch", () => {
+    for (const hours of [1, 6, 24, 168, 720])
+      expect(
+        solanaTarget(
+          ["intelligence", "efficiency"],
+          new URLSearchParams({ hours: `${hours}` }),
+        )?.search,
+      ).toBe(`?hours=${hours}`);
+  });
+
   it("verschweigt nicht, was vor dem Start des Dienstes live kam", async () => {
     const rows = (data.efficiency as unknown as { signals: { rows: Json[] } })
       .signals.rows;
@@ -966,7 +1006,7 @@ describe("Effizienz", () => {
     const text = box.textContent!;
     expect(text).toContain("8.011Dauer nur von 8.010");
     expect(text).toContain(
-      "seit dem Start des Signaldienstes: 8.001 früher empfangene",
+      "seit dem Start des Signaldienstes. Hier fehlen 8.001 von davor",
     );
     expect(text).toContain("ohne 8.021, deren Ende nicht belegt ist");
     // Where every end is known nothing is left out, and nothing is said.

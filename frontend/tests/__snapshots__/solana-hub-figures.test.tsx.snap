@@ -20,6 +20,7 @@ Verbindung beendet | {observation.ends.CONNECTION_ENDED.watches} | {observation.
 Mengengrenze erreicht | {observation.ends.STORM_CAP.watches} | {observation.ends.STORM_CAP.hours} | {observation.ends.STORM_CAP.trades}
 erster Blick beendet | {observation.ends.FIRST_LOOK_DONE.watches} | {observation.ends.FIRST_LOOK_DONE.hours} | {observation.ends.FIRST_LOOK_DONE.trades}
 Signale: rechtzeitig oder zu spät
+Empfangen ist ein Signal mit dem letzten Trade, den eine Prüfung nutzte. Das muss nicht sein eigener sein.
 Strategie | Live empfangen, seit der Dienst läuft | Davon vor Ablauf gespeichert | Eingang bis Speicherung, Median
 A Wallet-Nachahmung (gültig {signals.rows[A].valid_seconds}) | {signals.rows[A].live} (dazu {signals.rows[A].before_operation} vor seinem Start) | {signals.rows[A].in_time} ({signals.rows[A].in_time_open} zeitlich unsicher) | {signals.rows[A].receipt_to_stored_at_least.p50} bis {signals.rows[A].receipt_to_stored.p50} (spätestens gespeichert: P75 {signals.rows[A].receipt_to_stored.p75}, P95 {signals.rows[A].receipt_to_stored.p95}, P99 {signals.rows[A].receipt_to_stored.p99}; ohne {signals.rows[A].missing_moments}, deren Ende nicht belegt ist)
 B Wallet-Konsens (gültig {signals.rows[B].valid_seconds}) | {signals.rows[B].live} (dazu {signals.rows[B].before_operation} vor seinem Start) | {signals.rows[B].in_time} ({signals.rows[B].in_time_open} zeitlich unsicher) | {signals.rows[B].receipt_to_stored_at_least.p50} bis {signals.rows[B].receipt_to_stored.p50} (spätestens gespeichert: P75 {signals.rows[B].receipt_to_stored.p75}, P95 {signals.rows[B].receipt_to_stored.p95}, P99 {signals.rows[B].receipt_to_stored.p99}; ohne {signals.rows[B].missing_moments}, deren Ende nicht belegt ist)
@@ -70,7 +71,7 @@ C Marktmuster | {evidence.windows.fast_with_running_proofs.strategies.C.signals}
 D Bestätigter Konsens | {evidence.windows.fast_with_running_proofs.strategies.D.signals} | {evidence.windows.fast_with_running_proofs.strategies.D.lengths.300.before_the_signal} | {evidence.windows.fast_with_running_proofs.strategies.D.lengths.300.PROVABLE_AT_DECISION} | Vollständigkeit unbekannt ({evidence.windows.fast_with_running_proofs.strategies.D.lengths.300.UNKNOWN})
 Vom Ereignis bis zur gespeicherten Entscheidung
 Betrieb gemessen
-Nur Signale seit dem Start des Signaldienstes: {evidence.stages.operated.before_the_service} früher empfangene oder nachgeladene fehlen hier.
+Nur live empfangene Signale seit dem Start des Signaldienstes. Hier fehlen {evidence.stages.operated.before_the_service} von davor und 4008480, von denen ein Trade erst nachträglich eingelesen wurde.
 Strategie | Signale | Median, höchstens | P95, höchstens | binnen 10 s, mindestens | in der Gültigkeit, mindestens
 A Wallet-Nachahmung | {evidence.stages.operated.rows[0].signals} | {evidence.stages.operated.rows[0].total.p50} | {evidence.stages.operated.rows[0].total.p95} | {evidence.stages.operated.rows[0].within.10} | {evidence.stages.operated.rows[0].within.validity}
 B Wallet-Konsens | {evidence.stages.operated.rows[2].signals} | {evidence.stages.operated.rows[2].total.p50} | {evidence.stages.operated.rows[2].total.p95} | {evidence.stages.operated.rows[2].within.10} | {evidence.stages.operated.rows[2].within.validity}
@@ -85,7 +86,7 @@ C Marktmuster | {evidence.stages.fast.rows[C].signals} | {evidence.stages.fast.r
 D Bestätigter Konsens | {evidence.stages.fast.rows[D].signals} | {evidence.stages.fast.rows[D].total.p50} | {evidence.stages.fast.rows[D].total.p95} | {evidence.stages.fast.rows[D].within.10} | {evidence.stages.fast.rows[D].within.validity}
 Zeitpunkte T0 bis T8
 T0: Ereignis auf der Kette
-T1: Empfang
+T1: Empfang des letzten Trades, den eine Prüfung nutzte
 T2: Speicherung
 T3: für die Erkennung lesbar – unbekannt: angenommen, nicht gemessen: 0,5 s nach T2, kein Commit wird aufgezeichnet
 T4: Auslöser erkannt

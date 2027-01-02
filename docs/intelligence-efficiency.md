@@ -35,8 +35,9 @@ are rows of the CSV only),
   sooner: 64 of 64 fast, 62 of 64 running, and for the other two no run before the limit proves
   when they were stored. It is simulated: a shadow run has to confirm it. The store for one is built and
   tested, not started.
-- **It does not make signals profitable.** On the 22 cases both sides could have entered in time,
-  all of D, the mean after costs is -4.7 % running and -12.1 % fast. A, B and C have no proven one.
+- **It does not make signals profitable.** In 22 cases, all of D, both sides could have
+  entered in time and have a proven price for entry and exit. Their mean after costs is -4.7 %
+  running and -12.1 % fast. A, B and C have no such case.
 - **More of the day can be watched for the same credits**, all simulated. Within the approved 49
   requests S4, where low-yield markets make room, reaches 67 % instead of 36 %, with 8 % fewer
   usable trades. S13 reaches 80 %, but only with up to 95 requests a day. **Held to the approved
@@ -135,7 +136,7 @@ with equal stamps have no provable order; equal counts as not yet there.
 read after a pause of our own may have waited, with others behind it: then only up to 3 s before the
 moment when nothing was last found to be there. That is the beginning of a wait for a frame after which
 the process had read its socket and still had none. How long the wait took says nothing: another task
-may have blocked the process, with frames in the socket nobody had looked at. After more than 2 s
+may have blocked the process, with frames in the socket nobody had looked at. After more than 1 s
 without such a moment the rest may still wait at the sender, and only a whole second without a frame
 counts again. On a busy connection that can take until its end; the proofs stand still until then.
 Nothing is proven before the subscription is confirmed, by the clock alone, or over a gap. It ends
@@ -281,8 +282,9 @@ stored within the validity. Interface and screen (T7, T8) are recorded nowhere.
 ## Results after costs (exploratory)
 
 Entry 30 s after storing, exit 60 s later. Only an entry within the validity could have been made.
-A case whose price hangs on the order of trades within one second, at entry or exit, is left out.
-Both sides had one in 22 cases, all of D:
+A case without a proven price for entry and exit is left out, and so is one whose price hangs on the
+order of trades within one second. An entry was within the validity on both sides in 64 cases (D 58,
+A 5, B 1); both sides had both prices, too, in 22 of them, all of D:
 
 | | Cases | Tokens | Running | Fast |
 | --- | --- | --- | --- | --- |
@@ -306,6 +308,17 @@ are in it, so this is hindsight and no comparison:
 Priced on the fast side only: A 49, -6.2 %; B 56, -5.4 %; C 27, -13.2 %; D 54, -10.7 %. Three cases
 are no evidence of a gain. **Speed makes signals checkable in time; it does not make them
 profitable.** No delay and no threshold was chosen by these figures.
+
+**These means leave out who could not get out.** An entry in time whose exit has no proven price may be
+a stake that was lost. Each side for itself, and what the mean would be if it was:
+
+| Entry in time at a proven price | Entries | Without a proven exit | Mean | Mean if those stakes are lost |
+| --- | --- | --- | --- | --- |
+| D running | 26 | 1 | -4.8 % | -8.5 % |
+| A fast | 87 | 7 | -8.0 % | -15.4 % |
+| B fast | 82 | 7 | -9.6 % | -17.3 % |
+| C fast | 33 | 2 | -11.4 % | -16.7 % |
+| D fast | 84 | 7 | -11.1 % | -18.5 % |
 
 ## What stands in the way
 
@@ -532,7 +545,8 @@ created outside tests.**
   each place by itself: the two data directories of PostgreSQL, the target of the backup, and the
   directories for state, logs and temporary files. A start also needs room for what the run may
   still grow by: its store up to its limit, and 1 GiB beside it. A place that is missing, cannot be
-  read or is no database directory refuses the start and ends a run.
+  read or is no database directory refuses the start and ends a run. So does one that has not
+  answered after 2 s, as a network share that hangs: it is not waited for.
 - **One writer**, by a lease of 60 s. **Guards** end only this run: memory, size of the store,
   room, slow source, faults in a row, backlog, store away. A read that never returns is cancelled,
   and a store that hangs, at the start, during a beat or at the end, keeps the process no longer
@@ -540,7 +554,9 @@ created outside tests.**
 - **Clock.** A clock that is set back never makes a moment of the run earlier than one before it;
   more than 30 s end the run. Waiting and the age of a fault are measured by time that passed,
   so a machine that slept ends nothing by itself. A lease is measured by the clock: after a minute
-  asleep another run may take it, and the first one then ends.
+  asleep another run may take it, and the first one then ends. A clock set back while no run lives
+  is noticed by the next start, which is refused and writes it down; the time before it counts as
+  not looked at. If nobody starts until the clock has caught up, nobody can know.
 - **Slow source.** One slow read ends nothing. Twenty reads whose slowest twentieth is over the
   limit, or a minute spent in such reads, within ten minutes end the run. A poll that took long
   rests as long as it worked. A fault with fewer than three markets is theirs, not the run's.
@@ -568,7 +584,7 @@ trades over 5 markets. The recorded P50 is 5 trades a minute, the P95 66.
 
 Memory 83 to 103 MB. After a kill 0 of 500 events were lost, none was stored twice, caught up in
 1.5 s. One signal with its decision takes 6 to 6.6 KB, one event about 0.5 KB: 46 to 57 MB for
-100,000 trades. On the recorded trades one market takes 29.5 ms on average and 213.0 ms at most, on a
+100,000 trades. On the recorded trades one market takes 29.2 ms on average and 222.7 ms at most, on a
 machine that was busy. These
 are no figures of a live run.
 
@@ -738,7 +754,7 @@ The review of the whole state at `b9c5282` found these:
 | What was wrong | Now |
 | --- | --- |
 | The history of a wallet counted as readable from the receipt of its trades, though their rows were written later: 343 signals instead of 362 with later evidence | from the newest row of its positions; a row without a stamp leaves it open |
-| After a long stall the socket was empty for milliseconds while older frames still waited at the sender, and a proof reached over them | only a whole second without a frame ends a stall of more than 2 s |
+| After a long stall the socket was empty for milliseconds while older frames still waited at the sender, and a proof reached over them | only a whole second without a frame ends a stall |
 | A signal the shadow run missed counted as imported history when an older trade it reads was imported later; one the operation missed counted as a difference | both by the receipt of the signal's own trade |
 | Two markets that could not be read ended a shadow run as if the source failed | fewer than three are their own fault there, too |
 | A market was given up after one try when the store had hung for more than 4 minutes | the 4 minutes run from the failure on |
@@ -765,6 +781,21 @@ The review of the whole state at `4000b2a` found these:
 | The page called only the signals since the start of the service "received live" and did not say so | it says so, with the number before it |
 | The page called a trigger missing at both moments independent of later evidence, and a row written during the run can be the reason | said without the conclusion |
 | Tests were said to check every figure of the page, and 20 of 28 swaps passed them | one test writes down for every figure the field it comes from; all 28 fail now |
+
+The review of the whole state at `05732dc` found these:
+
+| What was wrong | Now |
+| --- | --- |
+| The 22 cases with a result on both sides were called those "both sides could have entered in time". Those are 64; the 22 also have a proven price for entry and exit. Entries without a proven exit were left out of the means without a word | both are said, and what the means would be if those stakes were lost |
+| A clock set back while the first markets of a connection were subscribed was not noticed, and a proof could reach past the present, only with proofs on | the clock is watched from before the first subscription |
+| A pause of up to 2 s and a slow trade together could be longer than the 3 s a proof keeps away, only with proofs on | a pause of more than 1 s counts as a stall |
+| An extended connection whose extension was never settled counted as one of 2,000,000 bytes. None has run so far | its own outcome says that it was extended |
+| A shadow run kept counting an outage that was over when its last open signal was closed another way; one short fault later could end the run | over when nothing is left to end |
+| A row written while the last look of a shadow run was being answered counted as lost | open: the look counts from its beginning |
+| A clock set back while no shadow run lived left a time nobody read and nobody named | the first refused start writes it down, and the next one names the time |
+| The page called the receipt of the last trade a check used the receipt of the signal | called what it is |
+| 1,171 signals were said to be missing from the table of the steps, and 1,277 are | both groups are named |
+| The median of the storing was given as a span between two different sets of signals and could run backwards | both of the same signals |
 
 **Known and left as it is.** These faults are in the capture that runs today and were there before
 this work. Changing it needs an approval of its own:

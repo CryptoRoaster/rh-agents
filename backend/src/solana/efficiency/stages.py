@@ -19,7 +19,7 @@ from src.solana.signals import timing
 
 NAMES: Final[dict[str, str]] = {
     "T0": "Ereignis auf der Kette",
-    "T1": "Empfang",
+    "T1": "Empfang des letzten Trades, den eine Prüfung nutzte",
     "T2": "Speicherung",
     "T3": "für die Erkennung lesbar",
     "T4": "Auslöser erkannt",

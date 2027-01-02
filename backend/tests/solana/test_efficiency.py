@@ -921,7 +921,8 @@ def test_no_duration_speaks_for_a_signal_whose_end_nobody_knows() -> None:
     assert (found["in_time"], found["in_time_open"]) == (1, 3)
     bound = found["event_to_stored"]
     assert (bound["n"], bound["min"], bound["max"]) == (3, 30, end + 90)
-    assert found["event_to_stored_at_least"]["n"] == 5
+    least = found["event_to_stored_at_least"]  # the lower bound of the same three
+    assert (least["n"], least["min"]) == (3, 20)
     table = stages.table(own, simulated=False, begun=at(-5_000))
     (row,) = table["rows"]
     assert (row["signals"], row["steps"]["T0-T6"]["n"]) == (5, 3)

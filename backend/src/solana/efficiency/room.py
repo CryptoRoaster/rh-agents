@@ -6,17 +6,20 @@ makes a backup fail or a database stop. Each place is asked by itself. They may 
 different volumes, and much room on one says nothing about another.
 
 What cannot be measured counts as no room. A path that is missing is not replaced by its
-parent, which may be another volume.
+parent, which may be another volume. A share that hangs is not waited for: it is asked in a
+thread of its own, and one that has not answered by the limit is unknown.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from math import isnan
 from pathlib import Path
+from threading import Thread
 from typing import Any, Final
 
 from src.solana.backup.config import GIB, MIB, Config
@@ -28,6 +31,7 @@ REQUIRED: Final = ("source", "store", "backup", "state", "logs", "temporary")
 CLUSTERS: Final = ("source", "store")
 # Beside the store itself: write-ahead log, indexes being built, the run's own log.
 BESIDE_BYTES: Final = 1 * GIB
+LIMIT_SECONDS: Final = 2.0  # for all places together
 NEVER: Final = 2**62  # more than any place has
 
 
@@ -122,8 +126,32 @@ class Room:
         return [p.told(self.reserve) for p in self.places]
 
 
-def look(paths: Mapping[str, Path]) -> Room:
-    return Room(tuple(measure(k, v) for k, v in paths.items()), reserve(paths.get("backup")))
+_asking: dict[tuple[str, Path], Thread] = {}  # those that have not come back
+
+
+def look(paths: Mapping[str, Path], limit: float = LIMIT_SECONDS) -> Room:
+    """Never longer than the limit, and never a second thread for a place that hangs."""
+    found: dict[str, tuple[Place, Reserve]] = {}
+
+    def ask(name: str, path: Path) -> None:
+        own = reserve(path) if name == "backup" else Reserve()
+        found[name] = measure(name, path), own
+
+    threads = {}
+    for name, path in paths.items():
+        before = _asking.get((name, path))
+        if before is None or not before.is_alive():
+            # Nothing waits for it at the end of the process either.
+            threads[name] = _asking[name, path] = Thread(target=ask, args=(name, path), daemon=True)
+            threads[name].start()
+    until = time.monotonic() + limit
+    for thread in threads.values():
+        thread.join(max(0.0, until - time.monotonic()))
+    told = {k: found.get(k, (Place(k, None, None, "NO_ANSWER"), Reserve())) for k in paths}
+    return Room(
+        tuple(place for place, _ in told.values()),
+        told["backup"][1] if "backup" in told else Reserve(),
+    )
 
 
 __all__ = [

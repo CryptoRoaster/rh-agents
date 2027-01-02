@@ -134,8 +134,9 @@ CLOCK_LEAP_SECONDS: Final = 1.0  # more than this between two frames is no adjus
 ROUNDS: Final = 8
 # Who read nothing for longer than this may have filled every buffer on the way: the rest then
 # waits at the sender, and comes only after the socket was found empty. It ends with a whole
-# `TICK` without a frame. What a shorter pause leaves behind is younger than `ARRIVAL`.
-STALLED_SECONDS: Final = 2.0
+# `TICK` without a frame. What a shorter pause leaves behind is younger than `ARRIVAL`: the
+# pause and the time a trade needs until it is here (at most 1.8 s so far) together stay below it.
+STALLED_SECONDS: Final = 1.0
 PROMPT_SECONDS: Final = 1.0
 EXTEND_MARGIN_BYTES: Final = 16_000  # room for one more usual frame while credits are asked for
 BUDGET_RECHECK_SECONDS: Final = 300.0  # the ledger refused a connection: look again
@@ -1365,7 +1366,8 @@ class TradeWatcher:
                 byte_limit = min(byte_limit, self.session_bytes - EXTEND_MARGIN_BYTES)
             self.byte_limit = byte_limit
             if self.proofs is not None:  # nothing is subscribed yet, so nothing can wait
-                self._drained = (self.clock(), self.monotonic())
+                # The clock is watched from here, too: the first subscriptions take time.
+                self._drained = self._pace = (self.clock(), self.monotonic())
             await self._start_watches(connection, self.clock())
             while not self.stop.is_set():
                 asked = 0.0 if self.proofs is None else self.monotonic()
@@ -1457,7 +1459,9 @@ class TradeWatcher:
                 if frame_limit:  # a refused message was never handed on, and did arrive
                     received = max(received, _taken(connection))
             told = outcome
-            if outcome == "SESSION_BYTES" and not further and self.byte_limit < self.session_bytes:
+            if outcome == "SESSION_BYTES" and further:
+                told = "SESSION_BYTES:EXTENDED"  # said here: the others may stay unsettled
+            elif outcome == "SESSION_BYTES" and self.byte_limit < self.session_bytes:
                 told = "SESSION_BYTES:KEPT"  # some were kept free: it did not use them all
             try:
                 await self.ledger.settle_session(

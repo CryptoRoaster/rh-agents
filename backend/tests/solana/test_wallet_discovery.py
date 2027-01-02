@@ -925,6 +925,8 @@ async def test_an_extension_is_no_connection_of_its_own():
     ("outcome", "reserved", "extensions", "full"),
     [("SESSION_BYTES", 41, 0, True), ("SESSION_BYTES", 11, 0, False),
      ("SESSION_BYTES", 41, 1, False), ("SESSION_BYTES:KEPT", 41, 0, False),
+     # Its extension is not settled, so nothing but its own outcome tells of it.
+     ("SESSION_BYTES:EXTENDED", 41, 0, False),
      ("IDLE", 41, 0, False)],
 )  # fmt: skip
 def test_only_a_connection_of_the_usual_size_tells_what_a_message_costs(

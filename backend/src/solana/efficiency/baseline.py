@@ -366,8 +366,9 @@ def latencies(
         stored = [
             (s, last) for s in live if (last := study.case_of(s).stored_surely_by) is not None
         ]
+        # Of the same signals: the medians of two different sets are no bounds of one value.
         least = [
-            (s, first) for s in live
+            (s, first) for s, _ in stored
             if (first := study.case_of(s).stored[0]) is not None
         ]  # fmt: skip
         waits = Counter(timing.stored_in_time(study.case_of(s)) for s in live)
@@ -385,7 +386,7 @@ def latencies(
             "event_to_stored": quantiles(
                 [(last - s.signal_at).total_seconds() for s, last in stored]
             ),
-            # The two above are upper bounds, of those with a known end. These are the lower ones.
+            # The two above are upper bounds, of those with a known end; these the lower ones.
             "receipt_to_stored_at_least": quantiles(
                 [(first - s.received_at).total_seconds() for s, first in least]
             ),

@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import delete, event, insert, select, update
 
 from src.solana.efficiency import (
+    baseline,
     cohorts,
     detect,
     holdout,
@@ -447,6 +448,29 @@ async def test_what_came_before_the_service_is_no_lateness_of_it(pair: Pair) -> 
     assert sum(short["rows"][0]["by_class"].values()) == 1 == short["rows"][0]["live"]
 
 
+async def test_a_signal_is_in_time_when_its_entry_is(
+    pair: Pair,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both were stored within the validity; 30 s later only one of them still lies in it."""
+    await fill(pair, 2)
+    await runner.run(pair.store, pair.source, now=WHEN)
+    valid = (running("x").valid_until - running("x").signal_at).total_seconds()
+    own = [running("a", 60), running("b", valid - 10)]
+
+    async def operated(*_: Any) -> list[study.Signal]:
+        return own
+
+    async def began(*_: Any) -> datetime:
+        return at(-60)
+
+    monkeypatch.setattr(hub.load, "operated", operated)
+    monkeypatch.setattr(hub.load, "began", began)
+    told = await hub._signals(pair.store, pair.source, at(-60), at(9_000))
+    (row,) = told["rows"]
+    assert row["by_class"] == {"ON_TIME": 1, "LATE": 1} and row["in_time"] == 2
+
+
 async def yes(_session: Any) -> bool:
     return True
 
@@ -692,15 +716,57 @@ def test_every_figure_of_a_procedure_is_the_one_it_is_named_after(tmp_path: Path
         for name in hub.SHOWN:
             if isinstance(own[name], dict) and "mean" in own[name]:
                 own[name] = {k: next(unique) for k in own[name]}
+        own["credits_per_decided"] = next(unique)
+        own["per_1000_credits"] = {k: next(unique) for k in own["per_1000_credits"]}
     whole["baseline"]["24"]["state"] = "PARTIALLY_RECORDED"
     place = tmp_path / "report.json"
     place.write_text(json.dumps(whole))
     for row in hub._read({hub.REPORT_ENV: str(place)})["rows"]:
         own = told["approved" if row["key"] in hub.SHOWN_APPROVED else "results"][row["key"]]
         assert {k: row[k] for k in hub.SHOWN} == {k: own[k] for k in hub.SHOWN}
+        assert row["credits_per_decided"] == own["credits_per_decided"]
+        assert row["timely_possible_per_1000"] == own["per_1000_credits"]["timely_possible"]
     assert {"decided", "decided_possible", "checkable", "checkable_possible"} <= set(hub.SHOWN)
     shown = hub._evidence({hub.REPORT_ENV: str(place)})
     assert shown["day"]["state"] == "PARTIALLY_RECORDED"
+    assert told["evaluation"] != told["tuning"]
+    assert hub._read({hub.REPORT_ENV: str(place)})["evaluation"] == told["evaluation"]
+    for name in ("markets", "markets_seen"):
+        assert shown["windows"][name] == whole["windows"][name]
+    method = hub._method({hub.REPORT_ENV: str(place)})
+    assert whole["obstacles"]["OPERATED"]["rows"] != whole["obstacles"]["FAST"]["rows"]
+    for side, own in whole["obstacles"].items():
+        assert method["obstacles"][side]["rows"] == own["rows"]
+    assert method["holdout"]["explored"] == whole["holdout"]["explored"] is not None
+
+
+def test_a_report_of_any_size_is_not_read(tmp_path: Path) -> None:
+    place = tmp_path / "report.json"
+    place.write_text("{}" + " " * hub.MAX_BYTES)
+    with pytest.raises(hub.NotAvailable, match="UNREADABLE"):
+        hub._file({hub.REPORT_ENV: str(place)})
+
+
+def test_the_two_medians_of_the_storing_are_of_the_same_signals() -> None:
+    """Three of five have no known end yet: a median with them is no lower bound of one without."""
+    start = NOW - timedelta(hours=1)
+    found = []
+    for n, (wait, known) in enumerate([(9, 2), (10, 2), (75, None), (76, None), (77, None)]):
+        got = start + timedelta(seconds=100 * n)
+        began = got + timedelta(seconds=wait)
+        found.append(
+            replace(
+                running(str(n)), signal_at=got - timedelta(seconds=1), received_at=got,
+                imported_at=got, detected_at=began, decided_at=began, persisted_at=began,
+                stored_by=Available(None, Basis.UNKNOWN, "si_runs", began) if known is None
+                else Available(began + timedelta(seconds=known), Basis.BOUNDED, "si_runs", began),
+            )
+        )  # fmt: skip
+    told = baseline.latencies(found, start, NOW, start)["A"]
+    assert (told["live"], told["missing_moments"]) == (5, 3)
+    low, high = told["receipt_to_stored_at_least"], told["receipt_to_stored"]
+    assert low["n"] == high["n"] == 2 and low["p50"] <= high["p50"]
+    assert told["event_to_stored_at_least"]["p50"] <= told["event_to_stored"]["p50"]
 
 
 async def test_what_was_observed_is_passed_on_under_its_own_name(

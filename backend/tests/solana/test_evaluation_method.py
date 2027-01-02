@@ -982,6 +982,24 @@ def test_the_document_says_what_its_data_says() -> None:
         for side, cell in zip(("running", "fast"), cells[1:], strict=True):
             mean_ = own_[side]["net_lamports"] / own_[side]["positions"] / rules.PRIMARY["size"]
             assert cell.removeprefix("+") == f"{100 * mean_:.1f} %", (row["strategy"], side)
+    # An entry in time is no case yet: the 22 have both prices as well. Open exits are told.
+    both = data["cohorts"]["groups"]["G3"]["steps"]["steps"]["entry_in_validity"]["yes"]
+    assert f"within the validity on both sides in {both} cases" in text
+    cases = sum(r["cases"] for r in data["cohorts"]["returns"])
+    assert f"In {cases} cases, all of D, both sides could have" in text and cases < both
+    alone = {
+        f"{r['strategy']} {'running' if r['basis'] == 'OPERATED' else 'fast'}": r
+        for r in data["timing"]["full_samples"]
+        if r["basis"] != "BLOCK" and r["delay"] == 30 and r["positions"]
+    }
+    exits = _table(text, "| Entry in time at a proven price |")
+    assert exits == {
+        key: [
+            str(r["signals"]), str(r["unresolved"]),
+            f"{100 * r['mean']:.1f} %", f"{100 * r['mean_unresolved_lost']:.1f} %",
+        ]
+        for key, r in alone.items()
+    }  # fmt: skip
     groups = _table(text, "| | Group | Signals |")
     assert {k: v[1] for k, v in groups.items()} == {
         k: f"{g['signals']:,}" for k, g in data["cohorts"]["groups"].items()

@@ -541,8 +541,8 @@ _LABEL: Final[dict[Class, str]] = {
     Class.ASSUMED: "UNCERTAIN",  # an assumption is no confirmation
 }  # fmt: skip
 STAGES: Final[dict[str, str]] = {
-    "RECEIPT": "vom Ereignis bis zum Empfang",
-    "DETECTION": "vom Empfang bis zum Lauf, der es fand",
+    "RECEIPT": "vom Ereignis bis zum Empfang des letzten genutzten Trades",
+    "DETECTION": "von dort bis zum Lauf, der es fand",
 }
 
 

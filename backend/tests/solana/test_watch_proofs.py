@@ -293,7 +293,7 @@ async def test_a_fault_with_one_reservation_leaves_no_other_open(db) -> None:  #
     run.monotonic, run.extend_bytes = (lambda: clock[0]), 500_000
     with pytest.raises(OSError, match="away"):  # the fault is still told
         await run.session()
-    assert tried == ["SESSION_BYTES", "EXTENDED", "EXTENDED"]
+    assert tried == ["SESSION_BYTES:EXTENDED", "EXTENDED", "EXTENDED"]
     assert run.status.errors["EXTENSION_NOT_SETTLED"] == 1
 
 
@@ -475,7 +475,7 @@ async def test_being_cancelled_in_one_settlement_leaves_no_other_open(db) -> Non
     run.monotonic, run.extend_bytes = (lambda: clock[0]), 500_000
     with pytest.raises(asyncio.CancelledError):
         await run.session()
-    assert done == ["SESSION_BYTES", *["EXTENDED"] * 3]
+    assert done == ["SESSION_BYTES:EXTENDED", *["EXTENDED"] * 3]
 
 
 async def test_a_ledger_that_fails_to_extend_ends_the_connection_as_usual(db) -> None:  # noqa: F811
@@ -498,16 +498,17 @@ async def test_a_ledger_that_fails_to_extend_ends_the_connection_as_usual(db) ->
         (0, 0, "SESSION_BYTES"),
         (500_000, 0, "SESSION_BYTES:KEPT"),
         (0, 500_000, "SESSION_BYTES:KEPT"),
+        (0, 500_001, "SESSION_BYTES:EXTENDED"),
     ],
 )
-async def test_a_connection_that_kept_bytes_free_is_settled_as_such(
+async def test_a_connection_that_was_no_full_one_is_settled_as_such(
     db,  # noqa: F811
     margin: int,
     extend: int,
     told: str,
 ) -> None:
     await candidate(db, TOKEN)
-    clock, gate = [0.0], Extending(0)
+    clock, gate = [0.0], Extending(1 if told.endswith("EXTENDED") else 0)
     settle, names = gate.settle_session, list[str]()
 
     async def noted(reservation: Any, **kw: Any) -> None:
@@ -519,7 +520,7 @@ async def test_a_connection_that_kept_bytes_free_is_settled_as_such(
     run.monotonic, run.extend_bytes = (lambda: clock[0]), extend
     run.policy = WatchPolicy("M", "M", margin_bytes=margin) if margin else None
     assert await run.session() == "SESSION_BYTES"
-    assert names == [told]
+    assert names[0] == told and names[1:] == ["EXTENDED"] * told.endswith("EXTENDED")
 
 
 @pytest.mark.parametrize(("margin", "extend", "size"), [(2_000_000, 0, 2_000_000), (0, 1, 16_000)])
